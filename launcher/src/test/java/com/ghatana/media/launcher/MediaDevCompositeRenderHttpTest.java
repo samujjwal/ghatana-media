@@ -9,6 +9,7 @@ import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegist
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
@@ -69,7 +70,7 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.TENANT;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.base;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
-import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.runtime;
+import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.runtimeWithMetadataReferenceAuthority;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -163,7 +164,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-http-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -336,7 +337,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-output-only-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             assertThat(composite.rendererProviderVersion()).startsWith("ffmpeg version ");
@@ -444,7 +445,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-caption-companion-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -560,7 +561,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-owner-geometry-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -586,7 +587,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-credit-reject-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -617,7 +618,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-rights-readback-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -708,7 +709,7 @@ class MediaDevCompositeRenderHttpTest {
         Files.writeString(slowProbe, "#!/bin/sh\nprintf '%s\\n' \"$$\" > '" + pidFile
                 + "'\nexec /bin/sleep 30\n", StandardCharsets.UTF_8);
         assertThat(slowProbe.toFile().setExecutable(true)).isTrue();
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         MediaDevCompositeRenderRuntime.Config baseConfig = config(temp, "ultrafast", 120, 64L << 20, 0);
         MediaDevCompositeRenderRuntime.Config slowProbeConfig = new MediaDevCompositeRenderRuntime.Config(
                 baseConfig.ffmpeg(), slowProbe, baseConfig.tempRoot(), baseConfig.timeout(), baseConfig.maxSourceBytes(),
@@ -769,7 +770,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-faults-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         long[] free = {Long.MAX_VALUE};
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0), () -> free[0]);
         try {
@@ -790,12 +791,13 @@ class MediaDevCompositeRenderHttpTest {
             assertThat(noStatement.body()).contains("RIGHTS_AUTHORITY_UNAVAILABLE");
             verdicts.remove(fx.narration.artifactId());
 
-            // wrong tenant: the project is invisible
+            // wrong owner: the project is invisible
             assertThat(send(base, "POST", "/dev/v1/composite-renders", JSON.writeValueAsString(spec(fx.revisionId, "f-tenant",
-                    "BOTH", null)), OTHER, RENDER_PERMISSIONS).statusCode()).as("another principal in the tenant is denied").isEqualTo(403);
+                    "BOTH", null)), OTHER, RENDER_PERMISSIONS).statusCode())
+                    .as("another principal cannot discover this owner's project").isEqualTo(404);
             assertThatThrown(() -> composite.render("tenant-other", OWNER, new MediaDevCompositeRenderRuntime.Request("f-t2",
                     fx.projectId, fx.revisionId, "timeline-main", plainSpec(), 1 << 20)))
-                    .isInstanceOf(com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException.class);
+                    .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class);
 
             // permissions
             assertThat(send(base, "POST", "/dev/v1/composite-renders", JSON.writeValueAsString(spec(fx.revisionId, "f-perm",
@@ -858,7 +860,14 @@ class MediaDevCompositeRenderHttpTest {
             try (var left = Files.list(temp)) { assertThat(left.toList()).as("no work directory left behind").isEmpty(); }
             MediaDevCompositeRenderRuntime shortLimit = new MediaDevCompositeRenderRuntime(runtime, projects, support, ledger,
                     config(temp, "ultrafast", 2, 64L << 20, 0), () -> Long.MAX_VALUE);
-            assertThatThrown(() -> shortLimit.render(TENANT, OWNER, new MediaDevCompositeRenderRuntime.Request("f-dur",
+            String workspaceId = projects.workspaceId(TENANT, OWNER);
+            var durationContext = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new AuthenticatedPrincipal(TENANT, OWNER, Instant.EPOCH), workspaceId, "f-dur",
+                    operationScope -> new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER,
+                            workspaceId, operationScope,
+                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                            null, null, null, null));
+            assertThatThrownBy(() -> shortLimit.render(durationContext, new MediaDevCompositeRenderRuntime.Request("f-dur",
                     fx.projectId, head0(base, fx.projectId), "timeline-main", plainSpec(), 1 << 20)))
                     .hasMessageContaining("duration budget");
         } finally {
@@ -872,7 +881,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-cancel-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "slower", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -931,7 +940,7 @@ class MediaDevCompositeRenderHttpTest {
                 exec '%s' "$@"
                 """.formatted(encoderEntered, encoderReleased, ffmpeg.replace("'", "'\\''")), StandardCharsets.UTF_8);
         assertThat(gatedEncoder.toFile().setExecutable(true)).isTrue();
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         var baseConfig = config(temp, "ultrafast", 120, 64L << 20, 0);
         var gatedConfig = new MediaDevCompositeRenderRuntime.Config(
                 gatedEncoder, baseConfig.ffprobe(), temp, baseConfig.timeout(), baseConfig.maxSourceBytes(),
@@ -999,7 +1008,7 @@ class MediaDevCompositeRenderHttpTest {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-peak-");
         Path temp = Files.createDirectories(root.resolve("work"));
-        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
             String base = base(server);
@@ -1076,10 +1085,22 @@ class MediaDevCompositeRenderHttpTest {
         server.removeContext("/");
         ledger = MediaDevRequestLedger.inMemory();
         MediaDevProjectRenderRuntime.OutputRegistrar canonical = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
-        MediaDevProjectRenderRuntime.OutputRegistrar counting = (tenant, principal, request, key, bytes) -> {
-            var result = canonical.register(tenant, principal, request, key, bytes);
-            if (!result.replayed()) registrations.incrementAndGet();
-            return result;
+        MediaDevProjectRenderRuntime.OutputRegistrar counting = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes) {
+                var result = canonical.register(context, request, key, bytes);
+                if (!result.replayed()) registrations.incrementAndGet();
+                return result;
+            }
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes,
+                    Runnable beforeCommit) {
+                var result = canonical.register(context, request, key, bytes, beforeCommit);
+                if (!result.replayed()) registrations.incrementAndGet();
+                return result;
+            }
         };
         support = new MediaDevDubSupport(runtime, counting, resolver);
         composite = new MediaDevCompositeRenderRuntime(runtime, projects, support, ledger, config, free);
@@ -1995,14 +2016,21 @@ class MediaDevCompositeRenderHttpTest {
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                TENANT, OWNER, Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+        String key = "fixture-" + name + "-" + digest;
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), Map.of()), "fixture-" + name + "-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), Map.of()), key, principal, "source-" + key,
+                MediaDevProjectRenderHttpTest.WORKSPACE);
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+        MediaArtifact artifact = runtime.completeUpload(principal, session.uploadId());
+        assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, artifact.artifactId(), artifact.versionId()))
+                .contains(MediaDevProjectRenderHttpTest.WORKSPACE);
+        return artifact;
     }
 
     private static byte[] content(MediaRuntime runtime, String artifactId) throws Exception {

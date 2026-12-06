@@ -47,10 +47,22 @@ final class MediaDevRegionEditRoutes {
 
     private final MediaDevRegionEditRuntime edits;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
 
     MediaDevRegionEditRoutes(MediaDevRegionEditRuntime edits, MediaRuntime runtime) {
+        this(edits, runtime, null);
+    }
+
+    MediaDevRegionEditRoutes(MediaDevRegionEditRuntime edits, MediaRuntime runtime,
+                             RegistrationContextResolver registrationContextResolver) {
         this.edits = edits;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -69,6 +81,13 @@ final class MediaDevRegionEditRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevRegionEditRuntime.RegionEditRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -140,7 +159,13 @@ final class MediaDevRegionEditRoutes {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             if (!artifactPermitted(exchange, true, out)) return;
             String id = pathSegment(edit.group(1));
-            var outcome = edits.edit(tenantId, principalId, id, editRequest(body(exchange, maxBody)));
+            MediaDevRegionEditRuntime.EditRequest request = editRequest(body(exchange, maxBody));
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId,
+                    request.requestId());
+            var outcome = edits.edit(context, tenantId, principalId, id, request);
             out.json(exchange, outcome.replayed() ? 200 : 201, outcomeView(tenantId, principalId, outcome));
             return;
         }
@@ -151,8 +176,14 @@ final class MediaDevRegionEditRoutes {
             String id = pathSegment(undo.group(1));
             Map<String, Object> body = body(exchange, maxBody);
             requireKeys(body, Set.of("requestId", "baseVersion"), Set.of(), "undo request");
-            var outcome = edits.undo(tenantId, principalId, id, new MediaDevRegionEditRuntime.UndoRequest(
-                    string(body.get("requestId"), "$.requestId"), integer(body.get("baseVersion"), "$.baseVersion")));
+            var request = new MediaDevRegionEditRuntime.UndoRequest(
+                    string(body.get("requestId"), "$.requestId"), integer(body.get("baseVersion"), "$.baseVersion"));
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId,
+                    request.requestId());
+            var outcome = edits.undo(context, tenantId, principalId, id, request);
             out.json(exchange, outcome.replayed() ? 200 : 201, outcomeView(tenantId, principalId, outcome));
             return;
         }

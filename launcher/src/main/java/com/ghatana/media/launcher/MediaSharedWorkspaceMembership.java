@@ -34,6 +34,16 @@ final class MediaSharedWorkspaceMembership {
     static final String OPEN_STREAM_SCOPE = "media.operation.stream-session.v1";
     static final String PROJECT_TIMELINE_READ_SCOPE = "media.operation.project-timeline.read.v1";
     static final String PROJECT_TIMELINE_WRITE_SCOPE = "media.operation.project-timeline.write.v1";
+    static final String PROJECT_RENDER_SCOPE = "media.operation.action.submit-render.v1";
+    // Product operation scopes are separate from begin/append/complete-upload authority. The runtime requests only
+    // these exact scopes before producer work; Shared must still return a current explicit grant for each one.
+    static final String ARTIFACT_DERIVE_SCOPE = "media.operation.artifact.derive.v1";
+    static final String TRANSCRIPTION_SUBMISSION_SCOPE = "media.operation.transcription-submission.v1";
+    static final String SYNTHESIS_SCOPE = "media.operation.synthesis.v1";
+    static final String CAPTION_DRAFT_WRITE_SCOPE = "media.operation.caption-draft-write.v1";
+    static final String CAPTION_VERSION_WRITE_SCOPE = "media.operation.caption-version-write.v1";
+    static final String VISION_ANALYSIS_SCOPE = "media.operation.vision-analysis.v1";
+    static final String MULTIMODAL_ANALYSIS_SCOPE = "media.operation.multimodal-analysis.v1";
     private static final Duration MAX_CHECK_AGE = Duration.ofSeconds(30);
     private static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
     private static final Duration MIN_CONTINUATION_LIFETIME = Duration.ofSeconds(30);
@@ -220,6 +230,14 @@ final class MediaSharedWorkspaceMembership {
                 || OPEN_STREAM_SCOPE.equals(operationScope)
                 || PROJECT_TIMELINE_READ_SCOPE.equals(operationScope)
                 || PROJECT_TIMELINE_WRITE_SCOPE.equals(operationScope)
+                || PROJECT_RENDER_SCOPE.equals(operationScope)
+                || ARTIFACT_DERIVE_SCOPE.equals(operationScope)
+                || TRANSCRIPTION_SUBMISSION_SCOPE.equals(operationScope)
+                || SYNTHESIS_SCOPE.equals(operationScope)
+                || CAPTION_DRAFT_WRITE_SCOPE.equals(operationScope)
+                || CAPTION_VERSION_WRITE_SCOPE.equals(operationScope)
+                || VISION_ANALYSIS_SCOPE.equals(operationScope)
+                || MULTIMODAL_ANALYSIS_SCOPE.equals(operationScope)
                 || java.util.Arrays.stream(Operation.values())
                         .anyMatch(operation -> operation.membershipScope().equals(operationScope));
     }

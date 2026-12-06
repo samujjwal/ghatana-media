@@ -63,7 +63,7 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, sourceReadMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Media ALLOW policy must bind");
+                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
 
         String projectWriteMissingContext = """
                 {
@@ -92,7 +92,46 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, projectWriteMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Media ALLOW policy must bind");
+                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+    }
+
+    @Test
+    void projectRenderPolicyMustBindExactWorkspaceProcessingContext(@TempDir Path directory) throws Exception {
+        String sourceRuleMissingContext = sourceUseSnapshot().replace("CALL_EXTERNAL", "READ")
+                .replace("SPEECH_TO_TEXT", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, sourceRuleMissingContext), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+
+        String projectRuleMissingContext = """
+                {
+                  "schemaVersion": "media.policy-snapshot.v1",
+                  "source": "owner-provisioned-media-development",
+                  "version": "%s",
+                  "rules": [{
+                    "id": "project-render-missing-binding",
+                    "name": "Project render without exact source context",
+                    "priority": 1,
+                    "applicableActionClasses": ["WRITE_IRREVERSIBLE"],
+                    "applicableCriticalities": ["HIGH"],
+                    "tenantScopes": ["tenant-a"],
+                    "decision": "ALLOW",
+                    "conditions": {
+                      "actorPrincipalId": "actor-a",
+                      "workspaceId": "workspace-a",
+                      "operation": "%s",
+                      "policyTargetType": "MEDIA_PROJECT",
+                      "policyTargetId": "project-a"
+                    },
+                    "enabled": true
+                  }]
+                }
+                """.formatted(VERSION, MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, projectRuleMissingContext), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
     }
 
     @Test

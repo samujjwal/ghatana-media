@@ -19,6 +19,7 @@ import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBindi
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.VerifiedCaptionWebVttCompanion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
@@ -780,22 +781,40 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     // ---------------------------------------------------------------- request path
 
     Result render(String tenantId, String principalId, Request request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "composite rendering requires a server-resolved persisted project workspace context");
+    }
+
+    Result render(MediaDevProjectRenderRuntime.RegistrationContext context, Request request) {
         Objects.requireNonNull(request, "request");
+        MediaDevDubSupport.requireContext(context, context == null ? "" : context.tenantId(),
+                context == null ? "" : context.principalId(), request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
-            return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_RENDER, "composite", tenantId,
-                    () -> renderAdmitted(tenantId, principalId, request));
+            return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_RENDER, "composite", context.tenantId(),
+                    () -> renderAdmitted(context, request));
         } finally {
             runtime.stopWorkflowStage(renderSample,
                     com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
         }
     }
 
-    private Result renderAdmitted(String tenantId, String principalId, Request request) {
+    private Result renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context, Request request) {
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
+        Project project = projects.project(tenantId, principalId, request.projectId());
+        if (!context.workspaceId().equals(project.workspaceId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "composite project workspace differs from its server-resolved context");
+        }
         PreparedRender prepared = prepare(tenantId, principalId, request);
         return ledger.run(tenantId, principalId, LANE, request.requestId(), prepared.requestFingerprint(),
-                outputs -> replay(tenantId, principalId, request.requestId(), prepared, outputs),
-                () -> produce(tenantId, principalId, request, prepared),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), prepared, outputs),
+                () -> produce(context, tenantId, principalId, request, prepared),
                 result -> List.of(new OutputRef("render", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
@@ -1731,11 +1750,14 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
     // ---------------------------------------------------------------- production
 
-    private Result produce(String tenantId, String principalId, Request request, PreparedRender prepared) {
+    private Result produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, Request request, PreparedRender prepared) {
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
         try (VerifiedRenderOutput output = produceVerifiedOutput(tenantId, principalId, request, prepared)) {
             byte[] bytes = Files.readAllBytes(output.file());
             List<String> currentEvidence = currentSourceUseEvidence(tenantId, principalId, prepared.sources(), true);
-            return register(tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
+            context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+            return register(context, tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
                     prepared.sources(), currentEvidence, output.built, output.verification, bytes, output.cueCount);
         } catch (IOException failure) {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("IO_ERROR");
@@ -2705,7 +2727,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
     // ---------------------------------------------------------------- registration and readback
 
-    private Result register(String tenantId, String principalId, Request request, Revision revision,
+    private Result register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, Request request, Revision revision,
                             TimelineSnapshot timeline, Planned planned, List<Resolved> sources, List<String> evidence,
                             Built built, Map<String, Object> measured, byte[] bytes, int cueCount) {
         Spec spec = request.spec();
@@ -2777,7 +2800,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         if (!request.annotations().isEmpty()) lineage.put("annotations", request.annotations());
         lineage.put("note", "DEV_ONLY finished master rendered by FFmpeg from exact source versions; rights are the "
                 + "sources' own attestations, not a quality, delivery or approval claim.");
-        MediaDevDubSupport.Output output = support.register(tenantId, principalId, "INTERNAL", "composite.render",
+        MediaDevDubSupport.Output output = support.register(context, MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE,
+                tenantId, principalId, "INTERNAL", "composite.render",
                 request.requestId(), bytes, "video/mp4", "mp4",
                 "composite-" + MediaDevDubSupport.safeName(revision.revisionId()), "project-composite-render", lineage);
         return new Result(output.artifact(), lineage, output.replayed());
@@ -2808,10 +2832,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 && sources.getFirst().equals(lineage.get("parent"));
     }
 
-    private Result replay(String tenantId, String principalId, String requestId, PreparedRender prepared, List<OutputRef> outputs) {
+    private Result replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+                          String principalId, String requestId, PreparedRender prepared, List<OutputRef> outputs) {
         for (OutputRef ref : outputs) {
             if (!"render".equals(ref.role())) continue;
-            return runtime.artifact(tenantId, principalId, ref.artifactId())
+            Result result = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(artifact -> MediaDevRequestLedger.matchesOutput(artifact, ref))
                     .filter(artifact -> SCHEMA.equals(artifact.metadata().get("renderSchema")))
                     .filter(artifact -> requestId.equals(artifact.metadata().get("requestId")))
@@ -2820,6 +2845,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                                     .map(source -> sourceView(source.clip(), source.kind(), source.artifact())).toList()))
                     .map(MediaDevCompositeRenderRuntime::view)
                     .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+            support.requireOutputWorkspace(context, result.artifact());
+            return result;
         }
         throw MediaDevRequestLedger.outputUnavailable(LANE);
     }

@@ -38,6 +38,7 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * J-10 DEV_ONLY rights-checked reference-conditioned scenes over the real HTTP host, filter and artifact store (no
@@ -127,6 +128,39 @@ class MediaDevReferenceSceneHttpTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void referenceSetRegistrationRequiresArtifactDeriveScopeAndAcceptsThatScope() throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaArtifact ref = upload(runtime, "scope-ref.png", "image/png", png(48, 64, 0xFFFFD000, 0xFF2060FF));
+        admit(ref);
+        MediaDevReferenceSceneRuntime scenes = new MediaDevReferenceSceneRuntime(runtime, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
+        var request = new MediaDevReferenceSceneRuntime.SetRequest("scope-positive", null,
+                List.of(new MediaDevReferenceSceneRuntime.RefInput("hero", ref.artifactId(), ref.versionId())));
+        List<String> deniedScopes = new ArrayList<>();
+        var denied = registrationContext("scope-denied", deniedScopes, false);
+        int beforeDenied = artifactCount(runtime);
+
+        assertThatThrownBy(() -> scenes.registerSet(denied, TENANT, OWNER,
+                new MediaDevReferenceSceneRuntime.SetRequest("scope-denied", null, request.references())))
+                .isInstanceOf(MediaHttpHandler.WorkspaceProducerAuthorityDeniedException.class);
+        assertThat(deniedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        assertThat(artifactCount(runtime)).as("denied producer scope registers no output").isEqualTo(beforeDenied);
+
+        List<String> allowedScopes = new ArrayList<>();
+        var allowed = registrationContext("scope-positive", allowedScopes, true);
+        var set = scenes.registerSet(allowed, TENANT, OWNER, request);
+        assertThat(set.artifact()).isNotNull();
+        assertThat(allowedScopes).containsExactly(
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE,
+                MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE,
+                MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
     }
 
     @Test
@@ -328,11 +362,13 @@ class MediaDevReferenceSceneHttpTest {
             crossedScenes.set(0, crossedScene);
             crossedManifest.put("scenes", crossedScenes);
             byte[] crossedBytes = JSON.writeValueAsBytes(crossedManifest);
+            String sourceRequestId = (String) storedManifest.metadata().get("requestId");
             var crossedUpload = new UploadRequest(TENANT, OWNER, "crossed-reference-scene.json", "application/json",
                     crossedBytes.length, MediaDevReferenceSceneImaging.sha256(crossedBytes), "INTERNAL",
                     Duration.ofMinutes(30), storedManifest.metadata());
             var crossed = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
-                    .register(TENANT, OWNER, crossedUpload, "fixture-crossed-reference-scene", crossedBytes).artifact();
+                    .register(registrationContext(sourceRequestId, new ArrayList<>(), true),
+                            crossedUpload, "fixture-crossed-reference-scene", crossedBytes).artifact();
             assertThat(send(base, "GET", RUNS + "/" + crossed.artifactId(), null, OWNER, PERMISSIONS).statusCode())
                     .isEqualTo(404);
             assertThat(send(base, "GET", RUNS + "/" + runId, null, OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
@@ -489,6 +525,20 @@ class MediaDevReferenceSceneHttpTest {
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
         return server;
+    }
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            String requestId, List<String> requestedScopes, boolean allowed) {
+        String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, OWNER, java.time.Instant.now());
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId, operationScope -> {
+            requestedScopes.add(operationScope);
+            if (!allowed) throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+            return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER, workspaceId, operationScope,
+                    MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                    null, null, null, null);
+        });
     }
 
     private static MediaRuntime runtime() throws Exception {

@@ -81,6 +81,53 @@ class MediaSourceAuthorizationContractsTest {
     }
 
     @Test
+    void workspaceBoundProcessingIsSeparateFromMetadataReferenceAndMatchesEveryBindingField() {
+        var binding = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                "source-workspace-a", "project-workspace-a", "project-a", "revision-head",
+                "revision-source", "timeline-a", "timeline-v3");
+        var request = new MediaSourceAuthorizationContracts.Request(
+                "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION,
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, SOURCE_VERSION_ID,
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, binding);
+        Instant verified = Instant.parse("2026-10-28T11:59:00Z");
+        var evidence = new MediaSourceAuthorizationContracts.Evidence(
+                "authority", "decision", request.tenantId(), request.principalId(), "owner",
+                request.artifactId(), request.sourceVersion(), request.sourceSha256(), request.operation(),
+                request.purpose(), request.providerId(), request.providerVersion(), ProcessingBoundary.LOCAL,
+                "local", ProviderDataRetention.NONE, Set.of(request.operation()), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "rights", "source-policy", "project-policy", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "clock-evidence", 0, verified, verified.plusSeconds(120), request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, binding);
+
+        assertThat(evidence.matches(request)).isTrue();
+        var changedProject = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                binding.sourceWorkspaceId(), binding.workspaceId(), "project-other", binding.expectedHeadRevisionId(),
+                binding.projectRevisionId(), binding.timelineId(), binding.timelineSemanticVersionId());
+        var changed = new MediaSourceAuthorizationContracts.Request(
+                request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.operation(), request.purpose(), request.providerId(),
+                request.providerVersion(), request.processingBoundary(), request.processingRegion(),
+                request.providerRetention(), request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, changedProject);
+        assertThat(evidence.matches(changed)).isFalse();
+
+        assertThatThrownBy(() -> new MediaSourceAuthorizationContracts.Request(
+                request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.operation(), request.purpose(), request.providerId(),
+                request.providerVersion(), request.processingBoundary(), request.processingRegion(),
+                request.providerRetention(), request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exact project-processing context");
+    }
+
+    @Test
     void legacyCompatibilityConstructorsRemainFailClosedWithoutCanonicalVersionId() {
         var legacyRequest = new MediaSourceAuthorizationContracts.Request(
                 "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,

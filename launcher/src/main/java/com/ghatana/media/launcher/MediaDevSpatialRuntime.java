@@ -104,7 +104,7 @@ final class MediaDevSpatialRuntime {
         if (!context.requestId().equals(request.requestId())) {
             throw new SecurityException("spatial export request does not match its server-resolved registration context");
         }
-        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         requireSourceWorkspace(context, request.artifactId(), request.artifactVersionId());
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "spatial_export", context.tenantId(),
                 () -> exportAdmitted(context, request));
@@ -112,6 +112,7 @@ final class MediaDevSpatialRuntime {
 
     private MediaDevVideoRuntime.VideoResult exportAdmitted(
             MediaDevProjectRenderRuntime.RegistrationContext context, ExportRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String tenantId = context.tenantId();
         String principalId = context.principalId();
         Declaration declaration = request.declaration();
@@ -164,6 +165,7 @@ final class MediaDevSpatialRuntime {
                                                     MediaDevProjectRenderRuntime.RegistrationContext context,
                                                     String tenantId, String principalId, List<OutputRef> outputs,
                                                     MediaArtifact source, Resolution resolution) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.size() != 1 || !"export".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
         }

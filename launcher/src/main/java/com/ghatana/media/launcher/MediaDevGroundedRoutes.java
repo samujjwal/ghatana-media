@@ -34,10 +34,23 @@ final class MediaDevGroundedRoutes {
 
     private final MediaDevGroundedAnswerRuntime grounded;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     MediaDevGroundedRoutes(MediaDevGroundedAnswerRuntime grounded, MediaRuntime runtime) {
+        this(grounded, runtime, null);
+    }
+
+    MediaDevGroundedRoutes(MediaDevGroundedAnswerRuntime grounded, MediaRuntime runtime,
+                           RegistrationContextResolver registrationContextResolver) {
         this.grounded = grounded;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -56,6 +69,13 @@ final class MediaDevGroundedRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevGroundedAnswerRuntime.GroundedRightsNotAdmittedException failure) {
             runtime.recordDeniedRequest();
             out.error(exchange, "RIGHTS_AUTHORITY_UNAVAILABLE".equals(failure.code()) ? 503 : 403, failure.code(),
@@ -119,9 +139,16 @@ final class MediaDevGroundedRoutes {
             if (language != null && !(language instanceof String)) {
                 throw new IllegalArgumentException("language must be a string");
             }
-            var result = grounded.ask(tenantId, principalId, new MediaDevGroundedAnswerRuntime.AskRequest(
-                    string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                    string(body.get("artifactVersionId"), "artifactVersionId"),
+            String requestId = string(body.get("requestId"), "requestId");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String artifactVersionId = string(body.get("artifactVersionId"), "artifactVersionId");
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                    artifactId, artifactVersionId);
+            var result = grounded.ask(context, tenantId, principalId, new MediaDevGroundedAnswerRuntime.AskRequest(
+                    requestId, artifactId, artifactVersionId,
                     string(body.get("question"), "question"), (String) language, allowPartial));
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;

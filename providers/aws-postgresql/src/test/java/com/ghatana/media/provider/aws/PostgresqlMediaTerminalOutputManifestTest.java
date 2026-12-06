@@ -1229,9 +1229,137 @@ class PostgresqlMediaTerminalOutputManifestTest {
             assertThatThrownBy(() -> store.commitFinalOutcome(callerClaimedDetect, fixture.attempt(), completed,
                     emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed")))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("finality fence changed");
+                    .hasMessage("Media job persisted operation binding changed before finalization");
 
             assertFinalizationWasRejectedWithoutWrites(store, fixture);
+        }
+    }
+
+    @Test
+    void unknownVisionBindingCannotBypassPersistedClassificationByOmittingOutputManifest() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-unknown-binding-bypass", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String unknownVisionOperation = "media.operation.capability.media-vision-unmapped";
+
+            Fixture finalization = started(store, suffix + "-finalization", true,
+                    JobType.VISION, VISION_CLASSIFY_V1, 1L);
+            ProcessingJob callerClaimedUnknown = new ProcessingJob(
+                    finalization.running().jobId(), finalization.running().requestId(),
+                    finalization.running().tenantId(), finalization.running().principalId(),
+                    finalization.running().artifactId(), finalization.running().jobType(),
+                    finalization.running().providerId(), finalization.running().status(),
+                    finalization.running().createdAt(), finalization.running().startedAt(),
+                    finalization.running().completedAt(), finalization.running().result(),
+                    finalization.running().failureCode(), finalization.running().version(),
+                    finalization.running().expectedArtifactVersion(), finalization.running().requestFingerprint(),
+                    unknownVisionOperation, 1L);
+            ProcessingJob forgedTerminal = terminal(callerClaimedUnknown, JobStatus.COMPLETED,
+                    Map.of("arbitraryResult", "must-not-persist"), "");
+
+            assertThatThrownBy(() -> store.commitFinalOutcome(callerClaimedUnknown, finalization.attempt(),
+                    forgedTerminal, observation(finalization),
+                    terminalEvent(forgedTerminal, "media.job.completed")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("persisted operation binding changed");
+            assertFinalizationWasRejectedWithoutWrites(store, finalization);
+
+            Fixture recovery = started(store, suffix + "-recovery", true,
+                    JobType.VISION, VISION_CLASSIFY_V1, 1L);
+            expireTranscodeLease(recovery.running());
+            ProcessingJob recoveryCallerClaimedUnknown = new ProcessingJob(
+                    recovery.running().jobId(), recovery.running().requestId(), recovery.running().tenantId(),
+                    recovery.running().principalId(), recovery.running().artifactId(), recovery.running().jobType(),
+                    recovery.running().providerId(), recovery.running().status(), recovery.running().createdAt(),
+                    recovery.running().startedAt(), recovery.running().completedAt(), recovery.running().result(),
+                    recovery.running().failureCode(), recovery.running().version(),
+                    recovery.running().expectedArtifactVersion(), recovery.running().requestFingerprint(),
+                    unknownVisionOperation, 1L);
+            ProcessingJob recoveryForgedTerminal = terminal(recoveryCallerClaimedUnknown, JobStatus.COMPLETED,
+                    Map.of("arbitraryResult", "must-not-persist"), "");
+
+            assertThatThrownBy(() -> store.resolveExpiredAttempt(recoveryCallerClaimedUnknown,
+                    recovery.attempt(), recoveryForgedTerminal, observation(recovery),
+                    terminalEvent(recoveryForgedTerminal, "media.job.completed")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("persisted operation binding changed");
+            assertFinalizationWasRejectedWithoutWrites(store, recovery);
+        }
+    }
+
+    @Test
+    void expiredAttemptFinalizationRequiresThePersistedTypedInlineVisionBinding() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-recovery-binding", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-classify", true,
+                    JobType.VISION, VISION_CLASSIFY_V1, 1L);
+            expireTranscodeLease(fixture.running());
+
+            ProcessingJob callerClaimedDetect = new ProcessingJob(
+                    fixture.running().jobId(), fixture.running().requestId(), fixture.running().tenantId(),
+                    fixture.running().principalId(), fixture.running().artifactId(), fixture.running().jobType(),
+                    fixture.running().providerId(), fixture.running().status(), fixture.running().createdAt(),
+                    fixture.running().startedAt(), fixture.running().completedAt(), fixture.running().result(),
+                    fixture.running().failureCode(), fixture.running().version(),
+                    fixture.running().expectedArtifactVersion(), fixture.running().requestFingerprint(),
+                    VISION_DETECT_V1, 1L);
+            ProcessingJob forgedTerminal = terminal(callerClaimedDetect, JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+
+            assertThatThrownBy(() -> store.resolveExpiredAttempt(callerClaimedDetect, fixture.attempt(), forgedTerminal,
+                    emptyResultObservation(fixture), terminalEvent(forgedTerminal, "media.job.completed")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("persisted operation binding changed");
+            assertFinalizationWasRejectedWithoutWrites(store, fixture);
+
+            ProcessingJob typedResult = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(), "typedInlineResult", Map.of("analysisRef", "inline:v1")), "");
+            assertThatThrownBy(() -> store.resolveExpiredAttempt(fixture.running(), fixture.attempt(), typedResult,
+                    emptyResultObservation(fixture), terminalEvent(typedResult, "media.job.completed")))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("typed-inline Vision result values are nonpersistent");
+            assertFinalizationWasRejectedWithoutWrites(store, fixture);
+
+            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+            ProcessingJob persisted = store.resolveExpiredAttempt(fixture.running(), fixture.attempt(), completed,
+                    emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed"));
+            assertThat(persisted.status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isEqualTo(1);
+            assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", fixture.jobId(),
+                    "attemptId", MediaAttemptId.fromPersistedKey(
+                            fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber()),
+                    "jobState", "COMPLETED", "outputVersionRefs", List.of()));
+
+            try (PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore()) {
+                ProcessingJob readback = restarted.find(fixture.tenantId(), fixture.jobId()).orElseThrow();
+                assertThat(readback.canonicalTargetOperationRef()).isEqualTo(VISION_CLASSIFY_V1);
+                assertThat(readback.canonicalTargetOperationVersion()).isEqualTo(1L);
+                assertThat(readback.status()).isEqualTo(JobStatus.COMPLETED);
+            }
+
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
+                var scope = testLifecycleScope(fixture.tenantId(), fixture.principalId(),
+                        workspaceForTenant(fixture.tenantId()),
+                        MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK);
+                try (MediaNativeLifecycleFeedContracts.Store feed =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    var readback = feed.readTerminalJob(scope, aggregateRef, fixture.jobId());
+                    assertThat(readback.jobState()).isEqualTo("COMPLETED");
+                    assertThat(readback.aggregateVersion()).isEqualTo(persisted.version());
+                }
+            } finally {
+                state.release();
+            }
         }
     }
 

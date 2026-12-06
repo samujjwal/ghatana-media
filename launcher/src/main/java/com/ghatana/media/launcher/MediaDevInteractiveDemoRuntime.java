@@ -100,11 +100,25 @@ final class MediaDevInteractiveDemoRuntime {
     // ------------------------------------------------------------------ create
 
     MediaDevVideoRuntime.VideoResult create(String tenantId, String principalId, DemoRequest request) {
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "interactive_demo", tenantId,
-                () -> createAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "interactive-demo output requires a server-resolved producer and output registration context");
     }
 
-    private MediaDevVideoRuntime.VideoResult createAdmitted(String tenantId, String principalId, DemoRequest request) {
+    MediaDevVideoRuntime.VideoResult create(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId, DemoRequest request) {
+        Objects.requireNonNull(request, "request");
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !request.requestId().equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "interactive-demo request does not match its server-resolved registration context");
+        }
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "interactive_demo", tenantId,
+                () -> createAdmitted(context, tenantId, principalId, request));
+    }
+
+    private MediaDevVideoRuntime.VideoResult createAdmitted(
+            MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, DemoRequest request) {
         // 1. structure first: nothing is looked up for a graph that cannot work
         if (request.title() == null || request.title().isBlank() || request.title().length() > 120
                 || request.title().chars().anyMatch(Character::isISOControl)) {
@@ -127,6 +141,7 @@ final class MediaDevInteractiveDemoRuntime {
             throw new MediaDevDemoGraph.GraphException("CURATION_NOTE_NOT_ALLOWED", "sourceTruth.curationNote",
                     "a live demonstration carries no curation note");
         }
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         for (int i = 0; i < request.nodes().size(); i++) {
             NodeSpec node = request.nodes().get(i);
             if (node.video() == null) {
@@ -195,8 +210,8 @@ final class MediaDevInteractiveDemoRuntime {
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, parts.toArray());
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs),
-                () -> produce(tenantId, principalId, request, resolved, resolutions),
+                outputs -> replay(context, tenantId, principalId, outputs),
+                () -> produce(context, tenantId, principalId, request, resolved, resolutions),
                 result -> List.of(new OutputRef("package", result.artifact().artifactId(), result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
@@ -252,16 +267,21 @@ final class MediaDevInteractiveDemoRuntime {
 
     // ------------------------------------------------------------------ production
 
-    private MediaDevVideoRuntime.VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs) {
+    private MediaDevVideoRuntime.VideoResult replay(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                    String tenantId, String principalId, List<OutputRef> outputs) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         OutputRef ref = outputs.getFirst();
         return find(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
+                .filter(found -> video.outputInWorkspace(context, found.artifact()))
                 .map(found -> admitStoredSources(tenantId, principalId, found))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
-    private MediaDevVideoRuntime.VideoResult produce(String tenantId, String principalId, DemoRequest request,
+    private MediaDevVideoRuntime.VideoResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                     String tenantId, String principalId, DemoRequest request,
                                                      List<Resolved> resolved, List<Resolution> resolutions) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
             Map<String, byte[]> files = new TreeMap<>();
@@ -416,7 +436,7 @@ final class MediaDevInteractiveDemoRuntime {
             lineage.put("claims", Map.of("truth", request.truthKind(), "note",
                     "DEV_ONLY authored branching demonstration; the labels say whether scenes are runtime output or "
                             + "uploaded media. No quality, rights, approval or production claim."));
-            return video.register(tenantId, principalId, "interactive-demo-" + MediaDevVideoRuntime.shortHash(request.requestId())
+            return video.register(context, tenantId, principalId, "interactive-demo-" + MediaDevVideoRuntime.shortHash(request.requestId())
                     + ".json", "application/json", KIND, request.requestId(), bundle, lineage, resolutions.getFirst());
         } catch (IOException failure) {
             throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",

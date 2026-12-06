@@ -357,12 +357,22 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     // ------------------------------------------------------------------ optimize
 
     QualityResult optimize(String tenantId, String principalId, OptimizeRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "quality_optimize", tenantId,
-                () -> execute(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "quality optimization requires a server-resolved producer and output registration context");
     }
 
-    private QualityResult execute(String tenantId, String principalId, OptimizeRequest request) {
+    QualityResult optimize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, OptimizeRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "quality_optimize", tenantId,
+                () -> execute(context, tenantId, principalId, request));
+    }
+
+    private QualityResult execute(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, OptimizeRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact source = video.source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
         Resolution resolution = video.admit(tenantId, source);
         MediaDevVideoRuntime.requireVideo(source);
@@ -375,8 +385,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 target.goal() == MediaDevQualitySearch.Goal.MIN_BYTES_AT_QUALITY ? target.minQuality() : target.maxBytes(),
                 request.crfMin(), request.crfMax(), request.maxAttempts());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, request, outputs, resolution),
-                () -> produce(tenantId, principalId, request, source),
+                outputs -> replay(context, tenantId, principalId, request, outputs, resolution),
+                () -> produce(context, tenantId, principalId, request, source),
                 result -> {
                     List<OutputRef> refs = new ArrayList<>();
                     refs.add(new OutputRef("result", result.report().artifactId(), result.report().versionId()));
@@ -388,19 +398,23 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
 
-    private QualityResult replay(String tenantId, String principalId, OptimizeRequest request, List<OutputRef> outputs,
+    private QualityResult replay(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, OptimizeRequest request, List<OutputRef> outputs,
                                  Resolution resolution) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.isEmpty() || outputs.size() > 2 || !"result".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
         }
         OutputRef reportRef = outputs.getFirst();
         QualityResult found = reopenReport(tenantId, principalId, reportRef.artifactId())
                 .filter(r -> MediaDevRequestLedger.matchesOutput(r.report(), reportRef)
-                        && request.requestId().equals(r.reportLineage().get("requestId")))
+                        && request.requestId().equals(r.reportLineage().get("requestId"))
+                        && video.outputInWorkspace(context, r.report()))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         if (outputs.size() == 2) {
             OutputRef chosenRef = outputs.get(1);
-            if (!"chosen".equals(chosenRef.role()) || !MediaDevRequestLedger.matchesOutput(found.chosen(), chosenRef)) {
+            if (!"chosen".equals(chosenRef.role()) || !MediaDevRequestLedger.matchesOutput(found.chosen(), chosenRef)
+                    || !video.outputInWorkspace(context, found.chosen())) {
                 throw MediaDevRequestLedger.outputUnavailable(LANE);
             }
         } else if (found.reportLineage().containsKey("chosenOutput")) {
@@ -420,7 +434,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     private record Attempt(int index, int crf, long bytes, String sha256, Path file, Map<String, Object> view,
                            MediaDevQualitySearch.Candidate candidate, MediaDevVideoRuntime.Probe probe) { }
 
-    private QualityResult produce(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source) {
+    private QualityResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, OptimizeRequest request, MediaArtifact source) {
         Run run = new Run();
         String key = runKey(tenantId, principalId, request.requestId());
         if (inflight.putIfAbsent(key, run) != null) {
@@ -429,7 +444,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
-            return search(tenantId, principalId, request, source, run, dir);
+            return search(context, tenantId, principalId, request, source, run, dir);
         } catch (MediaDevVideoRuntime.VideoOutcomeUnknownException unknown) {
             if (run.cancelled()) throw new QualityCancelledException();
             throw unknown;
@@ -442,8 +457,10 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
     }
 
-    private QualityResult search(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
+    private QualityResult search(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
                                  Run run, Path dir) throws IOException {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         headPrecheck(tenantId, principalId, request, source);
         Path in = dir.resolve("source.bin");
         video.stage(tenantId, principalId, source, in);
@@ -475,7 +492,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         Resolution currentResolution = video.admit(tenantId, current);
         if (!run.commit()) throw new QualityCancelledException();
-        return register(tenantId, principalId, request, current, currentResolution, chosen, document);
+        return register(context, tenantId, principalId, request, current, currentResolution, chosen, document);
     }
 
     /** The lineage head (when the lineage exists) must be the named source; checked before any process runs. */
@@ -725,8 +742,11 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 "the chosen output no longer matches the measured attempt; nothing was registered");
     }
 
-    private QualityResult register(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
+    private QualityResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
                                    Resolution resolution, Attempt chosen, Map<String, Object> document) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact chosenArtifact = null;
         Map<String, Object> chosenLineage = Map.of();
         if (chosen != null) {
@@ -746,7 +766,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                     "pixelFormat", "yuv420p", "threads", 1, "audio", "COPY"));
             lineage.put("claims", Map.of("quality", "MEASURED_LUMA_ONLY"));
             lineage.put("containerComment", containerComment(tenantId, principalId, request.requestId()));
-            MediaDevVideoRuntime.VideoResult registered = video.register(tenantId, principalId,
+            MediaDevVideoRuntime.VideoResult registered = video.register(context, tenantId, principalId,
                     "optimized-" + MediaDevVideoRuntime.shortHash(request.requestId()) + ".mp4", "video/mp4",
                     KIND_VIDEO, request.requestId(), bytes, lineage, resolution);
             chosenArtifact = registered.artifact();
@@ -772,7 +792,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
             lineage.put("chosenAttempt", document.get("chosenAttempt"));
         }
         lineage.put("claims", Map.of("quality", "MEASURED_LUMA_ONLY"));
-        MediaDevVideoRuntime.VideoResult report = video.register(tenantId, principalId,
+        MediaDevVideoRuntime.VideoResult report = video.register(context, tenantId, principalId,
                 "quality-report-" + MediaDevVideoRuntime.shortHash(request.requestId()) + ".json", "application/json",
                 KIND_REPORT, request.requestId(), reportBytes, lineage, resolution);
         Event applied = null;
@@ -860,6 +880,15 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         if (event.undoesSeq() != null) view.put("undoesSeq", event.undoesSeq());
         view.put("createdAt", event.createdAt().toString());
         return view;
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "quality optimization requires a matching server-resolved registration context");
+        }
     }
 
     @Override public void close() {

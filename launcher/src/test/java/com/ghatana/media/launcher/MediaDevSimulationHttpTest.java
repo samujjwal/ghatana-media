@@ -172,10 +172,13 @@ class MediaDevSimulationHttpTest {
             mismatchedResult.put("plot", mismatchedPlot);
             byte[] bytes = JSON.writeValueAsBytes(mismatchedResult);
             String sha = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+            String sourceRequestId = (String) object(view.get("lineage")).get("requestId");
             UploadRequest upload = new UploadRequest(TENANT, OWNER, "mismatched-simulation.json", "application/json",
                     bytes.length, sha, "INTERNAL", Duration.ofMinutes(30), object(view.get("lineage")));
             MediaArtifact badResult = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
-                    .register(TENANT, OWNER, upload, "fixture-mismatched-simulation", bytes).artifact();
+                    .register(registrationContext(sourceRequestId,
+                                    MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER)), upload,
+                            "fixture-mismatched-simulation", bytes).artifact();
             HttpResponse<String> rejected = send(base, "GET", SIMS + "/" + badResult.artifactId(),
                     null, TENANT, OWNER, PERMISSIONS);
             assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
@@ -190,7 +193,9 @@ class MediaDevSimulationHttpTest {
                     "application/json", changedBytes.length, MediaDevProjectRenderRuntime.sha256Hex(changedBytes),
                     "INTERNAL", Duration.ofMinutes(30), object(view.get("lineage")));
             MediaArtifact changedResult = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
-                    .register(TENANT, OWNER, changedUpload, "fixture-mismatched-simulation-metric", changedBytes).artifact();
+                    .register(registrationContext(sourceRequestId,
+                                    MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER)),
+                            changedUpload, "fixture-mismatched-simulation-metric", changedBytes).artifact();
             var rejectedMetric = send(base, "GET", SIMS + "/" + changedResult.artifactId(), null, TENANT, OWNER, PERMISSIONS);
             assertThat(rejectedMetric.statusCode()).as(rejectedMetric.body()).isEqualTo(422);
             assertThat(rejectedMetric.body()).contains("SIMULATION_RESULT_INVALID").doesNotContain("987.0");
@@ -253,25 +258,6 @@ class MediaDevSimulationHttpTest {
     }
 
     @Test
-    void legacyRegistrarCannotDropServerResolvedWorkspaceAuthority() {
-        AtomicBoolean legacyRegistrationCalled = new AtomicBoolean();
-        MediaDevProjectRenderRuntime.OutputRegistrar legacy = (tenant, principal, request, key, bytes) -> {
-            legacyRegistrationCalled.set(true);
-            return null;
-        };
-        byte[] bytes = "scoped output".getBytes(StandardCharsets.UTF_8);
-        UploadRequest request = new UploadRequest(TENANT, OWNER, "result.json", "application/json", bytes.length,
-                MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofMinutes(30),
-                Map.of("purpose", "simulation-output", "requestId", "scoped-run"));
-
-        assertThatThrownBy(() -> legacy.register(registrationContext("scoped-run", "workspace-a"), request,
-                "dev-sim:result:scoped", bytes))
-                .isInstanceOf(SecurityException.class)
-                .hasMessageContaining("does not support authority-bound registration");
-        assertThat(legacyRegistrationCalled).isFalse();
-    }
-
-    @Test
     void canonicalRegistrarPersistsWorkspaceAndRefusesWorkspaceSwitchOnReplay() throws Exception {
         MediaRuntime runtime = runtime();
         try {
@@ -292,28 +278,6 @@ class MediaDevSimulationHttpTest {
                     .hasMessageContaining("different workspace target");
             assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, first.artifact().artifactId(),
                     first.artifact().versionId())).contains("workspace-a");
-        } finally {
-            runtime.close();
-        }
-    }
-
-    @Test
-    void canonicalRegistrarRejectsContextlessRegistrationBeforeStoreEffects() throws Exception {
-        MediaRuntime runtime = runtime();
-        try {
-            byte[] bytes = "unscoped simulation output".getBytes(StandardCharsets.UTF_8);
-            UploadRequest request = new UploadRequest(TENANT, OWNER, "result.json", "application/json", bytes.length,
-                    MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofMinutes(30),
-                    Map.of("purpose", "simulation-output", "requestId", "unscoped-run"));
-            var registrar = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
-            int filesBefore = artifactCount(runtime);
-
-            assertThatThrownBy(() -> registrar.register(TENANT, OWNER, request,
-                    "dev-sim:result:unscoped", bytes))
-                    .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class)
-                    .hasMessageContaining("server-resolved registration context");
-            assertThat(artifactCount(runtime)).as("contextless registration has no upload or artifact effects")
-                    .isEqualTo(filesBefore);
         } finally {
             runtime.close();
         }

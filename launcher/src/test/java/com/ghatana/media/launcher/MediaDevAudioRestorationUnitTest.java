@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -198,6 +199,162 @@ class MediaDevAudioRestorationUnitTest {
         verifyNoInteractions(runtime, registrar);
     }
 
+    @Test
+    void restorationProducersRequireArtifactDeriveBeforeAdmissionAndKeepUploadScopeSeparate() throws Exception {
+        MediaRuntime deniedRuntime = mock(MediaRuntime.class);
+        var deniedRights = mock(RightsConsentResolver.class);
+        var deniedRegistrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        var deniedAudio = new MediaDevAudioRestorationRuntime(deniedRuntime, deniedRegistrar, deniedRights,
+                MediaDevRequestLedger.inMemory(), null, null, null, Duration.ofSeconds(2));
+        var noise = new MediaDevAudioRestorationRuntime.NoiseSuppressionRequest("noise-id",
+                new MediaDevAudioRestorationRuntime.NoiseInput("source", "source-version", null, null, null),
+                new MediaDevAudioRestorationRuntime.NoisePolicy(null, List.of(), null, null, null),
+                new MediaDevAudioRestorationRuntime.NoiseParameters(
+                        new MediaDevAudioRestorationRuntime.NoiseRange(0, 1),
+                        MediaDevAudioRestorationRuntime.PROFILE_RMS_BLOCK_GATE_V1));
+        var restore = new RestoreRequest("restore-scope-id", "source", "source-version",
+                new Operations(null, null, new Denoise(12, -50, false), null));
+        var compare = new CompareRequest("compare-scope-id", new VersionRef("source", "source-version"),
+                new VersionRef("restored", "restored-version"), null, null);
+
+        for (String requestId : List.of("noise-id", "restore-scope-id", "compare-scope-id")) {
+            List<String> requestedScopes = new java.util.ArrayList<>();
+            var context = registrationContext(requestId, MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                    requestedScopes);
+            assertThatThrownBy(() -> {
+                switch (requestId) {
+                    case "noise-id" -> deniedAudio.suppressNoise(context, "tenant", "owner", noise);
+                    case "restore-scope-id" -> deniedAudio.restore(context, "tenant", "owner", restore);
+                    case "compare-scope-id" -> deniedAudio.compare(context, "tenant", "owner", compare);
+                    default -> throw new AssertionError(requestId);
+                }
+            }).isInstanceOf(SecurityException.class);
+            assertThat(requestedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        }
+        verifyNoInteractions(deniedRuntime, deniedRights, deniedRegistrar);
+
+        MediaRuntime allowedRuntime = mock(MediaRuntime.class);
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(allowedRuntime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var allowedAudio = new MediaDevAudioRestorationRuntime(allowedRuntime,
+                    mock(MediaDevProjectRenderRuntime.OutputRegistrar.class), mock(RightsConsentResolver.class),
+                    MediaDevRequestLedger.inMemory(), null, null, null, Duration.ofSeconds(2));
+            List<String> allowedScopes = new java.util.ArrayList<>();
+            var context = registrationContext("restore-approved", null, allowedScopes);
+            var request = new RestoreRequest("restore-approved", "source", "source-version",
+                    new Operations(null, null, new Denoise(12, -50, false), null));
+            assertThatThrownBy(() -> allowedAudio.restore(context, "tenant", "owner", request))
+                    .isInstanceOfSatisfying(AudioRefusedException.class,
+                            refused -> assertThat(refused.code()).isEqualTo("AUDIO_ENGINE_UNAVAILABLE"));
+            assertThat(allowedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            verify(allowedRuntime).devAdmission();
+        } finally {
+            metrics.close();
+        }
+    }
+
+    @Test
+    void comparisonRechecksArtifactDeriveImmediatelyBeforeOutputRegistration() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        byte[] sourceBytes = MediaDevAudioWav.write(tone(220, 5000, 3200));
+        byte[] restoredBytes = MediaDevAudioWav.write(tone(220, 4500, 3200));
+        String sourceSha = MediaDevProjectRenderRuntime.sha256Hex(sourceBytes);
+        String restoredSha = MediaDevProjectRenderRuntime.sha256Hex(restoredBytes);
+        MediaArtifact source = new MediaArtifact("tenant", "owner", "source", "source-version", "source.wav",
+                "audio/wav", sourceBytes.length, sourceSha, "test:source", "INTERNAL", Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(3600), Map.of());
+        MediaArtifact restored = new MediaArtifact("tenant", "owner", "restored", "restored-version", "restored.wav",
+                "audio/wav", restoredBytes.length, restoredSha, "test:restored", "INTERNAL", Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(3600), Map.of("restorationSchema", MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION,
+                        "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                                "sha256", source.sha256())));
+        for (MediaArtifact artifact : List.of(source, restored)) {
+            when(runtime.artifact("tenant", "owner", artifact.artifactId())).thenReturn(Optional.of(artifact));
+            when(runtime.artifactWorkspaceId("tenant", "owner", artifact.artifactId(), artifact.versionId()))
+                    .thenReturn(Optional.of("workspace-a"));
+        }
+        when(rights.resolve(any())).thenReturn(new Resolution(Verdict.ADMITTED, Set.of(), List.of("attestation"), "fixture"));
+        doAnswer(call -> {
+            String artifactId = call.getArgument(2);
+            MediaArtifact artifact = artifactId.equals(source.artifactId()) ? source : restored;
+            byte[] bytes = artifactId.equals(source.artifactId()) ? sourceBytes : restoredBytes;
+            call.<OutputStream>getArgument(4).write(bytes);
+            return Optional.of(new ArtifactContentReadReceipt(artifact.version(), artifact.sha256(), bytes.length));
+        }).when(runtime).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+
+        List<String> validScopes = new java.util.ArrayList<>();
+        List<String> registrationScopes = new java.util.ArrayList<>();
+        AtomicInteger registrations = new AtomicInteger();
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request,
+                    String idempotencyKey, byte[] bytes) {
+                registrations.incrementAndGet();
+                registrationScopes.add(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                MediaArtifact report = new MediaArtifact(request.tenantId(), request.principalId(), "comparison-report",
+                        "comparison-version", request.fileName(), request.contentType(), bytes.length,
+                        request.expectedSha256(), "test:comparison", request.classification(), Instant.now(),
+                        Instant.now().plus(request.retention()), request.metadata());
+                return new MediaDevProjectRenderRuntime.Registered(report, false);
+            }
+        };
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                    MediaDevRequestLedger.inMemory(), null, null, null, Duration.ofSeconds(2));
+            var request = new CompareRequest("compare-registration", new VersionRef(source.artifactId(), source.versionId()),
+                    new VersionRef(restored.artifactId(), restored.versionId()), null, null);
+            AuthenticatedPrincipal principal = new AuthenticatedPrincipal("tenant", "owner", Instant.EPOCH);
+            var allowedContext = new MediaDevProjectRenderRuntime.RegistrationContext(principal, "workspace-a",
+                    request.requestId(), operationScope -> {
+                        validScopes.add(operationScope);
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority("tenant", "owner", "workspace-a",
+                                operationScope, MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            assertThat(audio.compare(allowedContext, "tenant", "owner", request).artifact().artifactId())
+                    .isEqualTo("comparison-report");
+            assertThat(validScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+            assertThat(registrationScopes).containsExactly(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+            assertThat(registrations).hasValue(1);
+
+            List<String> revokedScopes = new java.util.ArrayList<>();
+            AtomicInteger deriveChecks = new AtomicInteger();
+            var revokedContext = new MediaDevProjectRenderRuntime.RegistrationContext(principal, "workspace-a",
+                    "compare-revoked-before-register", operationScope -> {
+                        revokedScopes.add(operationScope);
+                        if (MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE.equals(operationScope)
+                                && deriveChecks.incrementAndGet() == 3) {
+                            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                        }
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority("tenant", "owner", "workspace-a",
+                                operationScope, MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            var revokedRequest = new CompareRequest("compare-revoked-before-register",
+                    new VersionRef(source.artifactId(), source.versionId()),
+                    new VersionRef(restored.artifactId(), restored.versionId()), null, null);
+            assertThatThrownBy(() -> audio.compare(revokedContext, "tenant", "owner", revokedRequest))
+                    .isInstanceOf(MediaHttpHandler.WorkspaceProducerAuthorityDeniedException.class);
+            assertThat(revokedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(registrations).hasValue(1);
+        } finally {
+            metrics.close();
+        }
+    }
+
     private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(String requestId) {
         String workspaceId = "workspace-a";
         var principal = new AuthenticatedPrincipal("tenant", "owner", Instant.EPOCH);
@@ -206,6 +363,20 @@ class MediaDevAudioRestorationUnitTest {
                         "tenant", "owner", workspaceId, operationScope,
                         MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
                         null, null, null, null));
+    }
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            String requestId, String returnedScope, List<String> requestedScopes) {
+        String workspaceId = "workspace-a";
+        var principal = new AuthenticatedPrincipal("tenant", "owner", Instant.EPOCH);
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId,
+                operationScope -> {
+                    requestedScopes.add(operationScope);
+                    return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                            "tenant", "owner", workspaceId, returnedScope == null ? operationScope : returnedScope,
+                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                            null, null, null, null);
+                });
     }
 
     private static void stubComparisonReport(MediaRuntime runtime, Map<String, Object> metadata,

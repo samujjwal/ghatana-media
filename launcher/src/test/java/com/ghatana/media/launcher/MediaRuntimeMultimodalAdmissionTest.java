@@ -214,6 +214,40 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     @Test
+    void workspaceBoundMultimodalChildrenInheritAndMatchParentWorkspace() throws Exception {
+        var root = Files.createTempDirectory("media-mm-child-workspace-match-");
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var workspaceStore = workspaceTrackingJobStore(backingStore);
+        var runtime = runtimeWithAuthority(root, workspaceStore.store(),
+                List.of(mmProvider(new AtomicInteger()), visionProvider(Map.of())), allowAllAuthority());
+        try {
+            String workspaceId = "workspace-mm-parent";
+            var source = artifact(runtime, "tenant-a", "principal-a", Map.of(), workspaceId);
+            var child = artifact(runtime, "tenant-a", "principal-a", Map.of(), workspaceId);
+            var spec = spec(source, List.of(new MultimodalOperationSpec.ChildOperationSpec(
+                    "vision", JobType.VISION, child.artifactId(), child.version().value(),
+                    child.sha256(), "", Map.of())));
+            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+
+            var accepted = runtime.submit(mmRequest(source, spec), authenticated, workspaceId);
+            awaitTerminal(backingStore, accepted.jobId());
+
+            var childJob = backingStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow();
+            assertThat(workspaceStore.workspaceByJob().get(accepted.jobId())).isEqualTo(workspaceId);
+            assertThat(workspaceStore.workspaceByJob().get(childJob.jobId())).isEqualTo(workspaceId);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void workspaceBoundMultimodalChildRejectsCrossWorkspaceOrUnattributedSource() throws Exception {
+        assertMultimodalChildWorkspaceRejected("workspace-mm-other");
+        assertMultimodalChildWorkspaceRejected(null);
+    }
+
+    @Test
     void admittedVisionAndSttChildrenFuseOntoTheBoundSourceClock() throws Exception {
         var root = Files.createTempDirectory("media-mm-vision-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
@@ -939,6 +973,79 @@ class MediaRuntimeMultimodalAdmissionTest {
                 "CONFIDENTIAL", Duration.ofMinutes(10), metadata), "mm-upload-" + java.util.UUID.randomUUID());
         runtime.appendChunk(tenantId, principalId, upload.uploadId(), 0, bytes);
         return runtime.completeUpload(tenantId, principalId, upload.uploadId());
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact artifact(
+            MediaRuntime runtime, String tenantId, String principalId,
+            Map<String, Object> metadata, String workspaceId) throws Exception {
+        byte[] bytes = ("mm-source-" + java.util.UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);
+        var principal = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                tenantId, principalId, Instant.now());
+        var upload = runtime.beginUpload(new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                tenantId, principalId, "source.wav", "audio/wav", bytes.length,
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
+                "CONFIDENTIAL", Duration.ofMinutes(10), metadata), "mm-upload-" + java.util.UUID.randomUUID(),
+                principal, "mm-workspace-fixture", workspaceId);
+        runtime.appendChunk(tenantId, principalId, upload.uploadId(), 0, bytes);
+        return runtime.completeUpload(principal, upload.uploadId());
+    }
+
+    private static void assertMultimodalChildWorkspaceRejected(String childWorkspaceId) throws Exception {
+        var root = Files.createTempDirectory("media-mm-child-workspace-reject-");
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var workspaceStore = workspaceTrackingJobStore(backingStore);
+        var runtime = runtimeWithAuthority(root, workspaceStore.store(),
+                List.of(mmProvider(new AtomicInteger()), visionProvider(Map.of())), allowAllAuthority());
+        try {
+            String workspaceId = "workspace-mm-parent";
+            var source = artifact(runtime, "tenant-a", "principal-a", Map.of(), workspaceId);
+            var child = childWorkspaceId == null
+                    ? artifact(runtime, "tenant-a", "principal-a", Map.of())
+                    : artifact(runtime, "tenant-a", "principal-a", Map.of(), childWorkspaceId);
+            var spec = spec(source, List.of(new MultimodalOperationSpec.ChildOperationSpec(
+                    "vision", JobType.VISION, child.artifactId(), child.version().value(),
+                    child.sha256(), "", Map.of())));
+            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+
+            var accepted = runtime.submit(mmRequest(source, spec), authenticated, workspaceId);
+            awaitTerminal(backingStore, accepted.jobId());
+
+            assertThat(backingStore.findByRequest("tenant-a", "req-mm:vision")).isEmpty();
+            assertThat(workspaceStore.workspaceByJob()).containsKey(accepted.jobId());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private record WorkspaceTrackingJobStore(MediaJobStore store, Map<String, String> workspaceByJob) { }
+
+    private static WorkspaceTrackingJobStore workspaceTrackingJobStore(LocalMediaRuntimeSupport.JobStore backing) {
+        var workspaces = new java.util.concurrent.ConcurrentHashMap<String, String>();
+        MediaJobStore store = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("lifecycleWorkspaceId") && arguments != null
+                            && arguments.length == 2) {
+                        return java.util.Optional.ofNullable(workspaces.get((String) arguments[1]));
+                    }
+                    if (method.getName().equals("create") && arguments != null && arguments.length == 6) {
+                        ProcessingJob stored = backing.create(
+                                (ProcessingJob) arguments[0], (String) arguments[1],
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot) arguments[2],
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot) arguments[3],
+                                (MediaLifecycleEvent) arguments[4]);
+                        String workspaceId = (String) arguments[5];
+                        if (workspaceId != null) workspaces.put(stored.jobId(), workspaceId);
+                        return stored;
+                    }
+                    try {
+                        return method.invoke(backing, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        return new WorkspaceTrackingJobStore(store, workspaces);
     }
 
     private static void awaitTerminal(

@@ -42,10 +42,21 @@ final class MediaDevCompositeRenderRoutes {
 
     private final MediaDevCompositeRenderRuntime composite;
     private final MediaRuntime runtime;
+    private RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext projectWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId, String projectId);
+    }
 
     MediaDevCompositeRenderRoutes(MediaDevCompositeRenderRuntime composite, MediaRuntime runtime) {
         this.composite = composite;
         this.runtime = runtime;
+    }
+
+    MediaDevCompositeRenderRoutes withRegistrationContextResolver(RegistrationContextResolver resolver) {
+        this.registrationContextResolver = java.util.Objects.requireNonNull(resolver, "resolver");
+        return this;
     }
 
     static boolean handles(String path) {
@@ -72,6 +83,13 @@ final class MediaDevCompositeRenderRoutes {
         } catch (MediaDevSpeechRuntime.SpeechRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevProjectRenderRuntime.RenderNotSupportedException failure) {
             out.error(exchange, 422, failure.code(), failure.getMessage(), Map.of());
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
@@ -131,7 +149,13 @@ final class MediaDevCompositeRenderRoutes {
             var request = new MediaDevCompositeRenderRuntime.Request(string(body.get("requestId"), "requestId"),
                     string(body.get("projectId"), "projectId"), string(body.get("revisionId"), "revisionId"),
                     string(body.get("timelineId"), "timelineId"), spec, maxOutput);
-            var result = composite.render(tenantId, principalId, request);
+            if (registrationContextResolver == null) {
+                throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                        "composite render routes require a server-resolved persisted project workspace context");
+            }
+            var context = registrationContextResolver.projectWorkspace(exchange, tenantId, principalId,
+                    request.requestId(), request.projectId());
+            var result = composite.render(context, request);
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;
         }

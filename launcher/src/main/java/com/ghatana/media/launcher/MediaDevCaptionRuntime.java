@@ -153,12 +153,24 @@ public final class MediaDevCaptionRuntime {
     // ---- correct ----
 
     public CaptionVersion correct(String tenantId, String principalId, CorrectionRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "caption_correct", tenantId,
-                () -> correctAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "caption correction requires a server-resolved producer and output registration context");
     }
 
-    private CaptionVersion correctAdmitted(String tenantId, String principalId, CorrectionRequest request) {
+    public CaptionVersion correct(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, CorrectionRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "caption_correct", tenantId,
+                () -> correctAdmitted(context, tenantId, principalId, request));
+    }
+
+    private CaptionVersion correctAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                           String tenantId, String principalId, CorrectionRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
         MediaArtifact base = runtime.artifact(tenantId, principalId, request.baseArtifactId())
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         if (!base.versionId().equals(request.expectedVersionId())) {
@@ -235,7 +247,7 @@ public final class MediaDevCaptionRuntime {
                             .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_CORRECT));
                 },
-                () -> registerCorrection(tenantId, principalId, request, base, lineage, cues, bytes),
+                () -> registerCorrection(context, tenantId, principalId, request, base, lineage, cues, bytes),
                 version -> List.of(new OutputRef("caption", version.artifact().artifactId(),
                         version.artifact().versionId())),
                 () -> new CaptionRefusedException(409, "CAPTION_REQUEST_ID_REUSED",
@@ -243,9 +255,12 @@ public final class MediaDevCaptionRuntime {
                         Map.of("expectedVersionId", request.expectedVersionId())));
     }
 
-    private CaptionVersion registerCorrection(String tenantId, String principalId, CorrectionRequest request,
+    private CaptionVersion registerCorrection(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId, CorrectionRequest request,
                                               MediaArtifact base, Map<String, Object> lineage,
                                               List<MediaDevWebVtt.Cue> cues, byte[] bytes) {
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "caption-correction");
         UploadRequest upload = new UploadRequest(tenantId, principalId,
@@ -258,7 +273,7 @@ public final class MediaDevCaptionRuntime {
                         + base.versionId()).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new CaptionRefusedException(409, "CAPTION_VERSION_CONFLICT",
@@ -276,6 +291,15 @@ public final class MediaDevCaptionRuntime {
                     new IllegalStateException("registered artifact digest does not match the corrected cues"));
         }
         return new CaptionVersion(artifact, lineage, cues, registered.replayed());
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "caption correction requires a matching server-resolved registration context");
+        }
     }
 
     // ---- use gate ----

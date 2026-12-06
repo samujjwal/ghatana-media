@@ -49,7 +49,7 @@ final class MediaDevSourceRightsProvisioning {
             MediaArtifactVersionReference reference = new MediaArtifactVersionReference(reportArtifactId, reportVersionId);
             reportArtifactId = reference.artifactId();
             reportVersionId = reference.versionId();
-            operation = narrow(operation, "operation", "[a-z][a-z0-9_:-]{0,63}");
+            operation = narrow(operation, "operation", "[a-z][a-z0-9._:-]{0,63}");
             purpose = narrow(purpose, "purpose", "[a-z][a-z0-9._:-]{0,254}");
             region = narrow(region, "region", "[a-z][a-z0-9._-]{0,63}");
             if (operation.contains("*") || purpose.contains("*") || region.contains("*")) {
@@ -119,6 +119,15 @@ final class MediaDevSourceRightsProvisioning {
             throw new ProvisioningException("FIXTURE_EVIDENCE_NOT_ALLOWED");
         }
 
+        String sourceWorkspaceId;
+        try {
+            sourceWorkspaceId = artifacts.lifecycleWorkspaceId(tenantId, principalId,
+                    verified.wav().artifactId(), verified.wav().versionId()).filter(value -> !value.isBlank())
+                    .orElse("");
+        } catch (RuntimeException unavailable) {
+            throw new ProvisioningException("SOURCE_WORKSPACE_READ_UNAVAILABLE", unavailable);
+        }
+
         RegisterRequest request = new RegisterRequest(
                 tenantId, principalId, verified.wav().artifactId(), verified.wav().versionId(),
                 verified.wav().sha256(), principalId,
@@ -126,7 +135,7 @@ final class MediaDevSourceRightsProvisioning {
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of(inputs.operation()), Set.of(inputs.purpose()), Set.of(inputs.region()),
                 Set.of(inputs.providerRetention()), clockEvidenceRef, reportRef,
-                inputs.expiresAt(), inputs.correlationId());
+                inputs.expiresAt(), inputs.correlationId(), sourceWorkspaceId);
 
         Optional<SourceRecord> existing;
         try {
@@ -459,6 +468,7 @@ final class MediaDevSourceRightsProvisioning {
                 && request.allowedRegions().equals(record.allowedRegions())
                 && request.allowedProviderRetentions().equals(record.allowedProviderRetentions())
                 && request.sourceClockEvidenceRef().equals(record.sourceClockEvidenceRef())
+                && request.sourceWorkspaceId().equals(record.sourceWorkspaceId())
                 && request.provenanceRef().equals(record.provenanceRef())
                 && request.expiresAt().equals(record.expiresAt())
                 && record.revocationEpoch() == 0

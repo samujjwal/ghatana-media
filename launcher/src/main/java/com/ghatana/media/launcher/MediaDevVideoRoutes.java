@@ -39,10 +39,23 @@ final class MediaDevVideoRoutes {
 
     private final MediaDevVideoRuntime video;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
 
     MediaDevVideoRoutes(MediaDevVideoRuntime video, MediaRuntime runtime) {
+        this(video, runtime, null);
+    }
+
+    MediaDevVideoRoutes(MediaDevVideoRuntime video, MediaRuntime runtime,
+                        RegistrationContextResolver registrationContextResolver) {
         this.video = video;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) { return path.startsWith("/dev/v1/video/"); }
@@ -61,6 +74,13 @@ final class MediaDevVideoRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevVideoRuntime.VideoRightsNotAdmittedException failure) {
             runtime.recordDeniedRequest();
             out.error(exchange, "RIGHTS_AUTHORITY_UNAVAILABLE".equals(failure.code()) ? 503 : 403, failure.code(),
@@ -101,9 +121,13 @@ final class MediaDevVideoRoutes {
                     new TypeReference<Map<String, Object>>() { });
             if (body == null) throw new IllegalArgumentException("request body is required");
             boolean enhancement = ENHANCEMENTS.equals(path);
+            MediaDevVideoRuntime.EnhanceRequest enhancementRequest = enhancement ? parseEnhancement(body) : null;
+            MediaDevVideoRuntime.CompareRequest comparisonRequest = enhancement ? null : parseComparison(body);
+            String requestId = enhancement ? enhancementRequest.requestId() : comparisonRequest.requestId();
+            var context = registrationContext(exchange, tenantId, principalId, requestId);
             MediaDevVideoRuntime.VideoResult result = enhancement
-                    ? video.enhance(tenantId, principalId, parseEnhancement(body))
-                    : video.compare(tenantId, principalId, parseComparison(body));
+                    ? video.enhance(context, tenantId, principalId, enhancementRequest)
+                    : video.compare(context, tenantId, principalId, comparisonRequest);
             out.json(exchange, result.replayed() ? 200 : 201, view(result,
                     enhancement ? MediaDevVideoRuntime.ENHANCEMENT_SCHEMA : MediaDevVideoRuntime.COMPARISON_SCHEMA));
             return;
@@ -131,6 +155,14 @@ final class MediaDevVideoRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Video route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+        if (registrationContextResolver == null) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        }
+        return registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId, requestId);
     }
 
     // ------------------------------------------------------------------ request parsing

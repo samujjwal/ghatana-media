@@ -253,6 +253,22 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final PrometheusMeterRegistry metricsRegistry;
     private final MediaDevRenderAdmission devAdmission;
     private final MediaWorkflowMetrics workflowMetrics;
+
+    /** Exact source-use decision held from the pre-read boundary through output registration. */
+    record WorkspaceBoundSourceUse(MediaSourceAuthorizationContracts.Request request,
+                                   MediaSourceAuthorizationContracts.Evidence evidence,
+                                   MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) { }
+
+    static final class SourceUseAuthorizationException extends SecurityException {
+        private final MediaSourceAuthorizationContracts.Status status;
+
+        SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status status) {
+            super("current workspace-bound source-use authority did not allow project rendering");
+            this.status = Objects.requireNonNull(status, "status");
+        }
+
+        MediaSourceAuthorizationContracts.Status status() { return status; }
+    }
     private final List<MediaProcessingProvider> processingProviders;
     private final List<MediaStreamingProvider> streamingProviders;
     private final ConcurrentMap<String, JobControl> activeJobs = new ConcurrentHashMap<>();
@@ -1044,6 +1060,92 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId);
+    }
+
+    WorkspaceBoundSourceUse authorizeProjectRenderSourceUse(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            MediaArtifact source,
+            String workspaceId,
+            String projectId,
+            String expectedHeadRevisionId,
+            String projectRevisionId,
+            String timelineId,
+            String timelineSemanticVersionId) {
+        ensureOpen();
+        Objects.requireNonNull(authenticated, "authenticated");
+        Objects.requireNonNull(source, "source");
+        if (!authenticated.tenantId().equals(source.tenantId())
+                || !authenticated.principalId().equals(source.principalId())) {
+            throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        final String sourceWorkspaceId;
+        try {
+            sourceWorkspaceId = artifactWorkspaceId(source.tenantId(), source.principalId(),
+                    source.artifactId(), source.versionId()).filter(value -> !value.isBlank())
+                    .orElseThrow(() -> new SourceUseAuthorizationException(
+                            MediaSourceAuthorizationContracts.Status.UNAVAILABLE));
+        } catch (SourceUseAuthorizationException refused) {
+            throw refused;
+        } catch (RuntimeException unavailable) {
+            throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        var binding = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                sourceWorkspaceId, workspaceId, projectId, expectedHeadRevisionId, projectRevisionId,
+                timelineId, timelineSemanticVersionId);
+        var request = new MediaSourceAuthorizationContracts.Request(
+                source.tenantId(), source.principalId(), source.artifactId(), ArtifactVersion.fromSha256(source.sha256()),
+                source.sha256(), MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION,
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, source.versionId(),
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, binding);
+        MediaSourceAuthorizationContracts.Decision decision;
+        try {
+            if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+                throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            }
+            decision = sourceAuthorizationAuthority.resolve(request, authenticated);
+        } catch (SourceUseAuthorizationException refused) {
+            throw refused;
+        } catch (RuntimeException unavailable) {
+            throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (decision == null || decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                || decision.evidence() == null || !decision.evidence().matches(request)
+                || !decision.evidence().currentAt(clock)) {
+            throw new SourceUseAuthorizationException(decision == null
+                    ? MediaSourceAuthorizationContracts.Status.UNAVAILABLE
+                    : decision.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
+                            ? MediaSourceAuthorizationContracts.Status.STALE : decision.status());
+        }
+        return new WorkspaceBoundSourceUse(request, decision.evidence(), authenticated);
+    }
+
+    void revalidateProjectRenderSourceUse(WorkspaceBoundSourceUse accepted) {
+        ensureOpen();
+        Objects.requireNonNull(accepted, "accepted");
+        MediaSourceAuthorizationContracts.Decision current;
+        try {
+            if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+                throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            }
+            current = sourceAuthorizationAuthority.revalidate(
+                    accepted.request(), accepted.evidence(), accepted.authenticated());
+        } catch (SourceUseAuthorizationException refused) {
+            throw refused;
+        } catch (RuntimeException unavailable) {
+            throw new SourceUseAuthorizationException(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (current == null || current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                || current.evidence() == null || !current.evidence().matches(accepted.request())
+                || !current.evidence().currentAt(clock)
+                || !current.evidence().decisionId().equals(accepted.evidence().decisionId())) {
+            throw new SourceUseAuthorizationException(current == null
+                    ? MediaSourceAuthorizationContracts.Status.UNAVAILABLE
+                    : current.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
+                            ? MediaSourceAuthorizationContracts.Status.STALE : current.status());
+        }
     }
 
 
@@ -9210,7 +9312,43 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
                         "child job does not match a declared multimodal operation child");
             }
-            return submit(childRequest, authenticated);
+            String parentWorkspaceId = parentWorkspaceId();
+            if (parentWorkspaceId == null) {
+                // Preserve existing local development compositions whose parent has no workspace attribution.
+                return submit(childRequest, authenticated);
+            }
+            MediaArtifact childSource = childRequest.requestedArtifactVersion()
+                    .flatMap(version -> artifact(childRequest.tenantId(), childRequest.principalId(),
+                            childRequest.artifactId(), version))
+                    .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                            MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE,
+                            "MULTIMODAL_CHILD_SOURCE"));
+            String childWorkspaceId = artifactWorkspaceId(childSource.tenantId(), childSource.principalId(),
+                            childSource.artifactId(), childSource.versionId())
+                    .filter(value -> !value.isBlank())
+                    .orElseThrow(() -> childWorkspaceNotAdmitted(
+                            "declared child source has no persisted workspace attribution"));
+            if (!parentWorkspaceId.equals(childWorkspaceId)) {
+                throw childWorkspaceNotAdmitted(
+                        "declared child source workspace does not match the persisted parent workspace");
+            }
+            return submit(childRequest, authenticated, parentWorkspaceId);
+        }
+
+        private String parentWorkspaceId() {
+            ProcessingJob storedParent = jobStore.findByRequest(parent.tenantId(), parent.requestId())
+                    .filter(job -> job.principalId().equals(parent.principalId())
+                            && job.jobType() == JobType.MULTIMODAL
+                            && job.artifactId().equals(parent.artifactId()))
+                    .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                            MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL_PARENT"));
+            return jobStore.lifecycleWorkspaceId(storedParent.tenantId(), storedParent.jobId()).orElse(null);
+        }
+
+        private MediaCapabilityNotAdmittedException childWorkspaceNotAdmitted(String detail) {
+            return new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "MULTIMODAL_CHILD_WORKSPACE", detail);
         }
 
         @Override

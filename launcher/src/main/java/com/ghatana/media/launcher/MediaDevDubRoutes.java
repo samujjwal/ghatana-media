@@ -39,11 +39,23 @@ final class MediaDevDubRoutes {
     private final MediaDevTranslationRuntime translations;
     private final MediaDevDubbingRuntime dubbing;
     private final MediaRuntime runtime;
+    private RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     MediaDevDubRoutes(MediaDevTranslationRuntime translations, MediaDevDubbingRuntime dubbing, MediaRuntime runtime) {
         this.translations = translations;
         this.dubbing = dubbing;
         this.runtime = runtime;
+    }
+
+    MediaDevDubRoutes withRegistrationContextResolver(RegistrationContextResolver resolver) {
+        this.registrationContextResolver = java.util.Objects.requireNonNull(resolver, "resolver");
+        return this;
     }
 
     static boolean handles(String path) {
@@ -63,6 +75,13 @@ final class MediaDevDubRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevSpeechRuntime.SpeechRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -105,29 +124,37 @@ final class MediaDevDubRoutes {
             if (TRANSLATIONS.equals(path)) {
                 requireKeys(body, Set.of("requestId", "transcriptArtifactId", "transcriptArtifactVersionId",
                         "sourceLanguage", "targetLanguage"), Set.of(), "translation request");
-                var translation = translations.translate(tenantId, principalId,
-                        new MediaDevTranslationRuntime.TranslateRequest(string(body.get("requestId"), "requestId"),
-                                string(body.get("transcriptArtifactId"), "transcriptArtifactId"),
-                                string(body.get("transcriptArtifactVersionId"), "transcriptArtifactVersionId"),
+                String requestId = string(body.get("requestId"), "requestId");
+                String artifactId = string(body.get("transcriptArtifactId"), "transcriptArtifactId");
+                String versionId = string(body.get("transcriptArtifactVersionId"), "transcriptArtifactVersionId");
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, versionId);
+                var translation = translations.translate(context,
+                        new MediaDevTranslationRuntime.TranslateRequest(requestId,
+                                artifactId, versionId,
                                 string(body.get("sourceLanguage"), "sourceLanguage"),
                                 string(body.get("targetLanguage"), "targetLanguage")));
                 out.json(exchange, translation.output().replayed() ? 200 : 201, translationView(translation));
             } else if (REVISIONS.equals(path)) {
                 requireKeys(body, Set.of("requestId", "baseArtifactId", "baseArtifactVersionId", "segments"), Set.of(),
                         "translation revision request");
-                var translation = translations.revise(tenantId, principalId,
-                        new MediaDevTranslationRuntime.ReviseRequest(string(body.get("requestId"), "requestId"),
-                                string(body.get("baseArtifactId"), "baseArtifactId"),
-                                string(body.get("baseArtifactVersionId"), "baseArtifactVersionId"),
+                String requestId = string(body.get("requestId"), "requestId");
+                String artifactId = string(body.get("baseArtifactId"), "baseArtifactId");
+                String versionId = string(body.get("baseArtifactVersionId"), "baseArtifactVersionId");
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, versionId);
+                var translation = translations.revise(context,
+                        new MediaDevTranslationRuntime.ReviseRequest(requestId,
+                                artifactId, versionId,
                                 segmentTexts(body.get("segments"))));
                 out.json(exchange, translation.output().replayed() ? 200 : 201, translationView(translation));
             } else {
                 requireKeys(body, Set.of("requestId", "translatedArtifactId", "translatedArtifactVersionId"),
                         Set.of("voice", "overflowPolicy", "voiceReference", "likenessReference"), "dub request");
-                var dub = dubbing.dub(tenantId, principalId, new MediaDevDubbingRuntime.DubRequest(
-                        string(body.get("requestId"), "requestId"),
-                        string(body.get("translatedArtifactId"), "translatedArtifactId"),
-                        string(body.get("translatedArtifactVersionId"), "translatedArtifactVersionId"),
+                String requestId = string(body.get("requestId"), "requestId");
+                String artifactId = string(body.get("translatedArtifactId"), "translatedArtifactId");
+                String versionId = string(body.get("translatedArtifactVersionId"), "translatedArtifactVersionId");
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, versionId);
+                var dub = dubbing.dub(context, new MediaDevDubbingRuntime.DubRequest(
+                        requestId, artifactId, versionId,
                         body.get("voice") == null ? null : string(body.get("voice"), "voice"),
                         policy(body.get("overflowPolicy")),
                         reference(body.get("voiceReference"), "voiceReference"),
@@ -161,6 +188,17 @@ final class MediaDevDubRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Translation or dubbing route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        if (registrationContextResolver == null) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "translation and dubbing routes require a server-resolved source workspace context");
+        }
+        return registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId);
     }
 
     private static Map<String, Object> translationView(MediaDevTranslationRuntime.Translation translation) {

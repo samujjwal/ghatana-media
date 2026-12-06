@@ -322,13 +322,23 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     // ------------------------------------------------------------------ edit
 
     Outcome edit(String tenantId, String principalId, String lineageId, EditRequest request) {
-        ensureOpen();
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "region_edit", tenantId,
-                () -> editAdmitted(tenantId, principalId, lineageId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "region editing requires a server-resolved producer and output registration context");
     }
 
-    private Outcome editAdmitted(String tenantId, String principalId, String lineageId, EditRequest request) {
+    Outcome edit(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                 String lineageId, EditRequest request) {
+        ensureOpen();
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "region_edit", tenantId,
+                () -> editAdmitted(context, tenantId, principalId, lineageId, request));
+    }
+
+    private Outcome editAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, String lineageId, EditRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Version head = rows.getLast();
         MediaArtifact headArtifact = exact(tenantId, principalId, head.artifactId(), head.artifactVersionId());
@@ -345,12 +355,13 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         return requestLedger.run(tenantId, principalId, LANE_EDIT, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
                         Kind.EDIT, LANE_EDIT, outputs),
-                () -> produceEdit(tenantId, principalId, lineageId, request, decision),
+                () -> produceEdit(context, tenantId, principalId, lineageId, request, decision),
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
     }
 
-    private Outcome produceEdit(String tenantId, String principalId, String lineageId, EditRequest request,
+    private Outcome produceEdit(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                String tenantId, String principalId, String lineageId, EditRequest request,
                                 MediaDevDubSupport.Rights decision) {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
@@ -400,7 +411,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             renderPipeline(input, output, dir, geometry, pts, masks, request, maskSha);
             Verification verification = verify(input, output, dir, geometry, pts, masks, request);
             byte[] mp4 = Files.readAllBytes(output);
-            return register(tenantId, principalId, lineageId, request, headArtifact, rootArtifact, head, track, geometry,
+            return register(context, tenantId, principalId, lineageId, request, headArtifact, rootArtifact, head, track, geometry,
                     masks, drift, maskSha, verification, mp4, decision);
         } catch (IOException failure) {
             throw new RegionEditRefusedException(503, "REGION_EDIT_TOOLS_UNAVAILABLE",
@@ -415,11 +426,23 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     Outcome undo(String tenantId, String principalId, String lineageId, UndoRequest request) {
         ensureOpen();
         Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "region_undo", tenantId,
-                () -> undoAdmitted(tenantId, principalId, lineageId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "region undo requires a server-resolved producer operation context");
     }
 
-    private Outcome undoAdmitted(String tenantId, String principalId, String lineageId, UndoRequest request) {
+    Outcome undo(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                 String lineageId, UndoRequest request) {
+        ensureOpen();
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "region_undo", tenantId,
+                () -> undoAdmitted(context, tenantId, principalId, lineageId, request));
+    }
+
+    private Outcome undoAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, String lineageId, UndoRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<Version> rows = existing(tenantId, principalId, lineageId);
         MediaArtifact headArtifact = exact(tenantId, principalId, rows.getLast().artifactId(),
                 rows.getLast().artifactVersionId());
@@ -428,12 +451,13 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         return requestLedger.run(tenantId, principalId, LANE_UNDO, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
                         Kind.UNDO, LANE_UNDO, outputs),
-                () -> produceUndo(tenantId, principalId, lineageId, request, decision),
+                () -> produceUndo(context, tenantId, principalId, lineageId, request, decision),
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
     }
 
-    private Outcome produceUndo(String tenantId, String principalId, String lineageId, UndoRequest request,
+    private Outcome produceUndo(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                String tenantId, String principalId, String lineageId, UndoRequest request,
                                 MediaDevDubSupport.Rights decision) {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
@@ -459,6 +483,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         detail.put("note", "points at the exact artifact of the restored version; no bytes were copied or re-encoded");
         Proposal proposal = new Proposal(Kind.UNDO, request.requestId(), target.artifactId(), target.artifactVersionId(),
                 target.contentSha256(), target.sizeBytes(), null, null, target.versionNumber(), json(detail));
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Appended appended = append(tenantId, principalId, lineageId, head.versionNumber(), proposal);
         return outcomeOf(tenantId, principalId, appended.version(), appended.deduplicated());
     }
@@ -1031,7 +1056,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
 
     // ------------------------------------------------------------------ registration
 
-    private Outcome register(String tenantId, String principalId, String lineageId, EditRequest request,
+    private Outcome register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                             String tenantId, String principalId, String lineageId, EditRequest request,
                              MediaArtifact headArtifact, MediaArtifact rootArtifact, Version head, TrackInput track,
                              Geometry geometry, List<FrameMask> masks, MediaDevRegionMask.Drift drift, String maskSha,
                              Verification verification, byte[] mp4, MediaDevDubSupport.Rights decision) {
@@ -1078,7 +1104,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         videoLineage.put("kind", KIND_VIDEO);
         videoLineage.put("resultSha256", mp4Sha);
         videoLineage.put("verification", verification.summary());
-        MediaArtifact video = registerOne(tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
+        MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                 "region-edit-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
@@ -1132,7 +1158,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Map<String, Object> manifestLineage = new LinkedHashMap<>(shared);
         manifestLineage.put("kind", KIND_MANIFEST);
         manifestLineage.put("siblings", Map.of("video", MediaDevDubSupport.ref(video)));
-        MediaArtifact manifestArtifact = registerOne(tenantId, principalId, "manifest", request.requestId(),
+        MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(),
                 MediaDevDubSupport.json(manifest), "application/json", "json",
                 "region-edit-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
 
@@ -1159,8 +1185,11 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         return new Outcome(appended.version(), manifest, appended.deduplicated());
     }
 
-    private MediaArtifact registerOne(String tenantId, String principalId, String role, String requestId, byte[] bytes,
+    private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String tenantId, String principalId, String role, String requestId, byte[] bytes,
                                       String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "region-edit-output");
@@ -1170,7 +1199,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new RegionEditRequestReusedException();
@@ -1185,6 +1214,15 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return artifact;
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "region edit requires a matching server-resolved registration context");
+        }
     }
 
     // ------------------------------------------------------------------ views

@@ -180,12 +180,22 @@ public final class MediaDevVisionTrackingRuntime {
     // ------------------------------------------------------------------ tracking
 
     public MediaDevVisionRuntime.VisionResult track(String tenantId, String principalId, TrackRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_track", tenantId,
-                () -> executeTrack(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "vision tracking requires a server-resolved producer and output registration context");
     }
 
-    private MediaDevVisionRuntime.VisionResult executeTrack(String tenantId, String principalId, TrackRequest request) {
+    public MediaDevVisionRuntime.VisionResult track(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                    String tenantId, String principalId, TrackRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_track", tenantId,
+                () -> executeTrack(context, tenantId, principalId, request));
+    }
+
+    private MediaDevVisionRuntime.VisionResult executeTrack(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                            String tenantId, String principalId, TrackRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
         Resolution resolution = admit(tenantId, source);
         if (!source.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
@@ -203,7 +213,7 @@ public final class MediaDevVisionTrackingRuntime {
                 request.minIou(), request.maxMissedFrames());
         return ledger.run(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
-                () -> produceTrack(tenantId, principalId, request, source, resolution),
+                () -> produceTrack(context, tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 () -> new MediaDevVisionRuntime.VisionRequestReusedException(
@@ -219,7 +229,8 @@ public final class MediaDevVisionTrackingRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
 
-    private MediaDevVisionRuntime.VisionResult produceTrack(String tenantId, String principalId, TrackRequest request,
+    private MediaDevVisionRuntime.VisionResult produceTrack(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                            String tenantId, String principalId, TrackRequest request,
                                                             MediaArtifact source, Resolution resolution) {
         LocalVisionEngine engine = vision.engine();
         requireAdmitted(engine);
@@ -295,7 +306,7 @@ public final class MediaDevVisionTrackingRuntime {
                     completed++;
                 }
             }
-            return registerTracks(tenantId, principalId, request, source, resolution, timeline, sampled, frameRecords,
+            return registerTracks(context, tenantId, principalId, request, source, resolution, timeline, sampled, frameRecords,
                     tracker.tracks(), model);
         } catch (IOException failure) {
             throw new MediaDevVisionRuntime.VisionUnsupportedException("FRAME_EXTRACTION_FAILED",
@@ -308,7 +319,8 @@ public final class MediaDevVisionTrackingRuntime {
         }
     }
 
-    private MediaDevVisionRuntime.VisionResult registerTracks(String tenantId, String principalId, TrackRequest request,
+    private MediaDevVisionRuntime.VisionResult registerTracks(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                              String tenantId, String principalId, TrackRequest request,
                                                               MediaArtifact source, Resolution resolution,
                                                               VideoTimeline timeline, List<Integer> sampled,
                                                               List<Map<String, Object>> frameRecords,
@@ -374,20 +386,30 @@ public final class MediaDevVisionTrackingRuntime {
         lineage.put("video", video);
         lineage.put("tracking", tracking);
         lineage.put("tasks", List.of("detect"));
-        return register(tenantId, principalId, "vision-tracks", KIND_TRACKS, request.requestId(), bytes, lineage,
+        return register(context, tenantId, principalId, "vision-tracks", KIND_TRACKS, request.requestId(), bytes, lineage,
                 resolution);
     }
 
     // ------------------------------------------------------------------ ROI analysis
 
     public MediaDevVisionRuntime.VisionResult analyzeRoi(String tenantId, String principalId, RoiRequest request) {
-        Objects.requireNonNull(request, "request");
-        LocalVisionEngine.requireNoOcrTask(request.tasks());
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_roi", tenantId,
-                () -> executeRoi(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "vision ROI analysis requires a server-resolved producer and output registration context");
     }
 
-    private MediaDevVisionRuntime.VisionResult executeRoi(String tenantId, String principalId, RoiRequest request) {
+    public MediaDevVisionRuntime.VisionResult analyzeRoi(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                         String tenantId, String principalId, RoiRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
+        LocalVisionEngine.requireNoOcrTask(request.tasks());
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_roi", tenantId,
+                () -> executeRoi(context, tenantId, principalId, request));
+    }
+
+    private MediaDevVisionRuntime.VisionResult executeRoi(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                          String tenantId, String principalId, RoiRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(request.tasks());
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
         Resolution resolution = admit(tenantId, source);
@@ -411,14 +433,15 @@ public final class MediaDevVisionTrackingRuntime {
                 request.frameIndex());
         return ledger.run(tenantId, principalId, LANE_ROI, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_ROI),
-                () -> produceRoi(tenantId, principalId, request, source, resolution, isVideo),
+                () -> produceRoi(context, tenantId, principalId, request, source, resolution, isVideo),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 () -> new MediaDevVisionRuntime.VisionRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private MediaDevVisionRuntime.VisionResult produceRoi(String tenantId, String principalId, RoiRequest request,
+    private MediaDevVisionRuntime.VisionResult produceRoi(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                          String tenantId, String principalId, RoiRequest request,
                                                           MediaArtifact source, Resolution resolution,
                                                           boolean isVideo) {
         LocalVisionEngine.requireNoOcrTask(request.tasks());
@@ -511,7 +534,7 @@ public final class MediaDevVisionTrackingRuntime {
             lineage.put("frame", frame);
             lineage.put("roi", roi);
             lineage.put("tasks", request.tasks().stream().sorted().toList());
-            return register(tenantId, principalId, "vision-roi", KIND_ROI, request.requestId(), bytes, lineage,
+            return register(context, tenantId, principalId, "vision-roi", KIND_ROI, request.requestId(), bytes, lineage,
                     resolution);
         } catch (IOException failure) {
             throw new MediaDevVisionRuntime.VisionUnsupportedException("FRAME_EXTRACTION_FAILED",
@@ -797,9 +820,12 @@ public final class MediaDevVisionTrackingRuntime {
         return lineage;
     }
 
-    private MediaDevVisionRuntime.VisionResult register(String tenantId, String principalId, String name, String kind,
+    private MediaDevVisionRuntime.VisionResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                        String tenantId, String principalId, String name, String kind,
                                                         String requestId, byte[] bytes, Map<String, Object> lineage,
                                                         Resolution resolution) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "vision-output");
@@ -809,7 +835,7 @@ public final class MediaDevVisionTrackingRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = vision.registrar().register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = vision.registrar().register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new MediaDevVisionRuntime.VisionRequestReusedException(conflict);
@@ -824,6 +850,15 @@ public final class MediaDevVisionTrackingRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return new MediaDevVisionRuntime.VisionResult(artifact, lineage, registered.replayed(), resolution);
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "vision tracking requires a matching server-resolved registration context");
+        }
     }
 
     private static Path privateTempDirectory() {

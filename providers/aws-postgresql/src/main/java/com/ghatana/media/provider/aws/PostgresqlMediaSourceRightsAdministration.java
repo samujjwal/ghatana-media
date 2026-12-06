@@ -72,15 +72,15 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 request.allowedOperations(), request.allowedPurposes(), request.allowedRegions(),
                 request.allowedProviderRetentions(), request.sourceClockEvidenceRef(),
                 request.provenanceRef(), authenticated.principalId(), registeredAt,
-                request.expiresAt(), 0L, null);
+                request.expiresAt(), 0L, null, request.sourceWorkspaceId());
         String sql = """
                 INSERT INTO media_source_records
-                    (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,
+                    (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,source_workspace_id,
                      source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
                      allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
                      source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
                      revocation_epoch,revoked_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
                 """;
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -100,7 +100,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
     public Optional<SourceRecord> record(String tenantId, String artifactId, String sourceVersion) {
         ensureOpen();
         String sql = """
-                SELECT source_sha256,principal_id,source_owner_id,source_kind,human_consent_disposition,
+                SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,human_consent_disposition,
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at
@@ -126,7 +126,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         ensureOpen();
         String sql = """
                 SELECT source_version,source_sha256,principal_id,source_owner_id,source_kind,
-                       human_consent_disposition,consent_decision_id,allowed_operations_csv,
+                       source_workspace_id,human_consent_disposition,consent_decision_id,allowed_operations_csv,
                        allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
                        source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
                        expires_at,revocation_epoch,revoked_at
@@ -170,7 +170,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
             try {
                 SourceRecord current;
                 try (PreparedStatement select = connection.prepareStatement("""
-                        SELECT source_sha256,principal_id,source_owner_id,source_kind,
+                        SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,
                                human_consent_disposition,consent_decision_id,allowed_operations_csv,
                                allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
                                source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
@@ -226,7 +226,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                         current.allowedOperations(), current.allowedPurposes(), current.allowedRegions(),
                         current.allowedProviderRetentions(), current.sourceClockEvidenceRef(),
                         current.provenanceRef(), current.registeredBy(), current.registeredAt(),
-                        current.expiresAt(), current.revocationEpoch() + 1, Instant.ofEpochMilli(now));
+                        current.expiresAt(), current.revocationEpoch() + 1, Instant.ofEpochMilli(now),
+                        current.sourceWorkspaceId());
                 audit.info(
                         "MEDIA_SOURCE_REVOKED tenantId={} artifactId={} sourceVersion={} epoch={} correlationId={}",
                         tenantId, artifactId, sourceVersion, revoked.revocationEpoch(), correlationId);
@@ -279,19 +280,20 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         statement.setString(4, record.sourceSha256());
         statement.setString(5, record.principalId());
         statement.setString(6, record.sourceOwnerId());
-        statement.setString(7, record.sourceKind().name());
-        statement.setString(8, record.humanConsentDisposition().name());
-        statement.setString(9, record.consentDecisionId());
-        statement.setString(10, csv(record.allowedOperations()));
-        statement.setString(11, csv(record.allowedPurposes()));
-        statement.setString(12, csv(record.allowedRegions()));
-        statement.setString(13, retentions(record.allowedProviderRetentions()));
-        statement.setString(14, record.sourceClockEvidenceRef());
-        statement.setString(15, record.provenanceRef());
-        statement.setString(16, record.registeredBy());
-        statement.setLong(17, record.registeredAt().toEpochMilli());
-        statement.setLong(18, record.expiresAt().toEpochMilli());
-        statement.setLong(19, record.revocationEpoch());
+        statement.setString(7, record.sourceWorkspaceId());
+        statement.setString(8, record.sourceKind().name());
+        statement.setString(9, record.humanConsentDisposition().name());
+        statement.setString(10, record.consentDecisionId());
+        statement.setString(11, csv(record.allowedOperations()));
+        statement.setString(12, csv(record.allowedPurposes()));
+        statement.setString(13, csv(record.allowedRegions()));
+        statement.setString(14, retentions(record.allowedProviderRetentions()));
+        statement.setString(15, record.sourceClockEvidenceRef());
+        statement.setString(16, record.provenanceRef());
+        statement.setString(17, record.registeredBy());
+        statement.setLong(18, record.registeredAt().toEpochMilli());
+        statement.setLong(19, record.expiresAt().toEpochMilli());
+        statement.setLong(20, record.revocationEpoch());
     }
 
     static SourceRecord readRecord(ResultSet row, String tenantId, String artifactId, String sourceVersion)
@@ -316,7 +318,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 Instant.ofEpochMilli(row.getLong("registered_at")),
                 Instant.ofEpochMilli(row.getLong("expires_at")),
                 row.getLong("revocation_epoch"),
-                revokedAt);
+                revokedAt,
+                row.getString("source_workspace_id"));
     }
 
     private static String csv(Set<String> values) {

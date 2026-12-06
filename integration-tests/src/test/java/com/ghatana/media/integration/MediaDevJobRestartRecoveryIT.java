@@ -2173,6 +2173,41 @@ class MediaDevJobRestartRecoveryIT {
         }
     }
 
+    private static String workspaceIdForJob(Fixture f, String jobId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+            query.setString(1, f.tenant);
+            query.setString(2, jobId);
+            try (var rows = query.executeQuery()) {
+                assertThat(rows.next()).as("canonical job workspace is persisted").isTrue();
+                String workspaceId = rows.getString(1);
+                assertThat(workspaceId).isNotBlank();
+                assertThat(rows.next()).isFalse();
+                return workspaceId;
+            }
+        }
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope projectionScope(
+            Fixture f, String workspaceId) {
+        Instant now = Instant.now();
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                f.tenant, f.principal, now,
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+        return new MediaNativeLifecycleFeedContracts.Scope(principal, 1L, workspaceId,
+                "fixture-subscriber-projection-effect-v1", "fixture-membership-revision-v1",
+                now, now.plusSeconds(3_600));
+    }
+
+    private static boolean fixtureProjectionScope(MediaNativeLifecycleFeedContracts.Scope scope,
+            Fixture f, String workspaceId) {
+        return f.principal.equals(scope.principalId()) && f.tenant.equals(scope.tenantId())
+                && workspaceId.equals(scope.workspaceId())
+                && "fixture-subscriber-projection-effect-v1".equals(scope.operationScope());
+    }
+
     private static long directoryEntryCount(Path directory) throws IOException {
         try (Stream<Path> entries = Files.list(directory)) { return entries.count(); }
     }
@@ -2595,6 +2630,7 @@ class MediaDevJobRestartRecoveryIT {
 
     private static void consumeAcceptedLifecycleEventAfterRestart(Fixture f, String jobId) throws Exception {
         String owner = lifecycleToken(f.tenant, f.principal);
+        String projectionWorkspaceId = workspaceIdForJob(f, jobId);
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
                 f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
         String expectedAggregateRef = redactor.redact("aggregate", jobId);
@@ -2618,6 +2654,14 @@ class MediaDevJobRestartRecoveryIT {
                 public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
                     return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
                             && expectedPrincipalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayApplyProjection(MediaNativeLifecycleFeedContracts.Scope scope,
+                        String subscriptionId, MediaPublicLifecycleEvent event) {
+                    return fixtureProjectionScope(scope, f, projectionWorkspaceId)
+                            && "media.lifecycle.v1".equals(subscriptionId)
+                            && expectedPrincipalRef.equals(event.principalRef());
                 }
 
                 @Override
@@ -2656,7 +2700,8 @@ class MediaDevJobRestartRecoveryIT {
                     assertThat(record.path("data").path(aggregateDataField).asString())
                             .isEqualTo(event.aggregateRef());
                     EventEnvelope<?> envelope = nativeEnvelope(event, f.tenant);
-                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(f.principal, envelope);
+                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(
+                            projectionScope(f, projectionWorkspaceId), "media.lifecycle.v1", envelope);
                     assertThat(observation.disposition())
                             .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
                     assertThat(observation.appendFinality())
@@ -2702,6 +2747,7 @@ class MediaDevJobRestartRecoveryIT {
     private static void consumeFailedLifecycleEventAfterRestart(
             Fixture f, String jobId, String requestId, JsonNode failedJob) throws Exception {
         String owner = lifecycleToken(f.tenant, f.principal);
+        String projectionWorkspaceId = workspaceIdForJob(f, jobId);
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
                 f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
         String aggregateRef = redactor.redact("aggregate", jobId);
@@ -2733,6 +2779,14 @@ class MediaDevJobRestartRecoveryIT {
                 public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
                     return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
                             && principalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayApplyProjection(MediaNativeLifecycleFeedContracts.Scope scope,
+                        String subscriptionId, MediaPublicLifecycleEvent event) {
+                    return fixtureProjectionScope(scope, f, projectionWorkspaceId)
+                            && "media.lifecycle.v1".equals(subscriptionId)
+                            && principalRef.equals(event.principalRef());
                 }
 
                 @Override
@@ -2797,7 +2851,8 @@ class MediaDevJobRestartRecoveryIT {
                     }
 
                     MediaLifecycleEventConsumer.Observation observation = consumer.consume(
-                            f.principal, nativeEnvelope(event, f.tenant));
+                            projectionScope(f, projectionWorkspaceId), "media.lifecycle.v1",
+                            nativeEnvelope(event, f.tenant));
                     assertThat(observation.disposition())
                             .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
                     assertThat(observation.appendFinality())
@@ -3099,6 +3154,7 @@ class MediaDevJobRestartRecoveryIT {
 
     private static ConsumedTerminalLifecycle consumeCancellationLifecycleEventsAfterRestart(
             Fixture f, String jobId, String cancellationRequestId, String lifecycleOwner) throws Exception {
+        String projectionWorkspaceId = workspaceIdForJob(f, jobId);
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
                 f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
         String expectedAggregateRef = redactor.redact("aggregate", jobId);
@@ -3130,6 +3186,14 @@ class MediaDevJobRestartRecoveryIT {
                 public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
                     return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
                             && expectedPrincipalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayApplyProjection(MediaNativeLifecycleFeedContracts.Scope scope,
+                        String subscriptionId, MediaPublicLifecycleEvent event) {
+                    return fixtureProjectionScope(scope, f, projectionWorkspaceId)
+                            && "media.lifecycle.v1".equals(subscriptionId)
+                            && expectedPrincipalRef.equals(event.principalRef());
                 }
 
                 @Override
@@ -3199,14 +3263,16 @@ class MediaDevJobRestartRecoveryIT {
                     }
 
                     EventEnvelope<?> envelope = nativeEnvelope(event, f.tenant);
-                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(f.principal, envelope);
+                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(
+                            projectionScope(f, projectionWorkspaceId), "media.lifecycle.v1", envelope);
                     assertThat(observation.appendFinality())
                             .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
                     assertThat(observation.disposition())
                             .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
                     assertThat(observation.terminalReadbackRequired()).isEqualTo(event.terminalReadbackRequired());
                     if ("media.job.cancelled".equals(event.eventType().wireName())) {
-                        var replay = consumer.consume(f.principal, envelope);
+                        var replay = consumer.consume(
+                                projectionScope(f, projectionWorkspaceId), "media.lifecycle.v1", envelope);
                         assertThat(replay.disposition())
                                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
                         assertThat(replay.appendFinality())

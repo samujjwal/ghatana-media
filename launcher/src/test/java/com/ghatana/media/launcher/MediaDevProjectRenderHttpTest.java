@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.sun.net.httpserver.HttpServer;
@@ -63,7 +64,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaDevProjectRenderHttpTest {
     static final String TENANT = "tenant-local";
     private static final String PRINCIPAL = "principal-local";
-    private static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, PRINCIPAL);
+    static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, PRINCIPAL);
     private static final String OTHER = "principal-other";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final String ISSUER = "urn:ghatana:media:dev-only";
@@ -81,11 +82,11 @@ class MediaDevProjectRenderHttpTest {
     @Test
     void renderIsBlockedBeforeSourceReadWhenWorkspaceScopedAuthorityIsUnavailable() throws Exception {
         Path root = Files.createTempDirectory("media-dev-render-rights-block-");
-        MediaRuntime runtime = runtime(root);
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root);
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         AtomicInteger registrations = new AtomicInteger();
         AtomicInteger sourceReads = new AtomicInteger();
-        MediaDevProjectRenderRuntime.OutputRegistrar registrar = (tenant, principal, request, key, bytes) -> {
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = (context, request, key, bytes) -> {
             registrations.incrementAndGet();
             throw new AssertionError("blocked source use must not reach output registration");
         };
@@ -228,11 +229,11 @@ class MediaDevProjectRenderHttpTest {
         MediaRuntime runtime = runtime(root);
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(projectStore);
         AtomicInteger attempts = new AtomicInteger();
-        MediaDevProjectRenderRuntime.OutputRegistrar crashBeforeComplete = (tenant, principal, request, key, bytes) -> {
+        MediaDevProjectRenderRuntime.OutputRegistrar crashBeforeComplete = (context, request, key, bytes) -> {
             attempts.incrementAndGet();
             var session = runtime.beginUpload(request, key);
             // Same canonical chunk boundary as the real registrar: process loss after durable append.
-            runtime.appendChunk(tenant, principal, session.uploadId(), 0, java.util.Arrays.copyOf(bytes,
+            runtime.appendChunk(request.tenantId(), request.principalId(), session.uploadId(), 0, java.util.Arrays.copyOf(bytes,
                     Math.min(bytes.length, runtime.config().maximumChunkBytes())));
             throw new IllegalStateException("simulated process loss before completion");
         };
@@ -1050,6 +1051,89 @@ class MediaDevProjectRenderHttpTest {
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
+    static MediaRuntime runtimeWithMetadataReferenceAuthority(Path root) {
+        return runtimeWithMetadataReferenceAuthority(root,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+    }
+
+    static MediaRuntime runtimeWithMetadataReferenceAuthority(Path root, int renderGlobal, int renderPerTenant) {
+        MediaSourceAuthorizationContracts.Authority metadataReferencesOnly =
+                new MediaSourceAuthorizationContracts.Authority() {
+                    private final AtomicInteger decisions = new AtomicInteger();
+                    private final String authorityId = "fixture-local-metadata-reference-only";
+
+                    @Override public String authorityId() { return authorityId; }
+                    @Override public boolean ready() { return true; }
+                    @Override public boolean productionEligible() { return false; }
+
+                    @Override
+                    public MediaSourceAuthorizationContracts.Decision resolve(
+                            MediaSourceAuthorizationContracts.Request request, AuthenticatedPrincipal authenticated) {
+                        if (!authenticated.tenantId().equals(request.tenantId())
+                                || !authenticated.principalId().equals(request.principalId())) {
+                            return decision(MediaSourceAuthorizationContracts.Status.DENIED, null);
+                        }
+                        if (request.useMode() != MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+                            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+                        }
+                        if (!MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION.equals(request.operation())
+                                || request.projectReferenceBinding() == null) {
+                            return decision(MediaSourceAuthorizationContracts.Status.DENIED, null);
+                        }
+                        return decision(MediaSourceAuthorizationContracts.Status.ALLOWED, evidence(request));
+                    }
+
+                    @Override
+                    public MediaSourceAuthorizationContracts.Decision revalidate(
+                            MediaSourceAuthorizationContracts.Request request,
+                            MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+                            AuthenticatedPrincipal authenticated) {
+                        if (request.useMode() != MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+                            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+                        }
+                        if (expectedEvidence == null || !expectedEvidence.matches(request)) {
+                            return decision(MediaSourceAuthorizationContracts.Status.DENIED, null);
+                        }
+                        return decision(MediaSourceAuthorizationContracts.Status.ALLOWED, expectedEvidence);
+                    }
+
+                    private MediaSourceAuthorizationContracts.Decision decision(
+                            MediaSourceAuthorizationContracts.Status status,
+                            MediaSourceAuthorizationContracts.Evidence evidence) {
+                        return new MediaSourceAuthorizationContracts.Decision(status, evidence);
+                    }
+
+                    private MediaSourceAuthorizationContracts.Evidence evidence(
+                            MediaSourceAuthorizationContracts.Request request) {
+                        String id = "fixture-metadata-decision-" + decisions.incrementAndGet();
+                        Instant now = CLOCK.instant();
+                        return new MediaSourceAuthorizationContracts.Evidence(
+                                authorityId, id, request.tenantId(), request.principalId(), "fixture-source-owner",
+                                request.artifactId(), request.sourceVersion(), request.sourceSha256(),
+                                request.operation(), request.purpose(), "", "", request.processingBoundary(),
+                                request.processingRegion(), request.providerRetention(), Set.of(request.operation()),
+                                Set.of(request.processingRegion()), Set.of(request.providerRetention()), id,
+                                "fixture-source-policy-" + id, "fixture-project-policy-" + id, "fixture-policy-v1",
+                                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                                "", "fixture-source-clock", 0, now, now.plusSeconds(300),
+                                request.sourceVersionId(), request.useMode(), request.projectReferenceBinding(), null);
+                    }
+                };
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root, 0, renderGlobal, renderPerTenant),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(false),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(),
+                List.of(new NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
+                metadataReferencesOnly, null, CLOCK);
     }
 
     static HttpServer server(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,

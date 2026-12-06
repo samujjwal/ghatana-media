@@ -42,10 +42,23 @@ final class MediaDevQualityRoutes {
 
     private final MediaDevQualityOptimizationRuntime quality;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
 
     MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime) {
+        this(quality, runtime, null);
+    }
+
+    MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver) {
         this.quality = quality;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) { return path.startsWith(PREFIX); }
@@ -67,6 +80,13 @@ final class MediaDevQualityRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevVideoRuntime.VideoRightsNotAdmittedException failure) {
             runtime.recordDeniedRequest();
             out.error(exchange, "RIGHTS_AUTHORITY_UNAVAILABLE".equals(failure.code()) ? 503 : 403, failure.code(),
@@ -110,8 +130,14 @@ final class MediaDevQualityRoutes {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             if (!artifactPermissions(exchange, out, true)) return;
             Map<String, Object> body = body(exchange, maxBody);
+            MediaDevQualityOptimizationRuntime.OptimizeRequest request = parseOptimization(body);
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId,
+                    request.requestId());
             MediaDevQualityOptimizationRuntime.QualityResult result =
-                    quality.optimize(tenantId, principalId, parseOptimization(body));
+                    quality.optimize(context, tenantId, principalId, request);
             out.json(exchange, result.replayed() ? 200 : 201, view(tenantId, principalId, result, lineageIdOf(body)));
             return;
         }

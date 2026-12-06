@@ -288,8 +288,8 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
     /**
      * Prevent action-class-only ALLOW rules. Every ALLOW binds one tenant, principal, operation, and exact target.
      * Workspace binding is required for workspace-scoped targets. Processing source-use decisions bind exact source
-     * and rights facts; local project-reference decisions additionally bind the workspace and timeline context on
-     * both the source READ and project WRITE policy requests.
+     * and rights facts; project-bound decisions additionally bind the source and project workspace and exact
+     * revision/timeline context on both the source and project policy requests.
      */
     private static void validateAllowRules(List<CompiledPolicy> policies) {
         for (CompiledPolicy policy : policies) {
@@ -298,15 +298,30 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
             boolean sourceUseTarget = "MEDIA_SOURCE_ARTIFACT".equals(targetType);
             boolean localReference = MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION
                     .equals(policy.conditions().get("operation"));
+            boolean workspaceProcessing = MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION
+                    .equals(policy.conditions().get("operation"));
+            boolean projectBoundUse = localReference || workspaceProcessing;
+            if (projectBoundUse) {
+                String expectedTargetType = sourceUseTarget ? "MEDIA_SOURCE_ARTIFACT" : "MEDIA_PROJECT";
+                String expectedAction = sourceUseTarget ? "READ"
+                        : localReference ? "WRITE_REVERSIBLE" : "WRITE_IRREVERSIBLE";
+                if (!expectedTargetType.equals(targetType)
+                        || !policy.applicableActionClasses().equals(Set.of(expectedAction))) {
+                    throw new IllegalArgumentException(
+                            "Media project-bound ALLOW policy must bind its exact target and effect action");
+                }
+            }
             Set<String> required = sourceUseTarget
                     ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId")
                     : Set.of("actorPrincipalId", "workspaceId", "operation", "policyTargetType", "policyTargetId");
-            if (localReference) {
-                java.util.Set<String> referenceContext = Set.of("effectMode", "workspaceId", "sourceWorkspaceId",
+            if (projectBoundUse) {
+                java.util.Set<String> referenceContext = new java.util.HashSet<>(Set.of(
+                        "effectMode", "workspaceId", "sourceWorkspaceId",
                         "projectWorkspaceId", "projectId",
                         "expectedHeadRevisionId", "projectRevisionId", "timelineId",
                         "timelineSemanticVersionId", "sourceVersion", "sourceSha256", "purpose",
-                        "processingRegion", "providerRetention");
+                        "processingRegion", "providerRetention"));
+                if (workspaceProcessing) referenceContext.addAll(Set.of("providerId", "providerVersion"));
                 required = new java.util.HashSet<>(required);
                 required.addAll(referenceContext);
             }
@@ -328,11 +343,12 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
             if (sourceUseTarget) {
                 Set<String> sourceScope = new java.util.HashSet<>(Set.of(
                         "sourceVersion", "sourceSha256", "purpose", "processingRegion", "providerRetention"));
-                if (localReference) {
+                if (projectBoundUse) {
                     sourceScope.addAll(Set.of("effectMode", "workspaceId", "sourceWorkspaceId",
                             "projectWorkspaceId", "projectId",
                             "expectedHeadRevisionId", "projectRevisionId", "timelineId",
                             "timelineSemanticVersionId"));
+                    if (workspaceProcessing) sourceScope.addAll(Set.of("providerId", "providerVersion"));
                 }
                 if (!policy.conditions().keySet().containsAll(sourceScope)
                         || !(policy.conditions().containsKey("consentReference")
@@ -345,9 +361,9 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                         throw new IllegalArgumentException("Media source ALLOW policy scope values must be exact and nonempty");
                     }
                 }
-                if (localReference && !"LOCAL_METADATA_REFERENCE".equals(
+                if (projectBoundUse && !expectedEffectMode(localReference).equals(
                         policy.conditions().get("effectMode"))) {
-                    throw new IllegalArgumentException("Media local-reference policy must bind its exact effect mode");
+                    throw new IllegalArgumentException("Media project-bound source policy must bind its exact effect mode");
                 }
                 String consentKey = policy.conditions().containsKey("consentReference")
                         ? "consentReference" : "consentDisposition";
@@ -356,10 +372,30 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                         || consentValue.equals("*") || consentValue.equals("?")) {
                     throw new IllegalArgumentException("Media source ALLOW policy consent value must be exact and nonempty");
                 }
-            } else if (localReference) {
-                if (!"LOCAL_METADATA_REFERENCE".equals(policy.conditions().get("effectMode"))) {
+            } else if (projectBoundUse) {
+                if (!expectedEffectMode(localReference).equals(policy.conditions().get("effectMode"))) {
                     throw new IllegalArgumentException(
-                            "Media local-reference project ALLOW policy must bind its exact effect mode");
+                            "Media project-bound project ALLOW policy must bind its exact effect mode");
+                }
+                Set<String> projectContext = Set.of("effectMode", "workspaceId", "sourceWorkspaceId",
+                        "projectWorkspaceId", "projectId", "expectedHeadRevisionId", "projectRevisionId",
+                        "timelineId", "timelineSemanticVersionId", "sourceVersion", "sourceSha256", "purpose",
+                        "processingRegion", "providerRetention");
+                if (workspaceProcessing) {
+                    java.util.HashSet<String> exactContext = new java.util.HashSet<>(projectContext);
+                    exactContext.addAll(Set.of("providerId", "providerVersion"));
+                    projectContext = Set.copyOf(exactContext);
+                }
+                if (!policy.conditions().keySet().containsAll(projectContext)) {
+                    throw new IllegalArgumentException(
+                            "Media project ALLOW policy must bind exact source and project context");
+                }
+                for (String key : projectContext) {
+                    String value = policy.conditions().get(key);
+                    if (value == null || value.isBlank() || value.equals("*") || value.equals("?")) {
+                        throw new IllegalArgumentException(
+                                "Media project ALLOW policy scope values must be exact and nonempty");
+                    }
                 }
                 String consentKey = policy.conditions().containsKey("consentReference")
                         ? "consentReference" : "consentDisposition";
@@ -371,6 +407,10 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                 }
             }
         }
+    }
+
+    private static String expectedEffectMode(boolean localReference) {
+        return localReference ? "LOCAL_METADATA_REFERENCE" : "WORKSPACE_BOUND_PROCESSING";
     }
 
     private static String sha256(byte[] bytes) {

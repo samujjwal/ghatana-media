@@ -50,6 +50,17 @@ class MediaDevSourceRightsProvisioningTest {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     @Test
+    void provisioningInputsAcceptCanonicalDottedRenderOperationAndPurpose() {
+        var inputs = new MediaDevSourceRightsProvisioning.Inputs(
+                "master-report", "report-version", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE, "local",
+                ProviderDataRetention.NONE, CLOCK.instant().plusSeconds(60), "render-rights-correlation");
+
+        assertThat(inputs.operation()).isEqualTo(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+        assertThat(inputs.purpose()).isEqualTo(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+    }
+
+    @Test
     void planIsWriteFreeAndApplyPersistsExactOwnerBoundRecord() throws Exception {
         Fixture fixture = new Fixture();
 
@@ -88,6 +99,42 @@ class MediaDevSourceRightsProvisioningTest {
         assertThat(applied.record().allowedRegions()).containsExactly("local-dev");
         assertThat(applied.record().allowedProviderRetentions()).containsExactly(ProviderDataRetention.NONE);
         assertThat(applied.record().registeredBy()).isEqualTo(fixture.identity.principalId());
+    }
+
+    @Test
+    void applyReadsAndRegistersTheWorkspaceForTheExactImmutableWavVersion() {
+        Fixture fixture = new Fixture();
+        String sourceWorkspaceId = "workspace-wav-source";
+        when(fixture.artifacts.lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                fixture.wav.artifactId(), fixture.wav.versionId())).thenReturn(Optional.of(sourceWorkspaceId));
+
+        MediaDevSourceRightsProvisioning.Result applied = fixture.service().execute(
+                MediaDevSourceRightsProvisioning.Mode.APPLY, fixture.inputs, fixture.identity);
+
+        verify(fixture.artifacts).lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                fixture.wav.artifactId(), fixture.wav.versionId());
+        verify(fixture.rights, org.mockito.Mockito.times(2)).record(
+                TENANT, fixture.wav.artifactId(), fixture.wav.versionId());
+        var registerRequest = org.mockito.ArgumentCaptor.forClass(RegisterRequest.class);
+        verify(fixture.rights).register(registerRequest.capture(), any());
+        assertThat(registerRequest.getValue().sourceVersion()).isEqualTo(fixture.wav.versionId());
+        assertThat(registerRequest.getValue().sourceWorkspaceId()).isEqualTo(sourceWorkspaceId);
+        assertThat(applied.record().sourceVersion()).isEqualTo(fixture.wav.versionId());
+        assertThat(applied.record().sourceWorkspaceId()).isEqualTo(sourceWorkspaceId);
+    }
+
+    @Test
+    void unavailableExactWavWorkspaceLookupFailsBeforeRightsRegistration() {
+        Fixture fixture = new Fixture();
+        when(fixture.artifacts.lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                fixture.wav.artifactId(), fixture.wav.versionId()))
+                .thenThrow(new IllegalStateException("workspace lookup unavailable"));
+
+        assertThatThrownBy(() -> fixture.service().execute(MediaDevSourceRightsProvisioning.Mode.APPLY,
+                fixture.inputs, fixture.identity))
+                .isInstanceOfSatisfying(MediaDevSourceRightsProvisioning.ProvisioningException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("SOURCE_WORKSPACE_READ_UNAVAILABLE"));
+        verify(fixture.rights, never()).register(any(), any());
     }
 
     @Test
@@ -422,7 +469,8 @@ class MediaDevSourceRightsProvisioningTest {
                         requestToPersist.allowedOperations(), requestToPersist.allowedPurposes(),
                         requestToPersist.allowedRegions(), requestToPersist.allowedProviderRetentions(),
                         requestToPersist.sourceClockEvidenceRef(), requestToPersist.provenanceRef(),
-                        actor.principalId(), CLOCK.instant(), requestToPersist.expiresAt(), 0L, null);
+                        actor.principalId(), CLOCK.instant(), requestToPersist.expiresAt(), 0L, null,
+                        requestToPersist.sourceWorkspaceId());
                 persisted.set(record);
                 return record;
             });

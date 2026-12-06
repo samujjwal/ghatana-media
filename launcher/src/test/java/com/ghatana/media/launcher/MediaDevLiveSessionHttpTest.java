@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
@@ -673,8 +674,7 @@ class MediaDevLiveSessionHttpTest {
         AtomicBoolean failIndexRegistration = new AtomicBoolean();
         List<String> registrationAttempts = Collections.synchronizedList(new ArrayList<>());
         List<RegistrationSuccess> registrationSuccesses = Collections.synchronizedList(new ArrayList<>());
-        var delegate = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
-        MediaDevProjectRenderRuntime.OutputRegistrar registrar = (tenant, principal, request, key, bytes) -> {
+        MediaDevLiveSessionRuntime.TestRegistrar registrar = (tenant, principal, request, key, bytes) -> {
             registrationAttempts.add(key);
             if (failRegistrations.get() && key.startsWith("dev-live:")) throw new IllegalStateException("injected registration failure");
             if (key.endsWith(":index") && failIndexRegistration.compareAndSet(true, false)) {
@@ -687,8 +687,21 @@ class MediaDevLiveSessionHttpTest {
             var fixtureUpload = new UploadRequest(tenant, principal, request.fileName(), request.contentType(),
                     request.expectedSizeBytes(), request.expectedSha256(), request.classification(), request.retention(),
                     fixtureMetadata, request.absoluteExpiresAt());
+            var uploadSession = runtime.beginUpload(fixtureUpload, "test-fixture-" + key);
+            boolean replayed = uploadSession.status() == MediaRuntimeContracts.UploadStatus.COMPLETED;
+            if (!replayed) {
+                int offset = 0;
+                int chunkIndex = 0;
+                while (offset < bytes.length) {
+                    int end = Math.min(bytes.length, offset + runtime.config().maximumChunkBytes());
+                    runtime.appendChunk(tenant, principal, uploadSession.uploadId(), chunkIndex++,
+                            Arrays.copyOfRange(bytes, offset, end));
+                    offset = end;
+                }
+            }
+            MediaArtifact registeredArtifact = runtime.completeUpload(tenant, principal, uploadSession.uploadId());
             MediaDevProjectRenderRuntime.Registered registered =
-                    delegate.register(tenant, principal, fixtureUpload, "test-fixture-" + key, bytes);
+                    new MediaDevProjectRenderRuntime.Registered(registeredArtifact, replayed);
             registrationSuccesses.add(new RegistrationSuccess(key, registered.artifact().artifactId(), registered.replayed()));
             return registered;
         };

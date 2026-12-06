@@ -138,7 +138,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             }
             PolicyDecisionRecord sourcePolicy = sourceCheck.decision();
             PolicyDecisionRecord projectPolicy = null;
-            if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+            if (request.useMode() != MediaSourceAuthorizationContracts.UseMode.PROCESSING) {
                 PolicyCheck projectCheck = evaluateAndRequireAllow(
                         request, record, authenticated, PolicyTarget.PROJECT);
                 if (projectCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
@@ -182,7 +182,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 return decision(MediaSourceAuthorizationContracts.Status.STALE);
             }
             PolicyDecisionRecord projectPolicy = null;
-            if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+            if (request.useMode() != MediaSourceAuthorizationContracts.UseMode.PROCESSING) {
                 PolicyCheck projectCheck = evaluateAndRequireAllow(
                         request, initial.source(), authenticated, PolicyTarget.PROJECT);
                 if (projectCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
@@ -388,7 +388,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     private static SourceRecord readRecord(Connection connection, String tenantId, String artifactId,
                                            String sourceVersion, boolean lock) throws SQLException {
         String sql = """
-                SELECT source_sha256,principal_id,source_owner_id,source_kind,human_consent_disposition,
+                SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,human_consent_disposition,
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at
@@ -421,6 +421,16 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         || record.allowedRegions().contains(
                                 request.processingRegion().toLowerCase(java.util.Locale.ROOT)))
                 && record.allowedProviderRetentions().contains(request.providerRetention());
+        if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+            var project = request.projectReferenceBinding();
+            scoped &= !record.sourceWorkspaceId().isBlank()
+                    && record.sourceWorkspaceId().equals(project.sourceWorkspaceId());
+        } else if (request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING) {
+            var project = request.workspaceProcessingBinding();
+            scoped &= !record.sourceWorkspaceId().isBlank()
+                    && record.sourceWorkspaceId().equals(project.sourceWorkspaceId());
+        }
         return scoped
                 ? MediaSourceAuthorizationContracts.Status.ALLOWED
                 : MediaSourceAuthorizationContracts.Status.DENIED;
@@ -564,7 +574,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     insert.setLong(16, current.revocationEpoch());
                     insert.setLong(17, now.toEpochMilli());
                     insert.setLong(18, expiresAt.toEpochMilli());
-                    var projectContext = request.projectReferenceBinding();
+                    ProjectContext projectContext = projectContext(request);
                     insert.setString(19, request.useMode().name());
                     insert.setString(20, projectContext == null ? "" : projectContext.workspaceId());
                     insert.setString(21, projectContext == null ? "" : projectContext.sourceWorkspaceId());
@@ -614,7 +624,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
                 verifiedAt, expiresAt, request.sourceVersionId(), request.useMode(),
-                request.projectReferenceBinding());
+                request.projectReferenceBinding(), request.workspaceProcessingBinding());
     }
 
     private record DecisionRow(
@@ -624,6 +634,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             ProviderDataRetention retention, String policyDecisionId, String projectPolicyDecisionId,
             String policyVersion, MediaSourceAuthorizationContracts.UseMode useMode,
             MediaSourceAuthorizationContracts.ProjectReferenceBinding projectReferenceBinding,
+            MediaSourceAuthorizationContracts.WorkspaceProcessingBinding workspaceProcessingBinding,
             long revocationEpoch, Instant decidedAt, Instant expiresAt, Instant revokedAt) {
         boolean matches(
                 MediaSourceAuthorizationContracts.Request request,
@@ -647,6 +658,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     && retention == request.providerRetention()
                     && useMode == request.useMode()
                     && Objects.equals(projectReferenceBinding, request.projectReferenceBinding())
+                    && Objects.equals(workspaceProcessingBinding, request.workspaceProcessingBinding())
                     && AUTHORITY_ID.equals(evidence.authorityId())
                     && decisionId.equals(evidence.decisionId())
                     && decisionId.equals(evidence.rightsDecisionId())
@@ -691,7 +703,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), decision.revocationEpoch(),
                 decision.decidedAt(), decision.expiresAt(), request.sourceVersionId(), decision.useMode(),
-                decision.projectReferenceBinding());
+                decision.projectReferenceBinding(), decision.workspaceProcessingBinding());
     }
 
     private static boolean matches(
@@ -747,7 +759,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         row.getString("policy_decision_id"), row.getString("project_policy_decision_id"),
                         row.getString("policy_version"),
                         MediaSourceAuthorizationContracts.UseMode.valueOf(row.getString("use_mode")),
-                        projectReferenceBinding(row),
+                        projectReferenceBinding(row), workspaceProcessingBinding(row),
                         row.getLong("revocation_epoch"),
                         Instant.ofEpochMilli(row.getLong("decided_at")),
                         Instant.ofEpochMilli(row.getLong("expires_at")),
@@ -758,13 +770,46 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     private static MediaSourceAuthorizationContracts.ProjectReferenceBinding projectReferenceBinding(ResultSet row)
             throws SQLException {
-        if (MediaSourceAuthorizationContracts.UseMode.PROCESSING.name().equals(row.getString("use_mode"))) {
+        if (!MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE.name()
+                .equals(row.getString("use_mode"))) {
             return null;
         }
         return new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
                 row.getString("source_workspace_id"), row.getString("workspace_id"), row.getString("project_id"),
                 row.getString("expected_head_revision_id"), row.getString("project_revision_id"),
                 row.getString("timeline_id"), row.getString("timeline_semantic_version_id"));
+    }
+
+    private static MediaSourceAuthorizationContracts.WorkspaceProcessingBinding workspaceProcessingBinding(
+            ResultSet row) throws SQLException {
+        if (!MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING.name()
+                .equals(row.getString("use_mode"))) {
+            return null;
+        }
+        return new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                row.getString("source_workspace_id"), row.getString("workspace_id"), row.getString("project_id"),
+                row.getString("expected_head_revision_id"), row.getString("project_revision_id"),
+                row.getString("timeline_id"), row.getString("timeline_semantic_version_id"));
+    }
+
+    private record ProjectContext(String sourceWorkspaceId, String workspaceId, String projectId,
+                                  String expectedHeadRevisionId, String projectRevisionId, String timelineId,
+                                  String timelineSemanticVersionId) { }
+
+    private static ProjectContext projectContext(MediaSourceAuthorizationContracts.Request request) {
+        if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+            var context = request.projectReferenceBinding();
+            return new ProjectContext(context.sourceWorkspaceId(), context.workspaceId(), context.projectId(),
+                    context.expectedHeadRevisionId(), context.projectRevisionId(), context.timelineId(),
+                    context.timelineSemanticVersionId());
+        }
+        if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING) {
+            var context = request.workspaceProcessingBinding();
+            return new ProjectContext(context.sourceWorkspaceId(), context.workspaceId(), context.projectId(),
+                    context.expectedHeadRevisionId(), context.projectRevisionId(), context.timelineId(),
+                    context.timelineSemanticVersionId());
+        }
+        return null;
     }
 
     /**
@@ -817,12 +862,17 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         PolicyBinding binding = policyBinding.get();
         boolean localReference = request.useMode()
                 == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE;
+        boolean workspaceProcessing = request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING;
         String targetType = target == PolicyTarget.PROJECT ? "MEDIA_PROJECT" : "MEDIA_SOURCE_ARTIFACT";
         String targetId = target == PolicyTarget.PROJECT
-                ? request.projectReferenceBinding().projectId() : request.artifactId();
+                ? (localReference ? request.projectReferenceBinding().projectId()
+                        : request.workspaceProcessingBinding().projectId())
+                : request.artifactId();
         String actionClass = switch (target) {
-            case PROJECT -> "WRITE_REVERSIBLE";
-            case SOURCE_ARTIFACT -> localReference ? "READ" : "CALL_EXTERNAL";
+            case PROJECT -> localReference ? "WRITE_REVERSIBLE" : "WRITE_IRREVERSIBLE";
+            case SOURCE_ARTIFACT -> localReference || workspaceProcessing
+                    && request.processingBoundary() == ProcessingBoundary.LOCAL ? "READ" : "CALL_EXTERNAL";
         };
         PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
                 .principalId(request.principalId())
@@ -868,6 +918,10 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             String targetType,
             String targetId) {
         java.util.Map<String, String> attributes = new java.util.LinkedHashMap<>();
+        boolean localReference = request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE;
+        boolean workspaceProcessing = request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING;
         attributes.put("actorPrincipalId", authenticatedPrincipalId);
         attributes.put("operation", request.operation());
         attributes.put("policyTargetType", targetType);
@@ -881,18 +935,31 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         if (!request.providerVersion().isBlank()) attributes.put("providerVersion", request.providerVersion());
         attributes.put("processingBoundary", request.processingBoundary().name());
         attributes.put("provenanceRef", record.provenanceRef());
-        if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+        if (request.useMode() != MediaSourceAuthorizationContracts.UseMode.PROCESSING) {
             attributes.put("effectMode", request.useMode().name());
-            var context = request.projectReferenceBinding();
-            attributes.put("workspaceId", targetType.equals("MEDIA_SOURCE_ARTIFACT")
-                    ? context.sourceWorkspaceId() : context.workspaceId());
-            attributes.put("sourceWorkspaceId", context.sourceWorkspaceId());
-            attributes.put("projectWorkspaceId", context.workspaceId());
-            attributes.put("projectId", context.projectId());
-            attributes.put("expectedHeadRevisionId", context.expectedHeadRevisionId());
-            attributes.put("projectRevisionId", context.projectRevisionId());
-            attributes.put("timelineId", context.timelineId());
-            attributes.put("timelineSemanticVersionId", context.timelineSemanticVersionId());
+            if (localReference) {
+                var context = request.projectReferenceBinding();
+                attributes.put("workspaceId", targetType.equals("MEDIA_SOURCE_ARTIFACT")
+                        ? context.sourceWorkspaceId() : context.workspaceId());
+                attributes.put("sourceWorkspaceId", context.sourceWorkspaceId());
+                attributes.put("projectWorkspaceId", context.workspaceId());
+                attributes.put("projectId", context.projectId());
+                attributes.put("expectedHeadRevisionId", context.expectedHeadRevisionId());
+                attributes.put("projectRevisionId", context.projectRevisionId());
+                attributes.put("timelineId", context.timelineId());
+                attributes.put("timelineSemanticVersionId", context.timelineSemanticVersionId());
+            } else if (workspaceProcessing) {
+                var context = request.workspaceProcessingBinding();
+                attributes.put("workspaceId", targetType.equals("MEDIA_SOURCE_ARTIFACT")
+                        ? context.sourceWorkspaceId() : context.workspaceId());
+                attributes.put("sourceWorkspaceId", context.sourceWorkspaceId());
+                attributes.put("projectWorkspaceId", context.workspaceId());
+                attributes.put("projectId", context.projectId());
+                attributes.put("expectedHeadRevisionId", context.expectedHeadRevisionId());
+                attributes.put("projectRevisionId", context.projectRevisionId());
+                attributes.put("timelineId", context.timelineId());
+                attributes.put("timelineSemanticVersionId", context.timelineSemanticVersionId());
+            }
         }
         if (!record.consentDecisionId().isBlank()) {
             attributes.put("consentReference", record.consentDecisionId());

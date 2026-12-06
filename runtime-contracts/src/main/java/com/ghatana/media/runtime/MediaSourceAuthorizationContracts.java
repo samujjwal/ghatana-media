@@ -23,8 +23,11 @@ import java.util.Set;
 public final class MediaSourceAuthorizationContracts {
     private MediaSourceAuthorizationContracts() { }
 
-    /** Identifies the effect this source-use decision authorizes; it never implies a broader use. */
-    public enum UseMode { PROCESSING, LOCAL_METADATA_REFERENCE }
+    /**
+     * Identifies the exact source effect; {@code PROCESSING} is generic, while project use has byte-consuming and
+     * metadata-only variants. No mode implies a broader use.
+     */
+    public enum UseMode { PROCESSING, WORKSPACE_BOUND_PROCESSING, LOCAL_METADATA_REFERENCE }
 
     /** Exact source and target workspace plus project/timeline context for a providerless source reference. */
     public record ProjectReferenceBinding(
@@ -46,8 +49,33 @@ public final class MediaSourceAuthorizationContracts {
         }
     }
 
+    /** Exact project context for a byte-consuming operation; unlike metadata reference, this binds provider access. */
+    public record WorkspaceProcessingBinding(
+            String sourceWorkspaceId,
+            String workspaceId,
+            String projectId,
+            String expectedHeadRevisionId,
+            String projectRevisionId,
+            String timelineId,
+            String timelineSemanticVersionId) {
+        public WorkspaceProcessingBinding {
+            sourceWorkspaceId = required(sourceWorkspaceId, "sourceWorkspaceId");
+            workspaceId = required(workspaceId, "workspaceId");
+            projectId = required(projectId, "projectId");
+            expectedHeadRevisionId = required(expectedHeadRevisionId, "expectedHeadRevisionId");
+            projectRevisionId = required(projectRevisionId, "projectRevisionId");
+            timelineId = required(timelineId, "timelineId");
+            timelineSemanticVersionId = required(timelineSemanticVersionId, "timelineSemanticVersionId");
+        }
+    }
+
     public static final String ATTACH_SOURCE_OPERATION = "media.operation-slice.attach-source-asset";
     public static final String ATTACH_SOURCE_PURPOSE = "media.project.source-asset.attach";
+    /** Exact existing submit-render operation, scoped here to project source use for the DEV_ONLY renderer. */
+    public static final String PROJECT_RENDER_OPERATION = "media.operation.action.submit-render";
+    public static final String PROJECT_RENDER_PURPOSE = "media.project.render";
+    public static final String PROJECT_RENDER_PROVIDER = "media.dev.project-render";
+    public static final String PROJECT_RENDER_PROVIDER_VERSION = "dev-v1";
 
     public enum Status { ALLOWED, DENIED, REVOKED, STALE, UNAVAILABLE }
 
@@ -104,7 +132,8 @@ public final class MediaSourceAuthorizationContracts {
             ProviderDataRetention providerRetention,
             String sourceVersionId,
             UseMode useMode,
-            ProjectReferenceBinding projectReferenceBinding) {
+            ProjectReferenceBinding projectReferenceBinding,
+            WorkspaceProcessingBinding workspaceProcessingBinding) {
         public Request {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
@@ -124,8 +153,15 @@ public final class MediaSourceAuthorizationContracts {
             if (useMode == UseMode.PROCESSING) {
                 providerId = required(providerId, "providerId");
                 providerVersion = required(providerVersion, "providerVersion");
-                if (projectReferenceBinding != null) {
-                    throw new IllegalArgumentException("processing authorization cannot carry project reference context");
+                if (projectReferenceBinding != null || workspaceProcessingBinding != null) {
+                    throw new IllegalArgumentException("generic processing authorization cannot carry project context");
+                }
+            } else if (useMode == UseMode.WORKSPACE_BOUND_PROCESSING) {
+                providerId = required(providerId, "providerId");
+                providerVersion = required(providerVersion, "providerVersion");
+                if (projectReferenceBinding != null || workspaceProcessingBinding == null) {
+                    throw new IllegalArgumentException(
+                            "workspace-bound processing requires its exact project-processing context");
                 }
             } else {
                 providerId = absentProvider(providerId, "providerId");
@@ -136,11 +172,22 @@ public final class MediaSourceAuthorizationContracts {
                         || processingBoundary != ProcessingBoundary.LOCAL
                         || !"local".equals(processingRegion)
                         || providerRetention != ProviderDataRetention.NONE
-                        || projectReferenceBinding == null) {
+                        || projectReferenceBinding == null || workspaceProcessingBinding != null) {
                     throw new IllegalArgumentException(
                             "local metadata-reference authorization requires the exact attach operation, local boundary, no provider, no retention, and project context");
                 }
             }
+        }
+
+        /** Source-compatible constructor for existing processing and metadata-reference callers. */
+        public Request(String tenantId, String principalId, String artifactId, ArtifactVersion sourceVersion,
+                String sourceSha256, String operation, String purpose, String providerId, String providerVersion,
+                ProcessingBoundary processingBoundary, String processingRegion,
+                ProviderDataRetention providerRetention, String sourceVersionId, UseMode useMode,
+                ProjectReferenceBinding projectReferenceBinding) {
+            this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, operation, purpose, providerId,
+                    providerVersion, processingBoundary, processingRegion, providerRetention, sourceVersionId,
+                    useMode, projectReferenceBinding, null);
         }
 
         /** Existing processing contract: unchanged callers remain explicit processing requests. */
@@ -210,7 +257,8 @@ public final class MediaSourceAuthorizationContracts {
             Instant expiresAt,
             String sourceVersionId,
             UseMode useMode,
-            ProjectReferenceBinding projectReferenceBinding) {
+            ProjectReferenceBinding projectReferenceBinding,
+            WorkspaceProcessingBinding workspaceProcessingBinding) {
         public Evidence {
             authorityId = required(authorityId, "authorityId");
             decisionId = required(decisionId, "decisionId");
@@ -233,8 +281,15 @@ public final class MediaSourceAuthorizationContracts {
             if (useMode == UseMode.PROCESSING) {
                 providerId = required(providerId, "providerId");
                 providerVersion = required(providerVersion, "providerVersion");
-                if (projectReferenceBinding != null) {
-                    throw new IllegalArgumentException("processing evidence cannot carry project reference context");
+                if (projectReferenceBinding != null || workspaceProcessingBinding != null) {
+                    throw new IllegalArgumentException("generic processing evidence cannot carry project context");
+                }
+            } else if (useMode == UseMode.WORKSPACE_BOUND_PROCESSING) {
+                providerId = required(providerId, "providerId");
+                providerVersion = required(providerVersion, "providerVersion");
+                if (projectReferenceBinding != null || workspaceProcessingBinding == null) {
+                    throw new IllegalArgumentException(
+                            "workspace-bound processing evidence requires its exact project-processing context");
                 }
             } else {
                 providerId = absentProvider(providerId, "providerId");
@@ -245,7 +300,7 @@ public final class MediaSourceAuthorizationContracts {
                         || processingBoundary != ProcessingBoundary.LOCAL
                         || !"local".equals(processingRegion)
                         || providerRetention != ProviderDataRetention.NONE
-                        || projectReferenceBinding == null) {
+                        || projectReferenceBinding == null || workspaceProcessingBinding != null) {
                     throw new IllegalArgumentException(
                             "local metadata-reference evidence requires the exact attach operation, local boundary, no provider, no retention, and project context");
                 }
@@ -257,10 +312,10 @@ public final class MediaSourceAuthorizationContracts {
             rightsDecisionId = required(rightsDecisionId, "rightsDecisionId");
             policyDecisionId = required(policyDecisionId, "policyDecisionId");
             projectPolicyDecisionId = optional(projectPolicyDecisionId);
-            if (useMode == UseMode.LOCAL_METADATA_REFERENCE && projectPolicyDecisionId.isBlank()
-                    || useMode == UseMode.LOCAL_METADATA_REFERENCE
-                            && projectPolicyDecisionId.equals(policyDecisionId)
-                    || useMode == UseMode.PROCESSING && !projectPolicyDecisionId.isBlank()) {
+            boolean hasProjectPolicy = useMode != UseMode.PROCESSING;
+            if (hasProjectPolicy && projectPolicyDecisionId.isBlank()
+                    || hasProjectPolicy && projectPolicyDecisionId.equals(policyDecisionId)
+                    || !hasProjectPolicy && !projectPolicyDecisionId.isBlank()) {
                 throw new IllegalArgumentException(
                         "source and project policy evidence must be separate and match the source-use mode");
             }
@@ -299,6 +354,27 @@ public final class MediaSourceAuthorizationContracts {
             } else {
                 throw new IllegalArgumentException("unknown source kind cannot produce ALLOWED evidence");
             }
+        }
+
+        /** Source-compatible constructor for existing canonical evidence callers. */
+        public Evidence(
+                String authorityId, String decisionId, String tenantId, String principalId, String sourceOwnerId,
+                String artifactId, ArtifactVersion sourceVersion, String sourceSha256, String operation,
+                String purpose, String providerId, String providerVersion, ProcessingBoundary processingBoundary,
+                String processingRegion, ProviderDataRetention providerRetention, Set<String> allowedOperations,
+                Set<String> allowedRegions, Set<ProviderDataRetention> allowedProviderRetentions,
+                String rightsDecisionId, String policyDecisionId, String projectPolicyDecisionId,
+                String policyVersion, SourceKind sourceKind, HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, String sourceClockEvidenceRef, long revocationEpoch,
+                Instant verifiedAt, Instant expiresAt, String sourceVersionId, UseMode useMode,
+                ProjectReferenceBinding projectReferenceBinding) {
+            this(authorityId, decisionId, tenantId, principalId, sourceOwnerId, artifactId, sourceVersion,
+                    sourceSha256, operation, purpose, providerId, providerVersion, processingBoundary,
+                    processingRegion, providerRetention, allowedOperations, allowedRegions,
+                    allowedProviderRetentions, rightsDecisionId, policyDecisionId, projectPolicyDecisionId,
+                    policyVersion, sourceKind, humanConsentDisposition, consentDecisionId,
+                    sourceClockEvidenceRef, revocationEpoch, verifiedAt, expiresAt, sourceVersionId,
+                    useMode, projectReferenceBinding, null);
         }
 
         /** Compatibility constructor; evidence without a canonical source ID cannot match an exact request. */
@@ -375,9 +451,9 @@ public final class MediaSourceAuthorizationContracts {
                     && providerRetention == request.providerRetention()
                     && useMode == request.useMode()
                     && ((useMode == UseMode.PROCESSING && projectPolicyDecisionId.isBlank())
-                            || (useMode == UseMode.LOCAL_METADATA_REFERENCE
-                                    && !projectPolicyDecisionId.isBlank()))
-                    && Objects.equals(projectReferenceBinding, request.projectReferenceBinding());
+                            || (useMode != UseMode.PROCESSING && !projectPolicyDecisionId.isBlank()))
+                    && Objects.equals(projectReferenceBinding, request.projectReferenceBinding())
+                    && Objects.equals(workspaceProcessingBinding, request.workspaceProcessingBinding());
         }
 
         public boolean currentAt(Clock clock) {

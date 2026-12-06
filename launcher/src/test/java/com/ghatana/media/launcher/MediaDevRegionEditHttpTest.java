@@ -9,6 +9,9 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.InMemoryMediaRegionEditLedger;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaRegionEditLedgerContracts.Version;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -42,6 +45,7 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * J-11 DEV_ONLY tracked region edit over the real HTTP host, filter, artifact store and REAL FFmpeg/ffprobe, with an
@@ -94,19 +98,21 @@ class MediaDevRegionEditHttpTest {
     }
 
     /** A fixture: one launcher-produced-looking tracks artifact registered under a completed vision.track ledger entry. */
-    private record Harness(MediaRuntime runtime, HttpServer server, MediaDevRequestLedger requestLedger, String base,
+    private record Harness(MediaRuntime runtime, MediaDevRegionEditRuntime edits, HttpServer server,
+                           MediaDevRequestLedger requestLedger, String base,
                            MediaArtifact video, byte[] videoBytes, long[] pts, MediaArtifact tracks) { }
 
     private Harness harness() throws Exception {
         MediaRuntime runtime = runtime();
         MediaDevRequestLedger requestLedger = MediaDevRequestLedger.inMemory();
-        HttpServer server = server(runtime, requestLedger);
+        MediaDevRegionEditRuntime edits = regionEditRuntime(runtime, requestLedger);
+        HttpServer server = server(runtime, edits);
         byte[] bytes = generateVfr();
         MediaArtifact video = upload(runtime, "motion.mp4", "video/mp4", bytes);
         admitted.add(video.artifactId());
         long[] pts = probePts(root.resolve("clip.mp4"));
         MediaArtifact tracks = registerTrack(runtime, requestLedger, video, pts, "track-req-1", true);
-        return new Harness(runtime, server, requestLedger, base(server), video, bytes, pts, tracks);
+        return new Harness(runtime, edits, server, requestLedger, base(server), video, bytes, pts, tracks);
     }
 
     // ------------------------------------------------------------------ tests
@@ -239,6 +245,54 @@ class MediaDevRegionEditHttpTest {
     }
 
     @Test
+    void undoRequiresArtifactDeriveScopeBeforeLedgerMutation() throws Exception {
+        Harness h = harness();
+        try {
+            createLineage(h, "line-scope");
+            HttpResponse<String> edit = send(h.base(), "POST", LINEAGES + "/line-scope/edits",
+                    editBody("scope-edit", 1, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
+            assertThat(edit.statusCode()).as(edit.body()).isEqualTo(201);
+            List<Version> beforeDeniedUndo = h.edits().versions(TENANT, OWNER, "line-scope");
+            List<String> deniedScopes = new ArrayList<>();
+            AuthenticatedPrincipal principal = new AuthenticatedPrincipal(TENANT, OWNER,
+                    java.time.Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+            var deniedContext = new MediaDevProjectRenderRuntime.RegistrationContext(principal, "workspace-test",
+                    "scope-undo", operationScope -> {
+                        deniedScopes.add(operationScope);
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER,
+                                "workspace-test", MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+
+            assertThatThrownBy(() -> h.edits().undo(deniedContext, TENANT, OWNER, "line-scope",
+                    new MediaDevRegionEditRuntime.UndoRequest("scope-undo", 2)))
+                    .isInstanceOf(SecurityException.class);
+            assertThat(deniedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(h.edits().versions(TENANT, OWNER, "line-scope")).isEqualTo(beforeDeniedUndo);
+
+            List<String> allowedScopes = new ArrayList<>();
+            var allowedContext = new MediaDevProjectRenderRuntime.RegistrationContext(principal, "workspace-test",
+                    "scope-undo", operationScope -> {
+                        allowedScopes.add(operationScope);
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER,
+                                "workspace-test", operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            var undone = h.edits().undo(allowedContext, TENANT, OWNER, "line-scope",
+                    new MediaDevRegionEditRuntime.UndoRequest("scope-undo", 2));
+            assertThat(undone.version().kind().name()).isEqualTo("UNDO");
+            assertThat(h.edits().versions(TENANT, OWNER, "line-scope")).hasSize(beforeDeniedUndo.size() + 1);
+            assertThat(allowedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        } finally {
+            h.server().stop(0);
+        }
+    }
+
+    @Test
     void blurAndFillAndALossyEncodeAreMeasuredAndStackedEditsUndoOneAtATime() throws Exception {
         Harness h = harness();
         try {
@@ -333,7 +387,7 @@ class MediaDevRegionEditHttpTest {
             createLineage(h, "line-5");
             // 1. Uploaded JSON that merely claims to be a tracks artifact (no launcher ledger entry produced it).
             MediaArtifact forged = registerTrack(h.runtime(), h.requestLedger(), h.video(), h.pts(), "forged-req", false);
-            Harness forgedHarness = new Harness(h.runtime(), h.server(), h.requestLedger(), h.base(), h.video(), h.videoBytes(),
+            Harness forgedHarness = new Harness(h.runtime(), h.edits(), h.server(), h.requestLedger(), h.base(), h.video(), h.videoBytes(),
                     h.pts(), forged);
             HttpResponse<String> response = send(h.base(), "POST", LINEAGES + "/line-5/edits",
                     editBody("t-1", 1, forgedHarness, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
@@ -345,7 +399,7 @@ class MediaDevRegionEditHttpTest {
             MediaArtifact other = upload(h.runtime(), "other.mp4", "video/mp4", otherBytes);
             admitted.add(other.artifactId());
             MediaArtifact foreign = registerTrack(h.runtime(), h.requestLedger(), other, h.pts(), "foreign-req", true);
-            Harness foreignHarness = new Harness(h.runtime(), h.server(), h.requestLedger(), h.base(), h.video(), h.videoBytes(),
+            Harness foreignHarness = new Harness(h.runtime(), h.edits(), h.server(), h.requestLedger(), h.base(), h.video(), h.videoBytes(),
                     h.pts(), foreign);
             HttpResponse<String> mismatch = send(h.base(), "POST", LINEAGES + "/line-5/edits",
                     editBody("t-2", 1, foreignHarness, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
@@ -572,18 +626,21 @@ class MediaDevRegionEditHttpTest {
         return x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3];
     }
 
-    private HttpServer server(MediaRuntime runtime, MediaDevRequestLedger requestLedger) throws Exception {
+    private HttpServer server(MediaRuntime runtime, MediaDevRegionEditRuntime edits) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
-        MediaDevRegionEditRuntime edits = new MediaDevRegionEditRuntime(runtime, ffmpeg, ffprobe,
-                new InMemoryMediaRegionEditLedger(), requestLedger, resolver,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime));
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevRegionEdit(edits);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
         return server;
+    }
+
+    private MediaDevRegionEditRuntime regionEditRuntime(MediaRuntime runtime, MediaDevRequestLedger requestLedger) {
+        return new MediaDevRegionEditRuntime(runtime, ffmpeg, ffprobe,
+                new InMemoryMediaRegionEditLedger(), requestLedger, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime));
     }
 
     private static MediaRuntime runtime() throws Exception {

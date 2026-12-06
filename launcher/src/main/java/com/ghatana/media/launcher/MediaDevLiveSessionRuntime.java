@@ -223,7 +223,14 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
 
     private final MediaRuntime runtime;
     private final RightsConsentResolver rights;
-    private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
+    /** Failure-injection seam for legacy per-output tests; production uses the consent-locked batch publisher. */
+    @FunctionalInterface
+    interface TestRegistrar {
+        MediaDevProjectRenderRuntime.Registered register(String tenantId, String principalId, UploadRequest request,
+                                                          String idempotencyKey, byte[] bytes);
+    }
+
+    private final TestRegistrar registrar;
     private final Config config;
     private final Clock clock;
     private final Semaphore budget;
@@ -245,7 +252,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
     volatile SpoolWriteHook beforeSpoolWrite;
 
     MediaDevLiveSessionRuntime(MediaRuntime runtime, RightsConsentResolver rights,
-                               MediaDevProjectRenderRuntime.OutputRegistrar registrar, Config config, Clock clock) {
+                               TestRegistrar registrar, Config config, Clock clock) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = registrar; // Only explicit failure-injection fixtures supply a per-output registrar.

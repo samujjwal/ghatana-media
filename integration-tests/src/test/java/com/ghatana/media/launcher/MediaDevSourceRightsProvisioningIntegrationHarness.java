@@ -145,12 +145,6 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
             // the authenticated upload API below, which rechecks the current workspace authority from the OIDC token.
             MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
                 @Override
-                public MediaDevProjectRenderRuntime.Registered register(String requestTenant, String requestPrincipal,
-                        UploadRequest request, String idempotencyKey, byte[] bytes) {
-                    throw new SecurityException("source-rights fixture requires a server-resolved workspace context");
-                }
-
-                @Override
                 public MediaDevProjectRenderRuntime.Registered register(
                         MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
                         String idempotencyKey, byte[] bytes) {
@@ -195,7 +189,8 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
     private static MediaDevProjectRenderRuntime.RegistrationContext fixtureRegistrationContext(
             AuthenticatedPrincipal identity, String workspaceId, String requestId) {
         return new MediaDevProjectRenderRuntime.RegistrationContext(identity, workspaceId, requestId, operationScope -> {
-            if (!MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE.equals(operationScope)) {
+            if (!MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE.equals(operationScope)
+                    && !MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE.equals(operationScope)) {
                 throw new SecurityException("source-rights fixture does not authorize this operation");
             }
             return new MediaDevProjectRenderRuntime.RegistrationAuthority(identity.tenantId(), identity.principalId(),

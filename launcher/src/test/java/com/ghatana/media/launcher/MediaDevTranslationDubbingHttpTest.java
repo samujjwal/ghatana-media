@@ -8,6 +8,8 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
@@ -51,6 +53,7 @@ import static org.mockito.Mockito.spy;
 class MediaDevTranslationDubbingHttpTest {
     private static final String OWNER = "test-principal-owner";
     private static final String OTHER = "test-principal-other";
+    private static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
     private static final Set<String> PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
             "media:project:dev:write", "media:artifact:read", "media:artifact:create");
     private static final Set<String> READ_ONLY = Set.of("media:project:dev:read", "media:artifact:read");
@@ -545,10 +548,22 @@ class MediaDevTranslationDubbingHttpTest {
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaDevProjectRenderRuntime.OutputRegistrar canonical = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
-        MediaDevProjectRenderRuntime.OutputRegistrar counting = (tenant, principal, request, key, bytes) -> {
-            var registered = canonical.register(tenant, principal, request, key, bytes);
-            if (!registered.replayed()) registrations.incrementAndGet();
-            return registered;
+        MediaDevProjectRenderRuntime.OutputRegistrar counting = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes) {
+                var registered = canonical.register(context, request, key, bytes);
+                if (!registered.replayed()) registrations.incrementAndGet();
+                return registered;
+            }
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes,
+                    Runnable beforeCommit) {
+                var registered = canonical.register(context, request, key, bytes, beforeCommit);
+                if (!registered.replayed()) registrations.incrementAndGet();
+                return registered;
+            }
         };
         MediaDevDubSupport support = new MediaDevDubSupport(runtime, counting, resolver);
         MediaDevTranslationRuntime translations = new MediaDevTranslationRuntime(runtime, support, engine,
@@ -597,10 +612,13 @@ class MediaDevTranslationDubbingHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         Map<String, Object> metadata) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(TENANT, OWNER,
+                java.time.Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + name + "-" + digest);
-        runtime.appendChunk(TENANT, OWNER, session.uploadId(), 0, bytes);
-        return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + name + "-" + digest,
+                principal, "fixture-" + name, WORKSPACE);
+        runtime.appendUploadChunk(principal, session.uploadId(), 0, bytes);
+        return runtime.completeUpload(principal, session.uploadId());
     }
 
     private static byte[] content(MediaRuntime runtime, String artifactId) throws Exception {

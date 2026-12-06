@@ -4,7 +4,10 @@ import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.messaging.EventEnvelope;
 import com.ghatana.messaging.SimpleEventId;
 import org.junit.jupiter.api.Test;
@@ -31,15 +34,75 @@ class MediaLifecycleEventConsumerTest {
         var store = new MemoryProjection();
         var consumer = consumer(true, store, LogicalJobStatus.RUNNING);
         var accepted = envelope(event("media.job.accepted", 2));
-        var applied = consumer.consume("consumer-a", accepted);
+        var applied = consumeScoped(consumer, "consumer-a", accepted);
         assertThat(applied.disposition()).isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
         assertThat(applied.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
         assertThat(applied.terminalReadbackRequired()).isFalse();
-        assertThat(consumer.consume("consumer-a", accepted).disposition())
+        assertThat(consumeScoped(consumer, "consumer-a", accepted).disposition())
                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
-        assertThat(consumer.consume("consumer-a", envelope(event("media.job.cancel_requested", 1))).disposition())
+        assertThat(consumeScoped(consumer, "consumer-a", envelope(event("media.job.cancel_requested", 1))).disposition())
                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.OUT_OF_ORDER);
-        assertThat(store.applied).hasSize(1);
+        assertThat(store.scopedApplied).hasSize(1);
+    }
+
+    @Test
+    void workspaceProjectionRequiresDistinctCurrentEffectAuthorityAndRevalidatesAfterCommit() {
+        var event = event("media.job.accepted", 1);
+        var message = envelope(event);
+        var store = new MemoryProjection();
+        int[] authorityChecks = {0};
+        var authorization = new MediaLifecycleEventConsumer.Authorization() {
+            @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return false; }
+            @Override public boolean mayApplyProjection(
+                    Scope scope, String subscriptionId, MediaPublicLifecycleEvent candidate) {
+                authorityChecks[0]++;
+                return scope.workspaceId().equals("workspace-a")
+                        && subscriptionId.equals("media.lifecycle.v1")
+                        && scope.operationScope().equals("subscriber-effect-test")
+                        && candidate.eventRef().equals(event.eventRef())
+                        && authorityChecks[0] == 1;
+            }
+            @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return false; }
+        };
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, authorization, store,
+                (principal, tenant, jobRef) -> Optional.empty());
+
+        assertThatThrownBy(() -> consumer.consume(projectionScope(
+                "consumer-a", "tenant-private", "workspace-a",
+                "subscriber-effect-test", Instant.now().minusSeconds(31)), "media.lifecycle.v1", message))
+                .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
+                .isEqualTo(MediaLifecycleEventConsumer.Failure.UNAVAILABLE);
+        assertThat(store.scopedApplied).isEmpty();
+
+        // The first current decision permits the durable effect; revocation at post-commit
+        // revalidation returns without authorizing the caller to ACK the delivery.
+        assertThatThrownBy(() -> consumer.consume(projectionScope(
+                "consumer-a", "tenant-private", "workspace-a",
+                "subscriber-effect-test", Instant.now()), "media.lifecycle.v1", message))
+                .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
+                .isEqualTo(MediaLifecycleEventConsumer.Failure.FORBIDDEN);
+        assertThat(authorityChecks[0]).isEqualTo(2);
+        assertThat(store.scopedApplied).hasSize(1);
+    }
+
+    @Test
+    void contextlessPostgresqlStyleProjectionStoreCannotBeUsedAsSubscriberEffect() {
+        MediaLifecycleEventConsumer.ProjectionStore store = new MemoryProjection() {
+            @Override
+            public synchronized MediaLifecycleEventConsumer.ProjectionDisposition apply(
+                    String tenant, String aggregateType, String aggregateRef, long aggregateVersion,
+                    String eventRef, String payloadFingerprint) {
+                throw new MediaLifecycleEventConsumer.WorkspaceScopedReplayUnsupportedException();
+            }
+        };
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), store,
+                (principal, tenant, jobRef) -> Optional.empty());
+        assertThatThrownBy(() -> consumer.consume("consumer-a", envelope(event("media.job.accepted", 1))))
+                .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
+                .isEqualTo(MediaLifecycleEventConsumer.Failure.UNAVAILABLE);
     }
 
     @Test
@@ -128,7 +191,7 @@ class MediaLifecycleEventConsumerTest {
         var store = new MemoryProjection();
         var consumer = consumer(true, store, LogicalJobStatus.RUNNING);
         var original = event("media.job.accepted", 1);
-        assertThat(consumer.consume("consumer-a", envelope(original)).disposition())
+        assertThat(consumeScoped(consumer, "consumer-a", envelope(original)).disposition())
                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
 
         var secondTenant = new MediaPublicLifecycleEvent(original.schemaVersion(), original.eventRef(),
@@ -136,9 +199,9 @@ class MediaLifecycleEventConsumerTest {
                 original.correlationRef(), original.causationRef(), original.aggregateType(),
                 original.aggregateRef(), original.aggregateVersion(), original.classification(),
                 original.occurredAt(), original.appendFinality(), original.terminalReadbackRequired());
-        assertThat(consumer.consume("consumer-a", envelopeForTenant(secondTenant, "tenant-other")).disposition())
+        assertThat(consumeScoped(consumer, "consumer-a", envelopeForTenant(secondTenant, "tenant-other")).disposition())
                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
-        assertThat(store.applied).hasSize(2);
+        assertThat(store.scopedApplied).hasSize(2);
     }
 
     @Test
@@ -152,13 +215,13 @@ class MediaLifecycleEventConsumerTest {
                 original.aggregateVersion(), "INTERNAL", original.occurredAt(), original.appendFinality(),
                 original.terminalReadbackRequired());
 
-        assertThat(consumer.consume("consumer-a", envelope(original)).disposition())
+        assertThat(consumeScoped(consumer, "consumer-a", envelope(original)).disposition())
                 .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
-        assertThatThrownBy(() -> consumer.consume("consumer-a", envelope(alteredPayload)))
+        assertThatThrownBy(() -> consumeScoped(consumer, "consumer-a", envelope(alteredPayload)))
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.CONFLICTING_REPLAY);
-        assertThat(store.applied).hasSize(1);
+        assertThat(store.scopedApplied).hasSize(1);
     }
 
     @Test
@@ -279,12 +342,12 @@ class MediaLifecycleEventConsumerTest {
             var first = workers.submit(() -> {
                 ready.countDown();
                 start.await();
-                return consumer.consume("consumer-a", message).disposition();
+                return consumeScoped(consumer, "consumer-a", message).disposition();
             });
             var second = workers.submit(() -> {
                 ready.countDown();
                 start.await();
-                return consumer.consume("consumer-b", message).disposition();
+                return consumeScoped(consumer, "consumer-b", message).disposition();
             });
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             start.countDown();
@@ -292,13 +355,13 @@ class MediaLifecycleEventConsumerTest {
                     .containsExactlyInAnyOrder(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED,
                             MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
         }
-        assertThat(store.applied).hasSize(1);
+        assertThat(store.scopedApplied).hasSize(1);
     }
 
     @Test
     void terminalEventAppendRemainsNonfinalUntilSeparateAuthorizedReadback() {
         var consumer = consumer(true, new MemoryProjection(), LogicalJobStatus.RUNNING);
-        var observation = consumer.consume("consumer-a", envelope(event("media.job.completed", 4)));
+        var observation = consumeScoped(consumer, "consumer-a", envelope(event("media.job.completed", 4)));
         assertThat(observation.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
         assertThat(observation.terminalReadbackRequired()).isTrue();
 
@@ -419,10 +482,18 @@ class MediaLifecycleEventConsumerTest {
                             String ref, long version, String eventRef, String payloadFingerprint) {
                         throw new IllegalStateException("commit response lost");
                     }
+
+                    @Override
+                    public MediaLifecycleEventConsumer.ProjectionDisposition apply(
+                            Scope scope, String subscriptionId, String type, String ref,
+                            long version, String eventRef, String payloadFingerprint) {
+                        throw new IllegalStateException("commit response lost");
+                    }
                 };
         var uncertainStore = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), failingFingerprintAwareStore,
                 (principal, tenant, jobRef) -> Optional.empty());
-        assertThatThrownBy(() -> uncertainStore.consume("consumer-a", envelope(event("media.job.accepted", 1))))
+        assertThatThrownBy(() -> consumeScoped(uncertainStore, "consumer-a",
+                envelope(event("media.job.accepted", 1))))
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.CONSUMPTION_UNKNOWN);
@@ -451,22 +522,35 @@ class MediaLifecycleEventConsumerTest {
                         }
                         return disposition;
                     }
+
+                    @Override
+                    public MediaLifecycleEventConsumer.ProjectionDisposition apply(
+                            Scope scope, String subscriptionId, String aggregateType, String aggregateRef,
+                            long aggregateVersion, String eventRef, String payloadFingerprint) {
+                        var disposition = committed.apply(scope, subscriptionId, aggregateType, aggregateRef,
+                                aggregateVersion, eventRef, payloadFingerprint);
+                        if (loseFirstResponse[0]) {
+                            loseFirstResponse[0] = false;
+                            throw new IllegalStateException("projection commit response lost");
+                        }
+                        return disposition;
+                    }
                 };
         var consumer = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), commitThenLoseResponse,
                 (principal, tenant, jobRef) -> Optional.empty());
         var message = envelope(event("media.job.completed", 1));
 
-        assertThatThrownBy(() -> consumer.consume("consumer-a", message))
+        assertThatThrownBy(() -> consumeScoped(consumer, "consumer-a", message))
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.CONSUMPTION_UNKNOWN);
-        assertThat(committed.applied).hasSize(1);
+        assertThat(committed.scopedApplied).hasSize(1);
 
-        var replay = consumer.consume("consumer-a", message);
+        var replay = consumeScoped(consumer, "consumer-a", message);
         assertThat(replay.disposition()).isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
         assertThat(replay.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
         assertThat(replay.terminalReadbackRequired()).isTrue();
-        assertThat(committed.applied).hasSize(1);
+        assertThat(committed.scopedApplied).hasSize(1);
     }
 
     @Test
@@ -512,6 +596,8 @@ class MediaLifecycleEventConsumerTest {
     private static MediaLifecycleEventConsumer consumer(boolean allowed, MemoryProjection store, LogicalJobStatus status) {
         return new MediaLifecycleEventConsumer(REDACTOR, new MediaLifecycleEventConsumer.Authorization() {
             @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return allowed; }
+            @Override public boolean mayApplyProjection(
+                    Scope scope, String subscriptionId, MediaPublicLifecycleEvent event) { return allowed; }
             @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return allowed; }
         }, store, (principal, tenant, jobRef) -> Optional.of(
                 new MediaLifecycleEventConsumer.TerminalJobSnapshot(status, 5)));
@@ -520,8 +606,22 @@ class MediaLifecycleEventConsumerTest {
     private static MediaLifecycleEventConsumer.Authorization allowAll() {
         return new MediaLifecycleEventConsumer.Authorization() {
             @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return true; }
+            @Override public boolean mayApplyProjection(
+                    Scope scope, String subscriptionId, MediaPublicLifecycleEvent event) { return true; }
             @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return true; }
         };
+    }
+
+    private static MediaLifecycleEventConsumer.Observation consumeScoped(
+            MediaLifecycleEventConsumer consumer, String principal, EventEnvelope<?> envelope) {
+        return consumer.consume(projectionScope(principal, envelope.tenantId(), "workspace-a",
+                "subscriber-effect-test", Instant.now()), "media.lifecycle.v1", envelope);
+    }
+
+    private static Scope projectionScope(
+            String principal, String tenant, String workspace, String operation, Instant checkedAt) {
+        return new Scope(new AuthenticatedPrincipal(tenant, principal, checkedAt, AssuranceSource.OIDC_VERIFIED),
+                1L, workspace, operation, "membership-revision-1", checkedAt, checkedAt.plusSeconds(3_600));
     }
 
     private static MediaPublicLifecycleEvent event(String type, long version) {
@@ -561,10 +661,13 @@ class MediaLifecycleEventConsumerTest {
                 event.eventRef(), Map.of(), "application/json");
     }
 
-    private static final class MemoryProjection implements MediaLifecycleEventConsumer.ProjectionStore {
+    private static class MemoryProjection implements MediaLifecycleEventConsumer.ProjectionStore {
         private final Set<String> applied = new HashSet<>();
         private final Map<String, Long> versions = new java.util.HashMap<>();
         private final Map<String, String> payloadFingerprints = new java.util.HashMap<>();
+        private final Set<String> scopedApplied = new HashSet<>();
+        private final Map<String, Long> scopedVersions = new java.util.HashMap<>();
+        private final Map<String, String> scopedFingerprints = new java.util.HashMap<>();
 
         @Override
         public synchronized MediaLifecycleEventConsumer.ProjectionDisposition apply(String tenant, String aggregateType,
@@ -587,6 +690,26 @@ class MediaLifecycleEventConsumerTest {
             applied.add(eventKey);
             payloadFingerprints.put(eventKey, payloadFingerprint);
             versions.put(key, aggregateVersion);
+            return MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED;
+        }
+
+        @Override
+        public synchronized MediaLifecycleEventConsumer.ProjectionDisposition apply(
+                Scope scope, String subscriptionId, String aggregateType, String aggregateRef,
+                long aggregateVersion, String eventRef, String payloadFingerprint) {
+            String partition = scope.tenantId() + "/" + scope.workspaceId() + "/" + subscriptionId;
+            String aggregateKey = partition + "/" + aggregateType + "/" + aggregateRef;
+            String eventKey = partition + "/" + eventRef;
+            if (scopedApplied.contains(eventKey)) {
+                return scopedFingerprints.get(eventKey).equals(payloadFingerprint)
+                        ? MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE
+                        : MediaLifecycleEventConsumer.ProjectionDisposition.CONFLICTING_REPLAY;
+            }
+            long previous = scopedVersions.getOrDefault(aggregateKey, 0L);
+            if (aggregateVersion <= previous) return MediaLifecycleEventConsumer.ProjectionDisposition.OUT_OF_ORDER;
+            scopedApplied.add(eventKey);
+            scopedFingerprints.put(eventKey, payloadFingerprint);
+            scopedVersions.put(aggregateKey, aggregateVersion);
             return MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED;
         }
     }

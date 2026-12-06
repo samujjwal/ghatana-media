@@ -39,10 +39,23 @@ final class MediaDevVisionRoutes {
 
     private final MediaDevVisionRuntime vision;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     MediaDevVisionRoutes(MediaDevVisionRuntime vision, MediaRuntime runtime) {
+        this(vision, runtime, null);
+    }
+
+    MediaDevVisionRoutes(MediaDevVisionRuntime vision, MediaRuntime runtime,
+                         RegistrationContextResolver registrationContextResolver) {
         this.vision = vision;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) { return path.startsWith("/dev/v1/vision/"); }
@@ -61,6 +74,13 @@ final class MediaDevVisionRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (RegionOfInterest.RoiRefusedException failure) {
             out.error(exchange, 422, failure.code(), failure.getMessage(), Map.of("scope", "ROI"));
         } catch (MediaDevVisionTrackingRuntime.VisionOutcomeUnknownException failure) {
@@ -138,17 +158,21 @@ final class MediaDevVisionRoutes {
             if (!body.keySet().containsAll(required) || !allowed.containsAll(body.keySet())) {
                 throw new IllegalArgumentException("vision request fields do not match its declared shape");
             }
+            String requestId = string(body.get("requestId"), "requestId");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String artifactVersionId = string(body.get("artifactVersionId"), "artifactVersionId");
             MediaDevVisionRuntime.VisionResult result;
             if (isTrack) {
-                result = tracking.track(tenantId, principalId, new MediaDevVisionTrackingRuntime.TrackRequest(
-                        string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                        string(body.get("artifactVersionId"), "artifactVersionId"),
+                MediaDevVisionTrackingRuntime.TrackRequest request = new MediaDevVisionTrackingRuntime.TrackRequest(
+                        requestId, artifactId, artifactVersionId,
                         body.containsKey("maxFrames") ? (int) boundedInteger(body.get("maxFrames"), "maxFrames")
                                 : MediaDevVisionTrackingRuntime.DEFAULT_MAX_FRAMES,
                         body.containsKey("strideFrames") ? (int) boundedInteger(body.get("strideFrames"), "strideFrames") : 0,
                         body.containsKey("minIou") ? decimal(body.get("minIou"), "minIou") : 0.3,
                         body.containsKey("maxMissedFrames")
-                                ? (int) boundedInteger(body.get("maxMissedFrames"), "maxMissedFrames") : 1));
+                                ? (int) boundedInteger(body.get("maxMissedFrames"), "maxMissedFrames") : 1);
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, artifactVersionId);
+                result = tracking.track(context, tenantId, principalId, request);
             } else {
                 // The ROI is structurally validated here, before any source lookup, rights call or byte read.
                 if (!(body.get("roi") instanceof Map<?, ?> roiMap)
@@ -159,10 +183,13 @@ final class MediaDevVisionRoutes {
                 RegionOfInterest roi = RegionOfInterest.of(roiMap.get("x"), roiMap.get("y"), roiMap.get("width"),
                         roiMap.get("height"));
                 Set<String> taskSet = tasks(body.get("tasks"));
-                result = tracking.analyzeRoi(tenantId, principalId, new MediaDevVisionTrackingRuntime.RoiRequest(
-                        string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                        string(body.get("artifactVersionId"), "artifactVersionId"), taskSet, roi,
-                        body.containsKey("frameIndex") ? (int) boundedInteger(body.get("frameIndex"), "frameIndex") : 0));
+                int frameIndex = body.containsKey("frameIndex")
+                        ? (int) boundedInteger(body.get("frameIndex"), "frameIndex") : 0;
+                MediaDevVisionTrackingRuntime.RoiRequest request = new MediaDevVisionTrackingRuntime.RoiRequest(
+                        requestId, artifactId, artifactVersionId, taskSet, roi,
+                        frameIndex);
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, artifactVersionId);
+                result = tracking.analyzeRoi(context, tenantId, principalId, request);
             }
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;
@@ -190,15 +217,19 @@ final class MediaDevVisionRoutes {
                 throw new IllegalArgumentException("vision request fields do not match its declared shape");
             }
             long frameTimeMs = body.containsKey("frameTimeMs") ? integer(body.get("frameTimeMs")) : 0L;
-            var result = analysis
-                    ? vision.analyze(tenantId, principalId, new MediaDevVisionRuntime.AnalyzeRequest(
-                            string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                            string(body.get("artifactVersionId"), "artifactVersionId"), tasks(body.get("tasks")),
-                            frameTimeMs))
-                    : vision.ask(tenantId, principalId, new MediaDevVisionRuntime.AskRequest(
-                            string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                            string(body.get("artifactVersionId"), "artifactVersionId"),
-                            string(body.get("question"), "question"), frameTimeMs));
+            String requestId = string(body.get("requestId"), "requestId");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String artifactVersionId = string(body.get("artifactVersionId"), "artifactVersionId");
+            MediaDevVisionRuntime.AnalyzeRequest analyzeRequest = analysis
+                    ? new MediaDevVisionRuntime.AnalyzeRequest(requestId, artifactId, artifactVersionId,
+                            tasks(body.get("tasks")), frameTimeMs)
+                    : null;
+            MediaDevVisionRuntime.AskRequest askRequest = analysis ? null
+                    : new MediaDevVisionRuntime.AskRequest(requestId, artifactId, artifactVersionId,
+                            string(body.get("question"), "question"), frameTimeMs);
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, artifactVersionId);
+            var result = analysis ? vision.analyze(context, tenantId, principalId, analyzeRequest)
+                    : vision.ask(context, tenantId, principalId, askRequest);
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;
         }
@@ -221,6 +252,14 @@ final class MediaDevVisionRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Vision route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        if (registrationContextResolver == null) throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        return registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId);
     }
 
     private static Map<String, Object> view(MediaDevVisionRuntime.VisionResult result) {

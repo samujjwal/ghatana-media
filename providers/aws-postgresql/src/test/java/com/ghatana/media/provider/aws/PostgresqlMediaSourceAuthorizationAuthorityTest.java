@@ -183,6 +183,66 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void workspaceBoundProjectProcessingRequiresOwnerWorkspaceAndRevalidatesExactProjectContext()
+            throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-project-processing";
+            String principal = "principal-a";
+            String artifact = "artifact-project-processing";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(
+                    workspaceProcessingRegister(tenant, principal, artifact, "source-workspace-a"), actor);
+            var context = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                    "source-workspace-a", "project-workspace-a", "project-a", "revision-head",
+                    "revision-source", "timeline-a", "timeline-v3");
+            var request = workspaceProcessingRequest(tenant, principal, artifact, context);
+
+            var resolved = fixture.authority().resolve(request, actor);
+            assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var evidence = resolved.evidence();
+            assertThat(evidence.useMode())
+                    .isEqualTo(MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING);
+            assertThat(evidence.workspaceProcessingBinding()).isEqualTo(context);
+            assertThat(evidence.projectPolicyDecisionId()).isNotBlank()
+                    .isNotEqualTo(evidence.policyDecisionId());
+            assertThat(fixture.engine().requests()).hasSize(2).anySatisfy(policy -> {
+                assertThat(policy.actionClass()).isEqualTo("READ");
+                assertThat(policy.targetType()).isEqualTo("MEDIA_SOURCE_ARTIFACT");
+                assertThat(policy.attributes()).containsEntry("sourceWorkspaceId", context.sourceWorkspaceId())
+                        .containsEntry("projectWorkspaceId", context.workspaceId())
+                        .containsEntry("projectRevisionId", context.projectRevisionId())
+                        .containsEntry("timelineSemanticVersionId", context.timelineSemanticVersionId());
+            }).anySatisfy(policy -> {
+                assertThat(policy.actionClass()).isEqualTo("WRITE_IRREVERSIBLE");
+                assertThat(policy.targetType()).isEqualTo("MEDIA_PROJECT");
+                assertThat(policy.targetId()).isEqualTo(context.projectId());
+                assertThat(policy.attributes()).containsEntry("workspaceId", context.workspaceId())
+                        .containsEntry("sourceWorkspaceId", context.sourceWorkspaceId())
+                        .containsEntry("operation", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION)
+                        .containsEntry("purpose", MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+            });
+            assertThat(fixture.authority().revalidate(request, evidence, actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            var changedTimeline = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                    context.sourceWorkspaceId(), context.workspaceId(), context.projectId(),
+                    context.expectedHeadRevisionId(), context.projectRevisionId(), "timeline-other",
+                    context.timelineSemanticVersionId());
+            assertThat(fixture.authority().revalidate(
+                    workspaceProcessingRequest(tenant, principal, artifact, changedTimeline), evidence, actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+            var wrongSourceWorkspace = new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                    "source-workspace-b", context.workspaceId(), context.projectId(),
+                    context.expectedHeadRevisionId(), context.projectRevisionId(), context.timelineId(),
+                    context.timelineSemanticVersionId());
+            assertThat(fixture.authority().resolve(
+                    workspaceProcessingRequest(tenant, principal, artifact, wrongSourceWorkspace), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+    }
+
+    @Test
     void missingEngineAndMismatchedPolicySnapshotCannotIssueRightsEvidence() throws Exception {
         try (Fixture fixture = openFixture()) {
             fixture.administration().register(register("tenant-policy-pin", "principal-a", "artifact-a"),
@@ -932,7 +992,33 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 "", Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION),
                 Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE), Set.of("local"),
                 Set.of(ProviderDataRetention.NONE), "source-clock-ref-reference", "provenance://reference/1",
-                Instant.now().plus(Duration.ofHours(1)), "corr-reference-register");
+                Instant.now().plus(Duration.ofHours(1)), "corr-reference-register", "source-workspace-a");
+    }
+
+    private static RegisterRequest workspaceProcessingRegister(
+            String tenant, String principal, String artifact, String sourceWorkspaceId) {
+        return new RegisterRequest(
+                tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION),
+                Set.of(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "source-clock-ref-project-processing",
+                "provenance://project-processing/1", Instant.now().plus(Duration.ofHours(1)),
+                "corr-project-processing-register", sourceWorkspaceId);
+    }
+
+    private static MediaSourceAuthorizationContracts.Request workspaceProcessingRequest(
+            String tenant, String principal, String artifact,
+            MediaSourceAuthorizationContracts.WorkspaceProcessingBinding context) {
+        return new MediaSourceAuthorizationContracts.Request(
+                tenant, principal, artifact, ArtifactVersion.fromSha256(DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION,
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, versionId(DIGEST),
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null, context);
     }
 
     private static MediaSourceAuthorizationContracts.Request referenceRequest(

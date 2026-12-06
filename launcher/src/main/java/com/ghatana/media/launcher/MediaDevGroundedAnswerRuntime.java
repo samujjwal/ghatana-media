@@ -215,12 +215,22 @@ public final class MediaDevGroundedAnswerRuntime {
     }
 
     public GroundedResult ask(String tenantId, String principalId, AskRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "grounded_answer", tenantId,
-                () -> execute(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "grounded analysis requires a server-resolved producer and output registration context");
     }
 
-    private GroundedResult execute(String tenantId, String principalId, AskRequest request) {
+    public GroundedResult ask(MediaDevProjectRenderRuntime.RegistrationContext context,
+                              String tenantId, String principalId, AskRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "grounded_answer", tenantId,
+                () -> execute(context, tenantId, principalId, request));
+    }
+
+    private GroundedResult execute(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, AskRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, request.artifactId())
                 .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
@@ -256,13 +266,14 @@ public final class MediaDevGroundedAnswerRuntime {
                                     admission))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
                 },
-                () -> produceAnswer(tenantId, principalId, request, artifact, admission),
+                () -> produceAnswer(context, tenantId, principalId, request, artifact, admission),
                 result -> List.of(new OutputRef("answer", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 () -> new GroundedRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private GroundedResult produceAnswer(String tenantId, String principalId, AskRequest request,
+    private GroundedResult produceAnswer(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                         String tenantId, String principalId, AskRequest request,
                                          MediaArtifact artifact, Resolution admission) {
         Path dir = null;
         Path file = null;
@@ -281,7 +292,7 @@ public final class MediaDevGroundedAnswerRuntime {
                     throw new IllegalStateException("source artifact content could not be read", failure);
                 }
             }
-            return run(tenantId, principalId, request, admission, new Source(artifact, file));
+            return run(context, tenantId, principalId, request, admission, new Source(artifact, file));
         } catch (IOException failure) {
             IllegalStateException wrapped = new IllegalStateException("source staging failed", failure);
             primaryFailure = wrapped;
@@ -345,7 +356,8 @@ public final class MediaDevGroundedAnswerRuntime {
         return resolution;
     }
 
-    private GroundedResult run(String tenantId, String principalId, AskRequest request, Resolution admission,
+    private GroundedResult run(MediaDevProjectRenderRuntime.RegistrationContext context,
+                               String tenantId, String principalId, AskRequest request, Resolution admission,
                                Source source) {
         MediaArtifact artifact = source.artifact();
         final MediaDevGroundedClock clock;
@@ -510,7 +522,7 @@ public final class MediaDevGroundedAnswerRuntime {
         rightsDecision.put("productionGrant", false);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
-        return register(tenantId, principalId, request.requestId(), bytes, lineage, document, still);
+        return register(context, tenantId, principalId, request.requestId(), bytes, lineage, document, still);
     }
 
     private interface ChildCall { ChildResult call(); }
@@ -542,8 +554,11 @@ public final class MediaDevGroundedAnswerRuntime {
         return out;
     }
 
-    private GroundedResult register(String tenantId, String principalId, String requestId, byte[] bytes,
+    private GroundedResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                    String tenantId, String principalId, String requestId, byte[] bytes,
                                     Map<String, Object> lineage, Map<String, Object> document, Resolution resolution) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "grounded-answer");
@@ -553,7 +568,7 @@ public final class MediaDevGroundedAnswerRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new GroundedRequestReusedException(conflict);
@@ -567,6 +582,15 @@ public final class MediaDevGroundedAnswerRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return new GroundedResult(registered.artifact(), lineage, document, registered.replayed(), resolution);
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "grounded analysis requires a matching server-resolved registration context");
+        }
     }
 
     /** Reopens a registered grounded answer for its owner, with its registered document, or returns empty. */

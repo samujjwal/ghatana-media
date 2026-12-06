@@ -367,7 +367,7 @@ final class MediaDevRigRuntime {
         Objects.requireNonNull(request, "request");
         // Parse, joint limits and budgets first: an invalid spec costs no permit, no lookup and no rights call.
         MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(tenantId, request.spec());
-        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "rig_render", tenantId,
                 () -> renderAdmitted(context, tenantId, principalId, request, parsed));
     }

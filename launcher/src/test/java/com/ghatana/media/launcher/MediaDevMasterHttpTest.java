@@ -7,7 +7,9 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,6 +41,11 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * J-17 DEV_ONLY stems, foley, mix and master over the real HTTP host, filter and artifact store with REAL FFmpeg. Loudness
@@ -73,6 +80,108 @@ class MediaDevMasterHttpTest {
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
+
+    @Test
+    void stemAndMasterRequireArtifactDeriveSeparatelyFromUploadScope() {
+        MediaRuntime deniedRuntime = mock(MediaRuntime.class);
+        var deniedRegistrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        var deniedMaster = new MediaDevMasterRuntime(deniedRuntime, null, RightsConsentResolver.unavailable(),
+                deniedRegistrar, MediaDevRequestLedger.inMemory());
+        MediaDevMasterSpec.Stem stem = new MediaDevMasterSpec.Stem(MediaDevMasterSpec.Kind.TONE,
+                500, 1, -12.0, 440.0, null, 10, 30, null, null, 7L);
+        var stemRequest = new MediaDevMasterSpec.StemRequest("stem-scope-denied", stem);
+        var masterRequest = new MediaDevMasterSpec.Master("master-scope-denied", List.of(), null, -16.0, -1.0);
+
+        for (String requestId : List.of(stemRequest.requestId(), masterRequest.requestId())) {
+            List<String> requestedScopes = new ArrayList<>();
+            var deniedContext = registrationContext(requestId, MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                    requestedScopes);
+            assertThatThrownBy(() -> {
+                if (requestId.equals(stemRequest.requestId())) {
+                    deniedMaster.generateStem(deniedContext, TENANT, OWNER, stemRequest);
+                } else {
+                    deniedMaster.master(deniedContext, TENANT, OWNER, masterRequest);
+                }
+            }).isInstanceOf(SecurityException.class);
+            assertThat(requestedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        }
+        verifyNoInteractions(deniedRuntime, deniedRegistrar);
+
+        MediaRuntime allowedRuntime = mock(MediaRuntime.class);
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(allowedRuntime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            List<String> requestedScopes = new ArrayList<>();
+            List<String> registrationScopes = new ArrayList<>();
+            java.util.concurrent.atomic.AtomicInteger registrations = new java.util.concurrent.atomic.AtomicInteger();
+            MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+                @Override
+                public MediaDevProjectRenderRuntime.Registered register(
+                        MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                        String idempotencyKey, byte[] bytes) {
+                    registrations.incrementAndGet();
+                    registrationScopes.add(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                    context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                    MediaArtifact artifact = new MediaArtifact(request.tenantId(), request.principalId(),
+                            "stem-artifact", "stem-version", request.fileName(), request.contentType(), bytes.length,
+                            request.expectedSha256(), "fixture:stem", request.classification(), java.time.Instant.now(),
+                            java.time.Instant.now().plus(request.retention()), request.metadata());
+                    return new MediaDevProjectRenderRuntime.Registered(artifact, false);
+                }
+            };
+            var allowedMaster = new MediaDevMasterRuntime(allowedRuntime, null, RightsConsentResolver.unavailable(),
+                    registrar, MediaDevRequestLedger.inMemory());
+            var allowedContext = registrationContext("stem-scope-allowed", null, requestedScopes);
+            var generated = allowedMaster.generateStem(allowedContext, TENANT, OWNER,
+                    new MediaDevMasterSpec.StemRequest("stem-scope-allowed", stem));
+            assertThat(generated.artifact().artifactId()).isEqualTo("stem-artifact");
+            assertThat(requestedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+            assertThat(registrationScopes).containsExactly(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+            assertThat(registrations).hasValue(1);
+
+            List<String> revokedScopes = new ArrayList<>();
+            java.util.concurrent.atomic.AtomicInteger deriveChecks = new java.util.concurrent.atomic.AtomicInteger();
+            var revokedContext = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new AuthenticatedPrincipal(TENANT, OWNER, java.time.Instant.EPOCH), "workspace-master-test",
+                    "stem-revoked-before-register", operationScope -> {
+                        revokedScopes.add(operationScope);
+                        if (MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE.equals(operationScope)
+                                && deriveChecks.incrementAndGet() == 3) {
+                            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                        }
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER,
+                                "workspace-master-test", operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            assertThatThrownBy(() -> allowedMaster.generateStem(revokedContext, TENANT, OWNER,
+                    new MediaDevMasterSpec.StemRequest("stem-revoked-before-register", stem)))
+                    .isInstanceOf(MediaHttpHandler.WorkspaceProducerAuthorityDeniedException.class);
+            assertThat(revokedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(registrations).hasValue(1);
+            assertThat(registrationScopes).containsExactly(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+
+            List<String> masterScopes = new ArrayList<>();
+            var masterContext = registrationContext("master-scope-allowed", null, masterScopes);
+            assertThatThrownBy(() -> allowedMaster.master(masterContext, TENANT, OWNER,
+                    new MediaDevMasterSpec.Master("master-scope-allowed", List.of(), null, -16.0, -1.0)))
+                    .isInstanceOfSatisfying(MediaDevMasterRuntime.MasterRefusedException.class,
+                            refused -> assertThat(refused.code()).isEqualTo("AUDIO_ENGINE_UNAVAILABLE"));
+            assertThat(masterScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            verify(allowedRuntime, org.mockito.Mockito.times(3)).devAdmission();
+        } finally {
+            metrics.close();
+        }
+    }
 
     @BeforeAll
     static void tools() throws Exception {
@@ -735,6 +844,20 @@ class MediaDevMasterHttpTest {
     }
 
     // ---------------------------------------------------------------------------------------------- host builders
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            String requestId, String returnedScope, List<String> requestedScopes) {
+        String workspaceId = "workspace-master-test";
+        var principal = new AuthenticatedPrincipal(TENANT, OWNER, java.time.Instant.EPOCH);
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId,
+                operationScope -> {
+                    requestedScopes.add(operationScope);
+                    return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER, workspaceId,
+                            returnedScope == null ? operationScope : returnedScope,
+                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                            null, null, null, null);
+                });
+    }
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());

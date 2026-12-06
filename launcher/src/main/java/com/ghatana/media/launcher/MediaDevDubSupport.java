@@ -158,9 +158,12 @@ final class MediaDevDubSupport {
 
     // ---- registration and readback ----
 
-    Output register(String tenantId, String principalId, String classification, String lane, String requestId,
+    Output register(MediaDevProjectRenderRuntime.RegistrationContext context, String registrationScope,
+                    String tenantId, String principalId, String classification, String lane, String requestId,
                     byte[] bytes, String contentType, String extension, String namePrefix, String purpose,
                     Map<String, Object> lineage) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(registrationScope);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", purpose);
@@ -170,12 +173,17 @@ final class MediaDevDubSupport {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes,
+                    () -> context.authorize(registrationScope));
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new MediaDevSpeechRuntime.SpeechRequestReusedException(conflict);
             }
             throw new MediaDevSpeechRuntime.SpeechRegistrationFailedException(conflict);
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authority) {
+            throw authority;
+        } catch (SecurityException denied) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
         } catch (RuntimeException failure) {
             throw new MediaDevSpeechRuntime.SpeechRegistrationFailedException(failure);
         }
@@ -185,6 +193,40 @@ final class MediaDevDubSupport {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return new Output(artifact, lineage, registered.replayed());
+    }
+
+    static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+                               String principalId, String requestId) {
+        if (context == null || !context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
+                || !context.requestId().equals(requestId)) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "producer request does not match its server-resolved workspace registration context");
+        }
+    }
+
+    static MediaDevProjectRenderRuntime.RegistrationContext requestContext(
+            MediaDevProjectRenderRuntime.RegistrationContext context, String requestId) {
+        java.util.Objects.requireNonNull(context, "context");
+        return new MediaDevProjectRenderRuntime.RegistrationContext(context.authenticatedPrincipal(),
+                context.workspaceId(), requestId, context::authorize);
+    }
+
+    void requireOutputWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact artifact) {
+        String workspaceId;
+        try {
+            workspaceId = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                    artifact.artifactId(), artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "registered output workspace is unavailable: " + unavailable.getClass().getSimpleName());
+        }
+        if (workspaceId == null || workspaceId.isBlank()) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "registered output workspace is unavailable");
+        }
+        if (!context.workspaceId().equals(workspaceId)) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+        }
     }
 
     /** Reopens a registered output of the given schema for its owner; anything else is absent. */

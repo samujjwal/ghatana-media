@@ -42,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -672,6 +673,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     assertThat(page.deliveryReceipt()).isNotBlank();
                     var nativeRecord = page.records().getFirst().record();
                     var publicEvent = nativeRecord.event();
+                    var subscriberScope = projectionScope(scope);
                     String expectedEventRef = state.lifecycleIdentifierRedactor().redact("event", sourceEvent.eventId());
                     String expectedTenantRef = state.lifecycleIdentifierRedactor().redact("tenant", tenant);
                     String expectedPrincipalRef = state.lifecycleIdentifierRedactor().redact("principal", principal);
@@ -682,16 +684,26 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                             state.lifecycleIdentifierRedactor().redact("aggregate", jobId));
 
                     EventEnvelope<?> envelope = nativeEnvelope(publicEvent, scope.tenantId());
-                    List<List<String>> authorizationCalls = new ArrayList<>();
+                    AtomicInteger projectionAuthorityChecks = new AtomicInteger();
                     MediaLifecycleEventConsumer.Authorization testAuthorization =
                             new MediaLifecycleEventConsumer.Authorization() {
                                 @Override
                                 public boolean mayObserve(String consumerPrincipal, String eventTenant,
                                         String eventPrincipal) {
-                                    authorizationCalls.add(List.of(consumerPrincipal, eventTenant, eventPrincipal));
-                                    return scope.principalId().equals(consumerPrincipal)
-                                            && scope.tenantId().equals(eventTenant)
-                                            && expectedPrincipalRef.equals(eventPrincipal);
+                                    return false;
+                                }
+
+                                @Override
+                                public boolean mayApplyProjection(
+                                        MediaNativeLifecycleFeedContracts.Scope effectScope,
+                                        String subscriptionId, MediaPublicLifecycleEvent event) {
+                                    projectionAuthorityChecks.incrementAndGet();
+                                    return scope.principalId().equals(effectScope.principalId())
+                                            && scope.tenantId().equals(effectScope.tenantId())
+                                            && scope.workspaceId().equals(effectScope.workspaceId())
+                                            && "media.lifecycle.v1".equals(subscriptionId)
+                                            && "test-subscriber-projection-effect-v1".equals(effectScope.operationScope())
+                                            && expectedPrincipalRef.equals(event.principalRef());
                                 }
 
                                 @Override
@@ -705,11 +717,12 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     try (PostgresqlMediaLifecycleProjectionStore projection =
                                  new PostgresqlMediaLifecycleProjectionStore()) {
                         first = consumer(state, testAuthorization, projection)
-                                .consume(scope.principalId(), envelope);
+                                .consume(subscriberScope, "media.lifecycle.v1", envelope);
                     }
                     assertThat(first.disposition())
                             .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
                     assertThat(first.terminalReadbackRequired()).isFalse();
+                    assertThat(projectionAuthorityChecks).hasValue(2);
 
                     var redelivery = feed.pull(scope, 10, "");
                     assertThat(redelivery.records()).containsExactlyElementsOf(page.records());
@@ -724,13 +737,11 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     try (PostgresqlMediaLifecycleProjectionStore reopenedProjection =
                                  new PostgresqlMediaLifecycleProjectionStore()) {
                         replay = consumer(state, testAuthorization, reopenedProjection)
-                                .consume(scope.principalId(), replayEnvelope);
+                                .consume(subscriberScope, "media.lifecycle.v1", replayEnvelope);
                     }
                     assertThat(replay.disposition())
                             .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
-                    assertThat(authorizationCalls).containsExactly(
-                            List.of(scope.principalId(), scope.tenantId(), expectedPrincipalRef),
-                            List.of(scope.principalId(), scope.tenantId(), expectedPrincipalRef));
+                    assertThat(projectionAuthorityChecks).hasValue(4);
 
                     var acknowledged = feed.acknowledge(scope,
                             new MediaNativeLifecycleFeedContracts.CheckpointAck(
@@ -1403,6 +1414,14 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
             PostgresqlMediaLifecycleProjectionStore projection) {
         return new MediaLifecycleEventConsumer(state.lifecycleIdentifierRedactor(), authorization, projection,
                 (consumerPrincipal, tenantId, jobRef) -> Optional.empty());
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope projectionScope(
+            MediaNativeLifecycleFeedContracts.Scope source) {
+        Instant now = Instant.now();
+        return new MediaNativeLifecycleFeedContracts.Scope(source.principal(), source.identityEpoch(),
+                source.workspaceId(), "test-subscriber-projection-effect-v1", source.membershipRevision(),
+                now, source.membershipExpiresAt());
     }
 
     private static void assertProjectionReceipt(

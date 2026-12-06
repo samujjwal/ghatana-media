@@ -44,6 +44,7 @@ final class MediaDevSpatialRoutes {
     private final MediaDevInteractiveDemoRuntime demos;
     private final MediaRuntime runtime;
     private final RegistrationContextResolver registrationContextResolver;
+    private final SelectedWorkspaceResolver selectedWorkspaceResolver;
 
     @FunctionalInterface
     interface RegistrationContextResolver {
@@ -52,12 +53,25 @@ final class MediaDevSpatialRoutes {
                 String artifactId, String artifactVersionId);
     }
 
+    @FunctionalInterface
+    interface SelectedWorkspaceResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
+
     MediaDevSpatialRoutes(MediaDevSpatialRuntime spatial, MediaDevInteractiveDemoRuntime demos, MediaRuntime runtime,
                           RegistrationContextResolver registrationContextResolver) {
+        this(spatial, demos, runtime, registrationContextResolver, null);
+    }
+
+    MediaDevSpatialRoutes(MediaDevSpatialRuntime spatial, MediaDevInteractiveDemoRuntime demos, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver,
+                          SelectedWorkspaceResolver selectedWorkspaceResolver) {
         this.spatial = spatial;
         this.demos = demos;
         this.runtime = runtime;
         this.registrationContextResolver = registrationContextResolver;
+        this.selectedWorkspaceResolver = selectedWorkspaceResolver;
     }
 
     static boolean handles(String path) {
@@ -78,6 +92,13 @@ final class MediaDevSpatialRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevVideoRuntime.VideoRightsNotAdmittedException failure) {
             runtime.recordDeniedRequest();
             out.error(exchange, "RIGHTS_AUTHORITY_UNAVAILABLE".equals(failure.code()) ? 503 : 403, failure.code(),
@@ -136,7 +157,12 @@ final class MediaDevSpatialRoutes {
                 var viewport = spatial.viewport(tenantId, principalId, parseViewport(body));
                 out.json(exchange, 200, viewport.view());
             } else {
-                var result = demos.create(tenantId, principalId, parseDemo(body));
+                MediaDevInteractiveDemoRuntime.DemoRequest request = parseDemo(body);
+                if (selectedWorkspaceResolver == null) {
+                    throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+                }
+                var context = selectedWorkspaceResolver.resolve(exchange, tenantId, principalId, request.requestId());
+                var result = demos.create(context, tenantId, principalId, request);
                 out.json(exchange, result.replayed() ? 200 : 201, demoView(result));
             }
             return;

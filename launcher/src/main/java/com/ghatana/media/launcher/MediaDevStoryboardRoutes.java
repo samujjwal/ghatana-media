@@ -45,10 +45,24 @@ final class MediaDevStoryboardRoutes {
 
     private final MediaDevStoryboardRuntime storyboards;
     private final MediaRuntime runtime;
+    private RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     MediaDevStoryboardRoutes(MediaDevStoryboardRuntime storyboards, MediaRuntime runtime) {
         this.storyboards = storyboards;
         this.runtime = runtime;
+    }
+
+    MediaDevStoryboardRoutes withRegistrationContextResolver(RegistrationContextResolver resolver) {
+        this.registrationContextResolver = java.util.Objects.requireNonNull(resolver, "resolver");
+        return this;
     }
 
     static boolean handles(String path) {
@@ -62,6 +76,13 @@ final class MediaDevStoryboardRoutes {
         } catch (MediaDevSpeechRuntime.SpeechRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (ProjectNotFoundException failure) {
             out.error(exchange, 404, "PROJECT_NOT_FOUND", "Project is not available in this tenant and owner scope", Map.of());
         } catch (ProjectAccessDeniedException failure) {
@@ -130,7 +151,10 @@ final class MediaDevStoryboardRoutes {
             if (storyboardId != null && !(storyboardId instanceof String)) {
                 throw MediaDevStoryboardSpec.invalid("$.storyboardId", "storyboardId must be a string");
             }
-            var written = storyboards.create(tenantId, principalId, requestId(requestId), (String) storyboardId, body);
+            String requestIdentity = requestId(requestId);
+            var context = selectedWorkspace(exchange, tenantId, principalId, requestIdentity);
+            var written = storyboards.create(context, tenantId, principalId, requestIdentity,
+                    (String) storyboardId, body);
             out.json(exchange, written.replayed() ? 200 : 201, storyboards.view(written.version(), written.replayed()));
             return;
         }
@@ -178,15 +202,22 @@ final class MediaDevStoryboardRoutes {
                     || ((Number) expected).longValue() > 1_000_000) {
                 throw MediaDevStoryboardSpec.invalid("$.expectedVersion", "expectedVersion must be a positive integer");
             }
-            var written = storyboards.edit(tenantId, principalId, requestId(requestId), id, ((Number) expected).intValue(), body);
+            String requestIdentity = requestId(requestId);
+            int expectedVersion = ((Number) expected).intValue();
+            var parent = storyboards.version(tenantId, principalId, id, expectedVersion)
+                    .orElseThrow(MediaDevStoryboardRuntime::notFound);
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestIdentity,
+                    parent.artifact().artifactId(), parent.artifact().versionId());
+            var written = storyboards.edit(context, tenantId, principalId, requestIdentity, id, expectedVersion, body);
             out.json(exchange, written.replayed() ? 200 : 201, storyboards.view(written.version(), written.replayed()));
             return;
         }
-        Matcher version = VERSION.matcher(path);
-        if (version.matches()) {
+        Matcher versionMatch = VERSION.matcher(path);
+        if (versionMatch.matches()) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             if (!permitted(exchange, false, out)) return;
-            var found = storyboards.version(tenantId, principalId, segment(version.group(1)), Integer.parseInt(version.group(2)))
+            var found = storyboards.version(tenantId, principalId, segment(versionMatch.group(1)),
+                    Integer.parseInt(versionMatch.group(2)))
                     .orElseThrow(MediaDevStoryboardRuntime::notFound);
             out.json(exchange, 200, withRender(tenantId, principalId, found));
             return;
@@ -218,8 +249,14 @@ final class MediaDevStoryboardRoutes {
                     || ((Number) number).longValue() > 1_000_000) {
                 throw MediaDevStoryboardSpec.invalid("$.storyboardVersion", "storyboardVersion must be a positive integer");
             }
-            var rendered = storyboards.render(tenantId, principalId, requestId(body.get("requestId")),
-                    segment(renders.group(1)), ((Number) number).intValue());
+            String requestIdentity = requestId(body.get("requestId"));
+            String id = segment(renders.group(1));
+            int versionNumber = ((Number) number).intValue();
+            var version = storyboards.version(tenantId, principalId, id, versionNumber)
+                    .orElseThrow(MediaDevStoryboardRuntime::notFound);
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestIdentity,
+                    version.artifact().artifactId(), version.artifact().versionId());
+            var rendered = storyboards.render(context, tenantId, principalId, requestIdentity, id, versionNumber);
             out.json(exchange, rendered.replayed() ? 200 : 201, storyboards.renderView(rendered));
             return;
         }
@@ -258,6 +295,26 @@ final class MediaDevStoryboardRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Storyboard route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+        if (registrationContextResolver == null) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "storyboard routes require a server-resolved workspace context");
+        }
+        return registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId, requestId);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        if (registrationContextResolver == null) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "storyboard routes require a server-resolved exact source workspace context");
+        }
+        return registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId);
     }
 
     private Map<String, Object> reviewView(String id, int number, String tenantId, String principalId) {

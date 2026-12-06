@@ -324,7 +324,8 @@ final class MediaDevAnimationRuntime {
     // ------------------------------------------------------------------ render
 
     Render render(String tenantId, String principalId, RenderRequest request) {
-        return render(null, tenantId, principalId, request);
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "animation rendering requires a server-resolved producer and output registration context");
     }
 
     Render render(MediaDevProjectRenderRuntime.RegistrationContext context, RenderRequest request) {
@@ -338,10 +339,11 @@ final class MediaDevAnimationRuntime {
 
     private Render render(MediaDevProjectRenderRuntime.RegistrationContext context,
                           String tenantId, String principalId, RenderRequest request) {
+        Objects.requireNonNull(context, "context");
         Objects.requireNonNull(request, "request");
         // Parse and budget first: an invalid or over-budget spec costs no permit, no lookup and no rights call.
         MediaDevAnimationSpec.Parsed parsed = MediaDevAnimationSpec.parse(request.spec());
-        if (context != null) context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "animation_render", tenantId,
                 () -> renderAdmitted(context, tenantId, principalId, request, parsed));
     }
@@ -349,6 +351,7 @@ final class MediaDevAnimationRuntime {
     private Render renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                   String tenantId, String principalId, RenderRequest request,
                                   MediaDevAnimationSpec.Parsed parsed) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed);
         String specJson = canonicalJson(parsed.canonical());
         String specSha = MediaDevProjectRenderRuntime.sha256Hex(specJson);
@@ -374,11 +377,12 @@ final class MediaDevAnimationRuntime {
     private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
                           String tenantId, String principalId, String requestId, String specSha,
                           List<OutputRef> outputs) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.size() != 2 || !"manifest".equals(outputs.getFirst().role())
                 || !"video".equals(outputs.get(1).role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
         }
-        if (context != null) requireReplayWorkspace(context, tenantId, principalId, outputs);
+        requireReplayWorkspace(context, tenantId, principalId, outputs);
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
@@ -424,7 +428,7 @@ final class MediaDevAnimationRuntime {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-            if (context != null) requireSourceWorkspace(context, artifact);
+            requireSourceWorkspace(context, artifact);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
             if (!type.equals("image/png") && !type.equals("image/jpeg")) {
                 throw new AnimationRefusedException(422, "ASSET_NOT_SUPPORTED",
@@ -812,6 +816,8 @@ final class MediaDevAnimationRuntime {
                                                   String tenantId, String principalId, String role, String requestId,
                                                   byte[] bytes, String contentType, String extension, String namePrefix,
                                                   Map<String, Object> lineage) {
+        Objects.requireNonNull(context, "context");
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "animation-render-output");
@@ -821,9 +827,7 @@ final class MediaDevAnimationRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = context == null
-                    ? registrar.register(tenantId, principalId, upload, idempotencyKey, bytes)
-                    : registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new AnimationRequestReusedException();

@@ -81,7 +81,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             String sourceClockEvidenceRef,
             String provenanceRef,
             Instant expiresAt,
-            String correlationId) {
+            String correlationId,
+            String sourceWorkspaceId) {
         public RegisterRequest {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
@@ -90,6 +91,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
                     required(sourceVersion, "sourceVersion"));
             sourceSha256 = digest(sourceSha256, "sourceSha256");
             sourceOwnerId = required(sourceOwnerId, "sourceOwnerId");
+            sourceWorkspaceId = optional(sourceWorkspaceId, "sourceWorkspaceId");
             Objects.requireNonNull(sourceKind, "sourceKind");
             Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
             consentDecisionId = optional(consentDecisionId, "consentDecisionId");
@@ -123,6 +125,19 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
                 throw new IllegalArgumentException("expiresAt must be in the future");
             }
         }
+
+        /** Existing registrations remain source-compatible; an absent workspace cannot authorize project rendering. */
+        public RegisterRequest(
+                String tenantId, String principalId, String artifactId, String sourceVersion, String sourceSha256,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<String> allowedRegions, Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, Instant expiresAt, String correlationId) {
+            this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes, allowedRegions,
+                    allowedProviderRetentions, sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, "");
+        }
     }
 
     record SourceRecord(
@@ -145,7 +160,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             Instant registeredAt,
             Instant expiresAt,
             long revocationEpoch,
-            Instant revokedAt) {
+            Instant revokedAt,
+            String sourceWorkspaceId) {
         public SourceRecord {
             tenantId = required(tenantId, "tenantId");
             artifactId = required(artifactId, "artifactId");
@@ -160,6 +176,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             }
             principalId = required(principalId, "principalId");
             sourceOwnerId = required(sourceOwnerId, "sourceOwnerId");
+            sourceWorkspaceId = optional(sourceWorkspaceId, "sourceWorkspaceId");
             Objects.requireNonNull(sourceKind, "sourceKind");
             Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
             consentDecisionId = optional(consentDecisionId, "consentDecisionId");
@@ -176,6 +193,21 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             if (revocationEpoch < 0) {
                 throw new IllegalArgumentException("revocationEpoch cannot be negative");
             }
+        }
+
+        /** Existing persisted records without workspace attribution remain valid for non-project processing. */
+        public SourceRecord(
+                String tenantId, String artifactId, String sourceVersion, String sourceSha256, String principalId,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<String> allowedRegions, Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, String registeredBy, Instant registeredAt,
+                Instant expiresAt, long revocationEpoch, Instant revokedAt) {
+            this(tenantId, artifactId, sourceVersion, sourceSha256, principalId, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes, allowedRegions,
+                    allowedProviderRetentions, sourceClockEvidenceRef, provenanceRef, registeredBy, registeredAt,
+                    expiresAt, revocationEpoch, revokedAt, "");
         }
 
         public boolean revoked() { return revokedAt != null; }

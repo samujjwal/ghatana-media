@@ -202,6 +202,7 @@ final class MediaDevMasterRuntime {
                             String tenantId, String principalId, MediaDevMasterSpec.StemRequest request) {
         Objects.requireNonNull(request, "request");
         requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_stem", tenantId, () -> {
             String specSha = MediaDevProjectRenderRuntime.sha256Hex(json(request.stem().canonical()));
@@ -217,6 +218,7 @@ final class MediaDevMasterRuntime {
 
     private StemResult produceStem(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
                                    String principalId, MediaDevMasterSpec.Stem stem, String specSha) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         short[] pcm = MediaDevMasterDsp.synthesize(stem);
         byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(MediaDevMasterSpec.RATE, stem.channels(), pcm),
                 ownerComment("original procedural stem", tenantId, principalId));
@@ -289,6 +291,7 @@ final class MediaDevMasterRuntime {
                         String tenantId, String principalId, MediaDevMasterSpec.Master request) {
         Objects.requireNonNull(request, "request");
         requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_master", tenantId,
                 () -> masterAdmitted(context, tenantId, principalId, request));
@@ -296,6 +299,7 @@ final class MediaDevMasterRuntime {
 
     private MasterResult masterAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                         String tenantId, String principalId, MediaDevMasterSpec.Master request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (ffmpeg == null) {
             throw new MasterRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
                     "no absolute FFmpeg path is configured for the DEV_ONLY master encode", Map.of());
@@ -477,6 +481,7 @@ final class MediaDevMasterRuntime {
     private MasterResult produceMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
                                        String tenantId, String principalId, MediaDevMasterSpec.Master request,
                                        Map<String, Loaded> loaded, int frames, String specSha, String fingerprint) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<MediaDevMasterDsp.Placed> placed = new ArrayList<>();
         List<Map<String, Object>> stemLineage = new ArrayList<>();
         List<MediaDevSourceClockEvidence.GeneratorSource> generatedSources = new ArrayList<>();
@@ -875,6 +880,7 @@ final class MediaDevMasterRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + context.workspaceId());
         MediaDevProjectRenderRuntime.Registered registered;
         try {
+            context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
             registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
             throw authorityFailure;

@@ -199,12 +199,23 @@ final class MediaDevTranslationRuntime {
     // ---- translate ----
 
     Translation translate(String tenantId, String principalId, TranslateRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "translation_translate", tenantId,
-                () -> translateAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "translation requires a server-resolved source workspace context");
     }
 
-    private Translation translateAdmitted(String tenantId, String principalId, TranslateRequest request) {
+    Translation translate(MediaDevProjectRenderRuntime.RegistrationContext context, TranslateRequest request) {
+        Objects.requireNonNull(request, "request");
+        String tenantId = context == null ? "" : context.tenantId();
+        String principalId = context == null ? "" : context.principalId();
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "translation_translate", tenantId,
+                () -> translateAdmitted(context, tenantId, principalId, request));
+    }
+
+    private Translation translateAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId, TranslateRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (engine == null) {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "TRANSLATION_UNAVAILABLE",
                     "no local translation engine is configured for this server");
@@ -241,8 +252,8 @@ final class MediaDevTranslationRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.translation.translate.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.sourceLanguage(), request.targetLanguage());
         return ledger.run(tenantId, principalId, LANE_TRANSLATE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, LANE_TRANSLATE),
-                () -> produceTranslation(tenantId, principalId, request, source, segments, rights),
+                outputs -> replay(context, tenantId, principalId, outputs, LANE_TRANSLATE),
+                () -> produceTranslation(context, tenantId, principalId, request, source, segments, rights),
                 translation -> List.of(new OutputRef("translation", translation.output().artifact().artifactId(),
                         translation.output().artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
@@ -283,11 +294,13 @@ final class MediaDevTranslationRuntime {
         return segments;
     }
 
-    private Translation produceTranslation(String tenantId, String principalId, TranslateRequest request,
+    private Translation produceTranslation(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                           String tenantId, String principalId, TranslateRequest request,
                                            MediaArtifact source, List<Segment> segments,
                                            MediaDevDubSupport.Rights rights) {
         List<Segment> translated = new ArrayList<>();
         for (Segment segment : segments) {
+            context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
             String text = engine.translate(segment.sourceText(), request.sourceLanguage(), request.targetLanguage());
             text = text == null ? "" : text.replaceAll("\\s+", " ").strip();
             if (text.isEmpty() || text.length() > MAX_SEGMENT_CHARS) {
@@ -309,7 +322,7 @@ final class MediaDevTranslationRuntime {
         lineage.put("note", "Machine translation of the exact transcript version, segment by segment, keeping segment "
                 + "ids and source-clock times; unreviewed and not a quality, measurement or approval claim. The source "
                 + "transcript version is unchanged.");
-        MediaDevDubSupport.Output output = register(tenantId, principalId, source.classification(), LANE_TRANSLATE,
+        MediaDevDubSupport.Output output = register(context, tenantId, principalId, source.classification(), LANE_TRANSLATE,
                 request.requestId(), request.sourceLanguage(), request.targetLanguage(), translated, lineage,
                 "translation-" + MediaDevDubSupport.safeName(source.artifactId()));
         return new Translation(output, request.sourceLanguage(), request.targetLanguage(), translated);
@@ -334,7 +347,8 @@ final class MediaDevTranslationRuntime {
         return lineage;
     }
 
-    private MediaDevDubSupport.Output register(String tenantId, String principalId, String classification, String lane,
+    private MediaDevDubSupport.Output register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                               String tenantId, String principalId, String classification, String lane,
                                                String requestId, String sourceLanguage, String targetLanguage,
                                                List<Segment> segments, Map<String, Object> lineage, String namePrefix) {
         Map<String, Object> document = new LinkedHashMap<>();
@@ -357,14 +371,17 @@ final class MediaDevTranslationRuntime {
             list.add(entry);
         }
         document.put("segments", list);
-        return support.register(tenantId, principalId, classification, lane, requestId,
+        return support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                tenantId, principalId, classification, lane, requestId,
                 MediaDevDubSupport.json(document), "application/json", "json", namePrefix, "translated-transcript", lineage);
     }
 
-    private Translation replay(String tenantId, String principalId, List<OutputRef> outputs, String lane) {
+    private Translation replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+                               String principalId, List<OutputRef> outputs, String lane) {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("translation")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         return reopen(tenantId, principalId, ref.artifactId())
+                .map(found -> { support.requireOutputWorkspace(context, found.output().artifact()); return found; })
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.output().artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
@@ -376,12 +393,23 @@ final class MediaDevTranslationRuntime {
      * text, registered as a NEW version whose lineage names its parent. No model runs; rights are re-checked.
      */
     Translation revise(String tenantId, String principalId, ReviseRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "translation_revise", tenantId,
-                () -> reviseAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "translation revision requires a server-resolved source workspace context");
     }
 
-    private Translation reviseAdmitted(String tenantId, String principalId, ReviseRequest request) {
+    Translation revise(MediaDevProjectRenderRuntime.RegistrationContext context, ReviseRequest request) {
+        Objects.requireNonNull(request, "request");
+        String tenantId = context == null ? "" : context.tenantId();
+        String principalId = context == null ? "" : context.principalId();
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "translation_revise", tenantId,
+                () -> reviseAdmitted(context, tenantId, principalId, request));
+    }
+
+    private Translation reviseAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, ReviseRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact base = support.exact(tenantId, principalId, request.baseArtifactId(), request.baseArtifactVersionId());
         if (!SCHEMA.equals(base.metadata().get("translationSchema"))) {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_NOT_A_TRANSLATION",
@@ -418,7 +446,7 @@ final class MediaDevTranslationRuntime {
                 base.versionId(), base.sha256(), MediaDevProjectRenderRuntime.sha256Hex(texts.toString()));
         final int changedSegments = changed;
         return ledger.run(tenantId, principalId, LANE_REVISE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, LANE_REVISE),
+                outputs -> replay(context, tenantId, principalId, outputs, LANE_REVISE),
                 () -> {
                     Map<String, Object> lineage = baseLineage(request.requestId(), current.sourceLanguage(),
                             current.targetLanguage(), KIND_REVISED, rights, revised);
@@ -431,7 +459,7 @@ final class MediaDevTranslationRuntime {
                     lineage.put("edit", Map.of("changedSegments", changedSegments, "segmentCount", revised.size()));
                     lineage.put("note", "Human revision of the translated transcript as a new version; segment ids, "
                             + "times and source texts are unchanged. Not a review decision or approval.");
-                    MediaDevDubSupport.Output output = register(tenantId, principalId, base.classification(), LANE_REVISE,
+                    MediaDevDubSupport.Output output = register(context, tenantId, principalId, base.classification(), LANE_REVISE,
                             request.requestId(), current.sourceLanguage(), current.targetLanguage(), revised, lineage,
                             "translation-revised-" + MediaDevDubSupport.safeName(base.artifactId()));
                     return new Translation(output, current.sourceLanguage(), current.targetLanguage(), revised);

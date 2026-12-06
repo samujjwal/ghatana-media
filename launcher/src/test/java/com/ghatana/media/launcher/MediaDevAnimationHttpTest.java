@@ -35,6 +35,7 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * J-12 DEV_ONLY deterministic 2D animation over the real HTTP host, filter and artifact store with REAL FFmpeg/ffprobe.
@@ -367,31 +368,15 @@ class MediaDevAnimationHttpTest {
     }
 
     @Test
-    void animationReplayRequiresExactOutputWorkspaceAndTypesAttributionOutage() throws Exception {
-        AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
-        MediaRuntime runtime = runtime(workspaceReadUnavailable);
+    void animationContextlessRenderFailsClosedBeforeRegisteringOutputs() throws Exception {
+        MediaRuntime runtime = runtime();
         MediaDevAnimationRuntime animation = animation(runtime, MediaDevRequestLedger.inMemory());
         String requestId = "legacy-unattributed-render";
-        animation.render(TENANT, OWNER, new MediaDevAnimationRuntime.RenderRequest(requestId, baseSpec(), 14));
-        HttpServer server = server(runtime, animation);
-        try {
-            String base = base(server);
-            int artifactsBefore = artifactCount(runtime);
-            String request = body(requestId, baseSpec(), 14);
-
-            HttpResponse<String> mismatch = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
-            assertThat(mismatch.statusCode()).as(mismatch.body()).isEqualTo(404);
-            assertThat(mismatch.body()).contains("ANIMATION_RENDER_NOT_FOUND");
-            assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
-
-            workspaceReadUnavailable.set(true);
-            HttpResponse<String> unavailable = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
-            assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
-            assertThat(unavailable.body()).contains("ANIMATION_WORKSPACE_AUTHORITY_UNAVAILABLE");
-            assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
-        } finally {
-            server.stop(0);
-        }
+        int artifactsBefore = artifactCount(runtime);
+        assertThatThrownBy(() -> animation.render(TENANT, OWNER,
+                new MediaDevAnimationRuntime.RenderRequest(requestId, baseSpec(), 14)))
+                .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class);
+        assertThat(artifactCount(runtime)).as("contextless rendering registers no output").isEqualTo(artifactsBefore);
     }
 
     // ---- spec builders ----

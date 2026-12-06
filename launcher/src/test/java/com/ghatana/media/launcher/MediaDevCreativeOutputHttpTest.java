@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * DEV_ONLY creative-output lane through the real HTTP host: source-preserving audio repair (A/B), validated
@@ -244,6 +245,64 @@ class MediaDevCreativeOutputHttpTest {
     }
 
     @Test
+    void audioRepairRequiresWorkspaceContextAndExactArtifactDeriveScope() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-creative-audio-scope-");
+        MediaRuntime runtime = runtime(root);
+        AtomicInteger registrationCalls = new AtomicInteger();
+        List<String> requestedScopes = new ArrayList<>();
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = outputRegistrar(registrationCalls);
+        MediaDevCreativeOutputRuntime outputs = new MediaDevCreativeOutputRuntime(runtime, registrar);
+        try {
+            MediaArtifact source = upload(runtime, "clipped.wav", "audio/wav", clippedWav(RATE, 36_000),
+                    "audio-scope-source");
+            var request = new MediaDevCreativeOutputRuntime.AudioRepairRequest(
+                    "audio-scope-repair", source.artifactId(), source.versionId(), 0.94, 64);
+
+            assertThatThrownBy(() -> outputs.repairAudio(TENANT, PRINCIPAL, request))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class);
+            assertThatThrownBy(() -> outputs.repairAudio(
+                    (MediaDevProjectRenderRuntime.RegistrationContext) null, request))
+                    .isInstanceOf(SecurityException.class);
+            assertThat(registrationCalls).hasValue(0);
+
+            var principal = new AuthenticatedPrincipal(TENANT, PRINCIPAL, CLOCK.instant(),
+                    AssuranceSource.SHARED_SECRET_JWT);
+            List<String> deniedScopes = new ArrayList<>();
+            var mismatchedContext = new MediaDevProjectRenderRuntime.RegistrationContext(principal, WORKSPACE,
+                    request.requestId(), operationScope -> {
+                        deniedScopes.add(operationScope);
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                TENANT, PRINCIPAL, WORKSPACE, MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            assertThatThrownBy(() -> outputs.repairAudio(mismatchedContext, request))
+                    .isInstanceOf(SecurityException.class);
+            assertThat(deniedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(registrationCalls).hasValue(0);
+
+            var context = new MediaDevProjectRenderRuntime.RegistrationContext(principal, WORKSPACE,
+                    request.requestId(), operationScope -> {
+                        requestedScopes.add(operationScope);
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                TENANT, PRINCIPAL, WORKSPACE, operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+            MediaDevCreativeOutputRuntime.CreativeResult result = outputs.repairAudio(context, request);
+
+            assertThat(requestedScopes).containsExactly(
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(registrationCalls).hasValue(1);
+            assertThat(result.artifact().contentType()).isEqualTo("audio/wav");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void unsupportedAudioInputsAreTypedAndNeverRegisterAnOutput() throws Exception {
         Path root = Files.createTempDirectory("media-dev-creative-audio-422-");
         MediaRuntime runtime = runtime(root);
@@ -298,12 +357,6 @@ class MediaDevCreativeOutputHttpTest {
         MediaDevProjectRenderRuntime.OutputRegistrar crashBeforeComplete = new MediaDevProjectRenderRuntime.OutputRegistrar() {
             @Override
             public MediaDevProjectRenderRuntime.Registered register(
-                    String tenant, String principal, UploadRequest request, String key, byte[] bytes) {
-                throw new AssertionError("creative registration must carry its server-resolved context");
-            }
-
-            @Override
-            public MediaDevProjectRenderRuntime.Registered register(
                     MediaDevProjectRenderRuntime.RegistrationContext context,
                     UploadRequest request, String key, byte[] bytes) {
                 attempts.incrementAndGet();
@@ -354,12 +407,6 @@ class MediaDevCreativeOutputHttpTest {
         AtomicReference<RuntimeException> failure = new AtomicReference<>(
                 new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException());
         MediaDevProjectRenderRuntime.OutputRegistrar authorityFailure = new MediaDevProjectRenderRuntime.OutputRegistrar() {
-            @Override
-            public MediaDevProjectRenderRuntime.Registered register(
-                    String tenant, String principal, UploadRequest request, String key, byte[] bytes) {
-                throw new AssertionError("creative registration must carry its server-resolved context");
-            }
-
             @Override
             public MediaDevProjectRenderRuntime.Registered register(
                     MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -979,6 +1026,24 @@ class MediaDevCreativeOutputHttpTest {
         assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId()))
                 .contains(WORKSPACE);
         return artifact;
+    }
+
+    private static MediaDevProjectRenderRuntime.OutputRegistrar outputRegistrar(AtomicInteger calls) {
+        return new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                    String idempotencyKey, byte[] bytes) {
+                calls.incrementAndGet();
+                String digest = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+                Instant now = Instant.now();
+                MediaArtifact artifact = new MediaArtifact(request.tenantId(), request.principalId(),
+                        "creative-output-test", MediaArtifact.issueVersionId(), request.fileName(),
+                        request.contentType(), bytes.length, digest, "test://creative-output", "INTERNAL",
+                        now, now.plus(Duration.ofDays(30)), request.metadata());
+                return new MediaDevProjectRenderRuntime.Registered(artifact, false);
+            }
+        };
     }
 
     private static byte[] artifactBytes(MediaRuntime runtime, String artifactId) throws Exception {

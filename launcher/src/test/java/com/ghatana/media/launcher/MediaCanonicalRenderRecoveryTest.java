@@ -313,7 +313,7 @@ class MediaCanonicalRenderRecoveryTest {
                     null,
                     java.time.Clock.systemUTC());
             MediaDevProjectRenderRuntime.OutputRegistrar registrar =
-                    (tenant, principal, upload, idempotencyKey, bytes) -> {
+                    (context, upload, idempotencyKey, bytes) -> {
                         throw new AssertionError("render output registration must not be reached by this test");
                     };
             MediaDevDubSupport support = new MediaDevDubSupport(runtime, registrar, null);

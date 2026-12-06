@@ -508,6 +508,7 @@ public final class MediaDevAudioRestorationRuntime {
                                      String tenantId, String principalId, NoiseSuppressionRequest request) {
         Objects.requireNonNull(request, "request");
         requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_noise_suppression", tenantId,
                 () -> suppressNoiseAdmitted(context, tenantId, principalId, request));
     }
@@ -515,6 +516,7 @@ public final class MediaDevAudioRestorationRuntime {
     private AudioOutput suppressNoiseAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                               String tenantId, String principalId,
                                               NoiseSuppressionRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Map<String, Object> engine = rmsBlockGateIdentity();
         if (engine == null) {
             throw new AudioRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
@@ -794,12 +796,14 @@ public final class MediaDevAudioRestorationRuntime {
                                String tenantId, String principalId, RestoreRequest request) {
         Objects.requireNonNull(request, "request");
         requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_restore", tenantId,
                 () -> restoreAdmitted(context, tenantId, principalId, request));
     }
 
     private AudioOutput restoreAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                         String tenantId, String principalId, RestoreRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (ffmpeg == null) {
             throw new AudioRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
                     "no absolute FFmpeg path is configured for DEV_ONLY audio restoration", Map.of());
@@ -921,12 +925,14 @@ public final class MediaDevAudioRestorationRuntime {
                                String tenantId, String principalId, CompareRequest request) {
         Objects.requireNonNull(request, "request");
         requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_compare", tenantId,
                 () -> compareAdmitted(context, tenantId, principalId, request));
     }
 
     private AudioOutput compareAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                         String tenantId, String principalId, CompareRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         LocalWhisperCppRunner runner = null;
         if (request.transcript() != null) {
             runner = stt == null ? null : stt.runner();
@@ -1384,6 +1390,7 @@ public final class MediaDevAudioRestorationRuntime {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
+            context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
             registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {

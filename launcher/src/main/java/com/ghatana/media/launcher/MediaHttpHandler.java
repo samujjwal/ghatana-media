@@ -296,7 +296,22 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY local speech routes (real whisper.cpp STT and Kokoro TTS). */
     MediaHttpHandler withDevSpeech(MediaDevSpeechRuntime speechRuntime) {
-        this.devSpeech = speechRuntime == null ? null : new MediaDevSpeechRoutes(speechRuntime, runtime);
+        this.devSpeech = speechRuntime == null ? null : new MediaDevSpeechRoutes(speechRuntime, runtime,
+                new MediaDevSpeechRoutes.RegistrationContextResolver() {
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId,
+                            String artifactId, String artifactVersionId) {
+                        return sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId);
+                    }
+
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+                        return simulationRegistrationContext(exchange, tenantId, principalId, requestId);
+                    }
+                });
         return this;
     }
 
@@ -315,25 +330,58 @@ public final class MediaHttpHandler implements HttpHandler {
     /** Installs the optional DEV_ONLY multitrack composite render routes (J-18). */
     MediaHttpHandler withDevComposite(MediaDevCompositeRenderRuntime composite) {
         this.devCompositeRuntime = composite;
-        this.devComposite = composite == null ? null : new MediaDevCompositeRenderRoutes(composite, runtime);
+        this.devComposite = composite == null ? null : new MediaDevCompositeRenderRoutes(composite, runtime)
+                .withRegistrationContextResolver((exchange, tenantId, principalId, requestId, projectId) -> {
+                    Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                            projectId, MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+                    return projectRenderRegistrationContext(exchange, tenantId, principalId, requestId,
+                            project.workspaceId());
+                });
         return this;
     }
 
     /** Installs the optional DEV_ONLY versioned storyboard routes (J-09). */
     MediaHttpHandler withDevStoryboards(MediaDevStoryboardRuntime storyboards) {
-        this.devStoryboards = storyboards == null ? null : new MediaDevStoryboardRoutes(storyboards, runtime);
+        this.devStoryboards = storyboards == null ? null : new MediaDevStoryboardRoutes(storyboards, runtime)
+                .withRegistrationContextResolver(new MediaDevStoryboardRoutes.RegistrationContextResolver() {
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+                        return simulationRegistrationContext(exchange, tenantId, principalId, requestId);
+                    }
+
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId,
+                            String artifactId, String artifactVersionId) {
+                        return sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId);
+                    }
+                });
         return this;
     }
 
     /** Installs the optional DEV_ONLY translation and dubbing routes. */
     MediaHttpHandler withDevDub(MediaDevDubRoutes routes) {
-        this.devDub = routes;
+        this.devDub = routes == null ? null : routes.withRegistrationContextResolver(
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId));
         return this;
     }
 
     /** Installs the optional DEV_ONLY grounded cross-modal answer routes. */
     MediaHttpHandler withDevGrounded(MediaDevGroundedAnswerRuntime grounded) {
-        this.devGrounded = grounded == null ? null : new MediaDevGroundedRoutes(grounded, runtime);
+        return withDevGrounded(grounded,
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId));
+    }
+
+    MediaHttpHandler withDevGrounded(MediaDevGroundedAnswerRuntime grounded,
+                                     MediaDevGroundedRoutes.RegistrationContextResolver registrationContextResolver) {
+        this.devGrounded = grounded == null ? null
+                : new MediaDevGroundedRoutes(grounded, runtime, registrationContextResolver);
         return this;
     }
 
@@ -342,7 +390,10 @@ public final class MediaHttpHandler implements HttpHandler {
      * render accepts a caption clip only for an exact version with a current assigned-reviewer ACCEPT.
      */
     MediaHttpHandler withDevCaptions(MediaDevCaptionRuntime captionRuntime, boolean requireReviewedCaptions) {
-        this.devCaptions = captionRuntime == null ? null : new MediaDevCaptionRoutes(captionRuntime, runtime);
+        this.devCaptions = captionRuntime == null ? null : new MediaDevCaptionRoutes(captionRuntime, runtime,
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId, true));
         if (captionRuntime != null && requireReviewedCaptions && devProjectRender != null) {
             devProjectRender.requireReviewedCaptions(captionRuntime.captionUseGate());
             if (devCompositeRuntime != null) devCompositeRuntime.requireReviewedCaptions(captionRuntime.captionUseGate());
@@ -387,19 +438,30 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY local vision routes (Florence-2 analysis, Qwen2.5-VL questions). */
     MediaHttpHandler withDevVision(MediaDevVisionRuntime vision) {
-        this.devVision = vision == null ? null : new MediaDevVisionRoutes(vision, runtime);
+        return withDevVision(vision,
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId));
+    }
+
+    MediaHttpHandler withDevVision(MediaDevVisionRuntime vision,
+                                   MediaDevVisionRoutes.RegistrationContextResolver registrationContextResolver) {
+        this.devVision = vision == null ? null : new MediaDevVisionRoutes(vision, runtime,
+                registrationContextResolver);
         return this;
     }
 
     /** Installs the optional DEV_ONLY video enhancement and measured comparison routes (J-08). */
     MediaHttpHandler withDevVideo(MediaDevVideoRuntime videoRuntime) {
-        this.devVideo = videoRuntime == null ? null : new MediaDevVideoRoutes(videoRuntime, runtime);
+        this.devVideo = videoRuntime == null ? null
+                : new MediaDevVideoRoutes(videoRuntime, runtime, this::simulationRegistrationContext);
         this.devSpatial = videoRuntime == null ? null : new MediaDevSpatialRoutes(
                 new MediaDevSpatialRuntime(runtime, videoRuntime),
                 new MediaDevInteractiveDemoRuntime(runtime, videoRuntime), runtime,
                 (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
                         sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
-                                artifactId, artifactVersionId));
+                                artifactId, artifactVersionId),
+                this::simulationRegistrationContext);
         return this;
     }
 
@@ -413,13 +475,15 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY bounded quality optimization routes (J-19). */
     MediaHttpHandler withDevQuality(MediaDevQualityOptimizationRuntime qualityRuntime) {
-        this.devQuality = qualityRuntime == null ? null : new MediaDevQualityRoutes(qualityRuntime, runtime);
+        this.devQuality = qualityRuntime == null ? null
+                : new MediaDevQualityRoutes(qualityRuntime, runtime, this::simulationRegistrationContext);
         return this;
     }
 
     /** Installs the optional DEV_ONLY rights-checked reference-conditioned scene routes (J-10). */
     MediaHttpHandler withDevReferenceScenes(MediaDevReferenceSceneRuntime referenceScenes) {
-        this.devReferenceScenes = referenceScenes == null ? null : new MediaDevReferenceSceneRoutes(referenceScenes, runtime);
+        this.devReferenceScenes = referenceScenes == null ? null
+                : new MediaDevReferenceSceneRoutes(referenceScenes, runtime, this::simulationRegistrationContext);
         return this;
     }
 
@@ -440,7 +504,9 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY tracked region edit routes (J-11). */
     MediaHttpHandler withDevRegionEdit(MediaDevRegionEditRuntime regionEdit) {
-        this.devRegionEdit = regionEdit == null ? null : new MediaDevRegionEditRoutes(regionEdit, runtime);
+        this.devRegionEdit = regionEdit == null ? null : new MediaDevRegionEditRoutes(regionEdit, runtime,
+                (exchange, tenantId, principalId, requestId) ->
+                        simulationRegistrationContext(exchange, tenantId, principalId, requestId));
         return this;
     }
 
@@ -1512,6 +1578,22 @@ public final class MediaHttpHandler implements HttpHandler {
             error(exchange, 503, "SOURCE_USE_AUTHORITY_UNAVAILABLE",
                     "This operation is blocked because current workspace-scoped source rights and policy are unavailable",
                     true, Map.of("scope", "DEV_ONLY", "outcome", "UNAVAILABLE"));
+        } catch (MediaRuntime.SourceUseAuthorizationException failure) {
+            switch (failure.status()) {
+                case UNAVAILABLE -> error(exchange, 503, "SOURCE_USE_AUTHORITY_UNAVAILABLE",
+                        "This operation is blocked because current workspace-scoped source rights and policy are unavailable",
+                        true, Map.of("scope", "DEV_ONLY", "outcome", "UNAVAILABLE"));
+                case STALE -> error(exchange, 409, "SOURCE_USE_AUTHORITY_STALE",
+                        "Current source-use authority changed or expired during this render",
+                        true, Map.of("scope", "DEV_ONLY", "outcome", "STALE"));
+                case REVOKED -> error(exchange, 403, "SOURCE_USE_REVOKED",
+                        "Current source-use authority does not allow this render",
+                        false, Map.of("scope", "DEV_ONLY", "outcome", "REVOKED"));
+                case DENIED -> error(exchange, 403, "SOURCE_USE_NOT_AUTHORIZED",
+                        "Current source-use authority does not allow this render",
+                        false, Map.of("scope", "DEV_ONLY", "outcome", "DENIED"));
+                case ALLOWED -> throw new IllegalStateException("allowed source-use status cannot be an exception");
+            }
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException failure) {
             runtime.recordDeniedRequest();
             error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",

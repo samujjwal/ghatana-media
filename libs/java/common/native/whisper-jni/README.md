@@ -1,21 +1,38 @@
 # Media whisper.cpp JNI bridge
 
-This optional native bridge implements the three existing `WhisperCppAdapter`
-native methods. It keeps Media's JNI library name distinct from upstream
-`libwhisper`, which does not export those Java methods. The bridge serializes
-inference per model context because whisper.cpp documents `whisper_full` as
-not thread-safe for a shared context.
+This optional native bridge implements the Media JNI methods for the pinned
+`whisper.cpp` release `v1.9.6` at commit
+`96ec4d9823e9d0211944172da35f9f29134af990`. The pin is build provenance only;
+it does not admit a model or qualify the provider. Media's JNI bridge has a
+distinct library name from upstream `libwhisper`. The bridge serializes
+inference per model context because a shared whisper.cpp context is not safe
+for concurrent `whisper_full` calls.
 
-Build against an already available local whisper.cpp checkout and JDK headers:
+Build from an already available, clean checkout at the exact pinned tag and a
+JDK with JNI headers:
 
 ```sh
 make -C libs/java/common/native/whisper-jni \
   WHISPER_CPP_ROOT=/path/to/whisper.cpp \
+  WHISPER_CPP_TARGET_TRIPLE=x86_64-linux-gnu \
   JAVA_HOME=/path/to/jdk
 ```
 
-This produces the bridge under `libs/java/common/build/native/whisper-jni/`
-and checks its exact JNI exports and whisper.cpp shared-library dependency.
-Put that output directory on `java.library.path`; the whisper.cpp library
-directory must remain available to the dynamic linker. The build does not
-download or admit a model, voice, or provider profile.
+The Makefile checks for modified, untracked, or uninitialized-submodule source
+on every invocation. It rebuilds through an out-of-tree CMake wrapper when the
+pinned source or build configuration changes, and verifies the packaged hashes,
+linkage, and relocation on every `make build`. The wrapper disables
+development-version and host-native CPU flags, and it places the upstream
+shared runtime and Media bridge in one package. The bridge and runtime use
+`$ORIGIN` RUNPATHs, so the package can be moved after building without retaining
+the source checkout or its build directory. Run `make clean` to force a fresh
+native package build. Linux system libraries such as glibc and the C++ runtime
+remain host dependencies.
+
+The initial package supports Linux x86_64 only. Build output is under
+`libs/java/common/build/native/whisper-jni/`; set `java.library.path` to that
+directory. The package includes `lib/` with the pinned `libwhisper` and ggml
+shared libraries plus `build-info.properties` containing the pin, target,
+compiler, and runtime hashes. The build verifies JNI exports, the linked
+whisper ABI, relocatable RUNPATHs, and resolved runtime dependencies. It does
+not download or admit models, voices, or provider profiles.

@@ -47,10 +47,22 @@ final class MediaDevReferenceSceneRoutes {
 
     private final MediaDevReferenceSceneRuntime scenes;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
 
     MediaDevReferenceSceneRoutes(MediaDevReferenceSceneRuntime scenes, MediaRuntime runtime) {
+        this(scenes, runtime, null);
+    }
+
+    MediaDevReferenceSceneRoutes(MediaDevReferenceSceneRuntime scenes, MediaRuntime runtime,
+                                 RegistrationContextResolver registrationContextResolver) {
         this.scenes = scenes;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -69,6 +81,13 @@ final class MediaDevReferenceSceneRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact reference artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevReferenceSceneRuntime.RefSceneRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -120,7 +139,8 @@ final class MediaDevReferenceSceneRoutes {
                 references.add(new MediaDevReferenceSceneRuntime.RefInput(text(item.get("referenceId")),
                         text(item.get("artifactId")), text(item.get("artifactVersionId"))));
             }
-            MediaDevReferenceSceneRuntime.RefSet set = scenes.registerSet(tenantId, principalId,
+            var context = registrationContext(exchange, tenantId, principalId, requestId);
+            MediaDevReferenceSceneRuntime.RefSet set = scenes.registerSet(context, tenantId, principalId,
                     new MediaDevReferenceSceneRuntime.SetRequest(requestId, (String) body.get("name"), references));
             out.json(exchange, set.replayed() ? 200 : 201, setView(set));
             return;
@@ -157,7 +177,8 @@ final class MediaDevReferenceSceneRoutes {
             if (!(body.get("referenceSetId") instanceof String setId)) {
                 throw MediaDevReferenceSceneSpec.invalid("$.referenceSetId", "referenceSetId must be a string");
             }
-            MediaDevReferenceSceneRuntime.Run run = scenes.generate(tenantId, principalId,
+            var context = registrationContext(exchange, tenantId, principalId, requestId);
+            MediaDevReferenceSceneRuntime.Run run = scenes.generate(context, tenantId, principalId,
                     new MediaDevReferenceSceneRuntime.RunRequest(requestId, setId, body.get("template"), body.get("seed"),
                             body.get("sceneCount"), body.get("parameters"), body.get("continuity")));
             out.json(exchange, run.replayed() ? 200 : 201, runView(run));
@@ -200,6 +221,14 @@ final class MediaDevReferenceSceneRoutes {
         out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED",
                 "DEV_ONLY artifact read and create permissions are required for reference scenes", Map.of());
         return false;
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+        if (registrationContextResolver == null) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        }
+        return registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId, requestId);
     }
 
     private static Map<String, Object> body(HttpExchange exchange, int maxBody) throws IOException {

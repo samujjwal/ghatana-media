@@ -46,6 +46,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,6 +65,7 @@ class MediaDevVisionHttpTest {
     private static final String PRINCIPAL = "principal-local";
     private static final String OTHER = "principal-other";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
+    private static final String SOURCE_WORKSPACE = "workspace-vision-fixture";
     private static final java.time.Clock CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC);
     private static final Set<String> ALL = Set.of("media:project:dev:read", "media:project:dev:write",
@@ -275,12 +277,8 @@ class MediaDevVisionHttpTest {
                 new LocalModelAdmission(emptyModels.resolve("qwen2.5-vl-7b-instruct"), LocalVisionEngine.QWEN_MODEL_ID,
                         "MULTIMODAL_QA", "Apache-2.0"),
                 LocalVisionRightsAuthority.unavailable());
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", new MediaSecurityFilter(new MediaHttpHandler(runtime, null, null, null,
-                (MediaDevReviewRuntime) null).withDevVision(new MediaDevVisionRuntime(runtime, unadmitted, null,
-                fixtureResolver(Verdict.ADMITTED))), "dev",
-                Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
-        server.start();
+        HttpServer server = serverWithVision(runtime, new MediaDevVisionRuntime(runtime, unadmitted, null,
+                fixtureResolver(Verdict.ADMITTED)));
         try {
             MediaArtifact source = upload(runtime, "scene4.png", "image/png", testImage());
             HttpResponse<byte[]> refused = post(server, "/dev/v1/vision/questions", PRINCIPAL, ALL, Map.of(
@@ -290,6 +288,61 @@ class MediaDevVisionHttpTest {
             assertThat(map(refused).toString()).contains("LOCAL_MODEL_NOT_ADMITTED").contains("MODEL_MANIFEST_MISSING_OR_INVALID");
             Map<String, Object> status = map(get(server, "/dev/v1/vision/status", PRINCIPAL, ALL));
             assertThat(status.toString()).contains("NOT_ADMITTED");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void malformedVisionRequestsAreRejectedBeforeSourceWorkspaceLookup() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-vision-validation-");
+        Path emptyModels = Files.createTempDirectory("media-dev-vision-validation-models-");
+        MediaRuntime runtime = runtime(root);
+        var unadmitted = new LocalVisionEngine(
+                new LocalVisionSidecarClient(URI.create("http://127.0.0.1:9"),
+                        "fixture-only-token-0123456789abcdef", Duration.ofSeconds(1)),
+                new LocalModelAdmission(emptyModels.resolve("florence-2-large"), LocalVisionEngine.FLORENCE_MODEL_ID,
+                        "VISION", "MIT"),
+                new LocalModelAdmission(emptyModels.resolve("qwen2.5-vl-7b-instruct"), LocalVisionEngine.QWEN_MODEL_ID,
+                        "MULTIMODAL_QA", "Apache-2.0"),
+                LocalVisionRightsAuthority.unavailable());
+        MediaDevVisionRuntime vision = new MediaDevVisionRuntime(runtime, unadmitted, null,
+                fixtureResolver(Verdict.ADMITTED));
+        vision.withTracking(new MediaDevVisionTrackingRuntime(runtime, vision, null, null));
+        AtomicInteger sourceWorkspaceLookups = new AtomicInteger();
+        HttpServer server = serverWithVision(runtime, vision, (exchange, tenantId, principalId, requestId,
+                                                                artifactId, artifactVersionId) -> {
+            sourceWorkspaceLookups.incrementAndGet();
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        });
+        try {
+            Map<String, Object> common = Map.of("artifactId", "missing-source", "artifactVersionId", "missing-version");
+            Map<String, Object> malformedRoi = new LinkedHashMap<>(common);
+            malformedRoi.put("requestId", "invalid-roi");
+            malformedRoi.put("tasks", List.of("detect"));
+            malformedRoi.put("roi", Map.of("x", 0, "y", 0, "width", 10));
+            HttpResponse<byte[]> roi = post(server, "/dev/v1/vision/roi-analyses", PRINCIPAL, ALL, malformedRoi);
+            assertThat(roi.statusCode()).as(new String(roi.body())).isEqualTo(422);
+            assertThat(new String(roi.body())).contains("ROI_MALFORMED");
+
+            Map<String, Object> badTasks = new LinkedHashMap<>(common);
+            badTasks.put("requestId", "invalid-tasks");
+            badTasks.put("tasks", List.of("segment"));
+            HttpResponse<byte[]> tasks = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, badTasks);
+            assertThat(tasks.statusCode()).as(new String(tasks.body())).isEqualTo(400);
+
+            Map<String, Object> badQuestion = new LinkedHashMap<>(common);
+            badQuestion.put("requestId", "invalid-question");
+            badQuestion.put("question", "");
+            HttpResponse<byte[]> question = post(server, "/dev/v1/vision/questions", PRINCIPAL, ALL, badQuestion);
+            assertThat(question.statusCode()).as(new String(question.body())).isEqualTo(400);
+
+            Map<String, Object> badTrack = new LinkedHashMap<>(common);
+            badTrack.put("requestId", "invalid-track");
+            badTrack.put("maxFrames", 0);
+            HttpResponse<byte[]> track = post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, badTrack);
+            assertThat(track.statusCode()).as(new String(track.body())).isEqualTo(400);
+            assertThat(sourceWorkspaceLookups).hasValue(0);
         } finally {
             server.stop(0);
         }
@@ -310,12 +363,8 @@ class MediaDevVisionHttpTest {
                 "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
         for (var entry : Map.of(Verdict.UNAVAILABLE, 503, Verdict.DENIED, 403, Verdict.REVOKED, 403,
                 Verdict.STALE, 403, Verdict.MISMATCH, 403).entrySet()) {
-            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/", new MediaSecurityFilter(new MediaHttpHandler(runtime, null, null, null,
-                    (MediaDevReviewRuntime) null).withDevVision(new MediaDevVisionRuntime(runtime, unadmitted, null,
-                    fixtureResolver(entry.getKey()))), "dev",
-                    Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
-            server.start();
+            HttpServer server = serverWithVision(runtime, new MediaDevVisionRuntime(runtime, unadmitted, null,
+                    fixtureResolver(entry.getKey())));
             try {
                 HttpResponse<byte[]> refused = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body);
                 assertThat(refused.statusCode()).as(entry.getKey().name()).isEqualTo(entry.getValue());
@@ -327,11 +376,8 @@ class MediaDevVisionHttpTest {
             }
         }
         // No resolver at all is the same fail-closed default.
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", new MediaSecurityFilter(new MediaHttpHandler(runtime, null, null, null,
-                (MediaDevReviewRuntime) null).withDevVision(new MediaDevVisionRuntime(runtime, unadmitted, null, null)),
-                "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
-        server.start();
+        HttpServer server = serverWithVision(runtime,
+                new MediaDevVisionRuntime(runtime, unadmitted, null, null));
         try {
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body).statusCode()).isEqualTo(503);
         } finally {
@@ -425,7 +471,7 @@ class MediaDevVisionHttpTest {
                         "MULTIMODAL_QA", "Apache-2.0"),
                 LocalVisionRightsAuthority.unavailable());
         MediaDevVisionRuntime failingVision = new MediaDevVisionRuntime(runtime, failingEngine, null,
-                fixtureResolver(Verdict.ADMITTED), (tenantId, principalId, request, idempotencyKey, bytes) -> {
+                fixtureResolver(Verdict.ADMITTED), (context, request, idempotencyKey, bytes) -> {
                     outputRegistrations.incrementAndGet();
                     throw new AssertionError("a rejected sidecar call must not register an output");
                 });
@@ -512,14 +558,18 @@ class MediaDevVisionHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, CLOCK.instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length);
+                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length,
+                principal, "key-" + name + bytes.length, SOURCE_WORKSPACE);
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+        return runtime.completeUpload(principal, session.uploadId());
     }
 
     private static MediaRuntime runtime(Path root) {
@@ -539,9 +589,46 @@ class MediaDevVisionHttpTest {
     }
 
     private static HttpServer serverWithVision(MediaRuntime runtime, MediaDevVisionRuntime vision) throws Exception {
+        return serverWithVision(runtime, vision, fixtureRegistrationContextResolver(runtime));
+    }
+
+    /** Explicit trusted local test boundary; also checks persisted exact-version workspace attribution. */
+    private static MediaDevVisionRoutes.RegistrationContextResolver fixtureRegistrationContextResolver(
+            MediaRuntime runtime) {
+        return (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) -> {
+            var principal = MediaSecurityFilter.authenticatedPrincipal(exchange);
+            if (!tenantId.equals(principal.tenantId()) || !principalId.equals(principal.principalId())) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+            }
+            var source = runtime.artifact(tenantId, principalId, artifactId)
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            if (!source.versionId().equals(artifactVersionId)) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            String workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifactId, artifactVersionId)
+                    .filter(SOURCE_WORKSPACE::equals)
+                    .orElseThrow(MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException::new);
+            return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId,
+                    operationScope -> {
+                        if (!Set.of(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE,
+                                MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                                MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE,
+                                MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE).contains(operationScope)) {
+                            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                        }
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                tenantId, principalId, workspaceId, operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    });
+        };
+    }
+
+    private static HttpServer serverWithVision(MediaRuntime runtime, MediaDevVisionRuntime vision,
+            MediaDevVisionRoutes.RegistrationContextResolver registrationContextResolver) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
-                .withDevVision(vision);
+                .withDevVision(vision, registrationContextResolver);
         server.createContext("/", new MediaSecurityFilter(handler, "dev",
                 Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
         server.start();

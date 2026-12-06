@@ -205,6 +205,16 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
 
     /** Brief to storyboard: authored scenes when given, otherwise the deterministic one-placeholder-per-paragraph scaffold. */
     Written create(String tenantId, String principalId, String requestId, String storyboardId, Map<String, Object> body) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "storyboard creation requires a server-resolved selected workspace context");
+    }
+
+    Written create(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                   String requestId, String storyboardId, Map<String, Object> body) {
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, requestId);
+        // This authorizes DEV_ONLY immutable artifact registration; it does not admit the separate PDP
+        // save-storyboard-revision action.
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Map<String, Object> authored = new LinkedHashMap<>(body);
         if (!authored.containsKey("scenes") && authored.get("brief") instanceof Map<?, ?> brief
                 && brief.get("text") instanceof String text) {
@@ -218,19 +228,27 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         }
         String fingerprint = hash("create", id, canonical(storyboard.authored()));
         return ledger.run(tenantId, principalId, LANE_CREATE, requestId, fingerprint,
-                outputs -> new Written(reopen(tenantId, principalId, outputs, LANE_CREATE), true),
-                () -> new Written(append(tenantId, principalId, id, 0, storyboard), false),
+                outputs -> new Written(reopen(context, tenantId, principalId, outputs, LANE_CREATE), true),
+                () -> new Written(append(context, tenantId, principalId, id, 0, storyboard), false),
                 written -> List.of(output(written.version())), reused());
     }
 
     /** Appends the next version against the version the caller edited; any other head is a stale edit. */
     Written edit(String tenantId, String principalId, String requestId, String storyboardId, int expectedVersion,
                  Map<String, Object> body) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "storyboard edit requires a server-resolved source workspace context");
+    }
+
+    Written edit(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                 String requestId, String storyboardId, int expectedVersion, Map<String, Object> body) {
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Storyboard storyboard = parseBody(body);
         String fingerprint = hash("edit", storyboardId, expectedVersion, canonical(storyboard.authored()));
         return ledger.run(tenantId, principalId, LANE_EDIT, requestId, fingerprint,
-                outputs -> new Written(reopen(tenantId, principalId, outputs, LANE_EDIT), true),
-                () -> new Written(append(tenantId, principalId, storyboardId, expectedVersion, storyboard), false),
+                outputs -> new Written(reopen(context, tenantId, principalId, outputs, LANE_EDIT), true),
+                () -> new Written(append(context, tenantId, principalId, storyboardId, expectedVersion, storyboard), false),
                 written -> List.of(output(written.version())), reused());
     }
 
@@ -243,12 +261,14 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         return new OutputRef("version", version.artifact().artifactId(), version.artifact().versionId());
     }
 
-    private StoryboardVersion reopen(String tenantId, String principalId, List<OutputRef> outputs, String lane) {
+    private StoryboardVersion reopen(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                     String tenantId, String principalId, List<OutputRef> outputs, String lane) {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("version")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found, ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
+        support.requireOutputWorkspace(context, artifact);
         if (!(artifact.metadata().get("storyboardId") instanceof String id)
                 || !(artifact.metadata().get("versionNumber") instanceof Integer number)) {
             throw MediaDevRequestLedger.outputUnavailable(lane);
@@ -261,12 +281,24 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         return load(tenantId, principalId, id, stored, all.getLast().versionNumber());
     }
 
-    private StoryboardVersion append(String tenantId, String principalId, String id, int expectedHead, Storyboard storyboard) {
+    private StoryboardVersion append(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                     String tenantId, String principalId, String id, int expectedHead,
+                                     Storyboard storyboard) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String lineage = lineageId(tenantId, principalId, id);
         ReentrantLock lock = lock(lineage);
         lock.lock();
         try {
             List<Version> existing = versions.versions(tenantId, principalId, lineage);
+            if (!existing.isEmpty()) {
+                Version currentHead = existing.getLast();
+                MediaArtifact currentArtifact = runtime.artifact(tenantId, principalId, currentHead.artifactId())
+                        .filter(found -> currentHead.artifactVersionId().equals(found.versionId()))
+                        .orElseThrow(MediaDevStoryboardRuntime::notFound);
+                String currentWorkspace = runtime.artifactWorkspaceId(tenantId, principalId,
+                        currentArtifact.artifactId(), currentArtifact.versionId()).orElse(null);
+                if (!context.workspaceId().equals(currentWorkspace)) throw notFound();
+            }
             int head = existing.isEmpty() ? 0 : existing.getLast().versionNumber();
             if (expectedHead != head) throw staleEdit(expectedHead, head);
             ExpectedHead parent = new ExpectedHead(head,
@@ -287,11 +319,15 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             metadata.put("storyboardId", id);
             metadata.put("versionNumber", number);
             metadata.put("contentSha256", sha);
-            MediaDevDubSupport.Output output = support.register(tenantId, principalId, "INTERNAL", "storyboard",
-                    id + ":v" + number + ":" + sha.substring(0, 16), bytes, "application/json", "json",
+            MediaDevDubSupport.Output output = support.register(context,
+                    MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE, tenantId, principalId,
+                    "INTERNAL", "storyboard",
+                    context.requestId(), bytes, "application/json", "json",
                     "storyboard-" + id + "-v" + number, "storyboard-version", metadata);
             MediaArtifact artifact = output.artifact();
             try {
+                context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+                support.requireOutputWorkspace(context, artifact);
                 versions.registerAtHead(tenantId, principalId, lineage, artifact.artifactId(),
                         artifact.versionId(), artifact.sha256(), artifact.sizeBytes(), "{}", parent);
             } catch (StaleHeadException stale) {
@@ -606,7 +642,28 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
 
     /** Renders the HEAD version. A stale version, a blocked shot or a missing renderer is refused before any effect. */
     Rendered render(String tenantId, String principalId, String requestId, String id, int number) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "storyboard rendering requires a server-resolved exact workspace context");
+    }
+
+    Rendered render(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                    String requestId, String id, int number) {
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+        String projectWorkspace;
+        try {
+            projectWorkspace = projects.workspaceId(tenantId, principalId);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "storyboard project workspace is unavailable");
+        }
+        if (!context.workspaceId().equals(projectWorkspace)) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+        }
         StoryboardVersion head = head(tenantId, principalId, id).orElseThrow(MediaDevStoryboardRuntime::notFound);
+        support.requireOutputWorkspace(context, head.artifact());
         if (number != head.versionNumber()) {
             throw new SpeechRefusedException(409, "STORYBOARD_VERSION_STALE",
                     "version " + number + " is not the head; only the head version renders (head is " + head.versionNumber() + ")",
@@ -625,18 +682,36 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         }
         String fingerprint = hash("render", id, number, head.artifact().versionId());
         return ledger.run(tenantId, principalId, LANE_RENDER, requestId, fingerprint,
-                outputs -> replayRender(tenantId, principalId, head, outputs),
-                () -> produce(tenantId, principalId, head, readiness),
+                outputs -> replayRender(context, tenantId, principalId, head, outputs),
+                () -> produce(context, tenantId, principalId, head, readiness),
                 rendered -> List.of(new OutputRef("render", rendered.artifact().artifactId(),
                         rendered.artifact().versionId())),
                 reused());
     }
 
-    private Rendered replayRender(String tenantId, String principalId, StoryboardVersion version, List<OutputRef> outputs) {
-        return reopenExactRender(tenantId, principalId, version.storyboardId(), version.versionNumber(),
+    private Rendered replayRender(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, StoryboardVersion version, List<OutputRef> outputs) {
+        return reopenExactRender(context, tenantId, principalId, version.storyboardId(), version.versionNumber(),
                 version.artifact().artifactId(), version.artifact().versionId(), outputs)
+                .map(found -> { support.requireOutputWorkspace(context, found.artifact()); return found; })
                 .map(found -> new Rendered(version, found.artifact(), found.lineage(), true))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RENDER));
+    }
+
+    private Optional<MediaDevCompositeRenderRuntime.Result> reopenExactRender(
+            MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+            String id, int number, String storyboardArtifactId,
+            String storyboardArtifactVersionId, List<OutputRef> outputs) {
+        if (outputs.size() != 1 || !"render".equals(outputs.getFirst().role())) return Optional.empty();
+        OutputRef ref = outputs.getFirst();
+        return composite.reopen(tenantId, principalId, ref.artifactId())
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
+                        && innerRequestId(id, number).equals(found.lineage().get("requestId"))
+                        && found.lineage().get("annotations") instanceof Map<?, ?> annotations
+                        && id.equals(annotations.get("storyboardId"))
+                        && Integer.valueOf(number).equals(annotations.get("storyboardVersion"))
+                        && storyboardArtifactId.equals(annotations.get("storyboardArtifactId"))
+                        && storyboardArtifactVersionId.equals(annotations.get("storyboardArtifactVersionId")));
     }
 
     private Optional<MediaDevCompositeRenderRuntime.Result> reopenExactRender(
@@ -654,7 +729,8 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                         && storyboardArtifactVersionId.equals(annotations.get("storyboardArtifactVersionId")));
     }
 
-    private Rendered produce(String tenantId, String principalId, StoryboardVersion version, Readiness readiness) {
+    private Rendered produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                             String tenantId, String principalId, StoryboardVersion version, Readiness readiness) {
         Storyboard sb = version.storyboard();
         String id = version.storyboardId();
         int number = version.versionNumber();
@@ -666,8 +742,11 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     shotVideo.put(shot.shotId(), support.exact(tenantId, principalId, shot.asset().artifactId(),
                             shot.asset().artifactVersionId()));
                 } else {
-                    var rendered = animation.render(tenantId, principalId, new MediaDevAnimationRuntime.RenderRequest(
-                            "sba-" + hash("animation", id, number, shot.shotId()).substring(0, 40),
+                    String animationRequestId = "sba-" + hash("animation", id, number, shot.shotId()).substring(0, 40);
+                    var animationContext = MediaDevDubSupport.requestContext(context, animationRequestId);
+                    animationContext.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+                    var rendered = animation.render(animationContext, new MediaDevAnimationRuntime.RenderRequest(
+                            animationRequestId,
                             MediaDevStoryboardSpec.animationSpec(shot.animation(), sb.width(), sb.height(), sb.fps(),
                                     shot.durationMs()), MediaDevAnimationRuntime.DEFAULT_CRF, version.artifact()));
                     shotVideo.put(shot.shotId(), rendered.video());
@@ -691,18 +770,22 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         String projectId;
         try {
             String requestId = "sbp-" + hash("project", id, number).substring(0, 40);
-            var created = projects.createProject(tenantId, principalId, projects.workspaceId(tenantId, principalId),
+            context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+            var created = projects.createProject(tenantId, principalId, context.workspaceId(),
                     "Storyboard " + id + " v" + number, requestId);
             projectId = created.project().projectId();
+            context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
             revision = created.createdNow() ? created.initialRevision() : projects.currentRevision(tenantId, principalId, projectId);
             boolean hasTimeline = revision.timelines().stream().anyMatch(t -> t.timelineId().equals(TIMELINE));
             if (!hasTimeline) {
+                context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 revision = projects.createTimeline(tenantId, principalId, projectId, revision.revisionId(), TIMELINE);
             }
             List<Edit> placement = edits(sb, shotVideo, narration, readiness.narrationSamples(), captions);
             Graph empty = new Graph(TIMELINE, List.of(), List.of(), List.of());
             Graph expected = ProjectTimelineEngine.apply(empty, placement);
             if (storyboardGraph(revision).equals(empty)) {
+                context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 revision = projects.editTimeline(
                         tenantId, principalId, projectId, TIMELINE, revision.revisionId(), placement);
             }
@@ -719,8 +802,10 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 readiness.narrationSamples(), captions);
         var spec = new MediaDevCompositePlan.Spec(sb.width(), sb.height(), sb.fps(), GapPolicy.REFUSE,
                 captions == null ? CaptionMode.NONE : CaptionMode.MUX, Color.NEUTRAL, List.of(), List.of());
-        var result = composite.render(tenantId, principalId, new MediaDevCompositeRenderRuntime.Request(
-                innerRequestId(id, number), projectId, revision.revisionId(), TIMELINE, spec,
+        String compositeRequestId = innerRequestId(id, number);
+        var compositeContext = MediaDevDubSupport.requestContext(context, compositeRequestId);
+        var result = composite.render(compositeContext, new MediaDevCompositeRenderRuntime.Request(
+                compositeRequestId, projectId, revision.revisionId(), TIMELINE, spec,
                 composite.config().maxOutputBytes(), annotations));
         return new Rendered(version, result.artifact(), result.lineage(), result.replayed());
     }

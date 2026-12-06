@@ -298,6 +298,38 @@ class MediaSecurityFilterOidcTest {
     }
 
     @Test
+    void producerOperationScopesAreRequestedSeparatelyFromUploadScopes() throws Exception {
+        for (String operationScope : List.of(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
+                MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
+                MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE,
+                MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE,
+                MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE,
+                MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE,
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE)) {
+            AllowedMembershipGateway allowed = new AllowedMembershipGateway(clock, "workspace-selected");
+            var result = new MediaSharedWorkspaceMembership(allowed, clock).resolveCurrentSelectedWorkspaceResult(
+                    verifiedOidcExchange(), "workspace-selected", operationScope);
+
+            assertThat(result).as(operationScope)
+                    .isInstanceOf(MediaSharedWorkspaceMembership.DirectResolutionAllowed.class);
+            assertThat(allowed.resolveRequest.get().requestedScopes()).as(operationScope)
+                    .containsExactly(operationScope);
+
+            AllowedMembershipGateway uploadOnly = new AllowedMembershipGateway(clock, "workspace-selected") {
+                @Override AuthGatewayClient.WorkspaceMembershipResolutionOutcome resolveOutcome() {
+                    return resolutionOutcome(clock.instant(), AuthGatewayClient.MembershipDecision.ALLOWED,
+                            List.of(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE), clock.instant().plusSeconds(60));
+                }
+            };
+            var denied = new MediaSharedWorkspaceMembership(uploadOnly, clock).resolveCurrentSelectedWorkspaceResult(
+                    verifiedOidcExchange(), "workspace-selected", operationScope);
+            assertThat(denied).as(operationScope)
+                    .isNotInstanceOf(MediaSharedWorkspaceMembership.DirectResolutionAllowed.class);
+        }
+    }
+
+    @Test
     void sharedWorkspaceMembershipDirectResolutionFailsClosedOnNonOidcStaleOrMismatchedResults()
             throws Exception {
         HttpHandler delegate = mock(HttpHandler.class);

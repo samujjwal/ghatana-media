@@ -34,10 +34,23 @@ final class MediaDevCaptionRoutes {
 
     private final MediaDevCaptionRuntime captions;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     MediaDevCaptionRoutes(MediaDevCaptionRuntime captions, MediaRuntime runtime) {
+        this(captions, runtime, null);
+    }
+
+    MediaDevCaptionRoutes(MediaDevCaptionRuntime captions, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver) {
         this.captions = captions;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -56,6 +69,13 @@ final class MediaDevCaptionRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact caption version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevCaptionRuntime.CaptionRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -97,7 +117,12 @@ final class MediaDevCaptionRoutes {
             var request = new MediaDevCaptionRuntime.CorrectionRequest(string(body.get("requestId"), "requestId"),
                     string(body.get("baseArtifactId"), "baseArtifactId"),
                     string(body.get("expectedVersionId"), "expectedVersionId"), cues);
-            var version = captions.correct(tenantId, principalId, request);
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId,
+                    request.requestId(), request.baseArtifactId(), request.expectedVersionId());
+            var version = captions.correct(context, tenantId, principalId, request);
             Map<String, Object> view = view(tenantId, principalId, version);
             out.json(exchange, version.replayed() ? 200 : 201, view);
             return;

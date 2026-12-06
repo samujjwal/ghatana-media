@@ -149,17 +149,23 @@ public final class MediaDevCreativeOutputRuntime {
 
     // ---- audio repair ----
 
+    CreativeResult repairAudio(String tenantId, String principalId, AudioRepairRequest request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "audio repair requires a server-resolved producer and output registration context");
+    }
+
     public CreativeResult repairAudio(
             MediaDevProjectRenderRuntime.RegistrationContext context, AudioRepairRequest request) {
         Objects.requireNonNull(request, "request");
         requireRegistrationContext(context, request.requestId());
-        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_repair", context.tenantId(),
                 () -> repairAudioAdmitted(context, request));
     }
 
     private CreativeResult repairAudioAdmitted(
             MediaDevProjectRenderRuntime.RegistrationContext context, AudioRepairRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String tenantId = context.tenantId();
         String principalId = context.principalId();
         requireSourceWorkspace(context, request.artifactId(), request.artifactVersionId());
@@ -221,7 +227,8 @@ public final class MediaDevCreativeOutputRuntime {
         lineage.put("note", "Engine-reported sample statistics for the A/B pair; the source artifact version is "
                 + "unchanged. Declipping estimates missing samples and implies no perceptual or restoration quality.");
         return register(context, "audio-repair", request.requestId(), repairedWav, "audio/wav", "wav",
-                "audio-repair-" + safeName(source.artifactId()), lineage);
+                "audio-repair-" + safeName(source.artifactId()),
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE, lineage);
     }
 
     private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -240,7 +247,9 @@ public final class MediaDevCreativeOutputRuntime {
 
     private static void requireRegistrationContext(
             MediaDevProjectRenderRuntime.RegistrationContext context, String requestId) {
-        Objects.requireNonNull(context, "registration context");
+        if (context == null) {
+            throw new SecurityException("creative output requires a server-resolved registration context");
+        }
         if (!context.requestId().equals(requestId)) {
             throw new SecurityException("creative request does not match its server-resolved registration context");
         }
@@ -692,6 +701,13 @@ public final class MediaDevCreativeOutputRuntime {
                                     String lane, String requestId, byte[] bytes,
                                     String contentType, String extension, String namePrefix,
                                     Map<String, Object> lineage) {
+        return register(context, lane, requestId, bytes, contentType, extension, namePrefix, null, lineage);
+    }
+
+    private CreativeResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                    String lane, String requestId, byte[] bytes,
+                                    String contentType, String extension, String namePrefix,
+                                    String producerOperationScope, Map<String, Object> lineage) {
         requireRegistrationContext(context, requestId);
         String tenantId = context.tenantId();
         String principalId = context.principalId();
@@ -705,6 +721,7 @@ public final class MediaDevCreativeOutputRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
+            if (producerOperationScope != null) context.authorize(producerOperationScope);
             registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {

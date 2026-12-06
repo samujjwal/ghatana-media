@@ -195,7 +195,15 @@ final class MediaDevReferenceSceneRuntime {
     // ------------------------------------------------------------------ reference sets
 
     RefSet registerSet(String tenantId, String principalId, SetRequest request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "reference set registration requires a server-resolved producer and output registration context");
+    }
+
+    RefSet registerSet(MediaDevProjectRenderRuntime.RegistrationContext context,
+                       String tenantId, String principalId, SetRequest request) {
         Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaDevDubSupport.boundedId(request.requestId(), "requestId");
         if (request.name() != null && (request.name().isBlank() || request.name().length() > 80)) {
             throw MediaDevReferenceSceneSpec.invalid("$.name", "name must be 1-80 characters");
@@ -222,10 +230,12 @@ final class MediaDevReferenceSceneRuntime {
             }
         }
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "reference_set", tenantId,
-                () -> registerSetAdmitted(tenantId, principalId, request));
+                () -> registerSetAdmitted(context, tenantId, principalId, request));
     }
 
-    private RefSet registerSetAdmitted(String tenantId, String principalId, SetRequest request) {
+    private RefSet registerSetAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, SetRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<Resolved> resolved = new ArrayList<>();
         StringBuilder digests = new StringBuilder();
         for (int i = 0; i < request.references().size(); i++) {
@@ -248,12 +258,13 @@ final class MediaDevReferenceSceneRuntime {
                 request.name() == null ? "" : request.name(), digests.toString());
         return ledger.run(tenantId, principalId, LANE_SET, request.requestId(), fingerprint,
                 outputs -> replaySet(tenantId, principalId, outputs),
-                () -> produceSet(tenantId, principalId, request, resolved),
+                () -> produceSet(context, tenantId, principalId, request, resolved),
                 set -> List.of(new OutputRef("set", set.artifact().artifactId(), set.artifact().versionId())),
                 RefSceneRequestReusedException::new);
     }
 
-    private RefSet produceSet(String tenantId, String principalId, SetRequest request, List<Resolved> resolved) {
+    private RefSet produceSet(MediaDevProjectRenderRuntime.RegistrationContext context,
+                              String tenantId, String principalId, SetRequest request, List<Resolved> resolved) {
         List<Map<String, Object>> entries = new ArrayList<>();
         List<Map<String, Object>> sources = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
@@ -288,7 +299,7 @@ final class MediaDevReferenceSceneRuntime {
         lineage.put("claims", CLAIMS);
         byte[] bytes = MediaDevDubSupport.json(document);
         lineage.put("resultSha256", MediaDevReferenceSceneImaging.sha256(bytes));
-        MediaArtifact artifact = registerOne(tenantId, principalId, "set", request.requestId(), bytes, "application/json",
+        MediaArtifact artifact = registerOne(context, tenantId, principalId, "set", request.requestId(), bytes, "application/json",
                 "json", "refset-" + MediaDevDubSupport.safeName(request.requestId()), lineage);
         return new RefSet(artifact, document, false);
     }
@@ -311,7 +322,15 @@ final class MediaDevReferenceSceneRuntime {
     // ------------------------------------------------------------------ runs
 
     Run generate(String tenantId, String principalId, RunRequest request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "reference-scene generation requires a server-resolved producer and output registration context");
+    }
+
+    Run generate(MediaDevProjectRenderRuntime.RegistrationContext context,
+                 String tenantId, String principalId, RunRequest request) {
         Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaDevDubSupport.boundedId(request.requestId(), "requestId");
         if (request.referenceSetId() == null || request.referenceSetId().isBlank()) {
             throw MediaDevReferenceSceneSpec.invalid("$.referenceSetId", "is required");
@@ -320,11 +339,13 @@ final class MediaDevReferenceSceneRuntime {
         MediaDevReferenceSceneSpec.Parsed spec = MediaDevReferenceSceneSpec.parse(request.template(), request.seed(),
                 request.sceneCount(), request.parameters(), request.continuity());
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "reference_scene", tenantId,
-                () -> generateAdmitted(tenantId, principalId, request, spec));
+                () -> generateAdmitted(context, tenantId, principalId, request, spec));
     }
 
-    private Run generateAdmitted(String tenantId, String principalId, RunRequest request,
+    private Run generateAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, RunRequest request,
                                  MediaDevReferenceSceneSpec.Parsed spec) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         RefSet set = reopenSet(tenantId, principalId, request.referenceSetId()).orElseThrow(() ->
                 new RefSceneRefusedException(404, "REFERENCE_SET_NOT_FOUND",
                         "The reference set is not available in this tenant and owner scope", Map.of()));
@@ -339,7 +360,7 @@ final class MediaDevReferenceSceneRuntime {
                 set.artifact().artifactId() + "@" + set.artifact().versionId(), digests.toString());
         return ledger.run(tenantId, principalId, LANE_RUN, request.requestId(), fingerprint,
                 outputs -> replayRun(tenantId, principalId, request.requestId(), specSha, outputs),
-                () -> produce(tenantId, principalId, request, spec, specSha, set, used),
+                () -> produce(context, tenantId, principalId, request, spec, specSha, set, used),
                 MediaDevReferenceSceneRuntime::runOutputs,
                 RefSceneRequestReusedException::new);
     }
@@ -443,7 +464,8 @@ final class MediaDevReferenceSceneRuntime {
         return Optional.of(new Run(scenes, manifest.get(), document, true));
     }
 
-    private Run produce(String tenantId, String principalId, RunRequest request, MediaDevReferenceSceneSpec.Parsed spec,
+    private Run produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                        String tenantId, String principalId, RunRequest request, MediaDevReferenceSceneSpec.Parsed spec,
                         String specSha, RefSet set, List<Resolved> used) {
         List<SceneResult> results = renderAll(tenantId, principalId, spec, used, specSha);
         List<Map<String, Object>> violations = new ArrayList<>();
@@ -457,7 +479,7 @@ final class MediaDevReferenceSceneRuntime {
             throw new RefSceneRefusedException(422, "CONTINUITY_THRESHOLD_FAILED",
                     "the generated scenes broke the continuity thresholds; nothing was registered", details);
         }
-        return register(tenantId, principalId, request, spec, specSha, set, used, results);
+        return register(context, tenantId, principalId, request, spec, specSha, set, used, results);
     }
 
     // ------------------------------------------------------------------ rendering and measurement
@@ -578,8 +600,11 @@ final class MediaDevReferenceSceneRuntime {
 
     // ------------------------------------------------------------------ registration
 
-    private Run register(String tenantId, String principalId, RunRequest request, MediaDevReferenceSceneSpec.Parsed spec,
+    private Run register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, RunRequest request, MediaDevReferenceSceneSpec.Parsed spec,
                          String specSha, RefSet set, List<Resolved> used, List<SceneResult> results) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<Map<String, Object>> sources = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -621,7 +646,7 @@ final class MediaDevReferenceSceneRuntime {
             lineage.put("rightsDecision", rightsDecision);
             lineage.put("resultSha256", MediaDevReferenceSceneImaging.sha256(tagged));
             lineage.put("claims", CLAIMS);
-            MediaArtifact artifact = registerOne(tenantId, principalId, "scene-" + result.index(), request.requestId(),
+            MediaArtifact artifact = registerOne(context, tenantId, principalId, "scene-" + result.index(), request.requestId(),
                     tagged, "image/png", "png",
                     "refscene-" + MediaDevDubSupport.safeName(request.requestId()) + "-" + result.index(), lineage);
             sceneArtifacts.add(artifact);
@@ -680,7 +705,7 @@ final class MediaDevReferenceSceneRuntime {
         lineage.put("siblings", siblings);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("claims", CLAIMS);
-        MediaArtifact manifest = registerOne(tenantId, principalId, "manifest", request.requestId(),
+        MediaArtifact manifest = registerOne(context, tenantId, principalId, "manifest", request.requestId(),
                 MediaDevDubSupport.json(document), "application/json", "json",
                 "refscene-manifest-" + MediaDevDubSupport.safeName(request.requestId()), lineage);
         return new Run(sceneArtifacts, manifest, document, false);
@@ -907,8 +932,11 @@ final class MediaDevReferenceSceneRuntime {
 
     // ------------------------------------------------------------------ registration helper
 
-    private MediaArtifact registerOne(String tenantId, String principalId, String role, String requestId, byte[] bytes,
+    private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String tenantId, String principalId, String role, String requestId, byte[] bytes,
                                       String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String sha256 = MediaDevReferenceSceneImaging.sha256(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "reference-scene-output");
@@ -918,7 +946,7 @@ final class MediaDevReferenceSceneRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new RefSceneRequestReusedException();
@@ -933,5 +961,14 @@ final class MediaDevReferenceSceneRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return artifact;
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "reference-scene output requires a matching server-resolved registration context");
+        }
     }
 }

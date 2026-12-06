@@ -426,12 +426,22 @@ public final class MediaDevVideoRuntime {
     // ------------------------------------------------------------------ enhancement
 
     public VideoResult enhance(String tenantId, String principalId, EnhanceRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "video_enhance", tenantId,
-                () -> executeEnhance(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "video enhancement requires a server-resolved producer and output registration context");
     }
 
-    private VideoResult executeEnhance(String tenantId, String principalId, EnhanceRequest request) {
+    VideoResult enhance(MediaDevProjectRenderRuntime.RegistrationContext context,
+                        String tenantId, String principalId, EnhanceRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "video_enhance", tenantId,
+                () -> executeEnhance(context, tenantId, principalId, request));
+    }
+
+    private VideoResult executeEnhance(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, EnhanceRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
         Resolution resolution = admit(tenantId, source);
         requireVideo(source);
@@ -442,27 +452,42 @@ public final class MediaDevVideoRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.enhance.v1", source.artifactId(),
                 source.versionId(), source.sha256(), graph, request.crf());
         return ledger.run(tenantId, principalId, LANE_ENHANCE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, request.requestId(), outputs, resolution, ENHANCEMENT_SCHEMA, LANE_ENHANCE),
-                () -> produceEnhancement(tenantId, principalId, request, source, resolution, graph),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), outputs, resolution,
+                        ENHANCEMENT_SCHEMA, LANE_ENHANCE),
+                () -> produceEnhancement(context, tenantId, principalId, request, source, resolution, graph),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 VideoRequestReusedException::new);
     }
 
-    private VideoResult replay(String tenantId, String principalId, String requestId, List<OutputRef> outputs,
+    private VideoResult replay(MediaDevProjectRenderRuntime.RegistrationContext context,
+                               String tenantId, String principalId, String requestId, List<OutputRef> outputs,
                                Resolution resolution, String schema, String lane) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.size() != 1 || !"result".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(lane);
         }
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId(), schema)
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
-                        && requestId.equals(found.lineage().get("requestId")))
+                        && requestId.equals(found.lineage().get("requestId"))
+                        && outputInWorkspace(context, found.artifact()))
                 .map(found -> new VideoResult(found.artifact(), found.lineage(), true, resolution))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
 
-    private VideoResult produceEnhancement(String tenantId, String principalId, EnhanceRequest request,
+    boolean outputInWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact artifact) {
+        try {
+            return context.workspaceId().equals(runtime.artifactWorkspaceId(
+                    artifact.tenantId(), artifact.principalId(), artifact.artifactId(), artifact.versionId()).orElse(null));
+        } catch (RuntimeException unavailable) {
+            throw new VideoRefusedException(503, "VIDEO_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact video output workspace could not be confirmed");
+        }
+    }
+
+    private VideoResult produceEnhancement(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                           String tenantId, String principalId, EnhanceRequest request,
                                            MediaArtifact source, Resolution resolution, String graph) {
         Path dir = privateTempDirectory();
         try {
@@ -490,7 +515,7 @@ public final class MediaDevVideoRuntime {
             Map<String, Object> timeline = verifyTimeline(before, after);
             Map<String, Object> audio = verifyAudio(in, out, before, after, dir);
             byte[] bytes = Files.readAllBytes(out);
-            return registerEnhancement(tenantId, principalId, request, source, resolution, graph, before, timeline,
+            return registerEnhancement(context, tenantId, principalId, request, source, resolution, graph, before, timeline,
                     audio, bytes);
         } catch (IOException failure) {
             throw new VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
@@ -591,7 +616,8 @@ public final class MediaDevVideoRuntime {
         return text.substring(4);
     }
 
-    private VideoResult registerEnhancement(String tenantId, String principalId, EnhanceRequest request,
+    private VideoResult registerEnhancement(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                            String tenantId, String principalId, EnhanceRequest request,
                                             MediaArtifact source, Resolution resolution, String graph, Probe before,
                                             Map<String, Object> timeline, Map<String, Object> audio, byte[] bytes) {
         Map<String, Object> lineage = baseLineage(ENHANCEMENT_SCHEMA, KIND_ENHANCEMENT, request.requestId(),
@@ -614,19 +640,29 @@ public final class MediaDevVideoRuntime {
         lineage.put("tools", Map.of("ffmpeg", ffmpegVersion()));
         lineage.put("claims", Map.of("quality", "NONE",
                 "note", "Filter output only; use a measured comparison for numbers. No approval, rights or production claim."));
-        return register(tenantId, principalId, "enhanced-" + shortHash(request.requestId()) + ".mp4", "video/mp4",
+        return register(context, tenantId, principalId, "enhanced-" + shortHash(request.requestId()) + ".mp4", "video/mp4",
                 KIND_ENHANCEMENT, request.requestId(), bytes, lineage, resolution);
     }
 
     // ------------------------------------------------------------------ comparison
 
     public VideoResult compare(String tenantId, String principalId, CompareRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "video_compare", tenantId,
-                () -> executeCompare(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "video comparison requires a server-resolved producer and output registration context");
     }
 
-    private VideoResult executeCompare(String tenantId, String principalId, CompareRequest request) {
+    VideoResult compare(MediaDevProjectRenderRuntime.RegistrationContext context,
+                        String tenantId, String principalId, CompareRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "video_compare", tenantId,
+                () -> executeCompare(context, tenantId, principalId, request));
+    }
+
+    private VideoResult executeCompare(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, CompareRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         List<MediaArtifact> subjectSources = new ArrayList<>();
         for (Subject subject : request.subjects()) {
             subjectSources.add(source(tenantId, principalId, subject.source().artifactId(),
@@ -661,8 +697,9 @@ public final class MediaDevVideoRuntime {
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.compare.v1", parts.toArray());
         return ledger.run(tenantId, principalId, LANE_COMPARE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, request.requestId(), outputs, finalResolution, COMPARISON_SCHEMA, LANE_COMPARE),
-                () -> produceComparison(tenantId, principalId, request, subjectSources, reference, finalResolution),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), outputs, finalResolution,
+                        COMPARISON_SCHEMA, LANE_COMPARE),
+                () -> produceComparison(context, tenantId, principalId, request, subjectSources, reference, finalResolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 VideoRequestReusedException::new);
@@ -671,7 +708,8 @@ public final class MediaDevVideoRuntime {
     /** One decoded luma sequence on disk: raw 8-bit grey frames in PTS order. */
     record Decoded(Probe probe, Path raw) { }
 
-    private VideoResult produceComparison(String tenantId, String principalId, CompareRequest request,
+    private VideoResult produceComparison(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId, CompareRequest request,
                                           List<MediaArtifact> subjectSources, MediaArtifact referenceSource,
                                           Resolution resolution) {
         Path dir = privateTempDirectory();
@@ -697,7 +735,7 @@ public final class MediaDevVideoRuntime {
             if (reference != null) referenceStats = noReferenceOnly(reference);
             List<Map<String, Object>> deltas = reference == null ? noReferenceDeltas(request, subjectViews)
                     : deltas(request, subjectViews, perFrame);
-            return registerComparison(tenantId, principalId, request, subjectSources, referenceSource, resolution,
+            return registerComparison(context, tenantId, principalId, request, subjectSources, referenceSource, resolution,
                     subjectViews, referenceStats, deltas);
         } catch (IOException failure) {
             throw new VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
@@ -928,7 +966,8 @@ public final class MediaDevVideoRuntime {
         return deltas;
     }
 
-    private VideoResult registerComparison(String tenantId, String principalId, CompareRequest request,
+    private VideoResult registerComparison(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                           String tenantId, String principalId, CompareRequest request,
                                            List<MediaArtifact> subjectSources, MediaArtifact referenceSource,
                                            Resolution resolution, List<Map<String, Object>> subjectViews,
                                            Map<String, Object> referenceStats, List<Map<String, Object>> deltas) {
@@ -972,7 +1011,7 @@ public final class MediaDevVideoRuntime {
         if (referenceStats != null) summary.put("referenceNoReference", referenceStats);
         lineage.put("summary", summary);
         lineage.put("claims", Map.of("quality", "MEASURED_LUMA_ONLY"));
-        return register(tenantId, principalId, "video-comparison-" + shortHash(request.requestId()) + ".json",
+        return register(context, tenantId, principalId, "video-comparison-" + shortHash(request.requestId()) + ".json",
                 "application/json", KIND_COMPARISON, request.requestId(), bytes, lineage, resolution);
     }
 
@@ -1163,17 +1202,14 @@ public final class MediaDevVideoRuntime {
         return lineage;
     }
 
-    VideoResult register(String tenantId, String principalId, String fileName, String contentType, String kind,
-                                 String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution) {
-        return register(null, tenantId, principalId, fileName, contentType, kind, requestId, bytes, lineage, resolution);
-    }
-
-    /** Context-bound registration for source-derived spatial exports; other video producers keep the legacy path. */
+    /** Context-bound registration for source-derived producer outputs. */
     VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
                          String tenantId, String principalId, String fileName, String contentType, String kind,
                          String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution) {
-        if (context != null && (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
-                || !context.requestId().equals(requestId))) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        if (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
+                || !context.requestId().equals(requestId)) {
             throw new SecurityException("video output does not match its server-resolved registration context");
         }
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -1185,9 +1221,7 @@ public final class MediaDevVideoRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = context == null
-                    ? registrar.register(tenantId, principalId, upload, idempotencyKey, bytes)
-                    : registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new VideoRequestReusedException();
@@ -1195,7 +1229,7 @@ public final class MediaDevVideoRuntime {
             logRegistrationFailure(kind, conflict);
             throw new VideoRegistrationFailedException(conflict);
         } catch (RuntimeException failure) {
-            if (context != null && failure instanceof MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+            if (failure instanceof MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
                 throw authorityFailure;
             }
             logRegistrationFailure(kind, failure);
@@ -1255,5 +1289,14 @@ public final class MediaDevVideoRuntime {
             throw new IllegalArgumentException("requestId must be a 1-128 character opaque id");
         }
         return value;
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "video output requires a matching server-resolved registration context");
+        }
     }
 }

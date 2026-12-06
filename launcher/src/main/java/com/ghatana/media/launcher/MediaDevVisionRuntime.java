@@ -260,23 +260,41 @@ public final class MediaDevVisionRuntime {
     }
 
     public VisionResult analyze(String tenantId, String principalId, AnalyzeRequest request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "vision analysis requires a server-resolved producer and output registration context");
+    }
+
+    public VisionResult analyze(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                String tenantId, String principalId, AnalyzeRequest request) {
         Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(request.tasks());
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_analyze", tenantId,
-                () -> execute(tenantId, principalId, request.requestId(), request.artifactId(),
+                () -> execute(context, tenantId, principalId, request.requestId(), request.artifactId(),
                         request.artifactVersionId(), request.frameTimeMs(), KIND_ANALYSIS, request.tasks(), null));
     }
 
     public VisionResult ask(String tenantId, String principalId, AskRequest request) {
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "vision question requires a server-resolved producer and output registration context");
+    }
+
+    public VisionResult ask(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, AskRequest request) {
         Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_ask", tenantId,
-                () -> execute(tenantId, principalId, request.requestId(), request.artifactId(),
+                () -> execute(context, tenantId, principalId, request.requestId(), request.artifactId(),
                         request.artifactVersionId(), request.frameTimeMs(), KIND_QUESTION, null, request.question()));
     }
 
-    private VisionResult execute(String tenantId, String principalId, String requestId, String artifactId,
+    private VisionResult execute(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, String requestId, String artifactId,
                                  String versionId, long frameTimeMs, String kind, Set<String> tasks,
                                  String question) {
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(tasks);
         MediaArtifact source = runtime.artifact(tenantId, principalId, artifactId)
                 .filter(found -> found.versionId().equals(versionId))
@@ -295,7 +313,7 @@ public final class MediaDevVisionRuntime {
         }
         MediaDevRequestLedger shared = ledger;
         if (shared == null) {
-            return produce(tenantId, principalId, requestId, source, resolution, frameTimeMs, kind, tasks, question);
+            return produce(context, tenantId, principalId, requestId, source, resolution, frameTimeMs, kind, tasks, question);
         }
         // Rights were re-checked above on every call (a revoked source refuses even a replay). The ledger maps the
         // requestId to its registered output, so the model runs at most once per request.
@@ -312,13 +330,14 @@ public final class MediaDevVisionRuntime {
                             .map(found -> new VisionResult(found.artifact(), found.lineage(), true, admitted))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
                 },
-                () -> produce(tenantId, principalId, requestId, source, admitted, frameTimeMs, kind, tasks, question),
+                () -> produce(context, tenantId, principalId, requestId, source, admitted, frameTimeMs, kind, tasks, question),
                 result -> List.of(new com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef("result",
                         result.artifact().artifactId(), result.artifact().versionId())),
                 () -> new VisionRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private VisionResult produce(String tenantId, String principalId, String requestId, MediaArtifact source,
+    private VisionResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                 String tenantId, String principalId, String requestId, MediaArtifact source,
                                  Resolution resolution, long frameTimeMs, String kind, Set<String> tasks,
                                  String question) {
         LocalVisionEngine.requireNoOcrTask(tasks);
@@ -407,11 +426,14 @@ public final class MediaDevVisionRuntime {
         rightsDecision.put("productionGrant", false);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
-        return register(tenantId, principalId, kind, requestId, bytes, lineage, resolution);
+        return register(context, tenantId, principalId, kind, requestId, bytes, lineage, resolution);
     }
 
-    private VisionResult register(String tenantId, String principalId, String kind, String requestId, byte[] bytes,
+    private VisionResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, String kind, String requestId, byte[] bytes,
                                   Map<String, Object> lineage, Resolution resolution) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "vision-output");
@@ -422,7 +444,7 @@ public final class MediaDevVisionRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new VisionRequestReusedException(conflict);
@@ -437,6 +459,15 @@ public final class MediaDevVisionRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return new VisionResult(artifact, lineage, registered.replayed(), resolution);
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "vision operation requires a matching server-resolved registration context");
+        }
     }
 
     /** Reopens a registered vision output for its owner (with its content) or returns empty. */

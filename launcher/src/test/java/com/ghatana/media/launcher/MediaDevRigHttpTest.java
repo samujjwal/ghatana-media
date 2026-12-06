@@ -42,6 +42,7 @@ import static com.ghatana.media.launcher.MediaDevRigSpecTest.key;
 import static com.ghatana.media.launcher.MediaDevRigSpecTest.list;
 import static com.ghatana.media.launcher.MediaDevRigSpecTest.map;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * J-13 DEV_ONLY deterministic 3D rig render over the real HTTP host, filter and artifact store with REAL FFmpeg/ffprobe.
@@ -316,6 +317,35 @@ class MediaDevRigHttpTest {
     }
 
     @Test
+    void rigProducerRequiresArtifactDeriveScopeBeforeRightsOrOutputRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        try {
+            AtomicReference<String> requestedScope = new AtomicReference<>();
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+            var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, OWNER, java.time.Instant.now(),
+                            com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED),
+                    workspaceId, "rig-scope-denied", operationScope -> {
+                        requestedScope.set(operationScope);
+                        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                                "producer scope denied");
+                    });
+            int artifactsBefore = artifactCount(runtime);
+
+            assertThatThrownBy(() -> rig(runtime).render(context,
+                    new MediaDevRigRuntime.RenderRequest("rig-scope-denied", arm(), 14)))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class);
+
+            assertThat(requestedScope.get()).isEqualTo(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            assertThat(rightsChecks).as("producer denial precedes source-rights checks").hasValue(0);
+            assertThat(artifactCount(runtime)).as("producer denial registers no output").isEqualTo(artifactsBefore);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void unavailableSourceWorkspaceReadIsTypedAndFailsClosed() throws Exception {
         AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
         MediaRuntime runtime = runtime(workspaceReadUnavailable, null, null);
@@ -395,11 +425,6 @@ class MediaDevRigHttpTest {
         AtomicReference<RuntimeException> registrationFailure = new AtomicReference<>(
                 new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException());
         MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
-            @Override public MediaDevProjectRenderRuntime.Registered register(
-                    String tenantId, String principalId, UploadRequest request, String idempotencyKey, byte[] bytes) {
-                throw new AssertionError("rig registration must use the authority-bound overload");
-            }
-
             @Override public MediaDevProjectRenderRuntime.Registered register(
                     MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
                     String idempotencyKey, byte[] bytes) {

@@ -228,12 +228,27 @@ final class MediaDevDubbingRuntime {
     }
 
     Dub dub(String tenantId, String principalId, DubRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "dub_create", tenantId,
-                () -> dubAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "dubbing requires a server-resolved source workspace context");
     }
 
-    private Dub dubAdmitted(String tenantId, String principalId, DubRequest request) {
+    Dub dub(MediaDevProjectRenderRuntime.RegistrationContext context, DubRequest request) {
+        Objects.requireNonNull(request, "request");
+        String tenantId = context == null ? "" : context.tenantId();
+        String principalId = context == null ? "" : context.principalId();
+        MediaDevDubSupport.requireContext(context, tenantId, principalId, request.requestId());
+        // These Shared scopes authorize DEV_ONLY synthesis and artifact registration only; they do not admit the
+        // separate PDP save-dubbing-version action.
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "dub_create", tenantId,
+                () -> dubAdmitted(context, tenantId, principalId, request));
+    }
+
+    private Dub dubAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, DubRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         if (synthesizer == null || !synthesizer.ready()) {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "no verified local text-to-speech model is installed for this server");
@@ -281,8 +296,8 @@ final class MediaDevDubbingRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.dub.create.v1", base.artifactId(),
                 base.versionId(), base.sha256(), voice, request.overflowPolicy().name());
         return ledger.run(tenantId, principalId, LANE_DUB, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs),
-                () -> produce(tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef()),
+                outputs -> replay(context, tenantId, principalId, outputs),
+                () -> produce(context, tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef()),
                 dub -> List.of(
                         new OutputRef("audio", dub.audio().artifact().artifactId(), dub.audio().artifact().versionId()),
                         new OutputRef("captions", dub.captions().artifact().artifactId(),
@@ -293,13 +308,15 @@ final class MediaDevDubbingRuntime {
                         new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private Dub produce(String tenantId, String principalId, DubRequest request, MediaArtifact base,
+    private Dub produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                        String tenantId, String principalId, DubRequest request, MediaArtifact base,
                         MediaDevTranslationRuntime.Translation translation, String voice,
                         MediaDevDubSupport.Rights rights, String ttsEvidence) {
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
         String weights = "";
         long lastEnd = 0;
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
+            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
             Synthesized synthesized = synthesizer.synthesize(segment.text(), voice);
             weights = synthesized.weightsSha256();
             try {
@@ -359,7 +376,8 @@ final class MediaDevDubbingRuntime {
         audioLineage.put("note", "Timing-aligned dubbed track: each segment is placed at its source window start. "
                 + "Synthesized with a stock Kokoro voice, no voice cloning; synthesized-speech disclosure applies to "
                 + "downstream use; not a quality, lip-sync or approval claim.");
-        MediaDevDubSupport.Output audio = support.register(tenantId, principalId, "INTERNAL", "dub.audio",
+        MediaDevDubSupport.Output audio = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                tenantId, principalId, "INTERNAL", "dub.audio",
                 request.requestId(), wav, "audio/wav", "wav", "dub-" + translation.targetLanguage() + "-" + voice,
                 "dub-output", audioLineage);
 
@@ -371,7 +389,8 @@ final class MediaDevDubbingRuntime {
         captionLineage.put("kind", KIND_CAPTIONS);
         captionLineage.put("note", "WebVTT of the translated segments over their source windows; unreviewed machine or "
                 + "human-revised translation, not a caption authority.");
-        MediaDevDubSupport.Output captions = support.register(tenantId, principalId, "INTERNAL", "dub.captions",
+        MediaDevDubSupport.Output captions = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                tenantId, principalId, "INTERNAL", "dub.captions",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
                 "dub-captions-" + translation.targetLanguage(), "dub-output", captionLineage);
 
@@ -402,7 +421,8 @@ final class MediaDevDubbingRuntime {
         timingLineage.put("siblings", Map.of("audio", MediaDevDubSupport.ref(audio.artifact()),
                 "captions", MediaDevDubSupport.ref(captions.artifact())));
         timingLineage.put("note", "Per-segment timing metadata of the dub; measured durations of the registered track.");
-        MediaDevDubSupport.Output timing = support.register(tenantId, principalId, "INTERNAL", "dub.timing",
+        MediaDevDubSupport.Output timing = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                tenantId, principalId, "INTERNAL", "dub.timing",
                 request.requestId(), MediaDevDubSupport.json(timingDocument), "application/json", "json",
                 "dub-timing-" + translation.targetLanguage(), "dub-output", timingLineage);
         return new Dub(audio, captions, timing, timingDocument);
@@ -419,11 +439,18 @@ final class MediaDevDubbingRuntime {
 
     // ---- readback ----
 
-    private Dub replay(String tenantId, String principalId, List<OutputRef> outputs) {
+    private Dub replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                       List<OutputRef> outputs) {
         if (outputs.size() != 3) throw MediaDevRequestLedger.outputUnavailable(LANE_DUB);
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("timing")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
         return reopen(tenantId, principalId, ref.artifactId())
+                .map(found -> {
+                    support.requireOutputWorkspace(context, found.timing().artifact());
+                    support.requireOutputWorkspace(context, found.audio().artifact());
+                    support.requireOutputWorkspace(context, found.captions().artifact());
+                    return found;
+                })
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.timing().artifact(), ref)
                         && matchesRole(outputs, "audio", found.audio().artifact())
                         && matchesRole(outputs, "captions", found.captions().artifact()))

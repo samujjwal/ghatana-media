@@ -2,6 +2,7 @@ package com.ghatana.audio.video.infrastructure.messaging;
 
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.messaging.EventEnvelope;
 
@@ -10,6 +11,7 @@ import java.util.Optional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.TreeMap;
 
@@ -37,38 +39,15 @@ public final class MediaLifecycleEventConsumer {
         this.terminalJobReadback = Objects.requireNonNull(terminalJobReadback, "terminalJobReadback");
     }
 
+    /**
+     * Contextless compatibility for legacy observation checks. This path never applies a projection.
+     * Installed subscribers must use {@link #consume(Scope, String, EventEnvelope)}.
+     */
+    @Deprecated(forRemoval = false)
     public Observation consume(String consumerPrincipal, EventEnvelope<?> envelope) {
         String principal = requiredPrincipal(consumerPrincipal);
         Objects.requireNonNull(envelope, "envelope");
-        if (!TOPIC.equals(envelope.topic()) || !SCHEMA_URI.equals(envelope.schemaUri())
-                || !MediaPublicLifecycleEvent.SCHEMA_VERSION.equals(envelope.eventTypeVersion())
-                || !"application/json".equals(envelope.getContentType())) {
-            throw new LifecycleEventException(Failure.INVALID_ABI, "Lifecycle event envelope does not match public v1 ABI");
-        }
-        final MediaPublicLifecycleEvent event;
-        try {
-            event = MediaPublicLifecycleEvent.fromPayload(envelope.payload());
-        } catch (RuntimeException invalidPayload) {
-            throw new LifecycleEventException(Failure.INVALID_ABI, "Lifecycle payload does not match public v1 contract");
-        }
-        final String envelopeTenantRef;
-        try {
-            envelopeTenantRef = redactor.redact("tenant", envelope.tenantId());
-        } catch (IllegalArgumentException malformedTenant) {
-            throw new LifecycleEventException(Failure.INVALID_ABI,
-                    "Lifecycle envelope tenant identity is invalid");
-        } catch (RuntimeException redactionUnavailable) {
-            throw new LifecycleEventException(Failure.UNAVAILABLE,
-                    "Lifecycle identifier redaction is unavailable");
-        }
-        if (!envelope.id().equals(event.eventRef()) || !event.eventRef().equals(envelope.idempotencyKey())
-                || !envelope.eventType().equals(event.eventType().wireName())
-                || envelope.getTimestamp() != event.occurredAt().toEpochMilli()
-                || !Objects.equals(envelope.correlationId(), event.correlationRef())
-                || !Objects.equals(envelope.partitionKey(), event.aggregateRef())
-                || !envelopeTenantRef.equals(event.tenantRef())) {
-            throw new LifecycleEventException(Failure.INVALID_ABI, "Lifecycle envelope and payload identities do not match");
-        }
+        MediaPublicLifecycleEvent event = validatedEvent(envelope);
         final boolean allowed;
         try {
             allowed = authorization.mayObserve(principal, envelope.tenantId(), event.principalRef());
@@ -76,19 +55,67 @@ public final class MediaLifecycleEventConsumer {
             throw new LifecycleEventException(Failure.UNAVAILABLE, "Lifecycle authorization is unavailable");
         }
         if (!allowed) throw new LifecycleEventException(Failure.FORBIDDEN, "Lifecycle observation is not authorized");
+        // Event visibility does not authorize projection effects. The contextless adapter path is read-only and
+        // must never call ProjectionStore; durable apply requires workspace and subscription evidence below.
+        throw new LifecycleEventException(Failure.UNAVAILABLE,
+                "Workspace-scoped subscription context is required for lifecycle projection");
+    }
+
+    /**
+     * Applies an event only for the exact current workspace subscription. The feed reader and checkpoint
+     * acknowledger authorize those separate operations; this boundary authorizes only the projection effect.
+     */
+    public Observation consume(Scope scope, String subscriptionId, EventEnvelope<?> envelope) {
+        Objects.requireNonNull(scope, "scope");
+        String subscription = required(subscriptionId, "subscriptionId");
+        requiredPrincipal(scope.principalId());
+        Objects.requireNonNull(envelope, "envelope");
+        MediaPublicLifecycleEvent event = validatedEvent(envelope);
+        if (!scope.tenantId().equals(envelope.tenantId())) {
+            throw new LifecycleEventException(Failure.FORBIDDEN,
+                    "Lifecycle event is outside the subscriber tenant scope");
+        }
+        requireCurrentProjectionScope(scope, Instant.now());
+        final boolean allowed;
+        try {
+            allowed = authorization.mayApplyProjection(scope, subscription, event);
+        } catch (RuntimeException unavailable) {
+            throw new LifecycleEventException(Failure.UNAVAILABLE,
+                    "Lifecycle subscriber-effect authorization is unavailable");
+        }
+        if (!allowed) throw new LifecycleEventException(Failure.FORBIDDEN,
+                "Workspace-bound lifecycle projection is not authorized");
+        requireCurrentProjectionScope(scope, Instant.now());
         final ProjectionDisposition disposition;
         try {
             disposition = Objects.requireNonNull(projectionStore.apply(
-                    envelope.tenantId(), event.aggregateType(), event.aggregateRef(),
+                    scope, subscription, event.aggregateType(), event.aggregateRef(),
                     event.aggregateVersion(), event.eventRef(), payloadFingerprint(event)), "projection disposition");
         } catch (FingerprintAwareReplayUnsupportedException unsupported) {
             throw new LifecycleEventException(Failure.UNAVAILABLE,
                     "Lifecycle projection store does not support fingerprint-aware replay");
+        } catch (WorkspaceScopedReplayUnsupportedException unsupported) {
+            throw new LifecycleEventException(Failure.UNAVAILABLE,
+                    "Lifecycle projection store does not support workspace-scoped replay");
         } catch (RuntimeException uncertainApply) {
             // The store may have committed before its response was lost. It must deduplicate eventRef
             // atomically so a caller can safely redeliver and learn APPLIED or DUPLICATE.
             throw new LifecycleEventException(Failure.CONSUMPTION_UNKNOWN,
                     "Lifecycle projection outcome requires idempotent replay/readback");
+        }
+        // A revoked or expired authority after a durable effect must suppress caller acknowledgement.
+        // Redelivery with current authority resolves the durable receipt as a safe duplicate.
+        requireCurrentProjectionScope(scope, Instant.now());
+        try {
+            if (!authorization.mayApplyProjection(scope, subscription, event)) {
+                throw new LifecycleEventException(Failure.FORBIDDEN,
+                        "Workspace-bound lifecycle projection authority expired during application");
+            }
+        } catch (LifecycleEventException revoked) {
+            throw revoked;
+        } catch (RuntimeException unavailable) {
+            throw new LifecycleEventException(Failure.UNAVAILABLE,
+                    "Lifecycle subscriber-effect revalidation is unavailable");
         }
         if (disposition == ProjectionDisposition.CONFLICTING_REPLAY) {
             throw new LifecycleEventException(Failure.CONFLICTING_REPLAY,
@@ -96,6 +123,45 @@ public final class MediaLifecycleEventConsumer {
         }
         return new Observation(disposition, MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND,
                 event.terminalReadbackRequired(), event.aggregateVersion());
+    }
+
+    private MediaPublicLifecycleEvent validatedEvent(EventEnvelope<?> envelope) {
+        if (!TOPIC.equals(envelope.topic()) || !SCHEMA_URI.equals(envelope.schemaUri())
+                || !MediaPublicLifecycleEvent.SCHEMA_VERSION.equals(envelope.eventTypeVersion())
+                || !"application/json".equals(envelope.getContentType())) {
+            throw new LifecycleEventException(Failure.INVALID_ABI,
+                    "Lifecycle event envelope does not match public v1 ABI");
+        }
+        final MediaPublicLifecycleEvent event;
+        try {
+            event = MediaPublicLifecycleEvent.fromPayload(envelope.payload());
+        } catch (RuntimeException invalidPayload) {
+            throw new LifecycleEventException(Failure.INVALID_ABI,
+                    "Lifecycle payload does not match public v1 contract");
+        }
+        String envelopeTenantRef = redactedEnvelopeTenant(envelope);
+        if (!envelope.id().equals(event.eventRef()) || !event.eventRef().equals(envelope.idempotencyKey())
+                || !envelope.eventType().equals(event.eventType().wireName())
+                || envelope.getTimestamp() != event.occurredAt().toEpochMilli()
+                || !Objects.equals(envelope.correlationId(), event.correlationRef())
+                || !Objects.equals(envelope.partitionKey(), event.aggregateRef())
+                || !envelopeTenantRef.equals(event.tenantRef())) {
+            throw new LifecycleEventException(Failure.INVALID_ABI,
+                    "Lifecycle envelope and payload identities do not match");
+        }
+        return event;
+    }
+
+    private String redactedEnvelopeTenant(EventEnvelope<?> envelope) {
+        try {
+            return redactor.redact("tenant", envelope.tenantId());
+        } catch (IllegalArgumentException malformedTenant) {
+            throw new LifecycleEventException(Failure.INVALID_ABI,
+                    "Lifecycle envelope tenant identity is invalid");
+        } catch (RuntimeException redactionUnavailable) {
+            throw new LifecycleEventException(Failure.UNAVAILABLE,
+                    "Lifecycle identifier redaction is unavailable");
+        }
     }
 
     /** Separate authorized readback; a terminal-shaped event alone never returns terminal truth. */
@@ -155,6 +221,19 @@ public final class MediaLifecycleEventConsumer {
         return value;
     }
 
+    private static void requireCurrentProjectionScope(Scope scope, Instant now) {
+        if (!scope.hasWorkspaceEvidence()) {
+            throw new LifecycleEventException(Failure.FORBIDDEN,
+                    "Trusted workspace and subscription evidence is required");
+        }
+        if (scope.checkedAt().isAfter(now.plusSeconds(5))
+                || scope.checkedAt().isBefore(now.minusSeconds(30))
+                || !scope.membershipExpiresAt().isAfter(now)) {
+            throw new LifecycleEventException(Failure.UNAVAILABLE,
+                    "Workspace subscriber-effect evidence is stale");
+        }
+    }
+
     /** Identity values are exact references; normalization here could authorize a different principal. */
     private static boolean hasBoundaryWhitespace(String value) {
         if (value.isEmpty()) return true;
@@ -192,7 +271,17 @@ public final class MediaLifecycleEventConsumer {
     }
 
     public interface Authorization {
+        /** Legacy contextless observation check; it cannot authorize a projection write. */
         boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal);
+
+        /**
+         * Must resolve current Shared subscriber-effect authority for this workspace, operation and subscription;
+         * feed-read or checkpoint-ack permission is not sufficient.
+         */
+        default boolean mayApplyProjection(Scope scope, String subscriptionId, MediaPublicLifecycleEvent event) {
+            return false;
+        }
+
         boolean mayReadTerminalJob(String consumerPrincipal, String tenantId, String redactedJobRef);
     }
 
@@ -203,7 +292,7 @@ public final class MediaLifecycleEventConsumer {
      */
     @FunctionalInterface
     public interface ProjectionStore {
-        /** Legacy source-compatible operation. New consumer calls require the fingerprint-aware overload. */
+        /** Contextless projection operations are retired and must not create effects. */
         ProjectionDisposition apply(String tenantId, String aggregateType, String aggregateRef,
                 long aggregateVersion, String eventRef);
 
@@ -215,11 +304,24 @@ public final class MediaLifecycleEventConsumer {
                 long aggregateVersion, String eventRef, String payloadFingerprint) {
             throw new FingerprintAwareReplayUnsupportedException();
         }
+
+        /** Fingerprint-aware workspace/subscription-scoped replay operation. */
+        default ProjectionDisposition apply(Scope scope, String subscriptionId,
+                String aggregateType, String aggregateRef,
+                long aggregateVersion, String eventRef, String payloadFingerprint) {
+            throw new WorkspaceScopedReplayUnsupportedException();
+        }
     }
 
     public static final class FingerprintAwareReplayUnsupportedException extends RuntimeException {
         public FingerprintAwareReplayUnsupportedException() {
             super("Fingerprint-aware lifecycle replay is unsupported");
+        }
+    }
+
+    public static final class WorkspaceScopedReplayUnsupportedException extends RuntimeException {
+        public WorkspaceScopedReplayUnsupportedException() {
+            super("Workspace/subscription-scoped lifecycle replay is unsupported");
         }
     }
 

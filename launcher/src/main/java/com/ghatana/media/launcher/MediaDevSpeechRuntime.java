@@ -458,12 +458,23 @@ public final class MediaDevSpeechRuntime {
     // ---- transcription ----
 
     public TranscriptionResult transcribe(String tenantId, String principalId, TranscribeRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
-                () -> transcribeAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "speech transcription requires a server-resolved producer and output registration context");
     }
 
-    private TranscriptionResult transcribeAdmitted(String tenantId, String principalId, TranscribeRequest request) {
+    public TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId, TranscribeRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
+                () -> transcribeAdmitted(context, tenantId, principalId, request));
+    }
+
+    private TranscriptionResult transcribeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                   String tenantId, String principalId,
+                                                   TranscribeRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
         LocalWhisperCppRunner runner = stt == null ? null : stt.runner();
         if (runner == null) {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
@@ -492,7 +503,7 @@ public final class MediaDevSpeechRuntime {
                 source.versionId(), source.sha256(), request.language());
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
                 outputs -> replayTranscription(tenantId, principalId, outputs, source),
-                () -> produceTranscription(tenantId, principalId, request, runner, source, rights),
+                () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
                                 result.transcript().artifact().versionId()),
@@ -778,7 +789,8 @@ public final class MediaDevSpeechRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
     }
 
-    private TranscriptionResult produceTranscription(String tenantId, String principalId, TranscribeRequest request,
+    private TranscriptionResult produceTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                     String tenantId, String principalId, TranscribeRequest request,
                                                      LocalWhisperCppRunner runner, MediaArtifact source,
                                                      SpeechRightsGate.Decision rights) {
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) source.sizeBytes());
@@ -854,7 +866,8 @@ public final class MediaDevSpeechRuntime {
         } catch (RuntimeException failure) {
             throw new SpeechRegistrationFailedException(failure);
         }
-        SpeechOutput transcript = register(tenantId, principalId, source.classification(), "stt-transcript",
+        SpeechOutput transcript = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
+                tenantId, principalId, source.classification(), "stt-transcript",
                 request.requestId(), transcriptBytes, "application/json", "json",
                 "transcript-" + safeName(source.artifactId()), transcriptLineage);
 
@@ -868,7 +881,8 @@ public final class MediaDevSpeechRuntime {
         captionLineage.put("transcriptArtifactId", transcript.artifact().artifactId());
         captionLineage.put("note", "Derived WebVTT rendering of recognizer segments (times relative to the start of the "
                 + "decoded audio); not reviewed, not a caption authority, and not source-clock bound.");
-        SpeechOutput captions = register(tenantId, principalId, source.classification(), "stt-webvtt",
+        SpeechOutput captions = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
+                tenantId, principalId, source.classification(), "stt-webvtt",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
                 "captions-" + safeName(source.artifactId()), captionLineage);
         return new TranscriptionResult(transcript, captions, result.text(), cues.size());
@@ -886,12 +900,22 @@ public final class MediaDevSpeechRuntime {
     // ---- synthesis ----
 
     public SpeechOutput synthesize(String tenantId, String principalId, SynthesizeRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_synthesize", tenantId,
-                () -> synthesizeAdmitted(tenantId, principalId, request));
+        throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                "speech synthesis requires a server-resolved producer and output registration context");
     }
 
-    private SpeechOutput synthesizeAdmitted(String tenantId, String principalId, SynthesizeRequest request) {
+    public SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, SynthesizeRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_synthesize", tenantId,
+                () -> synthesizeAdmitted(context, tenantId, principalId, request));
+    }
+
+    private SpeechOutput synthesizeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                            String tenantId, String principalId, SynthesizeRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         LocalKokoroSynthesizer synthesizer = tts == null ? null : tts.synthesizer();
         if (synthesizer == null) {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
@@ -927,7 +951,8 @@ public final class MediaDevSpeechRuntime {
                 request.locale(), request.speakingRate(), request.text());
         return ledger.run(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(), fingerprint,
                 outputs -> replaySynthesis(tenantId, principalId, request, outputs),
-                () -> produceSynthesis(tenantId, principalId, request, synthesizer, rights, spoolKey, spoolFingerprint),
+                () -> produceSynthesis(context, tenantId, principalId, request, synthesizer, rights,
+                        spoolKey, spoolFingerprint),
                 output -> List.of(new OutputRef("audio", output.artifact().artifactId(),
                         output.artifact().versionId())),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
@@ -953,7 +978,8 @@ public final class MediaDevSpeechRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
     }
 
-    private SpeechOutput produceSynthesis(String tenantId, String principalId, SynthesizeRequest request,
+    private SpeechOutput produceSynthesis(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId, SynthesizeRequest request,
                                           LocalKokoroSynthesizer synthesizer, SpeechRightsGate.Decision rights,
                                           String key, String fingerprint) {
         MediaDevSpeechSpool.Entry entry = spool.find(key).orElse(null);
@@ -994,7 +1020,8 @@ public final class MediaDevSpeechRuntime {
                     + "disclosure applies to downstream use; not a quality or approval claim.");
             entry = spool.put(key, fingerprint, result.wav(), lineage);
         }
-        return register(tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
+        return register(context, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
+                tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
                 "audio/wav", "wav", "speech-" + request.voice(), entry.lineage());
     }
 
@@ -1120,9 +1147,12 @@ public final class MediaDevSpeechRuntime {
         };
     }
 
-    private SpeechOutput register(String tenantId, String principalId, String classification, String lane,
+    private SpeechOutput register(MediaDevProjectRenderRuntime.RegistrationContext context, String operationScope,
+                                  String tenantId, String principalId, String classification, String lane,
                                   String requestId, byte[] bytes, String contentType, String extension,
                                   String namePrefix, Map<String, Object> lineage) {
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(operationScope);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "speech-output");
@@ -1132,7 +1162,7 @@ public final class MediaDevSpeechRuntime {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new SpeechRequestReusedException(conflict);
@@ -1147,6 +1177,15 @@ public final class MediaDevSpeechRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return new SpeechOutput(artifact, lineage, registered.replayed());
+    }
+
+    private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, String requestId) {
+        if (context == null || !tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
+                    "speech operation requires a matching server-resolved registration context");
+        }
     }
 
     /** Reopens a registered speech output for its owner; anything else is absent. */

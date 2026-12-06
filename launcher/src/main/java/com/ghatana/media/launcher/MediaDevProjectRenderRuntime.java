@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
@@ -69,14 +70,17 @@ public final class MediaDevProjectRenderRuntime {
     private static final Set<TrackKind> VISUAL_TRACKS = Set.of(TrackKind.VIDEO, TrackKind.OVERLAY);
 
     /** Port onto the canonical artifact registration path; replaceable only for failure-injection tests. */
+    @FunctionalInterface
     interface OutputRegistrar {
-        Registered register(String tenantId, String principalId, UploadRequest request,
+        /** Registration is only available with a server-resolved workspace target and actor. */
+        Registered register(RegistrationContext context, UploadRequest request,
                             String idempotencyKey, byte[] bytes);
 
-        /** Authority-bound registration path for callers that have a server-resolved workspace target. */
+        /** Rechecks source authority at the registrant's exact immutable-output commit boundary. */
         default Registered register(RegistrationContext context, UploadRequest request,
-                                    String idempotencyKey, byte[] bytes) {
-            throw new SecurityException("output registrar does not support authority-bound registration");
+                                    String idempotencyKey, byte[] bytes, Runnable beforeCommit) {
+            Objects.requireNonNull(beforeCommit, "beforeCommit").run();
+            return register(context, request, idempotencyKey, bytes);
         }
     }
 
@@ -152,6 +156,13 @@ public final class MediaDevProjectRenderRuntime {
     /** Registered artifact and whether a durable completed registration already existed for this request. */
     record Registered(MediaArtifact artifact, boolean replayed) {
         Registered { Objects.requireNonNull(artifact, "artifact"); }
+    }
+
+    private record AuthorizedSource(MediaArtifact artifact, MediaRuntime.WorkspaceBoundSourceUse authority) {
+        AuthorizedSource {
+            Objects.requireNonNull(artifact, "artifact");
+            Objects.requireNonNull(authority, "authority");
+        }
     }
 
     /** Output container: deterministic GIF storyboard, or a verified H.264/AAC MP4 through FFmpeg. */
@@ -320,8 +331,11 @@ public final class MediaDevProjectRenderRuntime {
         try {
             Objects.requireNonNull(request, "request");
             requireRegistrationContext(context, request.requestId());
+            // Project source use and output registration are separate effects. Resolve the
+            // render operation before timeline reads; the registrar later rechecks its own
+            // artifact-registration scope.
+            context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
             context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
-            requireProjectWorkspace(context, projectId);
             context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
             return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_RENDER,
                     request.format().name().toLowerCase(Locale.ROOT), context.tenantId(),
@@ -337,11 +351,13 @@ public final class MediaDevProjectRenderRuntime {
     private RenderResult renderAdmitted(RegistrationContext context, String projectId, RenderRequest request) {
         String tenantId = context.tenantId();
         String principalId = context.principalId();
-        // The persisted Media source-rights authority is not bound to workspace/project/revision/timeline scope.
-        // Fail closed before revision/source resolution, byte reads, decode, render, or output registration.
-        requireWorkspaceScopedSourceAuthority();
         // Owner-scoped exact revision read; ProjectNotFound/AccessDenied propagate unchanged.
+        Project project = requireProjectWorkspace(context, projectId);
         Revision revision = projects.revision(tenantId, principalId, projectId, request.revisionId());
+        if (!tenantId.equals(revision.tenantId()) || !projectId.equals(revision.projectId())
+                || !request.revisionId().equals(revision.revisionId())) {
+            throw new ProjectNotFoundException();
+        }
         TimelineSnapshot timeline = revision.timelines().stream()
                 .filter(snapshot -> snapshot.timelineId().equals(request.timelineId()))
                 .findFirst()
@@ -356,16 +372,25 @@ public final class MediaDevProjectRenderRuntime {
         if (clips.size() > MAX_CLIPS) {
             throw new RenderNotSupportedException("RENDER_LIMIT_EXCEEDED", "timeline exceeds the clip ceiling");
         }
-        if (request.format() == Format.MP4) {
-            return renderMp4(context, tenantId, principalId, projectId, revision, timeline, tracks, clips, request);
+        if (request.format() == Format.MP4 && mp4Renderer == null) {
+            throw new RenderCodecUnavailableException("MP4 rendering requires " + FFMPEG_ENV + " and " + FFPROBE_ENV);
         }
-        for (Clip clip : clips) {
-            if (!VISUAL_TRACKS.contains(tracks.get(clip.trackId()).kind())) {
-                throw new RenderNotSupportedException("TRACK_KIND_NOT_SUPPORTED",
-                        "only VIDEO and OVERLAY still-image clips are supported by this DEV_ONLY renderer");
+        if (request.format() == Format.GIF) {
+            for (Clip clip : clips) {
+                if (!VISUAL_TRACKS.contains(tracks.get(clip.trackId()).kind())) {
+                    throw new RenderNotSupportedException("TRACK_KIND_NOT_SUPPORTED",
+                            "only VIDEO and OVERLAY still-image clips are supported by this DEV_ONLY renderer");
+                }
             }
         }
-
+        // Resolve every source before the first byte read. This prevents a denied later clip from
+        // allowing earlier sources to be consumed under a partial timeline authorization.
+        Map<MediaArtifactVersionReference, AuthorizedSource> sourceUses = authorizeSources(
+                context, project, revision, timeline, clips);
+        if (request.format() == Format.MP4) {
+            return renderMp4(context, tenantId, principalId, projectId, revision, timeline, tracks, clips,
+                    request, sourceUses);
+        }
         int fps = request.framesPerSecond();
         int frameCount = 0;
         List<int[]> windows = new ArrayList<>(clips.size());
@@ -384,13 +409,14 @@ public final class MediaDevProjectRenderRuntime {
         List<AnimationRenderer.RasterAsset> assets = new ArrayList<>();
         List<AnimationRenderer.Shape> shapes = new ArrayList<>();
         List<Map<String, Object>> sources = new ArrayList<>();
-        Map<String, AnimationRenderer.RasterAsset> assetBySource = new LinkedHashMap<>();
+        Map<MediaArtifactVersionReference, AnimationRenderer.RasterAsset> assetBySource = new LinkedHashMap<>();
         for (int index = 0; index < clips.size(); index++) {
             Clip clip = clips.get(index);
-            String sourceKey = clip.source().artifactId() + "@" + clip.source().artifactVersionId();
+            MediaArtifactVersionReference sourceKey = sourceKey(clip);
             AnimationRenderer.RasterAsset asset = assetBySource.get(sourceKey);
             if (asset == null) {
-                asset = decodeSource(tenantId, principalId, clip, "asset-" + assetBySource.size());
+                AuthorizedSource source = authorizedSource(sourceUses, clip);
+                asset = decodeSource(tenantId, principalId, clip, source, "asset-" + assetBySource.size());
                 assetBySource.put(sourceKey, asset);
                 assets.add(asset);
             }
@@ -403,6 +429,7 @@ public final class MediaDevProjectRenderRuntime {
             source.put("trackId", clip.trackId());
             source.put("artifactId", clip.source().artifactId());
             source.put("artifactVersionId", clip.source().artifactVersionId());
+            source.put("sourceSha256", authorizedSource(sourceUses, clip).artifact().sha256());
             source.put("startFrame", window[0]);
             source.put("endFrameExclusive", window[1]);
             sources.add(source);
@@ -418,7 +445,8 @@ public final class MediaDevProjectRenderRuntime {
         String timelineRef = "timeline/" + timeline.timelineId() + "@" + timeline.semanticVersionId();
         AnimationSpecCompiler.AnimationSpec spec = new AnimationSpecCompiler.AnimationSpec(
                 "media.declarative.value.animation-spec.v1", revisionRef, timelineRef,
-                "operators/storyboard-still@v1", "assets/" + sha256Hex(String.join(",", assetBySource.keySet())) + "@v1",
+                "operators/storyboard-still@v1", "assets/" + sha256Hex(String.join(",",
+                        assetBySource.keySet().stream().map(MediaArtifactVersionReference::canonicalRef).toList())) + "@v1",
                 List.of(), new AnimationSpecCompiler.StoryTime("story", "timeline-story", "render-preview",
                         timelineRef, "0", new AnimationSpecCompiler.PositiveRational("1", Integer.toString(fps))),
                 "render/gif@v1");
@@ -440,16 +468,17 @@ public final class MediaDevProjectRenderRuntime {
         lineage.put("sources", sources);
         lineage.put("format", "gif");
         return registerOutput(context, tenantId, principalId, projectId, revision, request, bytes, encoded.sha256(),
-                "image/gif", "gif", lineage);
+                "image/gif", "gif", lineage, sourceUses);
     }
 
-    private void requireProjectWorkspace(RegistrationContext context, String projectId) {
+    private Project requireProjectWorkspace(RegistrationContext context, String projectId) {
         Project project = projects.project(context.tenantId(), context.principalId(), projectId);
         if (project == null || !context.tenantId().equals(project.tenantId())
                 || !context.principalId().equals(project.ownerPrincipalId())
                 || !context.workspaceId().equals(project.workspaceId())) {
             throw new ProjectNotFoundException();
         }
+        return project;
     }
 
     private static void requireRegistrationContext(RegistrationContext context, String requestId) {
@@ -459,9 +488,32 @@ public final class MediaDevProjectRenderRuntime {
         }
     }
 
-    private static void requireWorkspaceScopedSourceAuthority() {
-        // No real provider currently returns the complete workspace-scoped binding defined by PDP-1/PDP-2.
-        throw new SourceUseAuthorityUnavailableException();
+    private Map<MediaArtifactVersionReference, AuthorizedSource> authorizeSources(
+            RegistrationContext context, Project project, Revision revision, TimelineSnapshot timeline,
+            List<Clip> clips) {
+        Map<MediaArtifactVersionReference, AuthorizedSource> sourceUses = new LinkedHashMap<>();
+        for (Clip clip : clips) {
+            MediaArtifactVersionReference key = sourceKey(clip);
+            if (sourceUses.containsKey(key)) continue;
+            MediaArtifact artifact = exactSource(context.tenantId(), context.principalId(), clip);
+            MediaRuntime.WorkspaceBoundSourceUse authority = runtime.authorizeProjectRenderSourceUse(
+                    context.authenticatedPrincipal(), artifact, project.workspaceId(), project.projectId(),
+                    project.headRevisionId(), revision.revisionId(), timeline.timelineId(),
+                    timeline.semanticVersionId());
+            sourceUses.put(key, new AuthorizedSource(artifact, authority));
+        }
+        return sourceUses;
+    }
+
+    private static MediaArtifactVersionReference sourceKey(Clip clip) {
+        return new MediaArtifactVersionReference(clip.source().artifactId(), clip.source().artifactVersionId());
+    }
+
+    private static AuthorizedSource authorizedSource(
+            Map<MediaArtifactVersionReference, AuthorizedSource> sourceUses, Clip clip) {
+        AuthorizedSource source = sourceUses.get(sourceKey(clip));
+        if (source == null) throw new SourceVersionUnavailableException();
+        return source;
     }
 
     private static Map<String, Object> baseLineage(String projectId, Revision revision, TimelineSnapshot timeline,
@@ -483,7 +535,8 @@ public final class MediaDevProjectRenderRuntime {
     private RenderResult registerOutput(RegistrationContext context, String tenantId, String principalId,
                                         String projectId, Revision revision,
                                         RenderRequest request, byte[] bytes, String sha256, String contentType,
-                                        String extension, Map<String, Object> lineage) {
+                                        String extension, Map<String, Object> lineage,
+                                        Map<MediaArtifactVersionReference, AuthorizedSource> sourceUses) {
         requireRegistrationContext(context, request.requestId());
         if (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)) {
             throw new SecurityException("render output actor differs from its server-resolved registration context");
@@ -497,13 +550,24 @@ public final class MediaDevProjectRenderRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + projectId + "\u0000" + request.requestId());
         Registered registered;
         try {
-            registered = registrar.register(context, upload, idempotencyKey, bytes);
+            // The source-use grant and output-registration grant are separate effects. Revalidate
+            // the exact source bindings at the last point before the output registrar can persist.
+            for (AuthorizedSource source : sourceUses.values()) {
+                runtime.revalidateProjectRenderSourceUse(source.authority());
+            }
+            registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
+                for (AuthorizedSource source : sourceUses.values()) {
+                    runtime.revalidateProjectRenderSourceUse(source.authority());
+                }
+            });
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new IllegalStateException("render requestId was already used for a different render", conflict);
             }
             throw new RenderRegistrationFailedException(conflict);
         } catch (WorkspaceRegistrationAuthorityException authorityFailure) {
+            throw authorityFailure;
+        } catch (MediaRuntime.SourceUseAuthorizationException authorityFailure) {
             throw authorityFailure;
         } catch (RuntimeException failure) {
             throw new RenderRegistrationFailedException(failure);
@@ -526,7 +590,8 @@ public final class MediaDevProjectRenderRuntime {
     private RenderResult renderMp4(RegistrationContext context, String tenantId, String principalId,
                                    String projectId, Revision revision,
                                    TimelineSnapshot timeline, Map<String, Track> tracks, List<Clip> clips,
-                                   RenderRequest request) {
+                                   RenderRequest request,
+                                   Map<MediaArtifactVersionReference, AuthorizedSource> sourceUses) {
         if (mp4Renderer == null) {
             throw new RenderCodecUnavailableException("MP4 rendering requires " + FFMPEG_ENV + " and " + FFPROBE_ENV);
         }
@@ -552,8 +617,11 @@ public final class MediaDevProjectRenderRuntime {
             source.put("trackKind", kind.name());
             source.put("artifactId", clip.source().artifactId());
             source.put("artifactVersionId", clip.source().artifactVersionId());
+            AuthorizedSource authorized = authorizedSource(sourceUses, clip);
+            source.put("sourceSha256", authorized.artifact().sha256());
             if (kind == TrackKind.VIDEO) {
-                byte[] frame = normalizedFrame(tenantId, principalId, clip, request.width(), request.height());
+                byte[] frame = normalizedFrame(tenantId, principalId, clip, authorized,
+                        request.width(), request.height());
                 String digest = sha256Hex(frame);
                 videoFrames.put(clip.clipId(), frame);
                 MultitrackRenderPlanner.Time zero = new MultitrackRenderPlanner.Time(0, 1);
@@ -562,7 +630,7 @@ public final class MediaDevProjectRenderRuntime {
                         zero, duration, List.of(zero)));
                 source.put("normalizedFrameSha256", digest);
             } else if (kind == TrackKind.AUDIO) {
-                MediaArtifact artifact = exactSource(tenantId, principalId, clip);
+                MediaArtifact artifact = authorized.artifact();
                 String contentType = artifact.contentType().toLowerCase(Locale.ROOT);
                 if (!Set.of("audio/wav", "audio/x-wav", "audio/wave").contains(contentType)) {
                     throw new RenderNotSupportedException("SOURCE_FORMAT_NOT_SUPPORTED",
@@ -574,7 +642,8 @@ public final class MediaDevProjectRenderRuntime {
                     throw new RenderNotSupportedException("RENDER_UNSUPPORTED_AUDIO_LAYOUT",
                             "audio clips must not be retimed: source interval must equal story duration");
                 }
-                byte[] wavBytes = readExact(tenantId, principalId, artifact, MAX_AUDIO_SOURCE_BYTES);
+                byte[] wavBytes = readExact(tenantId, principalId, artifact, authorized,
+                        MAX_AUDIO_SOURCE_BYTES);
                 audio.put(clip.clipId(), wavBytes);
                 audioInputs.add(new MediaDevProjectAudioMix.Input(clip.clipId(), clip.source().artifactId(),
                         clip.source().artifactVersionId(), artifact.sha256(), wavBytes, sourceStart, timelineStart,
@@ -584,7 +653,7 @@ public final class MediaDevProjectRenderRuntime {
                         timelineStart, sourceStart, sourceEnd, List.of(sourceStart)));
             } else if (kind == TrackKind.CAPTION) {
                 source.putAll(captionClip(tenantId, principalId, clip, timelineStart, duration,
-                        captionWindows, captions));
+                        captionWindows, captions, authorized));
             } else {
                 throw new RenderNotSupportedException("TRACK_KIND_NOT_SUPPORTED",
                         "MP4 rendering supports VIDEO still-image, AUDIO WAV and CAPTION WebVTT clips only");
@@ -674,7 +743,7 @@ public final class MediaDevProjectRenderRuntime {
             if (audioMixLineage != null) lineage.put("audioMix", audioMixLineage);
             return registerOutput(context, tenantId, principalId, projectId, revision, request, bytes,
                     result.outputSha256(),
-                    "video/mp4", "mp4", lineage);
+                    "video/mp4", "mp4", lineage, sourceUses);
         } catch (IOException failure) {
             throw new RenderExecutionFailedException("IO_ERROR");
         } finally {
@@ -691,8 +760,9 @@ public final class MediaDevProjectRenderRuntime {
     private Map<String, Object> captionClip(String tenantId, String principalId, Clip clip,
                                             MultitrackRenderPlanner.Time storyStart, MultitrackRenderPlanner.Time duration,
                                             List<MultitrackRenderPlanner.Time[]> windows,
-                                            List<MultitrackRenderPlanner.Caption> captions) {
-        MediaArtifact artifact = exactSource(tenantId, principalId, clip);
+                                            List<MultitrackRenderPlanner.Caption> captions,
+                                            AuthorizedSource authorized) {
+        MediaArtifact artifact = authorized.artifact();
         String contentType = artifact.contentType().toLowerCase(Locale.ROOT);
         int parameters = contentType.indexOf(';');
         if (!(parameters < 0 ? contentType : contentType.substring(0, parameters)).trim().equals("text/vtt")) {
@@ -715,7 +785,7 @@ public final class MediaDevProjectRenderRuntime {
             }
         }
         windows.add(new MultitrackRenderPlanner.Time[] {storyStart, storyEnd});
-        byte[] bytes = readExact(tenantId, principalId, artifact, MediaDevWebVtt.MAX_BYTES);
+        byte[] bytes = readExact(tenantId, principalId, artifact, authorized, MediaDevWebVtt.MAX_BYTES);
         List<MediaDevWebVtt.Cue> cues;
         try {
             cues = MediaDevWebVtt.parse(bytes);
@@ -759,8 +829,9 @@ public final class MediaDevProjectRenderRuntime {
                 Math.multiplyExact(time.ticks(), time.rateDenominator()), time.rateNumerator());
     }
 
-    private byte[] normalizedFrame(String tenantId, String principalId, Clip clip, int width, int height) {
-        AnimationRenderer.RasterAsset asset = decodeSource(tenantId, principalId, clip, "frame");
+    private byte[] normalizedFrame(String tenantId, String principalId, Clip clip, AuthorizedSource authorized,
+                                   int width, int height) {
+        AnimationRenderer.RasterAsset asset = decodeSource(tenantId, principalId, clip, authorized, "frame");
         BufferedImage source = new BufferedImage(asset.width(), asset.height(), BufferedImage.TYPE_INT_ARGB);
         source.setRGB(0, 0, asset.width(), asset.height(), asset.argbPixels(), 0, asset.width());
         BufferedImage frame = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
@@ -787,12 +858,14 @@ public final class MediaDevProjectRenderRuntime {
                 .orElseThrow(SourceVersionUnavailableException::new);
     }
 
-    private byte[] readExact(String tenantId, String principalId, MediaArtifact artifact, int maxBytes) {
+    private byte[] readExact(String tenantId, String principalId, MediaArtifact artifact,
+                             AuthorizedSource authorized, int maxBytes) {
         if (artifact.sizeBytes() > maxBytes) {
             throw new RenderNotSupportedException("RENDER_LIMIT_EXCEEDED", "source exceeds the byte ceiling");
         }
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) artifact.sizeBytes());
         try {
+            runtime.revalidateProjectRenderSourceUse(authorized.authority());
             sourceContentReader.read(tenantId, principalId, artifact.artifactId(), artifact.version(),
                     staged, maxBytes).orElseThrow(SourceVersionUnavailableException::new);
         } catch (IOException failure) {
@@ -827,8 +900,9 @@ public final class MediaDevProjectRenderRuntime {
                 });
     }
 
-    private AnimationRenderer.RasterAsset decodeSource(String tenantId, String principalId, Clip clip, String assetId) {
-        MediaArtifact artifact = exactSource(tenantId, principalId, clip);
+    private AnimationRenderer.RasterAsset decodeSource(String tenantId, String principalId, Clip clip,
+                                                        AuthorizedSource authorized, String assetId) {
+        MediaArtifact artifact = authorized.artifact();
         String contentType = artifact.contentType().toLowerCase(Locale.ROOT);
         if (!SUPPORTED_SOURCE_TYPES.contains(contentType)) {
             throw new RenderNotSupportedException("SOURCE_FORMAT_NOT_SUPPORTED",
@@ -839,6 +913,7 @@ public final class MediaDevProjectRenderRuntime {
         }
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) artifact.sizeBytes());
         try {
+            runtime.revalidateProjectRenderSourceUse(authorized.authority());
             sourceContentReader.read(tenantId, principalId, artifact.artifactId(), artifact.version(),
                     staged, MAX_SOURCE_BYTES).orElseThrow(SourceVersionUnavailableException::new);
         } catch (IOException failure) {
@@ -929,18 +1004,18 @@ public final class MediaDevProjectRenderRuntime {
         Objects.requireNonNull(runtime, "runtime");
         return new OutputRegistrar() {
             @Override
-            public Registered register(String tenantId, String principalId, UploadRequest request,
+            public Registered register(RegistrationContext context, UploadRequest request,
                                        String idempotencyKey, byte[] bytes) {
-                throw new WorkspaceRegistrationAuthorityException(
-                        "workspace-bound output registration requires a server-resolved registration context");
+                return register(context, request, idempotencyKey, bytes, () -> { });
             }
 
             @Override
             public Registered register(RegistrationContext context, UploadRequest request,
-                                       String idempotencyKey, byte[] bytes) {
+                                       String idempotencyKey, byte[] bytes, Runnable beforeCommit) {
                 Objects.requireNonNull(context, "context");
                 Objects.requireNonNull(request, "request");
                 Objects.requireNonNull(bytes, "bytes");
+                Objects.requireNonNull(beforeCommit, "beforeCommit");
                 // Content-addressed outputs may be shared by distinct request-ledger entries. The context remains the
                 // authoritative origin correlation and workspace; if metadata declares requestId, it must agree.
                 if (!context.tenantId().equals(request.tenantId())
@@ -960,6 +1035,7 @@ public final class MediaDevProjectRenderRuntime {
                 }
                 context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
                 requireUploadWorkspace(runtime, context, session.uploadId());
+                beforeCommit.run();
                 var artifact = runtime.completeUpload(principal, session.uploadId());
                 requireUploadWorkspace(runtime, context, session.uploadId());
                 context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);

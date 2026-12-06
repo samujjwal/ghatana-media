@@ -20,7 +20,16 @@ public final class AudioConverter {
 
     /** Convert signed PCM bytes into normalised float samples in the range [-1, 1]. */
     public static float[] pcmToFloatSamples(byte[] data, int bitsPerSample) {
+        return pcmToFloatSamples(data, bitsPerSample, () -> {});
+    }
+
+    /**
+     * Convert signed PCM bytes, periodically invoking {@code checkpoint} so a
+     * caller doing bounded background work can observe cancellation or a deadline.
+     */
+    public static float[] pcmToFloatSamples(byte[] data, int bitsPerSample, Runnable checkpoint) {
         Objects.requireNonNull(data, "data cannot be null");
+        Objects.requireNonNull(checkpoint, "checkpoint cannot be null");
         if (bitsPerSample != 8 && bitsPerSample != 16
                 && bitsPerSample != 24 && bitsPerSample != 32) {
             throw new IllegalArgumentException("bitsPerSample must be one of 8, 16, 24, or 32");
@@ -38,6 +47,7 @@ public final class AudioConverter {
         float maxAmplitude = (float) Math.scalb(1.0d, bitsPerSample - 1);
 
         for (int sampleIndex = 0; sampleIndex < numSamples; sampleIndex++) {
+            if ((sampleIndex & 0x1fff) == 0) checkpoint.run();
             int sample = 0;
             int baseOffset = sampleIndex * bytesPerSample;
             for (int byteIndex = 0; byteIndex < bytesPerSample; byteIndex++) {
@@ -48,6 +58,7 @@ public final class AudioConverter {
             floats[sampleIndex] = Math.max(-1.0f, Math.min(1.0f, sample / maxAmplitude));
         }
 
+        checkpoint.run();
         return floats;
     }
 

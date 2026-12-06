@@ -33,10 +33,25 @@ final class MediaDevSpeechRoutes {
 
     private final MediaDevSpeechRuntime speech;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
 
     MediaDevSpeechRoutes(MediaDevSpeechRuntime speech, MediaRuntime runtime) {
+        this(speech, runtime, null);
+    }
+
+    MediaDevSpeechRoutes(MediaDevSpeechRuntime speech, MediaRuntime runtime,
+                         RegistrationContextResolver registrationContextResolver) {
         this.speech = speech;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -57,6 +72,13 @@ final class MediaDevSpeechRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current producer or output registration authority is unavailable", Map.of());
         } catch (MediaDevSpeechRuntime.SpeechRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -93,9 +115,14 @@ final class MediaDevSpeechRoutes {
             if (transcription) {
                 requireKeys(body, Set.of("requestId", "artifactId", "artifactVersionId"), Set.of("language"),
                         "transcription request");
-                var result = speech.transcribe(tenantId, principalId, new MediaDevSpeechRuntime.TranscribeRequest(
-                        string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
-                        string(body.get("artifactVersionId"), "artifactVersionId"),
+                String requestId = string(body.get("requestId"), "requestId");
+                String artifactId = string(body.get("artifactId"), "artifactId");
+                String artifactVersionId = string(body.get("artifactVersionId"), "artifactVersionId");
+                var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId,
+                        artifactVersionId);
+                var result = speech.transcribe(context, tenantId, principalId, new MediaDevSpeechRuntime.TranscribeRequest(
+                        requestId, artifactId,
+                        artifactVersionId,
                         body.get("language") == null ? null : string(body.get("language"), "language")));
                 Map<String, Object> view = new LinkedHashMap<>();
                 view.put("schema", MediaDevSpeechRuntime.SCHEMA);
@@ -111,8 +138,10 @@ final class MediaDevSpeechRoutes {
                 requireKeys(body, Set.of("requestId", "text"),
                         Set.of("voice", "speakingRate", "locale", "voiceReference", "likenessReference"),
                         "synthesis request");
-                var result = speech.synthesize(tenantId, principalId, new MediaDevSpeechRuntime.SynthesizeRequest(
-                        string(body.get("requestId"), "requestId"), string(body.get("text"), "text"),
+                String requestId = string(body.get("requestId"), "requestId");
+                var context = selectedWorkspace(exchange, tenantId, principalId, requestId);
+                var result = speech.synthesize(context, tenantId, principalId, new MediaDevSpeechRuntime.SynthesizeRequest(
+                        requestId, string(body.get("text"), "text"),
                         body.get("voice") == null ? null : string(body.get("voice"), "voice"),
                         body.get("speakingRate") == null ? 1.0 : decimal(body.get("speakingRate"), "speakingRate"),
                         body.get("locale") == null ? null : string(body.get("locale"), "locale"),
@@ -148,6 +177,20 @@ final class MediaDevSpeechRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Speech route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        if (registrationContextResolver == null) throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        return registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+        if (registrationContextResolver == null) throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        return registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId, requestId);
     }
 
     private static Map<String, Object> outputView(MediaDevSpeechRuntime.SpeechOutput output) {

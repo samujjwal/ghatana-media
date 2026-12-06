@@ -3,13 +3,19 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <vector>
+
+#ifndef MEDIA_WHISPER_CPP_VERSION
+#error "MEDIA_WHISPER_CPP_VERSION must be set by the pinned native build"
+#endif
 
 namespace {
 
@@ -18,6 +24,10 @@ struct NativeContext {
 
     whisper_context *context;
     std::mutex inferenceMutex;
+};
+
+struct CancellationState {
+    std::atomic<bool> cancelled{false};
 };
 
 class UtfChars {
@@ -58,6 +68,15 @@ void throwOutOfMemory(JNIEnv *env) {
 
 NativeContext *nativeContext(jlong handle) {
     return reinterpret_cast<NativeContext *>(static_cast<intptr_t>(handle));
+}
+
+CancellationState *cancellationState(jlong handle) {
+    return reinterpret_cast<CancellationState *>(static_cast<intptr_t>(handle));
+}
+
+bool abortIfCancelled(void *userData) {
+    const auto *cancellation = static_cast<const CancellationState *>(userData);
+    return cancellation == nullptr || cancellation->cancelled.load(std::memory_order_relaxed);
 }
 
 void appendReplacement(std::u16string &out) {
@@ -129,6 +148,110 @@ jstring toJavaString(JNIEnv *env, const std::string &utf8) {
     return env->NewString(reinterpret_cast<const jchar *>(utf16.data()), static_cast<jsize>(utf16.size()));
 }
 
+jobject newResult(JNIEnv *env, const std::string &text, const std::string &language,
+                  const std::vector<std::string> &tokenTexts,
+                  const std::vector<jlong> &tokenStarts,
+                  const std::vector<jlong> &tokenEnds,
+                  const std::vector<jfloat> &tokenConfidences) {
+    jclass resultClass = env->FindClass(
+            "com/ghatana/media/stt/engine/native_whisper/WhisperNativeResult");
+    if (resultClass == nullptr) return nullptr;
+    jmethodID constructor = env->GetMethodID(resultClass, "<init>",
+            "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[J[J[F)V");
+    if (constructor == nullptr) {
+        env->DeleteLocalRef(resultClass);
+        return nullptr;
+    }
+
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr) {
+        env->DeleteLocalRef(resultClass);
+        return nullptr;
+    }
+    if (tokenTexts.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        env->DeleteLocalRef(stringClass);
+        env->DeleteLocalRef(resultClass);
+        throwJava(env, "java/lang/IllegalStateException", "native token count exceeds Java array limits");
+        return nullptr;
+    }
+
+    jstring javaText = toJavaString(env, text);
+    jstring javaLanguage = toJavaString(env, language);
+    const jsize tokenCount = static_cast<jsize>(tokenTexts.size());
+    jobjectArray javaTokens = env->NewObjectArray(tokenCount, stringClass, nullptr);
+    jlongArray javaStarts = env->NewLongArray(tokenCount);
+    jlongArray javaEnds = env->NewLongArray(tokenCount);
+    jfloatArray javaConfidences = env->NewFloatArray(tokenCount);
+    if (javaText == nullptr || javaLanguage == nullptr || javaTokens == nullptr
+            || javaStarts == nullptr || javaEnds == nullptr || javaConfidences == nullptr) {
+        if (javaText != nullptr) env->DeleteLocalRef(javaText);
+        if (javaLanguage != nullptr) env->DeleteLocalRef(javaLanguage);
+        if (javaTokens != nullptr) env->DeleteLocalRef(javaTokens);
+        if (javaStarts != nullptr) env->DeleteLocalRef(javaStarts);
+        if (javaEnds != nullptr) env->DeleteLocalRef(javaEnds);
+        if (javaConfidences != nullptr) env->DeleteLocalRef(javaConfidences);
+        env->DeleteLocalRef(stringClass);
+        env->DeleteLocalRef(resultClass);
+        return nullptr;
+    }
+
+    for (jsize index = 0; index < tokenCount; ++index) {
+        jstring token = toJavaString(env, tokenTexts[static_cast<size_t>(index)]);
+        if (token == nullptr) {
+            env->DeleteLocalRef(javaText);
+            env->DeleteLocalRef(javaLanguage);
+            env->DeleteLocalRef(javaTokens);
+            env->DeleteLocalRef(javaStarts);
+            env->DeleteLocalRef(javaEnds);
+            env->DeleteLocalRef(javaConfidences);
+            env->DeleteLocalRef(stringClass);
+            env->DeleteLocalRef(resultClass);
+            return nullptr;
+        }
+        env->SetObjectArrayElement(javaTokens, index, token);
+        env->DeleteLocalRef(token);
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(javaText);
+            env->DeleteLocalRef(javaLanguage);
+            env->DeleteLocalRef(javaTokens);
+            env->DeleteLocalRef(javaStarts);
+            env->DeleteLocalRef(javaEnds);
+            env->DeleteLocalRef(javaConfidences);
+            env->DeleteLocalRef(stringClass);
+            env->DeleteLocalRef(resultClass);
+            return nullptr;
+        }
+    }
+    if (tokenCount > 0) {
+        env->SetLongArrayRegion(javaStarts, 0, tokenCount, tokenStarts.data());
+        env->SetLongArrayRegion(javaEnds, 0, tokenCount, tokenEnds.data());
+        env->SetFloatArrayRegion(javaConfidences, 0, tokenCount, tokenConfidences.data());
+    }
+    if (env->ExceptionCheck()) {
+        env->DeleteLocalRef(javaText);
+        env->DeleteLocalRef(javaLanguage);
+        env->DeleteLocalRef(javaTokens);
+        env->DeleteLocalRef(javaStarts);
+        env->DeleteLocalRef(javaEnds);
+        env->DeleteLocalRef(javaConfidences);
+        env->DeleteLocalRef(stringClass);
+        env->DeleteLocalRef(resultClass);
+        return nullptr;
+    }
+
+    jobject result = env->NewObject(resultClass, constructor, javaText, javaLanguage,
+            javaTokens, javaStarts, javaEnds, javaConfidences);
+    env->DeleteLocalRef(javaText);
+    env->DeleteLocalRef(javaLanguage);
+    env->DeleteLocalRef(javaTokens);
+    env->DeleteLocalRef(javaStarts);
+    env->DeleteLocalRef(javaEnds);
+    env->DeleteLocalRef(javaConfidences);
+    env->DeleteLocalRef(stringClass);
+    env->DeleteLocalRef(resultClass);
+    return result;
+}
+
 std::string whisperLanguage(const std::string &bcp47) {
     if (bcp47.empty() || bcp47 == "und" || bcp47 == "auto") return "auto";
     const size_t separator = bcp47.find_first_of("-_");
@@ -148,6 +271,11 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ini
         JNIEnv *env, jclass, jstring path) {
     if (path == nullptr) {
         throwJava(env, "java/lang/IllegalArgumentException", "model path is required");
+        return 0;
+    }
+    const char *runtimeVersion = whisper_version();
+    if (runtimeVersion == nullptr || std::strcmp(runtimeVersion, MEDIA_WHISPER_CPP_VERSION) != 0) {
+        throwIllegalState(env, "loaded whisper.cpp version does not match the JNI build pin");
         return 0;
     }
     try {
@@ -181,21 +309,54 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1fre
     delete holder;
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jlong JNICALL
+Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1new_1cancellation(
+        JNIEnv *env, jclass) {
+    auto *state = new (std::nothrow) CancellationState();
+    if (state == nullptr) {
+        throwOutOfMemory(env);
+        return 0;
+    }
+    return static_cast<jlong>(reinterpret_cast<intptr_t>(state));
+}
+
+JNIEXPORT void JNICALL
+Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1cancel(
+        JNIEnv *env, jclass, jlong handle) {
+    CancellationState *state = cancellationState(handle);
+    if (state == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "native cancellation handle is required");
+        return;
+    }
+    state->cancelled.store(true, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1free_1cancellation(
+        JNIEnv *, jclass, jlong handle) {
+    delete cancellationState(handle);
+}
+
+JNIEXPORT jobject JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1full(
-        JNIEnv *env, jclass, jlong handle, jfloatArray samples, jstring language) {
+        JNIEnv *env, jclass, jlong handle, jfloatArray samples, jstring language,
+        jlong cancellationHandle, jboolean tokenTimestamps) {
     NativeContext *holder = nativeContext(handle);
     if (holder == nullptr) {
         throwIllegalState(env, "Whisper model context is not initialized");
         return nullptr;
     }
-    if (samples == nullptr || language == nullptr) {
-        throwJava(env, "java/lang/IllegalArgumentException", "samples and language are required");
+    CancellationState *cancellation = cancellationState(cancellationHandle);
+    if (samples == nullptr || language == nullptr || cancellation == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "samples, language, and cancellation are required");
         return nullptr;
     }
     try {
         const jsize sampleCount = env->GetArrayLength(samples);
-        if (sampleCount == 0) return env->NewStringUTF("");
+        if (sampleCount <= 0 || sampleCount > 30 * 16000) {
+            throwJava(env, "java/lang/IllegalArgumentException", "Whisper input must contain 1 to 480000 samples");
+            return nullptr;
+        }
         std::vector<float> pcm(static_cast<size_t>(sampleCount));
         env->GetFloatArrayRegion(samples, 0, sampleCount, pcm.data());
         if (env->ExceptionCheck()) return nullptr;
@@ -207,12 +368,17 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ful
         std::lock_guard<std::mutex> lock(holder->inferenceMutex);
         whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         params.language = languageCode == "auto" ? nullptr : languageCode.c_str();
-        params.detect_language = languageCode == "auto";
+        // A null language selects automatic language identification. The
+        // detect_language flag runs detection-only and skips transcription.
+        params.detect_language = false;
         params.no_context = true;
         params.print_progress = false;
         params.print_realtime = false;
         params.print_timestamps = false;
-        params.no_timestamps = true;
+        params.no_timestamps = tokenTimestamps == JNI_FALSE;
+        params.token_timestamps = tokenTimestamps == JNI_TRUE;
+        params.abort_callback = abortIfCancelled;
+        params.abort_callback_user_data = cancellation;
         const int result = whisper_full(holder->context, params, pcm.data(), sampleCount);
         if (result != 0) {
             throwIllegalState(env, "whisper.cpp transcription failed");
@@ -220,12 +386,37 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ful
         }
 
         std::string transcript;
+        std::vector<std::string> tokenTexts;
+        std::vector<jlong> tokenStarts;
+        std::vector<jlong> tokenEnds;
+        std::vector<jfloat> tokenConfidences;
         const int segmentCount = whisper_full_n_segments(holder->context);
         for (int i = 0; i < segmentCount; ++i) {
             const char *segment = whisper_full_get_segment_text(holder->context, i);
             if (segment != nullptr) transcript.append(segment);
+            if (tokenTimestamps == JNI_TRUE) {
+                const int tokenCount = whisper_full_n_tokens(holder->context, i);
+                for (int tokenIndex = 0; tokenIndex < tokenCount; ++tokenIndex) {
+                    const char *token = whisper_full_get_token_text(holder->context, i, tokenIndex);
+                    if (token == nullptr) continue;
+                    std::string tokenText(token);
+                    if (tokenText.size() >= 4 && tokenText.rfind("<|", 0) == 0
+                            && tokenText.compare(tokenText.size() - 2, 2, "|>") == 0) continue;
+                    tokenTexts.push_back(std::move(tokenText));
+                    tokenStarts.push_back(static_cast<jlong>(whisper_full_get_token_t0(
+                            holder->context, i, tokenIndex)));
+                    tokenEnds.push_back(static_cast<jlong>(whisper_full_get_token_t1(
+                            holder->context, i, tokenIndex)));
+                    tokenConfidences.push_back(static_cast<jfloat>(whisper_full_get_token_p(
+                            holder->context, i, tokenIndex)));
+                }
+            }
         }
-        return toJavaString(env, transcript);
+        std::string detectedLanguage = "und";
+        const char *languageName = whisper_lang_str(whisper_full_lang_id(holder->context));
+        if (languageName != nullptr) detectedLanguage = languageName;
+        return newResult(env, transcript, detectedLanguage, tokenTexts,
+                tokenStarts, tokenEnds, tokenConfidences);
     } catch (const std::bad_alloc &) {
         throwOutOfMemory(env);
         return nullptr;

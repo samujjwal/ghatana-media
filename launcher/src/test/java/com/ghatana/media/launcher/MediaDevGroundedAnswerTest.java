@@ -55,6 +55,7 @@ class MediaDevGroundedAnswerTest {
     private static final String TENANT = "tenant-local";
     private static final String PRINCIPAL = "principal-local";
     private static final String OTHER = "principal-other";
+    private static final String SOURCE_WORKSPACE = "workspace-grounded-fixture";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final java.time.Clock CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC);
@@ -689,10 +690,10 @@ class MediaDevGroundedAnswerTest {
             verdict = new AtomicReference<>(initial);
             source = upload("talk.mp4", "video/mp4", "fixture mp4 bytes".getBytes(StandardCharsets.UTF_8));
             var canonical = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
-            MediaDevProjectRenderRuntime.OutputRegistrar registrar = (tenant, principal, upload, key, bytes) -> {
+            MediaDevProjectRenderRuntime.OutputRegistrar registrar = (context, upload, key, bytes) -> {
                 if (failRegistration.get()) throw new IllegalStateException("fixture registration failure");
                 registrations.incrementAndGet();
-                return canonical.register(tenant, principal, upload, key, bytes);
+                return canonical.register(context, upload, key, bytes);
             };
             MediaDevGroundedAnswerRuntime.Probe probe = s -> {
                 stagedSourceFile.set(s.file());
@@ -701,15 +702,45 @@ class MediaDevGroundedAnswerTest {
                 return fixtureClock();
             };
             // A replay registers the same idempotent request again: count only first registrations.
-            MediaDevProjectRenderRuntime.OutputRegistrar counting = (tenant, principal, upload, key, bytes) -> {
-                var result = registrar.register(tenant, principal, upload, key, bytes);
+            MediaDevProjectRenderRuntime.OutputRegistrar counting = (context, upload, key, bytes) -> {
+                var result = registrar.register(context, upload, key, bytes);
                 if (result.replayed()) registrations.decrementAndGet();
                 return result;
             };
             var grounded = new MediaDevGroundedAnswerRuntime(runtime, probe, children, resolver(), counting);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
-                    .withDevGrounded(grounded);
+                    .withDevGrounded(grounded, (exchange, tenantId, principalId, requestId,
+                            artifactId, artifactVersionId) -> {
+                        var authenticated = MediaSecurityFilter.authenticatedPrincipal(exchange);
+                        if (!tenantId.equals(authenticated.tenantId())
+                                || !principalId.equals(authenticated.principalId())) {
+                            throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                        }
+                        var exactSource = runtime.artifact(tenantId, principalId, artifactId)
+                                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+                        if (!exactSource.versionId().equals(artifactVersionId)) {
+                            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+                        }
+                        String workspaceId = runtime.artifactWorkspaceId(
+                                        tenantId, principalId, artifactId, artifactVersionId)
+                                .filter(SOURCE_WORKSPACE::equals)
+                                .orElseThrow(MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException::new);
+                        Set<String> fixtureScopes = Set.of(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE,
+                                MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE,
+                                MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE,
+                                MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
+                        return new MediaDevProjectRenderRuntime.RegistrationContext(authenticated, workspaceId,
+                                requestId, operationScope -> {
+                            if (!fixtureScopes.contains(operationScope)) {
+                                throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                            }
+                            return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                    tenantId, principalId, workspaceId, operationScope,
+                                    MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                    null, null, null, null);
+                        });
+                    });
             server.createContext("/", new MediaSecurityFilter(handler, "dev",
                     Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
             server.start();
@@ -730,10 +761,15 @@ class MediaDevGroundedAnswerTest {
 
         MediaArtifact upload(String name, String contentType, byte[] bytes) throws Exception {
             String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+            var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    TENANT, PRINCIPAL, CLOCK.instant(),
+                    com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+            var idempotencyKey = "key-" + name + bytes.length;
             var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                    digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length);
-            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, bytes);
-            return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+                    digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), idempotencyKey,
+                    authenticated, idempotencyKey, SOURCE_WORKSPACE);
+            runtime.appendUploadChunk(authenticated, session.uploadId(), 0, bytes);
+            return runtime.completeUpload(authenticated, session.uploadId());
         }
 
         HttpResponse<byte[]> ask(String requestId, boolean allowPartial) throws Exception {
