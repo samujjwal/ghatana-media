@@ -305,32 +305,37 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
       assert.equal(contract.fieldParityStatus, "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted");
       assert.equal(contract.canonicalOperationRef, bounded[contract.identity]);
       assert.ok(operationIds.has(contract.canonicalOperationRef), `${contract.identity} canonical operation must exist`);
-      assert.match(contract.bindingBasis, /PXD-051 bounded .* definition crosslink/u);
+      assert.match(contract.bindingBasis, /PXD-(?:051|288|294)/u);
+      assert.match(contract.bindingBasis, /runtime (?:admission remains NOT_ADMITTED|qualification remains open)/iu);
+      if (contract.identity === "listMediaProjects") {
+        assert.equal(contract.canonicalOperationRef, "media.operation-slice.list-projects");
+        assert.match(contract.bindingBasis, /PXD-294 source-binds the exact workspaceId\/pageToken request and MediaProjectListResult wire schemas/u);
+      }
+      if (contract.identity === "submitCanonicalMediaJob") {
+        assert.equal(contract.canonicalOperationRef, "media.operation.job.submit.v1");
+        assert.match(contract.bindingBasis, /PXD-288 and the P1 direct-field adapter bind this closed render request/u);
+      }
+      if (contract.identity === "inspectCanonicalMediaJob") {
+        assert.equal(contract.canonicalOperationRef, "media.operation-slice.inspect-job");
+        assert.match(contract.bindingBasis, /PXD-288 binds this route and typed result to the existing owner-scoped inspect-job operation/u);
+      }
     } else if (candidates.has(contract.identity)) {
       assert.equal(contract.bindingStatus, "CANDIDATE_ONLY");
       assert.equal(contract.fieldParityStatus, "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted");
       assert.ok(contract.canonicalOperationRef === null || operationIds.has(contract.canonicalOperationRef),
         `${contract.identity} candidate ref must resolve or stay explicitly null`);
       assert.match(contract.bindingBasis, /does not establish exact leaf parity/u);
-      if (contract.identity === "listMediaProjects") {
-        assert.equal(contract.canonicalOperationRef, "media.operation-slice.list-projects");
-        assert.match(contract.bindingBasis, /PXD-294.*current Shared membership is re-resolved for each page.*runtime admission remains NOT_ADMITTED/u);
-      }
     } else {
       assert.equal(contract.bindingStatus, "UNRESOLVED");
       assert.equal(contract.fieldParityStatus, "UNRESOLVED_ROLE_AND_FIELD_PARITY");
       assert.equal(contract.canonicalOperationRef, null);
-      if (["submitCanonicalMediaJob", "inspectCanonicalMediaJob"].includes(contract.identity)) {
-        assert.match(contract.bindingBasis, /P3 API registry explicitly omits it.*NOT_ADMITTED/u);
-      }
     }
   }
   assert.deepEqual(fieldParityCounts, {
     "SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable": 10,
-    "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted": 17,
-    "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted": 5,
+    "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted": 16,
+    "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted": 8,
     "SOURCE_BOUND_NOT_ADMITTED; exact-route-and-schema-source-only; no-domain-operation-field-parity": 4,
-    "UNRESOLVED_ROLE_AND_FIELD_PARITY": 2,
   });
 });
 

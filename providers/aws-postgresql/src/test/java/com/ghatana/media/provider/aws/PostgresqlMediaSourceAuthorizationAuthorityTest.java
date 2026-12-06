@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
@@ -106,6 +107,78 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     authenticated("tenant-reg", "principal-a"));
             assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThat(revalidated.evidence()).isEqualTo(evidence);
+        }
+    }
+
+    @Test
+    void localProjectReferenceRequiresSeparateExactSourceReadAndProjectWriteAndRevalidatesRevocation()
+            throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-project-reference";
+            String principal = "principal-a";
+            String artifact = "artifact-reference";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(referenceRegister(tenant, principal, artifact), actor);
+            var context = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                    "source-workspace-a", "project-workspace-a", "project-a", "revision-head",
+                    "revision-source", "timeline-a", "timeline-v3");
+            var request = referenceRequest(tenant, principal, artifact, context);
+
+            var resolved = fixture.authority().resolve(request, actor);
+            assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var evidence = resolved.evidence();
+            assertThat(evidence.useMode())
+                    .isEqualTo(MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE);
+            assertThat(evidence.projectReferenceBinding()).isEqualTo(context);
+            assertThat(evidence.providerId()).isEmpty();
+            assertThat(evidence.providerVersion()).isEmpty();
+            assertThat(evidence.processingBoundary()).isEqualTo(ProcessingBoundary.LOCAL);
+            assertThat(evidence.providerRetention()).isEqualTo(ProviderDataRetention.NONE);
+            assertThat(evidence.projectPolicyDecisionId()).isNotBlank()
+                    .isNotEqualTo(evidence.policyDecisionId());
+            assertThat(fixture.engine().requests()).hasSize(2);
+            assertThat(fixture.engine().requests()).anySatisfy(policy -> {
+                assertThat(policy.actionClass()).isEqualTo("READ");
+                assertThat(policy.targetType()).isEqualTo("MEDIA_SOURCE_ARTIFACT");
+                assertThat(policy.targetId()).isEqualTo(artifact);
+                assertThat(policy.attributes()).containsEntry("sourceVersion", versionId(DIGEST))
+                        .containsEntry("sourceSha256", DIGEST)
+                        .containsEntry("workspaceId", context.sourceWorkspaceId())
+                        .containsEntry("sourceWorkspaceId", context.sourceWorkspaceId())
+                        .containsEntry("projectWorkspaceId", context.workspaceId())
+                        .containsEntry("projectId", context.projectId())
+                        .containsEntry("expectedHeadRevisionId", context.expectedHeadRevisionId())
+                        .containsEntry("projectRevisionId", context.projectRevisionId())
+                        .containsEntry("timelineId", context.timelineId())
+                        .containsEntry("timelineSemanticVersionId", context.timelineSemanticVersionId())
+                        .doesNotContainKeys("providerId", "providerVersion");
+            });
+            assertThat(fixture.engine().requests()).anySatisfy(policy -> {
+                assertThat(policy.actionClass()).isEqualTo("WRITE_REVERSIBLE");
+                assertThat(policy.targetType()).isEqualTo("MEDIA_PROJECT");
+                assertThat(policy.targetId()).isEqualTo(context.projectId());
+                assertThat(policy.attributes()).containsEntry("policyTargetType", "MEDIA_PROJECT")
+                        .containsEntry("policyTargetId", context.projectId())
+                        .containsEntry("workspaceId", context.workspaceId())
+                        .containsEntry("sourceWorkspaceId", context.sourceWorkspaceId())
+                        .containsEntry("sourceVersion", versionId(DIGEST))
+                        .containsEntry("sourceSha256", DIGEST)
+                        .doesNotContainKeys("providerId", "providerVersion");
+            });
+            assertThat(fixture.authority().revalidate(request, evidence, actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            var otherWorkspace = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                    "source-workspace-b", "project-workspace-a", "project-a", "revision-head",
+                    "revision-source", "timeline-a", "timeline-v3");
+            assertThat(fixture.authority().revalidate(
+                    referenceRequest(tenant, principal, artifact, otherWorkspace), evidence, actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+            assertThat(fixture.administration().revoke(tenant, artifact, versionId(DIGEST), actor,
+                    "revoke-project-reference")).isPresent();
+            assertThat(fixture.authority().revalidate(request, evidence, actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
         }
     }
 
@@ -851,6 +924,28 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 "corr-render-register");
     }
 
+    private static RegisterRequest referenceRegister(String tenant, String principal, String artifact) {
+        return new RegisterRequest(
+                tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION),
+                Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "source-clock-ref-reference", "provenance://reference/1",
+                Instant.now().plus(Duration.ofHours(1)), "corr-reference-register");
+    }
+
+    private static MediaSourceAuthorizationContracts.Request referenceRequest(
+            String tenant, String principal, String artifact,
+            MediaSourceAuthorizationContracts.ProjectReferenceBinding context) {
+        return new MediaSourceAuthorizationContracts.Request(
+                tenant, principal, artifact, ArtifactVersion.fromSha256(DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, versionId(DIGEST),
+                MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, context);
+    }
+
     private static RegisterRequest register(String tenant, String principal, String artifact, String digest) {
         return register(tenant, principal, artifact, digest, principal);
     }
@@ -1137,9 +1232,11 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         private final AtomicReference<String> targetIdOverride = new AtomicReference<>();
         private final AtomicReference<Runnable> beforeNextDecision = new AtomicReference<>();
         private final AtomicReference<PolicyEvaluationRequest> lastRequest = new AtomicReference<>();
+        private final List<PolicyEvaluationRequest> requests = new CopyOnWriteArrayList<>();
 
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
             lastRequest.set(request);
+            requests.add(request);
             if (throwOnEvaluate.get()) throw new IllegalStateException("policy engine unavailable");
             PolicyEvaluationContext context = new PolicyEvaluationContext(
                     request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),
@@ -1148,7 +1245,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     request.attributes(), Instant.now(), request.correlationId(), request.verifiedContext());
             PolicyDecisionOutcome actual = outcome.get();
             PolicyDecisionRecord decision = new PolicyDecisionRecord(
-                    "policy-decision-fixture", actual,
+                    "CALL_EXTERNAL".equals(request.actionClass()) ? "policy-decision-fixture"
+                            : "policy-decision-fixture-" + request.actionClass().toLowerCase(java.util.Locale.ROOT), actual,
                     List.of("policy-v1:rule-allow-media"), List.of("rule-allow-media"),
                     List.of("fixture policy evaluation"), context, Instant.now(), null, "policy-v1",
                     List.of(actual == PolicyDecisionOutcome.ALLOW
@@ -1159,6 +1257,7 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         }
 
         PolicyEvaluationRequest lastRequest() { return lastRequest.get(); }
+        List<PolicyEvaluationRequest> requests() { return List.copyOf(requests); }
 
         @Override public CompletionStage<Boolean> policyExists(String policyId) {
             return CompletableFuture.completedFuture("policy-v1".equals(policyId));

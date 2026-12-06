@@ -38,6 +38,49 @@ class MediaSourceAuthorizationContractsTest {
     }
 
     @Test
+    void localMetadataReferenceModeRequiresProviderlessExactProjectContext() {
+        var binding = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                "source-workspace-a", "project-workspace-a", "project-a", "revision-head",
+                "revision-source", "timeline-a", "timeline-v3");
+        var request = new MediaSourceAuthorizationContracts.Request(
+                "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, SOURCE_VERSION_ID,
+                MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, binding);
+        var evidence = new MediaSourceAuthorizationContracts.Evidence(
+                "authority", "decision", request.tenantId(), request.principalId(), "owner",
+                request.artifactId(), request.sourceVersion(), request.sourceSha256(), request.operation(),
+                request.purpose(), "", "", ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE,
+                Set.of(request.operation()), Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                "rights", "source-read-policy", "project-write-policy", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "clock-evidence", 7, Instant.parse("2026-10-28T11:59:00Z"),
+                Instant.parse("2026-10-28T12:01:00Z"), request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, binding);
+
+        assertThat(evidence.matches(request)).isTrue();
+        var otherWorkspace = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                "source-workspace-b", "project-workspace-a", "project-a", "revision-head",
+                "revision-source", "timeline-a", "timeline-v3");
+        var mismatched = new MediaSourceAuthorizationContracts.Request(
+                request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.operation(), request.purpose(), "", "", ProcessingBoundary.LOCAL,
+                "local", ProviderDataRetention.NONE, request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, otherWorkspace);
+        assertThat(evidence.matches(mismatched)).isFalse();
+
+        assertThatThrownBy(() -> new MediaSourceAuthorizationContracts.Request(
+                request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.operation(), request.purpose(), "fake-provider", "v1",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, request.sourceVersionId(),
+                MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, binding))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("providerId must be absent");
+    }
+
+    @Test
     void legacyCompatibilityConstructorsRemainFailClosedWithoutCanonicalVersionId() {
         var legacyRequest = new MediaSourceAuthorizationContracts.Request(
                 "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,

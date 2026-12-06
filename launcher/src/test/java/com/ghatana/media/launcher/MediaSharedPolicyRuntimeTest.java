@@ -54,6 +54,48 @@ class MediaSharedPolicyRuntimeTest {
     }
 
     @Test
+    void attachSourcePolicyMustBindExactWorkspaceProjectRevisionAndTimelineContext(@TempDir Path directory)
+            throws Exception {
+        String sourceReadMissingContext = sourceUseSnapshot()
+                .replace("CALL_EXTERNAL", "READ")
+                .replace("SPEECH_TO_TEXT", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION)
+                .replace("development-transcription", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, sourceReadMissingContext), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media ALLOW policy must bind");
+
+        String projectWriteMissingContext = """
+                {
+                  "schemaVersion": "media.policy-snapshot.v1",
+                  "source": "owner-provisioned-media-development",
+                  "version": "%s",
+                  "rules": [{
+                    "id": "project-write-missing-timeline-context",
+                    "name": "Incomplete source reference project write",
+                    "priority": 1,
+                    "applicableActionClasses": ["WRITE_REVERSIBLE"],
+                    "applicableCriticalities": ["HIGH"],
+                    "tenantScopes": ["tenant-a"],
+                    "decision": "ALLOW",
+                    "conditions": {
+                      "actorPrincipalId": "actor-a",
+                      "operation": "%s",
+                      "policyTargetType": "MEDIA_PROJECT",
+                      "policyTargetId": "project-a",
+                      "workspaceId": "workspace-a"
+                    },
+                    "enabled": true
+                  }]
+                }
+                """.formatted(VERSION, MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, projectWriteMissingContext), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media ALLOW policy must bind");
+    }
+
+    @Test
     void auditSinkMustExposeReadyHealthAndBeReadyBeforeEngineCreation(@TempDir Path directory) throws Exception {
         Map<String, String> configured = writeSnapshot(directory);
         PolicyAuditSink noHealth = decision -> CompletableFuture.completedFuture(null);

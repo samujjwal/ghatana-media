@@ -39,6 +39,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeni
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RevisionConflictException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
@@ -1311,15 +1312,33 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit receipt request");
                 String requestId = requiredString(body.get("requestId"), "requestId");
-                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
-                        decodePathSegment(editReceipt.group(1)),
+                String projectId = decodePathSegment(editReceipt.group(1));
+                String timelineId = decodePathSegment(editReceipt.group(2));
+                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId,
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+                List<Edit> edits = toTimelineEdits(body.get("edits"));
+                List<Clip> putClips = edits.stream().filter(PutClip.class::isInstance)
+                        .map(PutClip.class::cast).map(PutClip::clip).toList();
+                if (!putClips.isEmpty()) {
+                    if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                        runtime.recordDeniedRequest();
+                        error(exchange, 403, "ARTIFACT_READ_PERMISSION_REQUIRED",
+                                "A DEV_ONLY artifact read permission is required to reference a source version");
+                        return;
+                    }
+                    String expectedHead = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
+                    Revision sourceRevision = devProjectTimeline.revision(
+                            tenantId, principalId, projectId, expectedHead);
+                    TimelineSnapshot sourceTimeline = requireTimelineSnapshot(sourceRevision, timelineId);
+                    requireCurrentTimelineSources(exchange, tenantId, principalId, project, expectedHead,
+                            sourceRevision, sourceTimeline, putClips.stream());
+                }
                 Map<String, Object> observation = new LinkedHashMap<>(Map.of("scope", "DEV_ONLY", "requestId", requestId));
                 try {
                     Revision revision = devProjectTimeline.readEditReceipt(tenantId, principalId,
-                            decodePathSegment(editReceipt.group(1)), decodePathSegment(editReceipt.group(2)),
-                            requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
-                            toTimelineEdits(body.get("edits")), requestId);
+                            projectId, timelineId, requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
+                            edits, requestId);
                     observation.put("outcome", revision == null ? "OUTCOME_UNKNOWN" : "APPLIED");
                     if (revision != null) observation.put("revisionId", revision.revisionId());
                 } catch (IdempotencyConflictException conflict) {
@@ -1343,8 +1362,10 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit request");
                 List<Edit> edits = toTimelineEdits(body.get("edits"));
+                String projectId = decodePathSegment(timelineEdits.group(1));
+                String timelineId = decodePathSegment(timelineEdits.group(2));
                 Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
-                        decodePathSegment(timelineEdits.group(1)),
+                        projectId,
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 List<Clip> putClips = edits.stream().filter(PutClip.class::isInstance)
                         .map(PutClip.class::cast).map(PutClip::clip).toList();
@@ -1354,10 +1375,15 @@ public final class MediaHttpHandler implements HttpHandler {
                                 "A DEV_ONLY artifact read permission is required to reference a source version");
                         return;
                     }
-                    requireCurrentTimelineSources(tenantId, principalId, project.workspaceId(), putClips.stream());
+                    String expectedHead = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
+                    Revision sourceRevision = devProjectTimeline.revision(
+                            tenantId, principalId, projectId, expectedHead);
+                    TimelineSnapshot sourceTimeline = requireTimelineSnapshot(sourceRevision, timelineId);
+                    requireCurrentTimelineSources(exchange, tenantId, principalId, project, expectedHead,
+                            sourceRevision, sourceTimeline, putClips.stream());
                 }
                 Revision revision = devProjectTimeline.editTimeline(tenantId, principalId,
-                        decodePathSegment(timelineEdits.group(1)), decodePathSegment(timelineEdits.group(2)),
+                        projectId, timelineId,
                         requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"), edits,
                         requiredString(body.get("requestId"), "requestId"));
                 json(exchange, 201, Map.of("revision", devRevisionView(revision), "scope", "DEV_ONLY"));
@@ -1370,17 +1396,17 @@ public final class MediaHttpHandler implements HttpHandler {
                         boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
                 if (body == null) throw new IllegalArgumentException("restore body is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "targetRevisionId", "requestId"), "restore request");
+                String projectId = decodePathSegment(restoreProject.group(1));
+                String expectedHead = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
+                String targetRevisionId = requiredString(body.get("targetRevisionId"), "targetRevisionId");
                 Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
-                        decodePathSegment(restoreProject.group(1)),
-                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 Revision revision = devProjectTimeline.restoreRevision(tenantId, principalId,
-                        decodePathSegment(restoreProject.group(1)),
-                        requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
-                        requiredString(body.get("targetRevisionId"), "targetRevisionId"),
+                        projectId, expectedHead, targetRevisionId,
                         requiredString(body.get("requestId"), "requestId"),
-                        target -> requireCurrentTimelineSources(tenantId, principalId, project.workspaceId(),
-                                target.timelines().stream()
-                                .flatMap(timeline -> timeline.graph().clips().stream())));
+                        target -> target.timelines().forEach(timeline -> requireCurrentTimelineSources(
+                                exchange, tenantId, principalId, project, expectedHead, target, timeline,
+                                timeline.graph().clips().stream())));
                 json(exchange, 201, Map.of("revision", devRevisionView(revision), "scope", "DEV_ONLY"));
                 return;
             }
@@ -1484,7 +1510,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     true, Map.of("scope", failure.scope()));
         } catch (MediaDevProjectRenderRuntime.SourceUseAuthorityUnavailableException failure) {
             error(exchange, 503, "SOURCE_USE_AUTHORITY_UNAVAILABLE",
-                    "Project render is blocked because current workspace-scoped source rights and policy are unavailable",
+                    "This operation is blocked because current workspace-scoped source rights and policy are unavailable",
                     true, Map.of("scope", "DEV_ONLY", "outcome", "UNAVAILABLE"));
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException failure) {
             runtime.recordDeniedRequest();
@@ -3854,15 +3880,40 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private void requireCurrentTimelineSources(String tenantId, String principalId, String projectWorkspaceId,
-                                               java.util.stream.Stream<Clip> clips) {
-        if (projectWorkspaceId == null || projectWorkspaceId.isBlank()
-                || !projectWorkspaceId.equals(projectWorkspaceId.strip())) {
+    private static TimelineSnapshot requireTimelineSnapshot(Revision revision, String timelineId) {
+        if (revision == null || timelineId == null || timelineId.isBlank()) {
             throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
         }
-        for (MediaArtifactVersionReference ref : clips.map(clip -> new MediaArtifactVersionReference(
+        return revision.timelines().stream()
+                .filter(snapshot -> snapshot.timelineId().equals(timelineId))
+                .findFirst()
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+    }
+
+    private void requireCurrentTimelineSources(
+            HttpExchange exchange,
+            String tenantId,
+            String principalId,
+            Project project,
+            String expectedHeadRevisionId,
+            Revision sourceRevision,
+            TimelineSnapshot sourceTimeline,
+            java.util.stream.Stream<Clip> clips) {
+        String projectWorkspaceId = project == null ? null : project.workspaceId();
+        if (projectWorkspaceId == null || projectWorkspaceId.isBlank()
+                || !projectWorkspaceId.equals(projectWorkspaceId.strip())
+                || sourceRevision == null || sourceTimeline == null
+                || !tenantId.equals(project.tenantId()) || !principalId.equals(project.ownerPrincipalId())
+                || !project.projectId().equals(sourceRevision.projectId())
+                || !expectedHeadRevisionId.equals(expectedHeadRevisionId.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        List<MediaArtifactVersionReference> sourceRefs = clips.map(clip -> new MediaArtifactVersionReference(
                         clip.source().artifactId(), clip.source().artifactVersionId()))
-                .distinct().toList()) {
+                .distinct().toList();
+        if (sourceRefs.isEmpty()) return;
+        Map<MediaArtifactVersionReference, String> sourceWorkspaces = new LinkedHashMap<>();
+        for (MediaArtifactVersionReference ref : sourceRefs) {
             final boolean exactArtifactAvailable;
             try {
                 exactArtifactAvailable = runtime.artifact(tenantId, principalId, ref).isPresent();
@@ -3879,7 +3930,30 @@ public final class MediaHttpHandler implements HttpHandler {
             } catch (RuntimeException unavailable) {
                 throw new WorkspaceProducerAuthorityUnavailableException();
             }
-            if (!projectWorkspaceId.equals(sourceWorkspaceId)) {
+            if (sourceWorkspaceId == null || sourceWorkspaceId.isBlank()
+                    || !sourceWorkspaceId.equals(sourceWorkspaceId.strip())) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            sourceWorkspaces.put(ref, sourceWorkspaceId);
+        }
+        MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated =
+                MediaSecurityFilter.authenticatedPrincipal(exchange);
+        if (authenticated == null || !tenantId.equals(authenticated.tenantId())
+                || !principalId.equals(authenticated.principalId())) {
+            throw new MediaDevProjectRenderRuntime.SourceUseAuthorityUnavailableException();
+        }
+        for (MediaArtifactVersionReference ref : sourceRefs) {
+            var projectContext = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                    sourceWorkspaces.get(ref), projectWorkspaceId, project.projectId(), expectedHeadRevisionId,
+                    sourceRevision.revisionId(), sourceTimeline.timelineId(), sourceTimeline.semanticVersionId());
+            MediaSourceAuthorizationContracts.Decision decision = runtime.authorizeProjectTimelineSourceReference(
+                    tenantId, principalId, ref, projectContext, authenticated);
+            if (decision == null
+                    || decision.status() == MediaSourceAuthorizationContracts.Status.UNAVAILABLE) {
+                throw new MediaDevProjectRenderRuntime.SourceUseAuthorityUnavailableException();
+            }
+            if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || decision.evidence() == null) {
                 throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
             }
         }

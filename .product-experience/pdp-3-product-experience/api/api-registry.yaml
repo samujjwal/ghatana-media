@@ -1,11 +1,11 @@
 schemaVersion: media.api-registry.v1
 productId: media
 source: contracts/openapi/media.yaml
-status: source-inventory; five-bounded-upload-artifact-definition-crosslinks-plus-four-PXD-268-native-event-operation-definitions; full-wire-runtime-parity-admission-and-independent-review-open
+status: source-inventory; five-bounded-upload-artifact-definition-crosslinks-plus-four-PXD-268-native-event-operation-definitions-plus-PXD-294-project-list-definition-plus-two-PXD-288-job-route-bindings; full-wire-runtime-parity-admission-and-independent-review-open
 authorityDisposition: OpenAPI-and-runtime-route-manifest-provide-exact-observed-route-identities; bounded-PDP1-operation-slices-own-only-the-crosslinked-product-meaning; neither source-proves-production-host-qualification
-semanticAuthority: exact PDP-1 operation slices govern the five upload/artifact identities; PXD-268 owns the four additive native-event operation semantics; other operation bindings remain unresolved
-sourceAlignment: 30 existing OpenAPI operationIds, the two PXD-293/PXD-294 source-bound route IDs, and the four PXD-268 route IDs match the current route manifest; the POST/GET /api/v2/jobs route IDs remain absent and runtime/OpenAPI parity remains BUILD work
-boundedDefinitionBindingCount: 9
+semanticAuthority: exact PDP-1 operation slices govern the five upload/artifact identities, the PXD-294 project-list route, and the two canonical job routes; PXD-268 owns the four additive native-event operation semantics; other operation bindings remain unresolved
+sourceAlignment: 32 existing OpenAPI operationIds, the two PXD-293/PXD-294 source-bound route IDs, and the four PXD-268 route IDs match the current route manifest; runtime/OpenAPI parity remains BUILD work
+boundedDefinitionBindingCount: 11
 unresolvedLogicalOperationBindings: 25
 operations:
   - id: media.http.getMediaHealth
@@ -194,6 +194,30 @@ operations:
     pdp1OperationRef: media.operation-slice.inspect-artifact
     ownerDecisionRef: .product-experience/decision-log.md#PXD-051
     experienceBinding: bounded-scoped-metadata-read-definition; runtime-admission-NOT_ADMITTED; no-versionId-or-bytes-on-wire
+  - id: media.http.submitCanonicalMediaJob
+    contractFile: operations/submitCanonicalMediaJob.yaml
+    method: POST
+    path: "/api/v2/jobs"
+    operationId: submitCanonicalMediaJob
+    parameters: []
+    requestSchema: "#/components/schemas/MediaCanonicalJobSubmitRequest"
+    responseSchema: "#/components/schemas/MediaCanonicalJobSubmitResponse"
+    responseStatuses: [202, 400, 401, 403, 409, 422, 503]
+    pdp1OperationRef: media.operation.job.submit.v1
+    ownerDecisionRef: .product-experience/decision-log.md#PXD-288
+    experienceBinding: PXD-288-source-bound-specialization-of-the-existing-job-submit-operation; exact-render-adapter-and-same-request-replay; runtime-admission-NOT_ADMITTED; transcode-candidate-not-promoted
+  - id: media.http.inspectCanonicalMediaJob
+    contractFile: operations/inspectCanonicalMediaJob.yaml
+    method: GET
+    path: "/api/v2/jobs/{jobId}"
+    operationId: inspectCanonicalMediaJob
+    parameters: [jobId]
+    requestSchema: none
+    responseSchema: "#/components/schemas/MediaCanonicalInspectJobResponse"
+    responseStatuses: [200, 400, 401, 404, 503]
+    pdp1OperationRef: media.operation-slice.inspect-job
+    ownerDecisionRef: .product-experience/decision-log.md#PXD-288
+    experienceBinding: PXD-288-source-bound-specialization-of-the-existing-principal-scoped-inspect-operation; unavailable-and-scoped-absence-never-prove-finality; runtime-admission-NOT_ADMITTED
   - id: media.http.submitMediaJob
     contractFile: operations/submitMediaJob.yaml
     method: POST

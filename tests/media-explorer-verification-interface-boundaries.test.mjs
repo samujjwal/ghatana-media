@@ -19,7 +19,7 @@ test("Verify has no durable task-local pass or blocked result claim", () => {
 
 test("HTTP and gRPC contractFile references resolve to exact indexed operation artifacts", () => {
   const sources = [
-    [".product-experience/pdp-3-product-experience/api/api-registry.yaml", "api/operations/", 36],
+    [".product-experience/pdp-3-product-experience/api/api-registry.yaml", "api/operations/", 38],
     [".product-experience/pdp-3-product-experience/grpc/service-registry.yaml", "grpc/operations/", 45],
   ];
   for (const [registryPath, operationDirectory, expectedCount] of sources) {

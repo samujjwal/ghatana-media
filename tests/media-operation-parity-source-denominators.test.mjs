@@ -88,7 +88,7 @@ test("HTTP and gRPC proposal/unresolved crosswalks partition exact current sourc
   const http = surface("HTTP", "gRPC");
   const httpSource = httpSourceIds(openApi);
   const manifestIds = routeManifest.routes.map(({ operationId }) => operationId);
-  const boundedHttpIds = [...http.matchAll(/^        (\w+): media\.operation-slice\.[^\n]+$/gmu)].map(([, identity]) => identity);
+  const boundedHttpIds = [...http.matchAll(/^        (\w+): media\.operation(?:-slice)?\.[^\n]+$/gmu)].map(([, identity]) => identity);
   const httpTransportOnlyIds = [...http.matchAll(/^        - (\w+)$/gmu)].map(([, identity]) => identity);
   const httpSourceBoundNotAdmitted = inlineList(http, "sourceBoundNotAdmitted");
   assert.deepEqual(httpSourceBoundNotAdmitted.sort(), [
@@ -103,12 +103,14 @@ test("HTTP and gRPC proposal/unresolved crosswalks partition exact current sourc
   assert.equal(routeManifest.routes.length, 38, "the committed runtime route manifest has 38 route identities");
   assert.deepEqual([...manifestIds].sort(), [...httpSource].sort(), "OpenAPI and route manifest expose the exact same HTTP identity set");
   assert.ok(httpTransportOnlyIds.includes("selectAndConfirmWorkspaceContext"), "the PXD-293 Shared handoff adapter has no Media domain operation");
-  assert.ok(candidateIds(http).includes("listMediaProjects"), "PXD-294 preserves the project-list route's exact P1 query candidate");
-  assert.deepEqual(inlineList(http, "unresolved").sort(), ["inspectCanonicalMediaJob", "submitCanonicalMediaJob"],
-    "the two v2 job routes stay unresolved until their missing P3 API-registry bindings are defined");
+  assert.equal(candidateIds(http).includes("listMediaProjects"), false, "PXD-294 binds project listing to its exact P1 query");
+  assert.match(http, /listMediaProjects: media\.operation-slice\.list-projects/u);
+  assert.deepEqual(inlineList(http, "unresolved"), [], "all source-bound HTTP operations have an owner mapping");
   assert.match(apiRegistry, /PXD-293\/PXD-294 source-bound route IDs/u);
-  assert.doesNotMatch(apiRegistry, /id: media\.http\.(?:submitCanonicalMediaJob|inspectCanonicalMediaJob)/u,
-    "the v2 job route identities remain absent from the P3 API registry");
+  for (const identity of ["submitCanonicalMediaJob", "inspectCanonicalMediaJob"]) {
+    assert.match(apiRegistry, new RegExp(`id: media\\.http\\.${identity}[\\s\\S]*?pdp1OperationRef: media\\.operation`),
+      `${identity} has a source-linked P1 binding in P3`);
+  }
   assertExactPartition(httpSource, httpCrosswalk, "HTTP");
 
   const grpc = surface("gRPC", "CLI fixture commands");
@@ -155,8 +157,8 @@ test("new HTTP route identities retain their exact source and non-admission boun
 
   const projects = typedHttpContract("listMediaProjects");
   assert.match(projects, /^  - identity: listMediaProjects\n    sourceRef: contracts\/openapi\/media\.yaml#\/paths\/~1api~1v1~1projects\/get$/mu);
-  assert.match(projects, /bindingStatus: CANDIDATE_ONLY[\s\S]*?canonicalOperationRef: media\.operation-slice\.list-projects/u);
-  assert.match(projects, /PXD-294[\s\S]*Shared membership is re-resolved for each page[\s\S]*runtime admission remains NOT_ADMITTED/u);
+  assert.match(projects, /bindingStatus: BOUNDED_DEFINITION[\s\S]*?canonicalOperationRef: media\.operation-slice\.list-projects/u);
+  assert.match(projects, /PXD-294[\s\S]*Shared membership and per-project read policy[\s\S]*Runtime admission remains NOT_ADMITTED/u);
 
   for (const [identity, route] of [
     ["submitCanonicalMediaJob", "~1api~1v2~1jobs/post"],
@@ -165,9 +167,9 @@ test("new HTTP route identities retain their exact source and non-admission boun
     const contract = typedHttpContract(identity);
     assert.ok(contract.startsWith(`  - identity: ${identity}\n    sourceRef: contracts/openapi/media.yaml#/paths/${route}`),
       `${identity} records its exact OpenAPI source pointer`);
-    assert.match(contract, /bindingStatus: UNRESOLVED[\s\S]*?canonicalOperationRef: null/u);
-    assert.match(contract, /P3 API[\s\S]*registry explicitly omits it[\s\S]*NOT_ADMITTED/u);
-    assert.doesNotMatch(apiRegistry, new RegExp(`id: media\\.http\\.${identity}`));
+    assert.match(contract, /bindingStatus: BOUNDED_DEFINITION[\s\S]*?canonicalOperationRef: media\.operation/u);
+    assert.match(contract, /PXD-288[\s\S]*Runtime admission remains NOT_ADMITTED/u);
+    assert.match(apiRegistry, new RegExp(`id: media\\.http\\.${identity}`));
   }
 });
 

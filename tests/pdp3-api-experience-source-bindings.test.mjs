@@ -95,7 +95,7 @@ test("PXD-260 binds the headless canonical stream API without changing the legac
   assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(binding.productionRouteManifest, "NOT_ASSERTED");
   assert.equal(legacy.path, "/api/v1/streams");
-  assert.equal(p3ApiRegistry.operations.length, 34);
+  assert.equal(p3ApiRegistry.operations.length, 38);
 });
 
 test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canonical SDK methods", () => {
@@ -111,7 +111,7 @@ test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canoni
   assert.equal(sdk.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(api.productionRouteManifest, "excluded");
   assert.equal(api.productionOpenApi, "excluded");
-  assert.equal(p3ApiRegistry.operations.length, 34, "the production API inventory includes 30 existing plus four PXD-268 source-defined routes");
+  assert.equal(p3ApiRegistry.operations.length, 38, "the production API inventory includes 32 current OpenAPI identities, two PXD-293/PXD-294 routes, and four PXD-268 source-defined routes");
 
   const methodIdentity = (method, path) => `${method.toUpperCase()} ${path}`;
   assert.equal(new Set(api.operations.map(({ id }) => id)).size, 7, "candidate API identities are unique");
@@ -380,7 +380,7 @@ test("PXD-268 lifecycle routes cross-reference exact P1/P3 definitions and remai
   assert.equal(successor.decisionRef, ".product-experience/decision-log.md#PXD-268");
   assert.equal(successor.status, "OWNER_DEFINED_DEFINITION_ONLY");
   assert.match(p3Crosswalk.admission, /no native feed, consumer effect, route admission, or runtime qualification is claimed/u);
-  assert.equal(p3ApiRegistry.operations.length, 34);
+  assert.equal(p3ApiRegistry.operations.length, 38);
 
   for (const expected of expectedRoutes) {
     const p1Binding = p1Operations[expected.p1Key];

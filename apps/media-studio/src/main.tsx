@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import "@audio-video/ui/styles.css";
 import { ArtifactIntakeScreen, FirstUseProjectScreen, type ArtifactUploadCapability, type ArtifactIntakeProjection, type FirstUseProjectProjection } from "@audio-video/ui/screens";
 import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevProject, type DevProjectContext, type DevProjectListRecord, type DevProjectRead, type DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
@@ -19,6 +20,14 @@ try { oidc = readOidcConfig(env, window.location); } catch { /* Keep sign-in una
 const hostUrl = window.location.origin;
 const workflowData: MediaDataPort = { currentProjection: { title: "Media Studio", description: "Projects, source intake, and exact revision readback.", steps: [{ id: "review", title: "Workspace", description: "Use the workspace selected by the authenticated Media host.", state: "current" }], currentStepId: "review" } };
 const contextPort = { locale: navigator.language || "en-US" };
+
+type ExactVersionReadState =
+  | { readonly state: "idle" }
+  | { readonly state: "loading" }
+  | { readonly state: "observed"; readonly value: MediaCompletedArtifactVersionInspection }
+  | { readonly state: "denied" }
+  | { readonly state: "not-visible" }
+  | { readonly state: "unknown" };
 
 function safeMessage(error: unknown): string {
   if (error instanceof MediaDevProjectTimelineError && error.status === 403) return "The Media host denied this operation.";
@@ -45,10 +54,24 @@ function App(): React.ReactElement {
   const [retention, setRetention] = React.useState("");
   const [uploadMessage, setUploadMessage] = React.useState("");
   const [completedArtifact, setCompletedArtifact] = React.useState<CanonicalMediaArtifactObservation | null>(null);
+  const [completedUpload, setCompletedUpload] = React.useState<{ readonly uploadId: string; readonly artifact: CanonicalMediaArtifactObservation } | null>(null);
+  const [exactVersionRead, setExactVersionRead] = React.useState<ExactVersionReadState>({ state: "idle" });
+  const exactVersionReadController = React.useRef<AbortController | undefined>(undefined);
   const client = React.useMemo(() => token ? new MediaDevProjectTimelineClient({ baseUrl: hostUrl, bearerToken: () => token }) : null, [token]);
   const operationClient = React.useMemo(() => token && context ? new MediaOperationClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token, defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context]);
   const canonicalClient = React.useMemo(() => token && context ? new MediaCanonicalClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token }) : null, [token, context]);
+  const artifactMetadataClient = React.useMemo(() => token && context ? new MediaDevArtifactMetadataClient({
+    baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token,
+  }) : null, [token, context?.tenantId]);
   const workspaceContextClient = React.useMemo(() => new MediaWorkspaceContextClient(), []);
+  React.useEffect(() => () => { exactVersionReadController.current?.abort(); }, []);
+
+  const clearExactVersionRead = React.useCallback((): void => {
+    exactVersionReadController.current?.abort();
+    exactVersionReadController.current = undefined;
+    setCompletedUpload(null);
+    setExactVersionRead({ state: "idle" });
+  }, []);
 
   React.useEffect(() => {
     if (!oidc || !isCallback(window.location.search)) return;
@@ -63,6 +86,7 @@ function App(): React.ReactElement {
 
   const refreshContext = React.useCallback(async () => {
     if (!client) return;
+    clearExactVersionRead();
     setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setSelectedWorkspaceId(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
       const observedContext = await client.getContext();
@@ -96,6 +120,7 @@ function App(): React.ReactElement {
 
   async function confirmWorkspaceSelection() {
     if (!client || !context || !token) return;
+    clearExactVersionRead();
     const workspaceId = workspaceCandidate.trim();
     setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setSelectedWorkspaceId(null); setUploadCapability(undefined); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
@@ -119,12 +144,38 @@ function App(): React.ReactElement {
   }
   React.useEffect(() => {
     if (!expiresAt) return;
-    const expire = () => { setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
+    const expire = () => { clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) { expire(); return; }
     const timer = window.setTimeout(expire, remaining);
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
+
+  async function inspectCompletedArtifactVersion(): Promise<void> {
+    if (!artifactMetadataClient || !completedUpload || !context
+      || !context.capabilities.artifactUpload || !context.capabilities.artifactRead
+      || access !== "resolved" || !selectedWorkspaceId
+      || selectedWorkspaceId !== context.selectedAuthorizedWorkspaceId) return;
+    exactVersionReadController.current?.abort();
+    const controller = new AbortController();
+    exactVersionReadController.current = controller;
+    setExactVersionRead({ state: "loading" });
+    try {
+      const value = await artifactMetadataClient.inspectCompletedUpload(
+        completedUpload.uploadId, completedUpload.artifact.artifactId, controller.signal,
+      );
+      if (controller.signal.aborted || exactVersionReadController.current !== controller) return;
+      setExactVersionRead({ state: "observed", value });
+    } catch (error) {
+      if (controller.signal.aborted || exactVersionReadController.current !== controller) return;
+      const status = error && typeof error === "object" && "statusCode" in error
+        ? (error as { readonly statusCode?: unknown }).statusCode : undefined;
+      setExactVersionRead(status === 401 || status === 403 ? { state: "denied" }
+        : status === 404 ? { state: "not-visible" } : { state: "unknown" });
+    } finally {
+      if (exactVersionReadController.current === controller) exactVersionReadController.current = undefined;
+    }
+  }
 
   const actionPort: MediaActionPort = React.useMemo(() => ({ invoke: async (actionId, payload) => {
     if (actionId !== "media.action.create-project" || !client || !context || !payload || !selectedWorkspaceId || selectedWorkspaceId !== context.selectedAuthorizedWorkspaceId) return { status: "unavailable", reason: "This action is unavailable." };
@@ -172,13 +223,19 @@ function App(): React.ReactElement {
   }, [context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
 
   function updateWorkspaceCandidate(value: string) {
+    clearExactVersionRead();
     setWorkspaceCandidate(value); setSelectedWorkspaceId(null); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setAccess("unknown"); setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
   }
+
+  const onUploadStateChange = React.useCallback((state: "pending" | "reconciliation-required" | "idle"): void => {
+    if (state === "pending") { clearExactVersionRead(); setCompletedArtifact(null); }
+    if (state === "reconciliation-required") setUploadMessage("Upload outcome is unknown. Reopen the same transfer to reconcile before retrying.");
+  }, [clearExactVersionRead]);
 
   return <main className="media-studio">
     <header><h1>Media Studio</h1><p>OIDC bearer verified by the Media host · host-derived DEV_ONLY context · development operations</p></header>
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
-      <button onClick={() => { setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
+      <button onClick={() => { clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
       <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim()}>Confirm workspace</button></section>
       <FirstUseProjectScreen data={workflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft} />
       {access === "resolved" && projects?.map((project) => canOpenObservedDevProject(project.projectId, selectedWorkspaceId, context?.selectedAuthorizedWorkspaceId, projects) ? <button key={project.projectId} onClick={() => void openProject(project.projectId)}>Open {project.title}</button> : null)}
@@ -188,8 +245,36 @@ function App(): React.ReactElement {
         && <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
           principalId={context?.principalId ?? null} project={selected.project} revision={revision} onRevisionObserved={onRevisionObserved} />}
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
-      <ArtifactIntakeScreen data={workflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability} onArtifactCompleted={(artifact) => { setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }} onUploadStateChange={(state) => { if (state === "reconciliation-required") setUploadMessage("Upload outcome is unknown. Reopen the same transfer to reconcile before retrying."); }} />
+      <ArtifactIntakeScreen data={workflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
+        onArtifactCompleted={(artifact) => { setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
+        onUploadCompleted={(artifact, uploadId) => { clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
+        onUploadStateChange={onUploadStateChange} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
+      {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section aria-label="Exact artifact version inspection">
+          <h2>Inspect exact artifact version</h2>
+          <p>Metadata is read for the exact owner-issued version of this completed upload. This read does not establish availability, rights, consent, or processing permission.</p>
+          {context?.capabilities.artifactUpload && context.capabilities.artifactRead
+            ? <button type="button" onClick={() => { void inspectCompletedArtifactVersion(); }} disabled={exactVersionRead.state === "loading"}>
+              Inspect exact artifact version
+            </button>
+            : <p role="status">Exact artifact-version inspection is not admitted by the current verified owner context. No version read was requested.</p>}
+          {exactVersionRead.state === "loading" && <p role="status">Inspecting the owner-issued artifact version under the current caller scope…</p>}
+          {exactVersionRead.state === "denied" && <p role="status">Current artifact-read authority was denied. No version metadata is shown.</p>}
+          {exactVersionRead.state === "not-visible" && <p role="status">No exact artifact-version metadata is visible in this caller scope. This does not establish global absence.</p>}
+          {exactVersionRead.state === "unknown" && <p role="status">Exact artifact-version metadata is unavailable or invalid. The result remains unknown.</p>}
+          {exactVersionRead.state === "observed" && <>
+            <p role="status">Exact artifact-version metadata was observed. Integrity and lifecycle dispositions remain UNKNOWN.</p>
+            <dl aria-label="Exact artifact version">
+              <div><dt>Artifact ID</dt><dd><code>{exactVersionRead.value.artifactId}</code></dd></div>
+              <div><dt>Version ID</dt><dd><code>{exactVersionRead.value.versionId}</code></dd></div>
+              <div><dt>Declared media type</dt><dd>{exactVersionRead.value.metadata.outputs[0].payload.declaredMediaType}</dd></div>
+              <div><dt>Declared byte length</dt><dd>{exactVersionRead.value.metadata.outputs[0].payload.declaredByteLength}</dd></div>
+              <div><dt>Observed at</dt><dd>{exactVersionRead.value.metadata.observedAt}</dd></div>
+              <div><dt>Integrity disposition</dt><dd>UNKNOWN</dd></div>
+              <div><dt>Lifecycle disposition</dt><dd>UNKNOWN</dd></div>
+            </dl>
+          </>}
+        </section>}
     </>}
   </main>;
 }

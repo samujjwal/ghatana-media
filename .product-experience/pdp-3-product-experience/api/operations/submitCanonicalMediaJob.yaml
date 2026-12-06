@@ -1,0 +1,51 @@
+schemaVersion: media.protocol-operation-contract.v1
+operationId: media.http.submitCanonicalMediaJob
+protocolIdentity:
+  protocol: HTTP
+  method: POST
+  path: /api/v2/jobs
+  operationId: submitCanonicalMediaJob
+sourceContract: contracts/openapi/media.yaml
+sourceContractDisposition: exact-owner-defined-canonical-request-and-result-schema
+routeManifestObservation:
+  source: config/route-manifest.json
+  routeId: POST /api/v2/jobs
+  identityMatch: exact-method-path-operationId
+parameters:
+  refs: []
+request:
+  schemaRefs:
+    - mediaType: application/json
+      ref: '#/components/schemas/MediaCanonicalJobSubmitRequest'
+response:
+  responseRefsByStatus:
+    '400': '#/components/responses/Error'
+    '401': '#/components/responses/Error'
+    '403': '#/components/responses/Error'
+    '409': '#/components/responses/Error'
+  schemaRefsByStatus:
+    '202':
+      - '#/components/schemas/MediaCanonicalJobSubmitResponse'
+    '422':
+      - '#/components/schemas/MediaCanonicalJobSubmitResponse'
+    '503':
+      - '#/components/schemas/MediaCanonicalJobSubmitResponse'
+pdp1SemanticBinding:
+  logicalOperationRef: media.operation.job.submit.v1
+  targetOperationRef: media.operation.action.submit-render
+  sourceDecisionRef: .product-experience/decision-log.md#PXD-288
+  sourceAdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=submitMediaJob
+  sourceOperationRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema
+  targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+  targetAdmissionResultMappingRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderAdmissionResultMapping
+  durableReceiptSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/resultSchema/oneOf/@outcome=REQUEST_ACKNOWLEDGED
+  bindingStatus: exact-existing-operation-specialization; runtime-NOT_ADMITTED
+  request: strict-render-fields-reconstruct-the-existing-submit-render-request-through-the-PDP1-direct-field-adapter; tenant-and-principal-remain-trusted-host-context
+  result: HTTP-202-is-admission-only-and-maps-the-existing-durable-REQUEST_ACKNOWLEDGED-receipt; HTTP-422-is-typed-REJECTED; HTTP-503-is-UNKNOWN_OUTCOME
+  errors: HTTP-400-invalid-request; HTTP-401-unauthenticated; HTTP-403-access-denied; HTTP-409-IDEMPOTENCY_CONFLICT; no-render-completion-or-delivery-is-inferred
+  replay: existing-P1-scope-is-trusted-tenantId-principalId-operationRef-requestId; the-route-target-operationRef-is-constant; receiver-computes-requestFingerprint; exact-same-key-and-fingerprint-replays-the-original-job-and-receipt; changed-payload-conflicts; unknown-outcome-reconciles-with-same-identity-without-blind-retry
+contractStatus: source-bound-definition; runtime-admission-NOT_ADMITTED
+nonClaims:
+  - runtime-admission-or-production-host-qualification
+  - transcode-candidate-or-PXD-291-promotion
+  - render-completion-or-delivery-from-admission

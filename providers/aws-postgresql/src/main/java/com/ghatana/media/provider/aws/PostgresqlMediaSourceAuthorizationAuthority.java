@@ -131,16 +131,25 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             MediaSourceAuthorizationContracts.Status consent = currentConsentStatus(record, request, Instant.now());
             if (consent != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(consent);
 
-            PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, record, authenticated);
-            PolicyDecisionRecord policy = evaluatePolicy(evaluation);
-            if (policy == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-            if (policy.outcome() == PolicyDecisionOutcome.DENY) {
-                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            PolicyCheck sourceCheck = evaluateAndRequireAllow(
+                    request, record, authenticated, PolicyTarget.SOURCE_ARTIFACT);
+            if (sourceCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return decision(sourceCheck.status());
             }
-            if (!authoritativeAllow(policy, authenticated, evaluation)) {
-                return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            PolicyDecisionRecord sourcePolicy = sourceCheck.decision();
+            PolicyDecisionRecord projectPolicy = null;
+            if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+                PolicyCheck projectCheck = evaluateAndRequireAllow(
+                        request, record, authenticated, PolicyTarget.PROJECT);
+                if (projectCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                    return decision(projectCheck.status());
+                }
+                projectPolicy = projectCheck.decision();
+                if (!sourcePolicy.policyVersion().equals(projectPolicy.policyVersion())) {
+                    return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+                }
             }
-            return issue(request, record, policy);
+            return issue(request, record, sourcePolicy, projectPolicy);
         } catch (IllegalStateException unavailable) {
             return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
@@ -163,14 +172,26 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             if (initial.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
                 return decision(initial.status());
             }
-            PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, initial.source(), authenticated);
-            PolicyDecisionRecord policy = evaluatePolicy(evaluation);
-            if (policy == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-            if (policy.outcome() == PolicyDecisionOutcome.DENY) {
-                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            PolicyCheck sourceCheck = evaluateAndRequireAllow(
+                    request, initial.source(), authenticated, PolicyTarget.SOURCE_ARTIFACT);
+            if (sourceCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return decision(sourceCheck.status());
             }
-            if (!authoritativeAllow(policy, authenticated, evaluation)) {
-                return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            PolicyDecisionRecord sourcePolicy = sourceCheck.decision();
+            if (!expectedEvidence.policyVersion().equals(sourcePolicy.policyVersion())) {
+                return decision(MediaSourceAuthorizationContracts.Status.STALE);
+            }
+            PolicyDecisionRecord projectPolicy = null;
+            if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+                PolicyCheck projectCheck = evaluateAndRequireAllow(
+                        request, initial.source(), authenticated, PolicyTarget.PROJECT);
+                if (projectCheck.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                    return decision(projectCheck.status());
+                }
+                projectPolicy = projectCheck.decision();
+                if (!sourcePolicy.policyVersion().equals(projectPolicy.policyVersion())) {
+                    return decision(MediaSourceAuthorizationContracts.Status.STALE);
+                }
             }
             // Shared evaluation can take time. A durable revocation or expiry observed while it
             // was in flight takes precedence over that evaluation's ALLOW.
@@ -479,7 +500,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     private MediaSourceAuthorizationContracts.Decision issue(
             MediaSourceAuthorizationContracts.Request request,
             SourceRecord observed,
-            PolicyDecisionRecord policy) {
+            PolicyDecisionRecord policy,
+            PolicyDecisionRecord projectPolicy) {
         // Persisted timestamps use epoch milliseconds. Issue the returned evidence at that
         // same precision so later revalidation can compare it to the durable decision exactly.
         Instant now = Instant.ofEpochMilli(Instant.now().toEpochMilli());
@@ -519,8 +541,10 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                           (tenant_id,decision_id,artifact_id,source_version,principal_id,source_owner_id,
                            operation,purpose,provider_id,provider_version,processing_boundary,
                            processing_region,provider_retention,policy_decision_id,policy_version,
-                           revocation_epoch,decided_at,expires_at,revoked_at)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                           revocation_epoch,decided_at,expires_at,revoked_at,use_mode,workspace_id,source_workspace_id,
+                           project_id,expected_head_revision_id,project_revision_id,timeline_id,
+                           timeline_semantic_version_id,project_policy_decision_id)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)
                         """)) {
                     insert.setString(1, request.tenantId());
                     insert.setString(2, decisionId);
@@ -540,6 +564,16 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     insert.setLong(16, current.revocationEpoch());
                     insert.setLong(17, now.toEpochMilli());
                     insert.setLong(18, expiresAt.toEpochMilli());
+                    var projectContext = request.projectReferenceBinding();
+                    insert.setString(19, request.useMode().name());
+                    insert.setString(20, projectContext == null ? "" : projectContext.workspaceId());
+                    insert.setString(21, projectContext == null ? "" : projectContext.sourceWorkspaceId());
+                    insert.setString(22, projectContext == null ? "" : projectContext.projectId());
+                    insert.setString(23, projectContext == null ? "" : projectContext.expectedHeadRevisionId());
+                    insert.setString(24, projectContext == null ? "" : projectContext.projectRevisionId());
+                    insert.setString(25, projectContext == null ? "" : projectContext.timelineId());
+                    insert.setString(26, projectContext == null ? "" : projectContext.timelineSemanticVersionId());
+                    insert.setString(27, projectPolicy == null ? "" : projectPolicy.decisionId());
                     insert.executeUpdate();
                 }
                 connection.commit();
@@ -558,13 +592,14 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 policy.decisionId());
         return new MediaSourceAuthorizationContracts.Decision(
                 MediaSourceAuthorizationContracts.Status.ALLOWED,
-                evidence(request, observed, policy, decisionId, now, expiresAt));
+                evidence(request, observed, policy, projectPolicy, decisionId, now, expiresAt));
     }
 
     private static MediaSourceAuthorizationContracts.Evidence evidence(
             MediaSourceAuthorizationContracts.Request request,
             SourceRecord record,
             PolicyDecisionRecord policy,
+            PolicyDecisionRecord projectPolicy,
             String decisionId,
             Instant verifiedAt,
             Instant expiresAt) {
@@ -575,16 +610,20 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 request.providerVersion(), request.processingBoundary(), request.processingRegion(),
                 request.providerRetention(), record.allowedOperations(), record.allowedRegions(),
                 record.allowedProviderRetentions(), decisionId, policy.decisionId(),
-                policy.policyVersion(), record.sourceKind(), record.humanConsentDisposition(),
+                projectPolicy == null ? "" : projectPolicy.decisionId(), policy.policyVersion(),
+                record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
-                verifiedAt, expiresAt, request.sourceVersionId());
+                verifiedAt, expiresAt, request.sourceVersionId(), request.useMode(),
+                request.projectReferenceBinding());
     }
 
     private record DecisionRow(
             String decisionId, String artifactId, String sourceVersion, String principalId,
             String sourceOwnerId, String operation, String purpose, String providerId,
             String providerVersion, ProcessingBoundary boundary, String region,
-            ProviderDataRetention retention, String policyDecisionId, String policyVersion,
+            ProviderDataRetention retention, String policyDecisionId, String projectPolicyDecisionId,
+            String policyVersion, MediaSourceAuthorizationContracts.UseMode useMode,
+            MediaSourceAuthorizationContracts.ProjectReferenceBinding projectReferenceBinding,
             long revocationEpoch, Instant decidedAt, Instant expiresAt, Instant revokedAt) {
         boolean matches(
                 MediaSourceAuthorizationContracts.Request request,
@@ -606,6 +645,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     && boundary == request.processingBoundary()
                     && region.equals(request.processingRegion())
                     && retention == request.providerRetention()
+                    && useMode == request.useMode()
+                    && Objects.equals(projectReferenceBinding, request.projectReferenceBinding())
                     && AUTHORITY_ID.equals(evidence.authorityId())
                     && decisionId.equals(evidence.decisionId())
                     && decisionId.equals(evidence.rightsDecisionId())
@@ -613,6 +654,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     && sourceOwnerId.equals(evidence.sourceOwnerId())
                     && evidence.matches(request)
                     && policyDecisionId.equals(evidence.policyDecisionId())
+                    && projectPolicyDecisionId.equals(evidence.projectPolicyDecisionId())
                     && policyVersion.equals(evidence.policyVersion())
                     && revocationEpoch == evidence.revocationEpoch()
                     && decidedAt.equals(evidence.verifiedAt())
@@ -645,9 +687,11 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 request.providerVersion(), request.processingBoundary(), request.processingRegion(),
                 request.providerRetention(), record.allowedOperations(), record.allowedRegions(),
                 record.allowedProviderRetentions(), decision.decisionId(), decision.policyDecisionId(),
-                decision.policyVersion(), record.sourceKind(), record.humanConsentDisposition(),
+                decision.projectPolicyDecisionId(), decision.policyVersion(),
+                record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), decision.revocationEpoch(),
-                decision.decidedAt(), decision.expiresAt(), request.sourceVersionId());
+                decision.decidedAt(), decision.expiresAt(), request.sourceVersionId(), decision.useMode(),
+                decision.projectReferenceBinding());
     }
 
     private static boolean matches(
@@ -679,7 +723,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                      SELECT decision_id,artifact_id,source_version,principal_id,source_owner_id,
                             operation,purpose,provider_id,provider_version,processing_boundary,
                             processing_region,provider_retention,policy_decision_id,policy_version,
-                            revocation_epoch,decided_at,expires_at,revoked_at
+                            revocation_epoch,decided_at,expires_at,revoked_at,use_mode,workspace_id,source_workspace_id,
+                            project_id,expected_head_revision_id,project_revision_id,timeline_id,
+                            timeline_semantic_version_id,project_policy_decision_id
                        FROM media_source_rights_decisions
                       WHERE tenant_id=? AND decision_id=? FOR UPDATE
                      """)) {
@@ -698,13 +744,27 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         ProcessingBoundary.valueOf(row.getString("processing_boundary")),
                         row.getString("processing_region"),
                         ProviderDataRetention.valueOf(row.getString("provider_retention")),
-                        row.getString("policy_decision_id"), row.getString("policy_version"),
+                        row.getString("policy_decision_id"), row.getString("project_policy_decision_id"),
+                        row.getString("policy_version"),
+                        MediaSourceAuthorizationContracts.UseMode.valueOf(row.getString("use_mode")),
+                        projectReferenceBinding(row),
                         row.getLong("revocation_epoch"),
                         Instant.ofEpochMilli(row.getLong("decided_at")),
                         Instant.ofEpochMilli(row.getLong("expires_at")),
                         revokedAt);
             }
         }
+    }
+
+    private static MediaSourceAuthorizationContracts.ProjectReferenceBinding projectReferenceBinding(ResultSet row)
+            throws SQLException {
+        if (MediaSourceAuthorizationContracts.UseMode.PROCESSING.name().equals(row.getString("use_mode"))) {
+            return null;
+        }
+        return new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                row.getString("source_workspace_id"), row.getString("workspace_id"), row.getString("project_id"),
+                row.getString("expected_head_revision_id"), row.getString("project_revision_id"),
+                row.getString("timeline_id"), row.getString("timeline_semantic_version_id"));
     }
 
     /**
@@ -720,10 +780,34 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         .isAfter(Instant.now().plus(Duration.ofMinutes(1)));
     }
 
+    private enum PolicyTarget { SOURCE_ARTIFACT, PROJECT }
+
+    private record PolicyCheck(MediaSourceAuthorizationContracts.Status status, PolicyDecisionRecord decision) { }
+
+    private PolicyCheck evaluateAndRequireAllow(
+            MediaSourceAuthorizationContracts.Request request,
+            SourceRecord record,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            PolicyTarget target) {
+        PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, record, authenticated, target);
+        PolicyDecisionRecord decision = evaluatePolicy(evaluation);
+        if (decision == null) {
+            return new PolicyCheck(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+        }
+        if (decision.outcome() == PolicyDecisionOutcome.DENY) {
+            return new PolicyCheck(MediaSourceAuthorizationContracts.Status.DENIED, null);
+        }
+        if (!authoritativeAllow(decision, authenticated, evaluation)) {
+            return new PolicyCheck(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+        }
+        return new PolicyCheck(MediaSourceAuthorizationContracts.Status.ALLOWED, decision);
+    }
+
     private PolicyEvaluationRequest policyEvaluationRequest(
             MediaSourceAuthorizationContracts.Request request,
             SourceRecord record,
-            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            PolicyTarget target) {
         String correlationId = UUID.randomUUID().toString();
         // The Shared verified context derives from the ingress-authenticated credential with
         // its real verification time, never from a request identity re-minted here.
@@ -731,15 +815,24 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 authenticated.tenantId(), authenticated.principalId(), null, Set.of(),
                 authenticated.authenticatedAt());
         PolicyBinding binding = policyBinding.get();
+        boolean localReference = request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE;
+        String targetType = target == PolicyTarget.PROJECT ? "MEDIA_PROJECT" : "MEDIA_SOURCE_ARTIFACT";
+        String targetId = target == PolicyTarget.PROJECT
+                ? request.projectReferenceBinding().projectId() : request.artifactId();
+        String actionClass = switch (target) {
+            case PROJECT -> "WRITE_REVERSIBLE";
+            case SOURCE_ARTIFACT -> localReference ? "READ" : "CALL_EXTERNAL";
+        };
         PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
                 .principalId(request.principalId())
                 .tenantId(request.tenantId())
-                .actionClass("CALL_EXTERNAL")
-                .targetType("MEDIA_SOURCE_ARTIFACT")
-                .targetId(request.artifactId())
+                .actionClass(actionClass)
+                .targetType(targetType)
+                .targetId(targetId)
                 .criticality("HIGH")
-                .reversibility("IRREVERSIBLE")
-                .attributes(policyAttributes(request, record, authenticated.principalId()))
+                .reversibility(localReference ? "REVERSIBLE" : "IRREVERSIBLE")
+                .attributes(policyAttributes(request, record, authenticated.principalId(), targetType, targetId))
                 .correlationId(correlationId)
                 .verifiedContext(VerifiedPolicyContext.from(principal, correlationId));
         if (binding != null && binding.policyVersion() != null) builder.policyVersion(binding.policyVersion());
@@ -771,21 +864,36 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     private static Map<String, String> policyAttributes(
             MediaSourceAuthorizationContracts.Request request,
             SourceRecord record,
-            String authenticatedPrincipalId) {
+            String authenticatedPrincipalId,
+            String targetType,
+            String targetId) {
         java.util.Map<String, String> attributes = new java.util.LinkedHashMap<>();
         attributes.put("actorPrincipalId", authenticatedPrincipalId);
         attributes.put("operation", request.operation());
-        attributes.put("policyTargetType", "MEDIA_SOURCE_ARTIFACT");
-        attributes.put("policyTargetId", request.artifactId());
+        attributes.put("policyTargetType", targetType);
+        attributes.put("policyTargetId", targetId);
         attributes.put("sourceVersion", request.sourceVersionId());
         attributes.put("sourceSha256", request.sourceSha256());
         attributes.put("purpose", request.purpose());
         attributes.put("processingRegion", request.processingRegion());
         attributes.put("providerRetention", request.providerRetention().name());
-        attributes.put("providerId", request.providerId());
-        attributes.put("providerVersion", request.providerVersion());
+        if (!request.providerId().isBlank()) attributes.put("providerId", request.providerId());
+        if (!request.providerVersion().isBlank()) attributes.put("providerVersion", request.providerVersion());
         attributes.put("processingBoundary", request.processingBoundary().name());
         attributes.put("provenanceRef", record.provenanceRef());
+        if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE) {
+            attributes.put("effectMode", request.useMode().name());
+            var context = request.projectReferenceBinding();
+            attributes.put("workspaceId", targetType.equals("MEDIA_SOURCE_ARTIFACT")
+                    ? context.sourceWorkspaceId() : context.workspaceId());
+            attributes.put("sourceWorkspaceId", context.sourceWorkspaceId());
+            attributes.put("projectWorkspaceId", context.workspaceId());
+            attributes.put("projectId", context.projectId());
+            attributes.put("expectedHeadRevisionId", context.expectedHeadRevisionId());
+            attributes.put("projectRevisionId", context.projectRevisionId());
+            attributes.put("timelineId", context.timelineId());
+            attributes.put("timelineSemanticVersionId", context.timelineSemanticVersionId());
+        }
         if (!record.consentDecisionId().isBlank()) {
             attributes.put("consentReference", record.consentDecisionId());
         } else {

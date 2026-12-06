@@ -51,4 +51,17 @@ describe("Media Studio development proxy route policy", () => {
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/renders")).toBe(true);
     expect(isAllowedMediaStudioRequest("DELETE", "/dev/v1/exports/export-1")).toBe(false);
   });
+
+  it("allows only the source-defined J-02 completion replay and exact-version metadata read", () => {
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/artifacts/uploads/upload-1/completion")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/artifacts/uploads/upload%3A1/completion")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata?versionId=av1_exact_1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact%3A1/metadata?versionId=av1%3Aexact%2B1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata?versionId=sha256%3A" + "a".repeat(64))).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata?versionId=v1&versionId=v2")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata?versionId=v1&latest=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("PUT", "/dev/v1/artifacts/uploads/upload-1/completion")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/artifacts/uploads/upload-1/completion?retry=true")).toBe(false);
+  });
 });

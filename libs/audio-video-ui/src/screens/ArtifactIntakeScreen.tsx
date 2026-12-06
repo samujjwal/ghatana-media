@@ -39,6 +39,8 @@ export interface ArtifactIntakeScreenProps extends Omit<MediaTaskScreenProps, "c
   readonly onSourceFilesSelected?: (files: readonly File[]) => void;
   /** Reports the exact artifact identity returned by the authenticated completion response. */
   readonly onArtifactCompleted?: (artifact: CanonicalMediaArtifactObservation) => void;
+  /** Reports the same completed upload identity for the source-defined exact-version handoff. */
+  readonly onUploadCompleted?: (artifact: CanonicalMediaArtifactObservation, uploadId: string) => void;
   /** Keeps the host informed when in-memory upload identity must remain available for reconciliation. */
   readonly onUploadStateChange?: (state: ArtifactUploadHostState) => void;
   /** Current authenticated SDK capability supplied by the product host. No capability means no upload dispatch. */
@@ -181,7 +183,7 @@ function chunkReceiptBindsPosition(
 }
 
 /** Candidate J-02 screen body. Host-injected uploads use the authenticated SDK and report only receipts. */
-export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifactCompleted, onUploadStateChange, uploadCapability, ...flow }: ArtifactIntakeScreenProps): React.ReactElement {
+export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifactCompleted, onUploadCompleted, onUploadStateChange, uploadCapability, ...flow }: ArtifactIntakeScreenProps): React.ReactElement {
   const [selectedFileCount, setSelectedFileCount] = React.useState<number | undefined>(undefined);
   const [selectedFile, setSelectedFile] = React.useState<File | undefined>(undefined);
   const [transfer, setTransfer] = React.useState<IntakeTransfer | undefined>(undefined);
@@ -342,6 +344,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       setCompletionReplay(undefined);
       setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
+      try { onUploadCompleted?.(artifact, session.uploadId); } catch { /* Exact-version handoff cannot change the server receipt outcome. */ }
     } catch (error) {
       const status = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
       const hostAdmissionWithdrawn = error && typeof error === "object" && "hostAdmissionWithdrawn" in error;
@@ -579,6 +582,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         setLocked(false);
       }
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
+      try { onUploadCompleted?.(artifact, session.uploadId); } catch { /* Exact-version handoff cannot change the server receipt outcome. */ }
     } catch (error) {
       const status = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
       const expired = error && typeof error === "object" && "uploadSessionExpired" in error;
@@ -618,6 +622,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       setCompletionReplay(undefined);
       setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
+      try { onUploadCompleted?.(artifact, retained.session.uploadId); } catch { /* Exact-version handoff cannot change the server receipt outcome. */ }
     } catch (error) {
       const status = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
       const currentHost = !abortController.signal.aborted && uploadCapabilityRef.current === uploadCapability;

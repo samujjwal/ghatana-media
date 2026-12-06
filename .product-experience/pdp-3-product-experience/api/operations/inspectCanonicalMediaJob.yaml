@@ -1,0 +1,44 @@
+schemaVersion: media.protocol-operation-contract.v1
+operationId: media.http.inspectCanonicalMediaJob
+protocolIdentity:
+  protocol: HTTP
+  method: GET
+  path: /api/v2/jobs/{jobId}
+  operationId: inspectCanonicalMediaJob
+sourceContract: contracts/openapi/media.yaml
+sourceContractDisposition: exact-owner-defined-canonical-request-and-result-schema
+routeManifestObservation:
+  source: config/route-manifest.json
+  routeId: GET /api/v2/jobs/{jobId}
+  identityMatch: exact-method-path-operationId
+parameters:
+  refs:
+    - '#/components/parameters/JobId'
+request:
+  schemaRefs: []
+response:
+  responseRefsByStatus:
+    '400': '#/components/responses/Error'
+    '401': '#/components/responses/Error'
+    '503': '#/components/responses/Error'
+  schemaRefsByStatus:
+    '200':
+      - '#/components/schemas/MediaCanonicalInspectJobResponse'
+    '404':
+      - '#/components/schemas/MediaCanonicalInspectJobNotFound'
+pdp1SemanticBinding:
+  logicalOperationRef: media.operation-slice.inspect-job
+  sourceDecisionRef: .product-experience/decision-log.md#PXD-288
+  sourceAdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=getMediaJob
+  requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/requestSchema
+  resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+  readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
+  bindingStatus: exact-existing-operation-specialization; runtime-NOT_ADMITTED
+  request: path-jobId-is-the-exact-query-identity; tenant-and-principal-come-only-from-trusted-host-context
+  result: HTTP-200-is-a-typed-OBSERVED-or-OBSERVATION_UNAVAILABLE-envelope; HTTP-404-is-absent-or-inaccessible-in-caller-scope-only; 503-is-transport-failure-only-when-no-typed-observation-can-be-generated
+  errors: HTTP-400-invalid-request; HTTP-401-unauthenticated; typed-404-does-not-prove-no-prior-effect
+  replay: read-only-bounded-query-reobservation; no-command-replay
+contractStatus: source-bound-definition; runtime-admission-NOT_ADMITTED
+nonClaims:
+  - runtime-admission-or-production-host-qualification
+  - effect-finality-from-job-status-or-404-absence

@@ -1175,6 +1175,102 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     /**
+     * Authorizes one providerless project/timeline reference to an exact immutable source version.
+     * This checks source-owner rights/consent plus independent current source-READ and project-WRITE policy
+     * decisions, then revalidates both immediately before the caller's timeline effect.
+     */
+    MediaSourceAuthorizationContracts.Decision authorizeProjectTimelineSourceReference(
+            String tenantId,
+            String principalId,
+            MediaArtifactVersionReference exactVersion,
+            MediaSourceAuthorizationContracts.ProjectReferenceBinding projectContext,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        Objects.requireNonNull(exactVersion, "exactVersion");
+        Objects.requireNonNull(projectContext, "projectContext");
+        Objects.requireNonNull(authenticated, "authenticated");
+        if (!authenticated.tenantId().equals(tenantId)
+                || !authenticated.principalId().equals(principalId)) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        final MediaArtifact artifact;
+        try {
+            artifact = artifact(tenantId, principalId, exactVersion).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (artifact == null || !artifact.versionId().equals(exactVersion.versionId())
+                || !artifact.expiresAt().isAfter(clock.instant())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        final String persistedSourceWorkspace;
+        try {
+            persistedSourceWorkspace = artifactWorkspaceId(
+                    tenantId, principalId, exactVersion.artifactId(), exactVersion.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (persistedSourceWorkspace == null || persistedSourceWorkspace.isBlank()
+                || !persistedSourceWorkspace.equals(persistedSourceWorkspace.strip())
+                || !persistedSourceWorkspace.equals(projectContext.sourceWorkspaceId())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        final boolean sourceAuthorityReady;
+        try {
+            sourceAuthorityReady = sourceAuthorizationAuthority != null && sourceAuthorizationAuthority.ready()
+                    && (!config.productionLike() || sourceAuthorizationAuthority.productionEligible());
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (!sourceAuthorityReady) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        final MediaSourceAuthorizationContracts.Request request;
+        try {
+            request = new MediaSourceAuthorizationContracts.Request(
+                    tenantId, principalId, artifact.artifactId(), artifact.version(), artifact.sha256(),
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "",
+                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId(),
+                    MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, projectContext);
+        } catch (IllegalArgumentException malformed) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        try {
+            MediaSourceAuthorizationContracts.Decision resolved = sourceAuthorizationAuthority.resolve(
+                    request, authenticated);
+            if (resolved == null || resolved.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || resolved.evidence() == null) {
+                return resolved == null
+                        ? sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE)
+                        : resolved;
+            }
+            MediaSourceAuthorizationContracts.Decision current = sourceAuthorizationAuthority.revalidate(
+                    request, resolved.evidence(), authenticated);
+            if (current == null || current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || current.evidence() == null) {
+                return current == null
+                        ? sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE)
+                        : current;
+            }
+            var evidence = current.evidence();
+            if (!evidence.matches(request)
+                    || !evidence.decisionId().equals(resolved.evidence().decisionId())
+                    || !evidence.rightsDecisionId().equals(resolved.evidence().rightsDecisionId())
+                    || !evidence.policyDecisionId().equals(resolved.evidence().policyDecisionId())
+                    || !evidence.projectPolicyDecisionId().equals(resolved.evidence().projectPolicyDecisionId())
+                    || !evidence.policyVersion().equals(resolved.evidence().policyVersion())
+                    || evidence.revocationEpoch() != resolved.evidence().revocationEpoch()
+                    || !evidence.currentAt(clock)) {
+                return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+            }
+            return current;
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    /**
      * Revalidates an already issued source decision without minting a replacement decision ID. This is used by the
      * DEV_ONLY transcript cache to prove the exact policy decision remains current across cache lookup/disclosure;
      * the expected evidence is only a lookup reference and is checked by the owner authority against durable state.

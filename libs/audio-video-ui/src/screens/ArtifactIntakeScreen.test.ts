@@ -137,7 +137,8 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
   it("uploads one selected source through the authenticated SDK and completes only the exact acknowledged session", async () => {
     const capability = admittedCapability();
     const onArtifactCompleted = vi.fn();
-    render(React.createElement(ArtifactIntakeScreen, { ...baseProps, uploadCapability: capability, onArtifactCompleted }));
+    const onUploadCompleted = vi.fn();
+    render(React.createElement(ArtifactIntakeScreen, { ...baseProps, uploadCapability: capability, onArtifactCompleted, onUploadCompleted }));
     fireEvent.change(screen.getByLabelText("Choose source media"), {
       target: { files: [new File(["abc"], "source.wav", { type: "audio/wav" })] },
     });
@@ -151,6 +152,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(capability.client.uploadPart).toHaveBeenCalledWith(expect.objectContaining({ uploadId: "upload-1" }), 0, expect.any(Blob), { signal: expect.any(AbortSignal) });
     expect(capability.client.completeUploadSession).toHaveBeenCalledWith(expect.objectContaining({ bytesReceived: 3, nextChunkIndex: 1 }), expect.any(AbortSignal));
     expect(onArtifactCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ artifactId: "artifact-1" }));
+    expect(onUploadCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ artifactId: "artifact-1" }), "upload-1");
     expect(screen.getByText(/Availability, rights, consent, and downstream use are not established/)).toBeTruthy();
   });
 

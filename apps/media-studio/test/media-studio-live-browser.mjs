@@ -141,7 +141,7 @@ function observeApi(page) {
     let url;
     try { url = new URL(response.url()); } catch { return; }
     if (url.pathname.startsWith("/dev/v1/") || url.pathname.startsWith("/api/v1/")) {
-      responses.push({ id: requestId(response.request()), method: response.request().method(), path: url.pathname, status: response.status() });
+      responses.push({ id: requestId(response.request()), method: response.request().method(), path: url.pathname, search: url.search, status: response.status() });
     }
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -276,6 +276,8 @@ try {
     await awaitLine("studio-project-reopened-verified");
     emit({ event: "done" });
   } else {
+    assert.equal(verifiedContext.capabilities.artifactRead, true,
+      "exact-version inspection requires the verified OIDC host to expose current artifact-read authority");
     const bytes = deterministicWave(10 * 1024 * 1024 + 256);
     const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
     const digest = Array.from(new Uint8Array(digestBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -354,6 +356,18 @@ try {
     const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
     assert.ok(artifactMatch);
     assert.equal(artifactMatch[2], digest);
+    const exactVersionRegion = contextPage.getByRole("region", { name: "Exact artifact version inspection" });
+    const inspectVersionButton = exactVersionRegion.getByRole("button", { name: "Inspect exact artifact version", exact: true });
+    await inspectVersionButton.click();
+    await exactVersionRegion.getByText("Exact artifact-version metadata was observed. Integrity and lifecycle dispositions remain UNKNOWN.", { exact: true }).waitFor({ timeout: 30_000 });
+    const exactVersionDetails = exactVersionRegion.locator('dl[aria-label="Exact artifact version"]');
+    const observedArtifactId = await exactVersionDetails.locator("dd").nth(0).textContent();
+    const artifactVersionId = await exactVersionDetails.locator("dd").nth(1).textContent();
+    assert.equal(observedArtifactId, artifactMatch[1], "exact inspection remains bound to the completed artifact receipt");
+    assert.ok(artifactVersionId && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(artifactVersionId));
+    assert.ok(!/^(?:sha256:)?[a-f0-9]{64}$/u.test(artifactVersionId), "the immutable version is owner-issued and is not derived from the digest");
+    assert.equal(await exactVersionDetails.getByText("UNKNOWN", { exact: true }).count(), 2,
+      "inspection retains unknown integrity and lifecycle dispositions");
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
@@ -377,6 +391,18 @@ try {
       "recovery must inspect the same upload ID after page and launcher restart");
     assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
       "recovery must complete the same upload session");
+    const ownerCompletionReplays = observed.responses.filter(({ method, path }) =>
+      method === "POST" && path === `/dev/v1/artifacts/uploads/${uploadId}/completion`);
+    assert.equal(ownerCompletionReplays.length, 1, "exact-version handoff replays the same owner completion once");
+    assert.equal(ownerCompletionReplays[0]?.status, 201, "the owner completion returns its exact artifact/version tuple");
+    const exactVersionMetadataReads = observed.responses.filter(({ method, path }) =>
+      method === "GET" && path === `/dev/v1/artifacts/${artifactMatch[1]}/metadata`);
+    assert.equal(exactVersionMetadataReads.length, 1, "the Studio reads exact-version metadata once");
+    assert.equal(exactVersionMetadataReads[0]?.search, `?versionId=${encodeURIComponent(artifactVersionId)}`,
+      "metadata inspection uses only the owner-issued opaque version ID");
+    assert.equal(exactVersionMetadataReads[0]?.status, 200);
+    assert.equal(observed.requests.some(({ method, path }) => method === "GET" && path === `/api/v1/artifacts/${artifactMatch[1]}`), false,
+      "the J-02 exact-version action does not substitute the weaker artifact-ID-only route");
     const beginResponses = observed.responses.filter(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads");
     assert.equal(beginResponses.length, 1, "the one source file creates one upload session");
     assert.equal(beginResponses[0].status, 201, "Shared-authorized upload begin is acknowledged");
@@ -399,7 +425,8 @@ try {
       ["POST", "PUT"].includes(method) && path.startsWith(`/api/v1/artifacts/uploads/${uploadId}`));
     assert.ok(uploadMutations.every(({ principal }) => principal === principalId),
       "each upload mutation stays bound to the principal from the verified OIDC context");
-    emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactSha256: artifactMatch[2] });
+    emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactVersionId,
+      artifactSha256: artifactMatch[2] });
     emit({ event: "done" });
   }
 } finally {

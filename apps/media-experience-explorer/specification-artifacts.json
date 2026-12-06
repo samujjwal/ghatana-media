@@ -1274,6 +1274,13 @@
     "title": "GrantMediaConsent"
   },
   {
+    "artifactId": "ART-P3-API-OPERATION-INSPECT-CANONICAL-MEDIA-JOB-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/inspectCanonicalMediaJob.yaml",
+    "title": "InspectCanonicalMediaJob"
+  },
+  {
     "artifactId": "ART-MEDIA-18F6004131A93F8B",
     "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
     "phase": "PDP-3",
@@ -1335,6 +1342,13 @@
     "phase": "PDP-3",
     "path": ".product-experience/pdp-3-product-experience/api/operations/selectAndConfirmWorkspaceContext.yaml",
     "title": "SelectAndConfirmWorkspaceContext"
+  },
+  {
+    "artifactId": "ART-P3-API-OPERATION-SUBMIT-CANONICAL-MEDIA-JOB-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/submitCanonicalMediaJob.yaml",
+    "title": "SubmitCanonicalMediaJob"
   },
   {
     "artifactId": "ART-MEDIA-207A3708CF34448EE544",

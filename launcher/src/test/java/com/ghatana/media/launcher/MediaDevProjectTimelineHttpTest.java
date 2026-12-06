@@ -21,6 +21,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -46,9 +47,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -961,11 +964,11 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
-    void devTimelineClipEditsRequireExactPrincipalOwnedArtifactVersionAndPreserveRationalTicks() throws Exception {
+    void devTimelineSourceUseFailsClosedAndPreservesExactVersionWorkspaceAndRestoreHistory() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-clips-");
         AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
         MediaRuntime mediaRuntime = runtimeWithWorkspaceReadFailure(root, workspaceReadUnavailable);
-        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
         HttpServer server = server(mediaRuntime, projectRuntime);
         try {
             String base = base(server);
@@ -1024,19 +1027,38 @@ class MediaDevProjectTimelineHttpTest {
                             "requestId", "clip-put-exact",
                             "edits", List.of(Map.of("type", "putClip", "clip", clip)))),
                     PRINCIPAL, TENANT, editorPermissions, true);
-            assertThat(put.statusCode()).as(put.body()).isEqualTo(201);
-            Map<String, Object> putRevision = object(read(put.body()).get("revision"));
-            String putRevisionId = (String) putRevision.get("revisionId");
-            String clips = putRevision.get("timelines").toString();
-            assertThat(clips).contains(artifactId, artifactVersionId, "9007199254740993", "30000", "SOURCE_PRESENTATION", "STORY");
+            assertThat(put.statusCode()).as(put.body()).isEqualTo(503);
+            assertThat(put.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(revisionId);
 
-            HttpResponse<String> remove = send(base, "POST", clipEditPath,
-                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", putRevisionId,
-                            "requestId", "clip-remove-exact",
-                            "edits", List.of(Map.of("type", "removeClip", "clipId", "clip-main")))),
+            // A receipt for an already applied source-bearing command must be revalidated before it is observed.
+            var receiptSourceClip = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip(
+                    "clip-main", "scene-main", "video-main",
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(artifactId, artifactVersionId),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 30, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(30, 30, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 24, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(24, 24, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY));
+            Revision sourceReceiptRevision = projectRuntime.editTimeline(TENANT, PRINCIPAL, projectId,
+                    "timeline-main", revisionId,
+                    List.of(new ProjectTimelineEngine.PutClip(receiptSourceClip)), "clip-put-existing-receipt");
+            String receiptPath = clipEditPath + "/receipt";
+            HttpResponse<String> sourceEditReceipt = send(base, "POST", receiptPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", revisionId,
+                            "requestId", "clip-put-existing-receipt",
+                            "edits", List.of(Map.of("type", "putClip", "clip", clip)))),
                     PRINCIPAL, TENANT, editorPermissions, true);
-            assertThat(remove.statusCode()).as(remove.body()).isEqualTo(201);
-            String removedRevisionId = (String) object(read(remove.body()).get("revision")).get("revisionId");
+            assertThat(sourceEditReceipt.statusCode()).as(sourceEditReceipt.body()).isEqualTo(503);
+            assertThat(sourceEditReceipt.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            String removedRevisionId = projectRuntime.editTimeline(TENANT, PRINCIPAL, projectId, "timeline-main",
+                    sourceReceiptRevision.revisionId(), List.of(new ProjectTimelineEngine.RemoveClip("clip-main")),
+                    "clip-remove-receipt-fixture").revisionId();
 
             Map<String, Object> foreignArtifact = registerFixtureArtifact(mediaRuntime, projectRuntime,
                     "principal-other", TENANT, "foreign source".getBytes(StandardCharsets.UTF_8),
@@ -1081,7 +1103,8 @@ class MediaDevProjectTimelineHttpTest {
                             "requestId", "clip-put-other-workspace",
                             "edits", List.of(Map.of("type", "putClip", "clip", otherWorkspaceClip)))),
                     PRINCIPAL, TENANT, editorPermissions, true);
-            assertThat(crossWorkspace.statusCode()).as(crossWorkspace.body()).isEqualTo(404);
+            assertThat(crossWorkspace.statusCode()).as(crossWorkspace.body()).isEqualTo(503);
+            assertThat(crossWorkspace.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
                     PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
                     .get("revisionId")).isEqualTo(removedRevisionId);
@@ -1107,7 +1130,8 @@ class MediaDevProjectTimelineHttpTest {
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", legacyRevision.revisionId(),
                             "targetRevisionId", legacyRevision.revisionId(), "requestId", "restore-cross-workspace-source")),
                     PRINCIPAL, TENANT, editorPermissions, true);
-            assertThat(restoreCrossWorkspace.statusCode()).as(restoreCrossWorkspace.body()).isEqualTo(404);
+            assertThat(restoreCrossWorkspace.statusCode()).as(restoreCrossWorkspace.body()).isEqualTo(503);
+            assertThat(restoreCrossWorkspace.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
                     PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
                     .get("revisionId")).isEqualTo(legacyRevision.revisionId());
@@ -1128,7 +1152,7 @@ class MediaDevProjectTimelineHttpTest {
             HttpResponse<String> restoreWorkspaceReadFailure = send(base, "POST",
                     "/dev/v1/projects/" + projectId + "/restore",
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", legacyRevision.revisionId(),
-                            "targetRevisionId", putRevisionId, "requestId", "restore-workspace-read-failure")),
+                            "targetRevisionId", legacyRevision.revisionId(), "requestId", "restore-workspace-read-failure")),
                     PRINCIPAL, TENANT, editorPermissions, true);
             assertThat(restoreWorkspaceReadFailure.statusCode()).as(restoreWorkspaceReadFailure.body()).isEqualTo(503);
             assertThat(restoreWorkspaceReadFailure.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
@@ -1159,26 +1183,147 @@ class MediaDevProjectTimelineHttpTest {
             String restorePath = "/dev/v1/projects/" + projectId + "/restore";
             String restoreBody = JSON.writeValueAsString(Map.of(
                     "expectedHeadRevisionId", legacyRevision.revisionId(),
-                    "targetRevisionId", putRevisionId,
+                    "targetRevisionId", sourceReceiptRevision.revisionId(),
                     "requestId", "restore-good-source-replay"));
             HttpResponse<String> restored = send(base, "POST", restorePath, restoreBody,
                     PRINCIPAL, TENANT, editorPermissions, true);
-            assertThat(restored.statusCode()).as(restored.body()).isEqualTo(201);
-            String restoredHead = (String) object(read(restored.body()).get("revision")).get("revisionId");
-            assertThat(restoredHead).isNotEqualTo(legacyRevision.revisionId()).isNotEqualTo(putRevisionId);
+            assertThat(restored.statusCode()).as(restored.body()).isEqualTo(503);
+            assertThat(restored.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(legacyRevision.revisionId());
 
-            // An exact restore receipt is not permission to bypass current source-workspace correspondence.
-            // The committed head stays intact when a retry cannot revalidate the target's current workspace.
-            workspaceReadUnavailable.set(true);
+            // Even an existing exact restore receipt cannot bypass current source-use authorization.
+            Revision seededRestoreReceipt = projectRuntime.restoreRevision(TENANT, PRINCIPAL, projectId,
+                    legacyRevision.revisionId(), sourceReceiptRevision.revisionId(),
+                    "restore-good-source-replay");
+            Revision headAfterReceiptSeed = projectRuntime.editTimeline(TENANT, PRINCIPAL, projectId, "timeline-main",
+                    seededRestoreReceipt.revisionId(),
+                    List.of(new ProjectTimelineEngine.RemoveClip("clip-main")),
+                    "remove-source-after-receipt-seed");
             HttpResponse<String> restoreReplayWorkspaceReadFailure = send(base, "POST", restorePath, restoreBody,
                     PRINCIPAL, TENANT, editorPermissions, true);
             assertThat(restoreReplayWorkspaceReadFailure.statusCode())
                     .as(restoreReplayWorkspaceReadFailure.body()).isEqualTo(503);
-            assertThat(restoreReplayWorkspaceReadFailure.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
-                    .doesNotContain("SOURCE_VERSION_NOT_FOUND");
+            assertThat(restoreReplayWorkspaceReadFailure.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
                     PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
-                    .get("revisionId")).isEqualTo(restoredHead);
+                    .get("revisionId")).isEqualTo(headAfterReceiptSeed.revisionId());
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void timelineSourceReferenceBindsCurrentProjectAndRevalidatesRightsBeforeEditReplayAndRestore() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-source-reference-authorized-");
+        RecordingTimelineSourceAuthority sourceAuthority = new RecordingTimelineSourceAuthority();
+        MediaRuntime mediaRuntime = runtimeWithSourceAuthority(root, sourceAuthority);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String workspaceId = projectRuntime.workspaceId(TENANT, PRINCIPAL);
+            String sourceWorkspaceId = "workspace-source-reference";
+            Map<String, Object> uploaded = registerFixtureArtifact(mediaRuntime, projectRuntime, PRINCIPAL, TENANT,
+                    "timeline-source-reference".getBytes(StandardCharsets.UTF_8), "source-reference-upload",
+                    sourceWorkspaceId);
+            String artifactId = (String) uploaded.get("artifactId");
+            String artifactVersionId = (String) uploaded.get("artifactVersionId");
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Source reference project");
+            String initialRevisionId = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            HttpResponse<String> timelineCreated = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-reference", "requestId", "source-reference-timeline")),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(timelineCreated.statusCode()).as(timelineCreated.body()).isEqualTo(201);
+            String timelineBaseRevisionId = (String) object(read(timelineCreated.body()).get("revision")).get("revisionId");
+            HttpResponse<String> nodesCreated = send(base, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-reference/edits",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineBaseRevisionId,
+                            "requestId", "source-reference-nodes", "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-reference", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "video-reference",
+                                            "sceneId", "scene-reference", "trackKind", "VIDEO", "order", 0)))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(nodesCreated.statusCode()).as(nodesCreated.body()).isEqualTo(201);
+            String editHead = (String) object(read(nodesCreated.body()).get("revision")).get("revisionId");
+            Revision sourceRevision = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId);
+            TimelineSnapshot sourceTimeline = sourceRevision.timelines().stream()
+                    .filter(snapshot -> snapshot.timelineId().equals("timeline-reference")).findFirst().orElseThrow();
+            Map<String, Object> clip = Map.of(
+                    "clipId", "clip-reference", "sceneId", "scene-reference", "trackId", "video-reference",
+                    "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
+                    "sourceIn", Map.of("ticks", "0", "rateNumerator", "30", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                    "sourceOut", Map.of("ticks", "30", "rateNumerator", "30", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                    "storyStart", Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"),
+                    "storyDuration", Map.of("ticks", "24", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"));
+            String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-reference/edits";
+            String sourceEdit = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", editHead,
+                    "requestId", "source-reference-edit", "edits", List.of(Map.of("type", "putClip", "clip", clip))));
+            Set<String> editPermissions = new java.util.HashSet<>(PROJECT_PERMISSIONS);
+            editPermissions.add("media:artifact:read");
+
+            HttpResponse<String> appended = send(base, "POST", editPath, sourceEdit,
+                    PRINCIPAL, TENANT, editPermissions, true);
+            assertThat(appended.statusCode()).as(appended.body()).isEqualTo(201);
+            assertThat(sourceAuthority.resolveCalls()).isEqualTo(1);
+            assertThat(sourceAuthority.revalidateCalls()).isEqualTo(1);
+            assertThat(sourceAuthority.requests().getFirst().projectReferenceBinding()).isEqualTo(
+                    new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                            sourceWorkspaceId, workspaceId, projectId, editHead, editHead,
+                            "timeline-reference", sourceTimeline.semanticVersionId()));
+            assertThat(sourceAuthority.requests().getFirst().useMode())
+                    .isEqualTo(MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE);
+            assertThat(sourceAuthority.requests().getFirst().providerId()).isEmpty();
+
+            HttpResponse<String> receipt = send(base, "POST", editPath + "/receipt", sourceEdit,
+                    PRINCIPAL, TENANT, editPermissions, true);
+            assertThat(receipt.statusCode()).as(receipt.body()).isEqualTo(200);
+            assertThat(read(receipt.body())).containsEntry("outcome", "APPLIED");
+            assertThat(sourceAuthority.resolveCalls()).isEqualTo(2);
+            assertThat(sourceAuthority.revalidateCalls()).isEqualTo(2);
+
+            String sourceRevisionId = (String) object(read(appended.body()).get("revision")).get("revisionId");
+            Revision afterSource = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId);
+            HttpResponse<String> removed = send(base, "POST", editPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", afterSource.revisionId(),
+                            "requestId", "source-reference-remove",
+                            "edits", List.of(Map.of("type", "removeClip", "clipId", "clip-reference")))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(removed.statusCode()).as(removed.body()).isEqualTo(201);
+            String restoreHead = (String) object(read(removed.body()).get("revision")).get("revisionId");
+            HttpResponse<String> restored = send(base, "POST", "/dev/v1/projects/" + projectId + "/restore",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", restoreHead,
+                            "targetRevisionId", sourceRevisionId, "requestId", "source-reference-restore")),
+                    PRINCIPAL, TENANT, editPermissions, true);
+            assertThat(restored.statusCode()).as(restored.body()).isEqualTo(201);
+            var restoreBinding = sourceAuthority.requests().getLast().projectReferenceBinding();
+            Revision restoreTarget = projectRuntime.revision(TENANT, PRINCIPAL, projectId, sourceRevisionId);
+            assertThat(restoreBinding).isEqualTo(new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                    sourceWorkspaceId, workspaceId, projectId, restoreHead, sourceRevisionId, "timeline-reference",
+                    restoreTarget.timelines().stream().filter(snapshot -> snapshot.timelineId().equals("timeline-reference"))
+                            .findFirst().orElseThrow().semanticVersionId()));
+
+            String unchangedHead = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            sourceAuthority.setStatus(MediaSourceAuthorizationContracts.Status.REVOKED);
+            HttpResponse<String> revokedRestore = send(base, "POST", "/dev/v1/projects/" + projectId + "/restore",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", unchangedHead,
+                            "targetRevisionId", sourceRevisionId, "requestId", "source-reference-revoked-restore")),
+                    PRINCIPAL, TENANT, editPermissions, true);
+            assertThat(revokedRestore.statusCode()).isEqualTo(404);
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(unchangedHead);
+
+            sourceAuthority.setStatus(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            HttpResponse<String> unavailableReplay = send(base, "POST", editPath + "/receipt", sourceEdit,
+                    PRINCIPAL, TENANT, editPermissions, true);
+            assertThat(unavailableReplay.statusCode()).isEqualTo(503);
+            assertThat(unavailableReplay.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
         } finally {
             server.stop(0);
             projectRuntime.close();
@@ -1309,6 +1454,21 @@ class MediaDevProjectTimelineHttpTest {
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(provider),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
+    private static MediaRuntime runtimeWithSourceAuthority(
+            Path root, MediaSourceAuthorizationContracts.Authority sourceAuthority) {
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(false),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(),
+                List.of(new NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
+                List.of(), sourceAuthority, null, CLOCK);
     }
 
     private static MediaRuntime runtimeWithWorkspaceReadFailure(Path root, AtomicBoolean unavailable) {
@@ -1518,6 +1678,76 @@ class MediaDevProjectTimelineHttpTest {
         @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
         @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
             return CompletableFuture.failedFuture(new AssertionError("project routes must not invoke processing"));
+        }
+    }
+
+    /** Test-only owner rights and policy fixture; it does not represent a registered real source grant. */
+    private static final class RecordingTimelineSourceAuthority
+            implements MediaSourceAuthorizationContracts.Authority {
+        private final AtomicReference<MediaSourceAuthorizationContracts.Status> status =
+                new AtomicReference<>(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        private final AtomicInteger decisionSequence = new AtomicInteger();
+        private final AtomicInteger resolveCalls = new AtomicInteger();
+        private final AtomicInteger revalidateCalls = new AtomicInteger();
+        private final List<MediaSourceAuthorizationContracts.Request> requests = new CopyOnWriteArrayList<>();
+
+        void setStatus(MediaSourceAuthorizationContracts.Status next) { status.set(next); }
+        int resolveCalls() { return resolveCalls.get(); }
+        int revalidateCalls() { return revalidateCalls.get(); }
+        List<MediaSourceAuthorizationContracts.Request> requests() { return List.copyOf(requests); }
+        @Override public String authorityId() { return "fixture-project-timeline-source-authority"; }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+
+        @Override
+        public MediaSourceAuthorizationContracts.Decision resolve(
+                MediaSourceAuthorizationContracts.Request request,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            resolveCalls.incrementAndGet();
+            requests.add(request);
+            var current = status.get();
+            if (current != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return new MediaSourceAuthorizationContracts.Decision(current, null);
+            }
+            return new MediaSourceAuthorizationContracts.Decision(
+                    MediaSourceAuthorizationContracts.Status.ALLOWED, evidence(request));
+        }
+
+        @Override
+        public MediaSourceAuthorizationContracts.Decision revalidate(
+                MediaSourceAuthorizationContracts.Request request,
+                MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            revalidateCalls.incrementAndGet();
+            var current = status.get();
+            if (current != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return new MediaSourceAuthorizationContracts.Decision(current, null);
+            }
+            if (expectedEvidence == null || !expectedEvidence.matches(request)) {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.DENIED, null);
+            }
+            return new MediaSourceAuthorizationContracts.Decision(
+                    MediaSourceAuthorizationContracts.Status.ALLOWED, expectedEvidence);
+        }
+
+        private MediaSourceAuthorizationContracts.Evidence evidence(
+                MediaSourceAuthorizationContracts.Request request) {
+            int sequence = decisionSequence.incrementAndGet();
+            String decisionId = "fixture-rights-decision-" + sequence;
+            Instant verifiedAt = CLOCK.instant();
+            return new MediaSourceAuthorizationContracts.Evidence(
+                    authorityId(), decisionId, request.tenantId(), request.principalId(), "fixture-source-owner",
+                    request.artifactId(), request.sourceVersion(), request.sourceSha256(), request.operation(),
+                    request.purpose(), "", "", request.processingBoundary(), request.processingRegion(),
+                    request.providerRetention(), Set.of(request.operation()), Set.of("local"),
+                    Set.of(com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE),
+                    decisionId, "fixture-source-read-policy-" + sequence,
+                    "fixture-project-write-policy-" + sequence, "fixture-policy-v1",
+                    MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", "fixture-source-clock", 0, verifiedAt, verifiedAt.plusSeconds(300),
+                    request.sourceVersionId(), request.useMode(), request.projectReferenceBinding());
         }
     }
 

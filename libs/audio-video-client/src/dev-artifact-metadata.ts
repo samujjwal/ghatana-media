@@ -5,6 +5,8 @@ const ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 const DIGEST_VERSION = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const MEDIA_TYPE = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]{1,127}$/u;
+const UPLOAD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export interface MediaArtifactVersionInspection {
   readonly operationRef: "media.operation-slice.inspect-artifact-version";
@@ -32,6 +34,13 @@ export interface MediaArtifactVersionInspection {
   ];
 }
 
+export interface MediaCompletedArtifactVersionInspection {
+  readonly artifactId: string;
+  readonly versionId: string;
+  readonly completionObservedAt: string;
+  readonly metadata: MediaArtifactVersionInspection;
+}
+
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError(`Canonical Media DEV_ONLY ${label} must be an object.`);
@@ -43,6 +52,36 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[], labe
   if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) {
     throw new TypeError(`Canonical Media DEV_ONLY ${label} fields do not match the P1 schema.`);
   }
+}
+
+function validObservedAt(value: unknown): value is string {
+  return typeof value === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+function parseCompletion(input: unknown): { readonly artifactId: string; readonly versionId: string; readonly observedAt: string } {
+  const result = record(input, "upload completion");
+  exactKeys(result, ["operationRef", "outcome", "observedAt", "outputs"], "upload completion");
+  if (result.operationRef !== "media.operation-slice.complete-upload"
+    || result.outcome !== "SUCCEEDED" || !validObservedAt(result.observedAt)
+    || !Array.isArray(result.outputs) || result.outputs.length !== 1) {
+    throw new TypeError("Canonical Media DEV_ONLY completion did not return the exact successful P1 result.");
+  }
+  const output = record(result.outputs[0], "completion output");
+  exactKeys(output, ["artifactType", "payload"], "completion output");
+  if (output.artifactType !== "artifact-version-reference-only-after-owner-confirmed-registration") {
+    throw new TypeError("Canonical Media DEV_ONLY completion did not return an owner-confirmed artifact version.");
+  }
+  const payload = record(output.payload, "completion artifact version");
+  exactKeys(payload, ["artifactId", "versionId"], "completion artifact version");
+  const artifactId = payload.artifactId;
+  const versionId = payload.versionId;
+  if (typeof artifactId !== "string" || !ARTIFACT_ID.test(artifactId)
+    || typeof versionId !== "string" || !VERSION_ID.test(versionId) || DIGEST_VERSION.test(versionId)) {
+    throw new TypeError("Canonical Media DEV_ONLY completion returned an invalid opaque artifact version.");
+  }
+  return { artifactId, versionId, observedAt: result.observedAt };
 }
 
 function parseInspection(input: unknown, expected: { artifactId: string; artifactVersionId: string }): MediaArtifactVersionInspection {
@@ -90,6 +129,36 @@ export class MediaDevArtifactMetadataClient {
 
   public constructor(config: MediaTransportConfig) {
     this.transport = new MediaHttpTransport(config);
+  }
+
+  /** Replays one completed loopback upload to obtain its owner-issued version, then reads that exact metadata. */
+  public async inspectCompletedUpload(
+    uploadId: string,
+    expectedArtifactId: string,
+    signal?: AbortSignal,
+  ): Promise<MediaCompletedArtifactVersionInspection> {
+    if (!UPLOAD_ID.test(uploadId) || !ARTIFACT_ID.test(expectedArtifactId)) {
+      throw new TypeError("DEV_ONLY completion inspection requires the exact upload and artifact IDs.");
+    }
+    if (!LOOPBACK_HOSTS.has(new URL(this.transport.baseUrl).hostname.toLowerCase())) {
+      throw new Error("DEV_ONLY artifact completion replay requires a loopback Media origin.");
+    }
+    const completion = await this.transport.request("POST",
+      `/dev/v1/artifacts/uploads/${encodeURIComponent(uploadId)}/completion`, undefined,
+      { parseWithStatus: (input, status) => {
+        if (status !== 201) throw new TypeError("DEV_ONLY upload completion did not return HTTP 201.");
+        return parseCompletion(input);
+      } }, signal);
+    if (completion.artifactId !== expectedArtifactId) {
+      throw new TypeError("DEV_ONLY completion replay returned a different artifact identity.");
+    }
+    const metadata = await this.inspectArtifactVersion(completion.artifactId, completion.versionId, signal);
+    return {
+      artifactId: completion.artifactId,
+      versionId: completion.versionId,
+      completionObservedAt: completion.observedAt,
+      metadata,
+    };
   }
 
   public inspectArtifactVersion(artifactId: string, artifactVersionId: string, signal?: AbortSignal): Promise<MediaArtifactVersionInspection> {

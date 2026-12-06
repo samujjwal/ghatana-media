@@ -587,7 +587,11 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(studioUploadDone.path("uploadId").asString()).isEqualTo(uploadId);
                 assertThat(studioUploadDone.path("artifactSha256").asString()).isEqualTo(uploadSha256);
                 String artifactId = studioUploadDone.path("artifactId").asString();
+                String artifactVersionId = studioUploadDone.path("artifactVersionId").asString();
                 assertThat(artifactId).isNotBlank();
+                assertThat(artifactVersionId).matches("[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}")
+                        .isNotEqualTo(uploadSha256)
+                        .isNotEqualTo("sha256:" + uploadSha256);
                 assertThat(completedArtifactWorkspace(ownerTenant, fixturePrincipal, artifactId, uploadSha256))
                         .isEqualTo(fixtureWorkspace);
                 UploadLedgerState completedUpload = uploadLedgerState(ownerTenant, fixturePrincipal, uploadId);

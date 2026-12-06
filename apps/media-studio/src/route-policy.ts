@@ -13,6 +13,8 @@ const projectRender = route(`/dev/v1/projects/${encodedId}/renders`);
 const projectRenderRead = route(`/dev/v1/projects/${encodedId}/renders/${encodedId}`);
 const exportRead = route(`/dev/v1/exports/${encodedId}`);
 const artifactContent = route(`/dev/v1/artifacts/${encodedId}/content`);
+const artifactVersionMetadata = route(`/dev/v1/artifacts/${encodedId}/metadata`);
+const artifactUploadCompletion = route(`/dev/v1/artifacts/uploads/${encodedId}/completion`);
 const uploadGet = route(`/api/v1/artifacts/uploads/${id}`);
 const uploadChunk = route(`/api/v1/artifacts/uploads/${id}/chunks/\\d+`);
 const uploadComplete = route(`/api/v1/artifacts/uploads/${id}/complete`);
@@ -25,6 +27,8 @@ const reviewDecisions = route(`/dev/v1/reviews/${reviewId}/decisions`);
 const reviewAssignments = route(`/dev/v1/reviews/${reviewId}/assignments`);
 const reviewAssignmentRevoke = route(`/dev/v1/reviews/${reviewId}/assignments/${reviewId}/revoke`);
 const opaqueId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const opaqueVersionId = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
+const digestVersionId = /^(?:sha256:)?[0-9a-f]{64}$/u;
 
 function pathIdsAreCanonical(path: string): boolean {
   try {
@@ -62,6 +66,7 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
   if (uploadGet.test(path)) return method === "GET" && exact;
   if (uploadChunk.test(path)) return method === "PUT" && exact;
   if (uploadComplete.test(path)) return method === "POST" && exact;
+  if (artifactUploadCompletion.test(path)) return method === "POST" && exact && pathIdsAreCanonical(path);
 
   if (path === "/dev/v1/context" || path === "/dev/v1/artifact-upload-policy") return method === "GET" && exact;
   if (path === "/dev/v1/projects") return method === "POST" && exact;
@@ -79,6 +84,18 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
       && [...parsed.searchParams.keys()].every((key) => key === "versionId")
       && versions.length === 1
       && opaqueId.test(versions[0] ?? "")
+      && pathIdsAreCanonical(path);
+  }
+  if (artifactVersionMetadata.test(path)) {
+    const versions = parsed.searchParams.getAll("versionId");
+    const versionId = versions[0] ?? "";
+    const rawQuery = rawUrl.slice(rawUrl.indexOf("?") + 1);
+    return method === "GET"
+      && [...parsed.searchParams.keys()].length === 1
+      && versions.length === 1
+      && opaqueVersionId.test(versionId)
+      && !digestVersionId.test(versionId)
+      && rawQuery === `versionId=${encodeURIComponent(versionId)}`
       && pathIdsAreCanonical(path);
   }
   if (projectGet.test(path) || revisionGet.test(path) || sourceArtifactMetadataGet.test(path)) {

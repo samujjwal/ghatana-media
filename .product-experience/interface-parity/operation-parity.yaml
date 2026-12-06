@@ -271,8 +271,7 @@ surfaces:
         - registerMediaCaptionVersion
         - listMediaCaptionVersions
         - getMediaCaptionVersion
-      project-list: [ listMediaProjects ]
-    unresolved: [ submitCanonicalMediaJob, inspectCanonicalMediaJob ]
+    unresolved: []
     sourceBoundNotAdmitted: [ listMediaLifecycleEvents, getMediaLifecycleCheckpoint, acknowledgeMediaLifecycleEvents, getMediaJobByLifecycleRef ]
     sourceBoundNotAdmittedBindings:
       decisionRef: .product-experience/decision-log.md#PXD-268
@@ -281,7 +280,6 @@ surfaces:
       runtimeAdmission: NOT_ADMITTED
       boundary: exact-additive-PXD-268-lifecycle-route-and-P1-event-schema-source-crosswalk-only; no-accepted-domain-operation-equivalence-or-runtime-admission
     boundedDefinitionBindings:
-      decisionRef: .product-experience/decision-log.md#PXD-051
       runtimeAdmission: NOT_ADMITTED
       identities:
         beginMediaUpload: media.operation-slice.begin-upload
@@ -289,8 +287,15 @@ surfaces:
         appendMediaChunk: media.operation-slice.append-upload-chunk
         completeMediaUpload: media.operation-slice.complete-upload
         getMediaArtifact: media.operation-slice.inspect-artifact
+        listMediaProjects: media.operation-slice.list-projects
+        submitCanonicalMediaJob: media.operation.job.submit.v1
+        inspectCanonicalMediaJob: media.operation-slice.inspect-job
+      sourceBindings:
+        PXD-051: [beginMediaUpload, getMediaUpload, appendMediaChunk, completeMediaUpload, getMediaArtifact]
+        PXD-294: [listMediaProjects]
+        PXD-288: [submitCanonicalMediaJob, inspectCanonicalMediaJob]
       boundary: exact-HTTP-source-to-PDP1-definition-crosslinks-only;
-        not-production-route-qualification-or-full-cross-interface-parity
+        not-production-route-qualification-or-full-cross-interface-parity; runtimeAdmission-NOT_ADMITTED
     sourceBackedNonOperationDispositions:
       TRANSPORT_ONLY:
         - getMediaHealth
@@ -306,20 +311,20 @@ surfaces:
         - getMediaProviders
     dispositionCounts:
       {
-        mappedProposal: 17,
-        boundedDefinition: 5,
+        mappedProposal: 16,
+        boundedDefinition: 8,
         transportOnly: 9,
         readinessReadModel: 1,
         sourceBoundNotAdmitted: 4,
-        unresolved: 2
+        unresolved: 0
       }
     canonicalRefs: .product-experience/pdp-1-domain-data/operations.yaml#/observedBindings.httpOperations
-    bindingStatus: five-existing-upload-artifact-routes-have-bounded-PDP1-definition-crosslinks;
-      seventeen-domain-candidate-bindings-remain-proposed-including-the-PXD-294-project-list-query;
+    bindingStatus: eight-existing-HTTP-routes-have-bounded-PDP1-definition-crosslinks-five-upload-artifact-routes-plus-PXD-294-project-list-plus-two-PXD-288-job-routes;
+      sixteen-domain-candidate-bindings-remain-proposed;
       eight-health-or-runtime-diagnostic-identities-and-the-PXD-293-host-adapter-are-transport-only;
       getMediaProviders-is-a-source-backed-service-readiness-read-model-not-a-domain-operation-or-provider-qualification;
       four-PXD-268-native-lifecycle-routes-are-source-bound-to-additive-P1-event-contracts-with-runtime-NOT_ADMITTED;
-      two-v2-job-routes-are-source-observed-but-absent-from-the-P3-API-registry-and-remain-UNRESOLVED-and-NOT_ADMITTED;
+      PXD-294-and-PXD-288-bind-only-existing-P1-definition-semantics-and-do-not-admit-runtime-execution;
       runtime-and-independent-review-open
   - surface: gRPC
     denominator: 45
@@ -1292,7 +1297,7 @@ typedInterfaceIdentityDispositions:
         selectAndConfirmWorkspaceContext
       ]
     readinessReadModel: [ getMediaProviders ]
-    unresolved: [ submitCanonicalMediaJob, inspectCanonicalMediaJob ]
+    unresolved: []
     domainCommands:
       [
         grantMediaConsent,
@@ -1301,6 +1306,7 @@ typedInterfaceIdentityDispositions:
         appendMediaChunk,
         completeMediaUpload,
         submitMediaJob,
+        submitCanonicalMediaJob,
         cancelMediaJob,
         openMediaStream,
         connectMediaStream,
@@ -1316,13 +1322,14 @@ typedInterfaceIdentityDispositions:
         listMediaJobs,
         getMediaJob,
         getMediaStream,
-        listMediaProjects
+        listMediaProjects,
+        inspectCanonicalMediaJob
       ]
     semanticOperationBinding: eight-protocol-diagnostic-identities-and-the-PXD-293-host-adapter-are-transport-only;
       provider-readiness-is-a-source-backed-non-domain-read-model-without-provider-admission-or-qualification-meaning;
       five-upload-artifact-identities-have-bounded-definition-crosslinks;
-      PXD-294-list-projects-is-a-source-only-query-candidate-with-current-Shared-membership-required-per-page;
-      the-two-v2-job-routes-remain-unresolved-and-NOT_ADMITTED;
+      PXD-294-list-projects-is-an-exact-source-bound-PDP1-query-definition-with-current-Shared-membership-required-per-page;
+      PXD-288-binds-the-two-v2-job-routes-to-existing-PDP1-operations-with-runtime-NOT_ADMITTED;
       no-full-cross-interface-or-runtime-binding-is-accepted
   grpc:
     domainCommands:
@@ -5996,13 +6003,13 @@ typedHttpOperationContracts:
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1projects/get
     method: GET
     path: /api/v1/projects
-    role: domain-query-candidate
-    bindingStatus: CANDIDATE_ONLY
-    fieldParityStatus: FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted
+    role: DOMAIN_QUERY
+    bindingStatus: BOUNDED_DEFINITION
+    fieldParityStatus: BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted
     canonicalOperationRef: media.operation-slice.list-projects
-    bindingBasis: PXD-294 source-binds this Media HTTP route to the existing PDP-1 list-projects query; current
-      Shared membership is re-resolved for each page. This family candidate does not establish exact leaf parity
-      or accepted wire/field parity; independent PDP review remains open and runtime admission remains NOT_ADMITTED
+    bindingBasis: PXD-294 source-binds the exact workspaceId/pageToken request and MediaProjectListResult wire
+      schemas to the existing PDP-1 list-projects query; current Shared membership and per-project read policy
+      are re-resolved for each page. Runtime admission remains NOT_ADMITTED
     requestSchemaRefs: []
     requestMediaTypes: []
     responseContracts:
@@ -6073,13 +6080,13 @@ typedHttpOperationContracts:
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v2~1jobs/post
     method: POST
     path: /api/v2/jobs
-    role: null
-    bindingStatus: UNRESOLVED
-    fieldParityStatus: UNRESOLVED_ROLE_AND_FIELD_PARITY
-    canonicalOperationRef: null
-    bindingBasis: OpenAPI and the runtime route manifest observe this exact v2 submit route, but the P3 API
-      registry explicitly omits it; route-to-operation binding and runtime parity remain BUILD work.
-      NOT_ADMITTED; no domain equivalence or acceptance is claimed
+    role: DOMAIN_COMMAND
+    bindingStatus: BOUNDED_DEFINITION
+    fieldParityStatus: BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted
+    canonicalOperationRef: media.operation.job.submit.v1
+    bindingBasis: PXD-288 and the P1 direct-field adapter bind this closed render request to the existing job-submit
+      operation and submit-render target; same-request replay and admission-only result semantics are source-defined.
+      Runtime admission remains NOT_ADMITTED; the separate transcode candidate is not promoted
     requestSchemaRefs:
       - "#/components/schemas/MediaCanonicalJobSubmitRequest"
     requestMediaTypes:
@@ -6158,13 +6165,12 @@ typedHttpOperationContracts:
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v2~1jobs~1{jobId}/get
     method: GET
     path: /api/v2/jobs/{jobId}
-    role: null
-    bindingStatus: UNRESOLVED
-    fieldParityStatus: UNRESOLVED_ROLE_AND_FIELD_PARITY
-    canonicalOperationRef: null
-    bindingBasis: OpenAPI and the runtime route manifest observe this exact v2 inspect route, but the P3 API
-      registry explicitly omits it; route-to-operation binding and runtime parity remain BUILD work.
-      NOT_ADMITTED; no domain equivalence or acceptance is claimed
+    role: DOMAIN_QUERY
+    bindingStatus: BOUNDED_DEFINITION
+    fieldParityStatus: BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted
+    canonicalOperationRef: media.operation-slice.inspect-job
+    bindingBasis: PXD-288 binds this route and typed result to the existing owner-scoped inspect-job operation;
+      unavailable readback and scoped absence do not establish finality. Runtime admission remains NOT_ADMITTED
     requestSchemaRefs: []
     requestMediaTypes: []
     responseContracts:

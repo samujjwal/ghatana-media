@@ -116,7 +116,7 @@ test('source parity separately records bounded command bindings and keeps global
   assert.deepEqual(sdkSurface.boundedCanonicalOperations.sort(), ['media.sdk.completeUploadSession', 'media.sdk.createUploadSession', 'media.sdk.uploadPart']);
   assert.equal(sdkSurface.dispositionCounts.boundedCanonicalOperation, 3);
   assert.equal(httpSurface.boundedDefinitionBindings.runtimeAdmission, 'NOT_ADMITTED');
-  assert.equal(httpSurface.dispositionCounts.boundedDefinition, 5);
+  assert.equal(httpSurface.dispositionCounts.boundedDefinition, 8);
   assert.match(httpSurface.boundedDefinitionBindings.boundary, /not-production-route-qualification-or-full-cross-interface-parity/u);
   assert.equal(parity.status, 'source-inventory-reconciliation; no-cross-interface-bindings-owner-accepted');
   assert.match(text('.product-experience/pdp-2-design-interface-system/action-finality-grammar.yaml'), /phaseAdmission: pending-independent-PDP2-review/u);
