@@ -11,10 +11,13 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -46,9 +49,12 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -74,6 +80,7 @@ class MediaDevCreativeOutputHttpTest {
     private static final String SIM = "/dev/v1/creative-outputs/simulations";
     private static final String SPATIAL = "/dev/v1/creative-outputs/spatial-glb";
     private static final int RATE = 8_000;
+    private static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, PRINCIPAL);
 
     // ---------- audio repair ----------
 
@@ -100,6 +107,8 @@ class MediaDevCreativeOutputHttpTest {
             sha = (String) artifact.get("sha256");
             assertThat(outputId).isNotEqualTo(source.artifactId());
             assertThat(artifact).containsEntry("contentType", "audio/wav");
+            assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, outputId,
+                    (String) artifact.get("artifactVersionId"))).contains(WORKSPACE);
 
             Map<String, Object> lineage = object(first.get("lineage"));
             assertThat(lineage).containsEntry("kind", "AUDIO_REPAIR_CANDIDATE")
@@ -108,7 +117,7 @@ class MediaDevCreativeOutputHttpTest {
                     .containsEntry("requestId", "repair-1");
             assertThat(object(lineage.get("source")))
                     .containsEntry("artifactId", source.artifactId())
-                    .containsEntry("artifactVersionId", source.version().value())
+                    .containsEntry("artifactVersionId", source.versionId())
                     .containsEntry("sha256", source.sha256());
             assertThat(object(lineage.get("profile"))).containsEntry("threshold", 0.94)
                     .containsEntry("maxRunFrames", 64);
@@ -199,6 +208,42 @@ class MediaDevCreativeOutputHttpTest {
     }
 
     @Test
+    void audioSourceWorkspaceMismatchAndOutageStopBeforeSourceReadOrRegistration() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-creative-audio-workspace-");
+        SourceWorkspaceProbe probe = new SourceWorkspaceProbe();
+        MediaRuntime runtime = runtime(root, probe);
+        HttpServer server = server(runtime, null);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "clipped.wav", "audio/wav", clippedWav(RATE, 36_000),
+                    "audio-workspace-source");
+            probe.watch(source.artifactId());
+
+            probe.resetEffects();
+            probe.workspaceOverride.set("workspace-foreign");
+            HttpResponse<String> mismatch = send(base, "POST", AUDIO,
+                    audioRequest("repair-workspace-mismatch", source, 0.94, 64), PRINCIPAL, PERMISSIONS);
+            assertError(mismatch, 404, "SOURCE_VERSION_NOT_FOUND");
+            assertThat(probe.sourceMetadataReads.get()).isZero();
+            assertThat(probe.sourceContentReads.get()).isZero();
+            assertThat(probe.uploadBegins.get()).isZero();
+
+            probe.resetEffects();
+            probe.workspaceOverride.set(null);
+            probe.workspaceUnavailable.set(true);
+            HttpResponse<String> unavailable = send(base, "POST", AUDIO,
+                    audioRequest("repair-workspace-unavailable", source, 0.94, 64), PRINCIPAL, PERMISSIONS);
+            assertError(unavailable, 503, "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(probe.sourceMetadataReads.get()).isZero();
+            assertThat(probe.sourceContentReads.get()).isZero();
+            assertThat(probe.uploadBegins.get()).isZero();
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void unsupportedAudioInputsAreTypedAndNeverRegisterAnOutput() throws Exception {
         Path root = Files.createTempDirectory("media-dev-creative-audio-422-");
         MediaRuntime runtime = runtime(root);
@@ -250,12 +295,26 @@ class MediaDevCreativeOutputHttpTest {
         Path root = Files.createTempDirectory("media-dev-creative-resume-");
         MediaRuntime runtime = runtime(root);
         AtomicInteger attempts = new AtomicInteger();
-        MediaDevProjectRenderRuntime.OutputRegistrar crashBeforeComplete = (tenant, principal, request, key, bytes) -> {
-            attempts.incrementAndGet();
-            var session = runtime.beginUpload(request, key);
-            runtime.appendChunk(tenant, principal, session.uploadId(), 0, Arrays.copyOf(bytes,
-                    Math.min(bytes.length, runtime.config().maximumChunkBytes())));
-            throw new IllegalStateException("simulated process loss before completion");
+        MediaDevProjectRenderRuntime.OutputRegistrar crashBeforeComplete = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    String tenant, String principal, UploadRequest request, String key, byte[] bytes) {
+                throw new AssertionError("creative registration must carry its server-resolved context");
+            }
+
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    UploadRequest request, String key, byte[] bytes) {
+                attempts.incrementAndGet();
+                context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                var session = runtime.beginUpload(request, key, context.authenticatedPrincipal(),
+                        context.requestId(), context.workspaceId());
+                context.authorize(MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE);
+                runtime.appendUploadChunk(context.authenticatedPrincipal(), session.uploadId(), 0, Arrays.copyOf(bytes,
+                        Math.min(bytes.length, runtime.config().maximumChunkBytes())));
+                throw new IllegalStateException("simulated process loss before completion");
+            }
         };
         HttpServer failing = server(runtime, new MediaDevCreativeOutputRuntime(runtime, crashBeforeComplete));
         MediaArtifact source = upload(runtime, "clipped.wav", "audio/wav", clippedWav(RATE, 36_000), "k");
@@ -288,6 +347,46 @@ class MediaDevCreativeOutputHttpTest {
     // ---------- simulation ----------
 
     @Test
+    void registrationAuthorityFailuresKeepTheirWorkspaceHttpStatuses() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-creative-authority-failure-");
+        MediaRuntime runtime = runtime(root);
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicReference<RuntimeException> failure = new AtomicReference<>(
+                new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException());
+        MediaDevProjectRenderRuntime.OutputRegistrar authorityFailure = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    String tenant, String principal, UploadRequest request, String key, byte[] bytes) {
+                throw new AssertionError("creative registration must carry its server-resolved context");
+            }
+
+            @Override
+            public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                    UploadRequest request, String key, byte[] bytes) {
+                attempts.incrementAndGet();
+                throw failure.get();
+            }
+        };
+        HttpServer server = server(runtime, new MediaDevCreativeOutputRuntime(runtime, authorityFailure));
+        try {
+            String base = base(server);
+            HttpResponse<String> unavailable = send(base, "POST", SIM,
+                    simulationRequest("sim-authority-unavailable", 6.0), PRINCIPAL, PERMISSIONS);
+            assertError(unavailable, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE");
+
+            failure.set(new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException());
+            HttpResponse<String> denied = send(base, "POST", SIM,
+                    simulationRequest("sim-authority-denied", 6.0), PRINCIPAL, PERMISSIONS);
+            assertError(denied, 403, "WORKSPACE_ACCESS_DENIED");
+            assertThat(attempts).hasValue(2);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void validatedSimulationIsRegisteredAsSimulatedOutputReplaysAndReopens() throws Exception {
         Path root = Files.createTempDirectory("media-dev-creative-sim-");
         MediaRuntime runtime = runtime(root);
@@ -302,6 +401,8 @@ class MediaDevCreativeOutputHttpTest {
             outputId = (String) first.get("outputId");
             Map<String, Object> artifact = object(first.get("artifact"));
             assertThat(artifact).containsEntry("contentType", "application/json");
+            assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, outputId,
+                    (String) artifact.get("artifactVersionId"))).contains(WORKSPACE);
             Map<String, Object> lineage = object(first.get("lineage"));
             assertThat(lineage).containsEntry("kind", "SIMULATED_OUTPUT_NOT_MEASUREMENT")
                     .containsEntry("evidenceClass", "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE")
@@ -432,6 +533,8 @@ class MediaDevCreativeOutputHttpTest {
             outputId = (String) first.get("outputId");
             sha = (String) artifact.get("sha256");
             assertThat(artifact).containsEntry("contentType", "model/gltf-binary");
+            assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, outputId,
+                    (String) artifact.get("artifactVersionId"))).contains(WORKSPACE);
             assertThat(outputId).isNotIn(sourceA.artifactId(), sourceB.artifactId());
 
             Map<String, Object> lineage = object(first.get("lineage"));
@@ -455,7 +558,7 @@ class MediaDevCreativeOutputHttpTest {
                     .containsExactlyInAnyOrder(sourceA.artifactId(), sourceB.artifactId());
             for (Map<String, Object> source : sources) {
                 MediaArtifact expected = source.get("artifactId").equals(sourceA.artifactId()) ? sourceA : sourceB;
-                assertThat(source).containsEntry("artifactVersionId", expected.version().value())
+                assertThat(source).containsEntry("artifactVersionId", expected.versionId())
                         .containsEntry("sha256", expected.sha256()).containsEntry("tenantId", TENANT);
             }
 
@@ -466,7 +569,7 @@ class MediaDevCreativeOutputHttpTest {
             assertGlb(glb, sourceA, sourceB);
             // The engine's own container + lineage validator accepts exactly these bytes and metadata.
             var exact = List.of(sourceA, sourceB).stream().map(a -> new SpatialRigEngine.SourceVersionRef(
-                    TENANT, a.artifactId(), a.version().value())).toList();
+                    TENANT, a.artifactId(), a.versionId())).toList();
             new SpatialRigEngine.GlbArtifact("rig-1", "project:edit:revision-8", "urn:media:frame:glb", "v1", exact,
                     "model/gltf-binary", "FLOAT32_SECONDS", "FLOAT32_APPROXIMATION", sha, glb);
             assertThat(artifactBytes(runtime, sourceA.artifactId())).isEqualTo("rig source a".getBytes(StandardCharsets.UTF_8));
@@ -521,6 +624,44 @@ class MediaDevCreativeOutputHttpTest {
     }
 
     @Test
+    void spatialSourceWorkspaceMismatchAndOutageStopBeforeSourceMetadataOrRegistration() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-creative-spatial-workspace-");
+        SourceWorkspaceProbe probe = new SourceWorkspaceProbe();
+        MediaRuntime runtime = runtime(root, probe);
+        HttpServer server = server(runtime, null);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "rig.bin", "application/octet-stream",
+                    "rig source".getBytes(StandardCharsets.UTF_8), "spatial-workspace-source");
+            probe.watch(source.artifactId());
+
+            probe.resetEffects();
+            probe.workspaceOverride.set("workspace-foreign");
+            HttpResponse<String> mismatch = send(base, "POST", SPATIAL,
+                    spatialRequest("spatial-workspace-mismatch", "rig", List.of(source), 0.5),
+                    PRINCIPAL, PERMISSIONS);
+            assertError(mismatch, 404, "SOURCE_VERSION_NOT_FOUND");
+            assertThat(probe.sourceMetadataReads.get()).isZero();
+            assertThat(probe.sourceContentReads.get()).isZero();
+            assertThat(probe.uploadBegins.get()).isZero();
+
+            probe.resetEffects();
+            probe.workspaceOverride.set(null);
+            probe.workspaceUnavailable.set(true);
+            HttpResponse<String> unavailable = send(base, "POST", SPATIAL,
+                    spatialRequest("spatial-workspace-unavailable", "rig", List.of(source), 0.5),
+                    PRINCIPAL, PERMISSIONS);
+            assertError(unavailable, 503, "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(probe.sourceMetadataReads.get()).isZero();
+            assertThat(probe.sourceContentReads.get()).isZero();
+            assertThat(probe.uploadBegins.get()).isZero();
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void spatialSourcesMustBeTheCallersExactArtifactVersionsAndEngineRefusalsAreTyped422() throws Exception {
         Path root = Files.createTempDirectory("media-dev-creative-spatial-refuse-");
         MediaRuntime runtime = runtime(root);
@@ -535,7 +676,7 @@ class MediaDevCreativeOutputHttpTest {
             assertError(send(base, "POST", SPATIAL, JSON.writeValueAsString(missing), PRINCIPAL, PERMISSIONS), 404,
                     "SOURCE_VERSION_NOT_FOUND");
             Map<String, Object> wrongVersion = spatialBody("sp-wrongver", "rig", List.of(Map.of(
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value() + "-nope")), 0.5);
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId() + "-nope")), 0.5);
             assertError(send(base, "POST", SPATIAL, JSON.writeValueAsString(wrongVersion), PRINCIPAL, PERMISSIONS), 404,
                     "SOURCE_VERSION_NOT_FOUND");
             Map<String, Object> mixed = spatialBody("sp-mixed", "rig", List.of(sourceRef(source),
@@ -623,7 +764,7 @@ class MediaDevCreativeOutputHttpTest {
     }
 
     private static Map<String, Object> sourceRef(MediaArtifact source) {
-        return Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value());
+        return Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId());
     }
 
     private static String spatialRequest(String requestId, String rigId, List<MediaArtifact> sources, double alpha)
@@ -731,7 +872,7 @@ class MediaDevCreativeOutputHttpTest {
     private static String audioRequest(String requestId, MediaArtifact source, double threshold, int maxRunFrames)
             throws Exception {
         return JSON.writeValueAsString(Map.of("requestId", requestId,
-                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value()),
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
                 "profile", Map.of("threshold", threshold, "maxRunFrames", maxRunFrames)));
     }
 
@@ -825,14 +966,19 @@ class MediaDevCreativeOutputHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         String key) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, CLOCK.instant(), AssuranceSource.SHARED_SECRET_JWT);
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key);
+                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key, principal, "source-" + key, WORKSPACE);
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+        MediaArtifact artifact = runtime.completeUpload(principal, session.uploadId());
+        assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId()))
+                .contains(WORKSPACE);
+        return artifact;
     }
 
     private static byte[] artifactBytes(MediaRuntime runtime, String artifactId) throws Exception {
@@ -844,14 +990,75 @@ class MediaDevCreativeOutputHttpTest {
     }
 
     private static MediaRuntime runtime(Path root) {
+        return runtime(root, new LocalMediaRuntimeSupport.FileArtifactStore(root));
+    }
+
+    private static MediaRuntime runtime(Path root, SourceWorkspaceProbe probe) {
+        return runtime(root, probe.wrap(new LocalMediaRuntimeSupport.FileArtifactStore(root)));
+    }
+
+    private static MediaRuntime runtime(Path root, MediaArtifactStore artifactStore) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                artifactStore,
                 new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
+    private static final class SourceWorkspaceProbe {
+        private final AtomicReference<String> watchedArtifactId = new AtomicReference<>();
+        private final AtomicReference<String> workspaceOverride = new AtomicReference<>();
+        private final AtomicBoolean workspaceUnavailable = new AtomicBoolean();
+        private final AtomicInteger sourceMetadataReads = new AtomicInteger();
+        private final AtomicInteger sourceContentReads = new AtomicInteger();
+        private final AtomicInteger uploadBegins = new AtomicInteger();
+
+        private MediaArtifactStore wrap(MediaArtifactStore delegate) {
+            return (MediaArtifactStore) java.lang.reflect.Proxy.newProxyInstance(
+                    MediaArtifactStore.class.getClassLoader(), new Class<?>[] {MediaArtifactStore.class},
+                    (proxy, method, args) -> {
+                        String artifactId = watchedArtifactId.get();
+                        if (artifactId != null && args != null && args.length == 4
+                                && "lifecycleWorkspaceId".equals(method.getName())
+                                && artifactId.equals(args[2])) {
+                            if (workspaceUnavailable.get()) {
+                                throw new IllegalStateException("simulated exact source workspace read outage");
+                            }
+                            String override = workspaceOverride.get();
+                            if (override != null) return Optional.of(override);
+                        }
+                        if (artifactId != null && args != null
+                                && "artifact".equals(method.getName()) && args.length >= 2
+                                && artifactId.equals(args[1])) {
+                            sourceMetadataReads.incrementAndGet();
+                        }
+                        if (artifactId != null && args != null
+                                && "copyContent".equals(method.getName()) && args.length >= 3
+                                && artifactId.equals(args[2])) {
+                            sourceContentReads.incrementAndGet();
+                        }
+                        if (args != null && args.length > 0 && args[0] instanceof UploadRequest
+                                && method.getName().startsWith("begin")) {
+                            uploadBegins.incrementAndGet();
+                        }
+                        try {
+                            return method.invoke(delegate, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+        }
+
+        void watch(String artifactId) { watchedArtifactId.set(artifactId); }
+
+        void resetEffects() {
+            sourceMetadataReads.set(0);
+            sourceContentReads.set(0);
+            uploadBegins.set(0);
+        }
     }
 
     private static HttpServer server(MediaRuntime runtime, MediaDevCreativeOutputRuntime creative) throws Exception {

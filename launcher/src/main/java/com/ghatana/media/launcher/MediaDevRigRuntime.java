@@ -224,14 +224,46 @@ final class MediaDevRigRuntime {
     // ------------------------------------------------------------------ read
 
     Optional<Render> reopen(String tenantId, String principalId, String manifestArtifactId) {
-        Optional<MediaArtifact> manifest = runtime.artifact(tenantId, principalId, manifestArtifactId)
-                .filter(artifact -> SCHEMA.equals(artifact.metadata().get("rigSchema"))
-                        && KIND_MANIFEST.equals(artifact.metadata().get("kind")));
+        return reopen(tenantId, principalId, manifestArtifactId, null);
+    }
+
+    Optional<Render> reopenInWorkspace(String tenantId, String principalId, String manifestArtifactId,
+                                       String workspaceId) {
+        if (workspaceId == null || workspaceId.isBlank()) {
+            throw new MediaDevSimulationRuntime.SimulationWorkspaceAuthorityUnavailableException();
+        }
+        return reopen(tenantId, principalId, manifestArtifactId, workspaceId);
+    }
+
+    private Optional<Render> reopen(String tenantId, String principalId, String manifestArtifactId,
+                                    String requiredWorkspaceId) {
+        boolean workspaceBound = requiredWorkspaceId != null;
+        final Optional<MediaArtifact> manifest;
+        try {
+            manifest = runtime.artifact(tenantId, principalId, manifestArtifactId)
+                    .filter(artifact -> SCHEMA.equals(artifact.metadata().get("rigSchema"))
+                            && KIND_MANIFEST.equals(artifact.metadata().get("kind")));
+        } catch (RuntimeException unavailable) {
+            if (workspaceBound) throw workspaceUnavailable();
+            throw unavailable;
+        }
         if (manifest.isEmpty()) return Optional.empty();
+        if (workspaceBound) requireReopenWorkspace(tenantId, principalId, manifest.get(), requiredWorkspaceId);
         if (!(manifest.get().metadata().get("siblings") instanceof Map<?, ?> siblings)) return Optional.empty();
-        Optional<MediaArtifact> video = sibling(tenantId, principalId, siblings.get("video"), KIND_VIDEO);
-        Optional<MediaArtifact> glb = sibling(tenantId, principalId, siblings.get("glb"), KIND_GLB);
+        final Optional<MediaArtifact> video;
+        final Optional<MediaArtifact> glb;
+        try {
+            video = sibling(tenantId, principalId, siblings.get("video"), KIND_VIDEO);
+            glb = sibling(tenantId, principalId, siblings.get("glb"), KIND_GLB);
+        } catch (RuntimeException unavailable) {
+            if (workspaceBound) throw workspaceUnavailable();
+            throw unavailable;
+        }
         if (video.isEmpty() || glb.isEmpty()) return Optional.empty();
+        if (workspaceBound) {
+            requireReopenWorkspace(tenantId, principalId, video.get(), requiredWorkspaceId);
+            requireReopenWorkspace(tenantId, principalId, glb.get(), requiredWorkspaceId);
+        }
         Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
         if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
                 || !artifactRef(video.get()).equals(document.get("video"))
@@ -244,6 +276,26 @@ final class MediaDevRigRuntime {
         }
         return Optional.of(new Render(video.get(), glb.get(), manifest.get(), document,
                 lineageOf(video.get()), lineageOf(glb.get()), true));
+    }
+
+    private void requireReopenWorkspace(String tenantId, String principalId, MediaArtifact artifact,
+                                        String requiredWorkspaceId) {
+        final String workspaceId;
+        try {
+            workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifact.artifactId(),
+                    artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw workspaceUnavailable();
+        }
+        if (!requiredWorkspaceId.equals(workspaceId)) {
+            throw new RigRefusedException(404, "RIG_RENDER_NOT_FOUND",
+                    "Rig render is not available in this workspace and owner scope", Map.of());
+        }
+    }
+
+    private static RigRefusedException workspaceUnavailable() {
+        return new RigRefusedException(503, "RIG_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                "the exact rig render workspace could not be confirmed", Map.of());
     }
 
     private static boolean matchesGlbLineage(Map<String, Object> document, MediaArtifact manifest,
@@ -301,17 +353,29 @@ final class MediaDevRigRuntime {
 
     // ------------------------------------------------------------------ render
 
-    Render render(String tenantId, String principalId, RenderRequest request) {
+    Render render(MediaDevProjectRenderRuntime.RegistrationContext context, RenderRequest request) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(request, "request");
+        if (!context.requestId().equals(request.requestId())) {
+            throw new SecurityException("rig request does not match its server-resolved registration context");
+        }
+        return render(context, context.tenantId(), context.principalId(), request);
+    }
+
+    private Render render(MediaDevProjectRenderRuntime.RegistrationContext context,
+                          String tenantId, String principalId, RenderRequest request) {
         Objects.requireNonNull(request, "request");
         // Parse, joint limits and budgets first: an invalid spec costs no permit, no lookup and no rights call.
         MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(tenantId, request.spec());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "rig_render", tenantId,
-                () -> renderAdmitted(tenantId, principalId, request, parsed));
+                () -> renderAdmitted(context, tenantId, principalId, request, parsed));
     }
 
-    private Render renderAdmitted(String tenantId, String principalId, RenderRequest request,
+    private Render renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, RenderRequest request,
                                   MediaDevRigSpec.Parsed parsed) {
-        List<ResolvedAsset> assets = resolveAssets(tenantId, principalId, parsed);
+        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed);
         StringBuilder assetDigests = new StringBuilder();
         for (ResolvedAsset asset : assets) {
             assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
@@ -320,8 +384,8 @@ final class MediaDevRigRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.rig.render.v1", parsed.specSha256(),
                 request.crf(), assetDigests.toString());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, request.requestId(), parsed.specSha256(), outputs),
-                () -> produce(tenantId, principalId, request, parsed, assets),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), parsed.specSha256(), outputs),
+                () -> produce(context, tenantId, principalId, request, parsed, assets),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId()),
@@ -329,13 +393,16 @@ final class MediaDevRigRuntime {
                 RigRequestReusedException::new);
     }
 
-    private Render replay(String tenantId, String principalId, String requestId, String specSha, List<OutputRef> outputs) {
+    private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
+                          String tenantId, String principalId, String requestId, String specSha,
+                          List<OutputRef> outputs) {
         if (outputs.size() != 3 || !"manifest".equals(outputs.getFirst().role())
                 || !"video".equals(outputs.get(1).role()) || !"glb".equals(outputs.get(2).role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
         }
+        requireReplayWorkspace(context, tenantId, principalId, outputs);
         OutputRef ref = outputs.getFirst();
-        return reopen(tenantId, principalId, ref.artifactId())
+        return reopenInWorkspace(tenantId, principalId, ref.artifactId(), context.workspaceId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
                         && MediaDevRequestLedger.matchesOutput(found.video(), outputs.get(1))
                         && MediaDevRequestLedger.matchesOutput(found.glb(), outputs.get(2))
@@ -344,12 +411,41 @@ final class MediaDevRigRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
-    private List<ResolvedAsset> resolveAssets(String tenantId, String principalId, MediaDevRigSpec.Parsed parsed) {
+    private void requireReplayWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String tenantId, String principalId, List<OutputRef> outputs) {
+        for (OutputRef ref : outputs) {
+            final MediaArtifact artifact;
+            try {
+                artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
+                        .filter(found -> ref.versionId().equals(found.versionId())).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new RigRefusedException(503, "RIG_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                        "the exact rig output workspace could not be confirmed", Map.of());
+            }
+            if (artifact == null) throw MediaDevRequestLedger.outputUnavailable(LANE);
+            final String workspaceId;
+            try {
+                workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifact.artifactId(),
+                        artifact.versionId()).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new RigRefusedException(503, "RIG_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                        "the exact rig output workspace could not be confirmed", Map.of());
+            }
+            if (!context.workspaceId().equals(workspaceId)) {
+                throw new RigRefusedException(404, "RIG_RENDER_NOT_FOUND",
+                        "rig render is not available in this workspace", Map.of());
+            }
+        }
+    }
+
+    private List<ResolvedAsset> resolveAssets(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId, MediaDevRigSpec.Parsed parsed) {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevRigSpec.AssetRef ref : parsed.assets()) {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            requireSourceWorkspace(context, artifact);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
             if (!type.equals("image/png") && !type.equals("image/jpeg")) {
                 throw new RigRefusedException(422, "ASSET_NOT_SUPPORTED",
@@ -361,6 +457,21 @@ final class MediaDevRigRuntime {
             resolved.add(new ResolvedAsset(ref, artifact, admit(tenantId, artifact, ref.path())));
         }
         return resolved;
+    }
+
+    private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        MediaArtifact artifact) {
+        final String sourceWorkspace;
+        try {
+            sourceWorkspace = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                    artifact.artifactId(), artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new RigRefusedException(503, "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact source artifact workspace could not be confirmed; nothing was read or rendered", Map.of());
+        }
+        if (!context.workspaceId().equals(sourceWorkspace)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
     }
 
     private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
@@ -386,7 +497,8 @@ final class MediaDevRigRuntime {
 
     // ------------------------------------------------------------------ production
 
-    private Render produce(String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
+    private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
                            List<ResolvedAsset> assets) {
         MediaDevRigRaster.Texture texture = null;
         for (ResolvedAsset asset : assets) {
@@ -436,7 +548,7 @@ final class MediaDevRigRuntime {
             }
             GlbArtifact glb = exportGlb(engine, rig, eligible);
             verifyGlbDeclaration(glb);
-            return register(tenantId, principalId, request, parsed, frameSetSha, frames, verification, quality, timescale,
+            return register(context, tenantId, principalId, request, parsed, frameSetSha, frames, verification, quality, timescale,
                     assets, mp4, glb);
         } catch (IOException failure) {
             throw new RigRefusedException(503, "RIG_TOOLS_UNAVAILABLE",
@@ -770,7 +882,8 @@ final class MediaDevRigRuntime {
 
     // ------------------------------------------------------------------ registration
 
-    private Render register(String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
+    private Render register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
                             String frameSetSha, List<Map<String, Object>> frames, Map<String, Object> verification,
                             Map<String, Object> quality, long timescale, List<ResolvedAsset> assets, byte[] mp4,
                             GlbArtifact glb) {
@@ -843,7 +956,7 @@ final class MediaDevRigRuntime {
         Map<String, Object> videoLineage = new LinkedHashMap<>(shared);
         videoLineage.put("kind", KIND_VIDEO);
         videoLineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(mp4));
-        MediaArtifact video = registerOne(tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
+        MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                 "rig-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage);
 
         Map<String, Object> glbLineage = new LinkedHashMap<>(shared);
@@ -858,7 +971,7 @@ final class MediaDevRigRuntime {
         glbInfo.put("sourceVersions", glb.sourceVersions().stream().map(source -> Map.of("tenantId", source.tenantId(),
                 "artifactId", source.artifactId(), "versionId", source.versionId())).toList());
         glbLineage.put("glb", glbInfo);
-        MediaArtifact glbArtifact = registerOne(tenantId, principalId, "glb", request.requestId(), glb.bytes(),
+        MediaArtifact glbArtifact = registerOne(context, tenantId, principalId, "glb", request.requestId(), glb.bytes(),
                 "model/gltf-binary", "glb", "rig-" + MediaDevDubSupport.safeName(request.requestId()), glbLineage);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
@@ -904,12 +1017,13 @@ final class MediaDevRigRuntime {
         manifestLineage.put("kind", KIND_MANIFEST);
         manifestLineage.put("siblings", Map.of("video", artifactRef(video), "glb", artifactRef(glbArtifact)));
         byte[] manifestBytes = MediaDevDubSupport.json(manifest);
-        MediaArtifact manifestArtifact = registerOne(tenantId, principalId, "manifest", request.requestId(), manifestBytes,
+        MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(), manifestBytes,
                 "application/json", "json", "rig-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
         return new Render(video, glbArtifact, manifestArtifact, manifest, videoLineage, glbLineage, false);
     }
 
-    private MediaArtifact registerOne(String tenantId, String principalId, String role, String requestId, byte[] bytes,
+    private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String tenantId, String principalId, String role, String requestId, byte[] bytes,
                                       String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
@@ -920,12 +1034,14 @@ final class MediaDevRigRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new RigRequestReusedException();
             }
             throw new RigRegistrationFailedException(conflict);
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+            throw authorityFailure;
         } catch (RuntimeException failure) {
             throw new RigRegistrationFailedException(failure);
         }

@@ -141,15 +141,28 @@ public final class MediaDevCreativeOutputRuntime {
         }
     }
 
-    // ---- audio repair ----
-
-    public CreativeResult repairAudio(String tenantId, String principalId, AudioRepairRequest request) {
-        Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_repair", tenantId,
-                () -> repairAudioAdmitted(tenantId, principalId, request));
+    static final class SourceWorkspaceAuthorityUnavailableException extends RuntimeException {
+        SourceWorkspaceAuthorityUnavailableException() {
+            super("the exact source artifact workspace could not be confirmed", null, false, false);
+        }
     }
 
-    private CreativeResult repairAudioAdmitted(String tenantId, String principalId, AudioRepairRequest request) {
+    // ---- audio repair ----
+
+    public CreativeResult repairAudio(
+            MediaDevProjectRenderRuntime.RegistrationContext context, AudioRepairRequest request) {
+        Objects.requireNonNull(request, "request");
+        requireRegistrationContext(context, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_repair", context.tenantId(),
+                () -> repairAudioAdmitted(context, request));
+    }
+
+    private CreativeResult repairAudioAdmitted(
+            MediaDevProjectRenderRuntime.RegistrationContext context, AudioRepairRequest request) {
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
+        requireSourceWorkspace(context, request.artifactId(), request.artifactVersionId());
         MediaArtifact source = runtime.artifact(tenantId, principalId, request.artifactId())
                 .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
@@ -207,8 +220,30 @@ public final class MediaDevCreativeOutputRuntime {
         lineage.put("metrics", metricsView(metrics));
         lineage.put("note", "Engine-reported sample statistics for the A/B pair; the source artifact version is "
                 + "unchanged. Declipping estimates missing samples and implies no perceptual or restoration quality.");
-        return register(tenantId, principalId, "audio-repair", request.requestId(), repairedWav, "audio/wav", "wav",
+        return register(context, "audio-repair", request.requestId(), repairedWav, "audio/wav", "wav",
                 "audio-repair-" + safeName(source.artifactId()), lineage);
+    }
+
+    private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String artifactId, String artifactVersionId) {
+        final String sourceWorkspace;
+        try {
+            sourceWorkspace = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                    artifactId, artifactVersionId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new SourceWorkspaceAuthorityUnavailableException();
+        }
+        if (!context.workspaceId().equals(sourceWorkspace)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+    }
+
+    private static void requireRegistrationContext(
+            MediaDevProjectRenderRuntime.RegistrationContext context, String requestId) {
+        Objects.requireNonNull(context, "registration context");
+        if (!context.requestId().equals(requestId)) {
+            throw new SecurityException("creative request does not match its server-resolved registration context");
+        }
     }
 
     private static Map<String, Object> metricsView(AudioRepairComparison.Metrics metrics) {
@@ -291,13 +326,17 @@ public final class MediaDevCreativeOutputRuntime {
 
     // ---- simulation ----
 
-    public CreativeResult simulate(String tenantId, String principalId, SimulationRequest request) {
+    public CreativeResult simulate(
+            MediaDevProjectRenderRuntime.RegistrationContext context, SimulationRequest request) {
         Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "simulation", tenantId,
-                () -> simulateAdmitted(tenantId, principalId, request));
+        requireRegistrationContext(context, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "simulation", context.tenantId(),
+                () -> simulateAdmitted(context, request));
     }
 
-    private CreativeResult simulateAdmitted(String tenantId, String principalId, SimulationRequest request) {
+    private CreativeResult simulateAdmitted(
+            MediaDevProjectRenderRuntime.RegistrationContext context, SimulationRequest request) {
         PhysicalSimulation.Result result;
         try {
             result = PhysicalSimulation.simulate(request.model(), request.initial(), request.policy());
@@ -406,7 +445,7 @@ public final class MediaDevCreativeOutputRuntime {
         lineage.put("solverStats", stats);
         lineage.put("note", "Simulated model output; never a measurement. Input references are content-addressed "
                 + "to this request's payload, not to an external owner currentness authority.");
-        return register(tenantId, principalId, "simulation", request.requestId(), bytes, "application/json", "json",
+        return register(context, "simulation", request.requestId(), bytes, "application/json", "json",
                 "simulation-output", lineage);
     }
 
@@ -497,17 +536,24 @@ public final class MediaDevCreativeOutputRuntime {
 
     public record SpatialKey(long numerator, long denominator, SpatialPose pose) { }
 
-    public CreativeResult exportSpatialGlb(String tenantId, String principalId, SpatialRigRequest request) {
+    public CreativeResult exportSpatialGlb(
+            MediaDevProjectRenderRuntime.RegistrationContext context, SpatialRigRequest request) {
         Objects.requireNonNull(request, "request");
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "spatial_glb", tenantId,
-                () -> exportSpatialGlbAdmitted(tenantId, principalId, request));
+        requireRegistrationContext(context, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "spatial_glb", context.tenantId(),
+                () -> exportSpatialGlbAdmitted(context, request));
     }
 
-    private CreativeResult exportSpatialGlbAdmitted(String tenantId, String principalId, SpatialRigRequest request) {
+    private CreativeResult exportSpatialGlbAdmitted(
+            MediaDevProjectRenderRuntime.RegistrationContext context, SpatialRigRequest request) {
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
         // Every named source must be one of this principal's own artifact versions, exactly.
         List<Map<String, Object>> sourceViews = new ArrayList<>();
         List<SpatialRigEngine.SourceVersionRef> exact = new ArrayList<>();
         for (SpatialSource ref : request.sources()) {
+            requireSourceWorkspace(context, ref.artifactId(), ref.artifactVersionId());
             MediaArtifact source = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
@@ -592,7 +638,7 @@ public final class MediaDevCreativeOutputRuntime {
                 + "quaternion XYZW) with FLOAT32 time/translation/rotation approximation. The rights decision is a "
                 + "DEV_ONLY owner-scope check, not a licence or production grant; no target profile registry, "
                 + "transform, 360 or viewer fidelity claim is made.");
-        return register(tenantId, principalId, "spatial-glb", request.requestId(), bytes, glb.mimeType(), "glb",
+        return register(context, "spatial-glb", request.requestId(), bytes, glb.mimeType(), "glb",
                 "spatial-rig-" + safeName(glb.rigId()), lineage);
     }
 
@@ -642,9 +688,13 @@ public final class MediaDevCreativeOutputRuntime {
         return lineage;
     }
 
-    private CreativeResult register(String tenantId, String principalId, String lane, String requestId, byte[] bytes,
+    private CreativeResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                    String lane, String requestId, byte[] bytes,
                                     String contentType, String extension, String namePrefix,
                                     Map<String, Object> lineage) {
+        requireRegistrationContext(context, requestId);
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "creative-output");
@@ -655,12 +705,14 @@ public final class MediaDevCreativeOutputRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new CreativeRequestReusedException(conflict);
             }
             throw new CreativeRegistrationFailedException(conflict);
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+            throw authorityFailure;
         } catch (RuntimeException failure) {
             throw new CreativeRegistrationFailedException(failure);
         }

@@ -231,7 +231,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 MediaDevArtifactContentRoutes.ceilingFrom(System.getenv()));
         this.devArtifactVersionMetadata = new MediaDevArtifactVersionMetadataRoutes(runtime);
         this.devUploadCompletion = new MediaDevUploadCompletionRoutes(runtime);
-        this.devCreative = devCreative == null ? null : new MediaDevCreativeOutputRoutes(devCreative, runtime);
+        this.devCreative = devCreative == null ? null
+                : new MediaDevCreativeOutputRoutes(devCreative, runtime, this::simulationRegistrationContext);
         this.devReview = devReview == null ? null : new MediaDevReviewRoutes(devReview, () -> this.devArtifactContent);
         this.runtime = java.util.Objects.requireNonNull(runtime, "runtime");
         this.consentAdministration = consentAdministration;
@@ -402,7 +403,9 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY deterministic 3D rig render routes (J-13). */
     MediaHttpHandler withDevRig(MediaDevRigRuntime rigRuntime) {
-        this.devRig = rigRuntime == null ? null : new MediaDevRigRoutes(rigRuntime, runtime);
+        this.devRig = rigRuntime == null ? null
+                : new MediaDevRigRoutes(rigRuntime, runtime, this::simulationRegistrationContext,
+                        this::simulationReadWorkspace);
         return this;
     }
 
@@ -1419,8 +1422,12 @@ public final class MediaHttpHandler implements HttpHandler {
                         requiredString(body.get("timelineId"), "timelineId"),
                         boundedInt(body.get("width"), "width"), boundedInt(body.get("height"), "height"),
                         boundedInt(body.get("framesPerSecond"), "framesPerSecond"), format);
-                var result = devProjectRender.render(tenantId, principalId,
-                        decodePathSegment(renders.group(1)), request);
+                String projectId = decodePathSegment(renders.group(1));
+                Project projectOwner = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+                var registrationContext = projectRenderRegistrationContext(exchange, tenantId, principalId,
+                        request.requestId(), projectOwner.workspaceId());
+                var result = devProjectRender.render(registrationContext, projectId, request);
                 json(exchange, result.replayed() ? 200 : 201, devRenderView(result));
                 return;
             }
@@ -2951,6 +2958,35 @@ public final class MediaHttpHandler implements HttpHandler {
                 });
     }
 
+    /** Binds project-render output to the exact persisted project workspace, not the current selection preference. */
+    private MediaDevProjectRenderRuntime.RegistrationContext projectRenderRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId, String projectWorkspaceId) {
+        if (projectWorkspaceId == null || projectWorkspaceId.isBlank()
+                || !projectWorkspaceId.equals(projectWorkspaceId.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        if (!tenantId.equals(principal.tenantId()) || !principalId.equals(principal.principalId())) {
+            throw new WorkspaceProducerAuthorityDeniedException();
+        }
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, projectWorkspaceId, requestId,
+                operationScope -> {
+                    if (localDevOwnerAuthority(exchange)) {
+                        if (devProjectTimeline == null
+                                || !projectWorkspaceId.equals(devProjectTimeline.workspaceId(tenantId, principalId))
+                                || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")
+                                || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                            throw new WorkspaceProducerAuthorityDeniedException();
+                        }
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                tenantId, principalId, projectWorkspaceId, operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    }
+                    return resolveCurrentWorkspaceProducerAuthority(exchange, projectWorkspaceId, operationScope);
+                });
+    }
+
     private String simulationReadWorkspace(HttpExchange exchange, String tenantId, String principalId) {
         // Shared has no approved simulation-result read scope. Do not infer one from the selected workspace or
         // borrow a project-list/upload producer scope; direct readback remains local DEV owner-only until defined.
@@ -2960,12 +2996,18 @@ public final class MediaHttpHandler implements HttpHandler {
         return devProjectTimeline.workspaceId(tenantId, principalId);
     }
 
-    private static final class WorkspaceProducerAuthorityUnavailableException extends RuntimeException {
+    static final class WorkspaceProducerAuthorityUnavailableException
+            extends MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException {
         private static final long serialVersionUID = 1L;
+
+        WorkspaceProducerAuthorityUnavailableException() { super("workspace producer authority is unavailable"); }
     }
 
-    private static final class WorkspaceProducerAuthorityDeniedException extends RuntimeException {
+    static final class WorkspaceProducerAuthorityDeniedException
+            extends MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException {
         private static final long serialVersionUID = 1L;
+
+        WorkspaceProducerAuthorityDeniedException() { super("workspace producer authority denied the request"); }
     }
 
     /** Returns the retained workspace preference for same-workspace consistency checks only. */

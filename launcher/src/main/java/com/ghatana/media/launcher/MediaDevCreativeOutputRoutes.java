@@ -43,12 +43,21 @@ final class MediaDevCreativeOutputRoutes {
                 throws IOException;
     }
 
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
+
     private final MediaDevCreativeOutputRuntime outputs;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
 
-    MediaDevCreativeOutputRoutes(MediaDevCreativeOutputRuntime outputs, MediaRuntime runtime) {
+    MediaDevCreativeOutputRoutes(MediaDevCreativeOutputRuntime outputs, MediaRuntime runtime,
+                                 RegistrationContextResolver registrationContextResolver) {
         this.outputs = outputs;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -67,6 +76,9 @@ final class MediaDevCreativeOutputRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevCreativeOutputRuntime.SourceWorkspaceAuthorityUnavailableException failure) {
+            out.error(exchange, 503, "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "The exact source artifact workspace could not be confirmed", Map.of());
         } catch (MediaDevCreativeOutputRuntime.CreativeUnsupportedException failure) {
             out.error(exchange, 422, failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevCreativeOutputRuntime.CreativeRequestReusedException failure) {
@@ -93,9 +105,20 @@ final class MediaDevCreativeOutputRoutes {
                 return;
             }
             Map<String, Object> body = body(exchange, maxBody);
-            var result = audio ? outputs.repairAudio(tenantId, principalId, audioRequest(body))
-                    : spatial ? outputs.exportSpatialGlb(tenantId, principalId, spatialRequest(body))
-                    : outputs.simulate(tenantId, principalId, parseSimulation(body));
+            MediaDevCreativeOutputRuntime.CreativeResult result;
+            if (audio) {
+                var request = audioRequest(body);
+                var context = registrationContextResolver.resolve(exchange, tenantId, principalId, request.requestId());
+                result = outputs.repairAudio(context, request);
+            } else if (spatial) {
+                var request = spatialRequest(body);
+                var context = registrationContextResolver.resolve(exchange, tenantId, principalId, request.requestId());
+                result = outputs.exportSpatialGlb(context, request);
+            } else {
+                var request = parseSimulation(body);
+                var context = registrationContextResolver.resolve(exchange, tenantId, principalId, request.requestId());
+                result = outputs.simulate(context, request);
+            }
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;
         }

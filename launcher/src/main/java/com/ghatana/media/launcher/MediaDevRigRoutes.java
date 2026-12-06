@@ -41,10 +41,27 @@ final class MediaDevRigRoutes {
 
     private final MediaDevRigRuntime rig;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+    private final ReadWorkspaceResolver readWorkspaceResolver;
 
-    MediaDevRigRoutes(MediaDevRigRuntime rig, MediaRuntime runtime) {
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
+
+    @FunctionalInterface
+    interface ReadWorkspaceResolver {
+        String resolve(HttpExchange exchange, String tenantId, String principalId);
+    }
+
+    MediaDevRigRoutes(MediaDevRigRuntime rig, MediaRuntime runtime,
+                      RegistrationContextResolver registrationContextResolver,
+                      ReadWorkspaceResolver readWorkspaceResolver) {
         this.rig = rig;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
+        this.readWorkspaceResolver = readWorkspaceResolver;
     }
 
     static boolean handles(String path) {
@@ -63,6 +80,9 @@ final class MediaDevRigRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact texture asset artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevSimulationRuntime.SimulationWorkspaceAuthorityUnavailableException failure) {
+            out.error(exchange, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "The rig render workspace could not be verified", Map.of());
         } catch (MediaDevRigRuntime.RigRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -130,7 +150,8 @@ final class MediaDevRigRoutes {
             if (!(body.get("requestId") instanceof String requestId)) {
                 throw new IllegalArgumentException("requestId must be a string");
             }
-            MediaDevRigRuntime.Render render = rig.render(tenantId, principalId,
+            var registrationContext = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId);
+            MediaDevRigRuntime.Render render = rig.render(registrationContext,
                     new MediaDevRigRuntime.RenderRequest(requestId, body.get("spec"), crf));
             out.json(exchange, render.replayed() ? 200 : 201, view(render));
             return;
@@ -144,7 +165,9 @@ final class MediaDevRigRoutes {
                         "DEV_ONLY artifact read permission is required", Map.of());
                 return;
             }
-            var found = rig.reopen(tenantId, principalId, pathSegment(one.group(1)));
+            String manifestArtifactId = pathSegment(one.group(1));
+            String workspaceId = readWorkspaceResolver.resolve(exchange, tenantId, principalId);
+            var found = rig.reopenInWorkspace(tenantId, principalId, manifestArtifactId, workspaceId);
             if (found.isEmpty()) {
                 out.error(exchange, 404, "RIG_RENDER_NOT_FOUND",
                         "Rig render is not available in this tenant and owner scope", Map.of());

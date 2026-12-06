@@ -16,6 +16,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Disabled;
@@ -61,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaDevProjectRenderHttpTest {
     static final String TENANT = "tenant-local";
     private static final String PRINCIPAL = "principal-local";
+    private static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, PRINCIPAL);
     private static final String OTHER = "principal-other";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final String ISSUER = "urn:ghatana:media:dev-only";
@@ -106,8 +109,8 @@ class MediaDevProjectRenderHttpTest {
             assertThat(scrape).contains(
                     "media_workflow_stage_duration_seconds_count{contract_version=\"v1\",service=\"launcher\",stage=\"render\"} 1");
             assertThat(scrape).doesNotContain(TENANT, PRINCIPAL, fixture.projectId(), "rights-blocked-render",
-                    fixture.redArtifact().artifactId(), fixture.redArtifact().version().value(),
-                    fixture.blueArtifact().artifactId(), fixture.blueArtifact().version().value());
+                    fixture.redArtifact().artifactId(), fixture.redArtifact().versionId(),
+                    fixture.blueArtifact().artifactId(), fixture.blueArtifact().versionId());
         } finally {
             server.stop(0);
             runtime.close();
@@ -139,7 +142,8 @@ class MediaDevProjectRenderHttpTest {
             renderId = (String) renderBody.get("renderId");
             sha256 = (String) artifact.get("sha256");
             assertThat(artifact).containsEntry("contentType", "image/gif")
-                    .containsEntry("artifactVersionId", "sha256:" + sha256);
+                    .containsEntry("artifactVersionId",
+                            runtime.artifact(TENANT, PRINCIPAL, renderId).orElseThrow().versionId());
             Map<String, Object> lineage = object(renderBody.get("lineage"));
             assertThat(lineage).containsEntry("projectId", projectId)
                     .containsEntry("revisionId", fixture.revisionId())
@@ -149,7 +153,7 @@ class MediaDevProjectRenderHttpTest {
             List<?> sources = (List<?>) lineage.get("sources");
             assertThat(sources).hasSize(2);
             assertThat(object(sources.get(0))).containsEntry("artifactId", fixture.redArtifact().artifactId())
-                    .containsEntry("artifactVersionId", fixture.redArtifact().version().value())
+                    .containsEntry("artifactVersionId", fixture.redArtifact().versionId())
                     .containsEntry("startFrame", 0).containsEntry("endFrameExclusive", 10);
 
             // Independent decode of the registered bytes, read back through the canonical artifact store.
@@ -352,7 +356,7 @@ class MediaDevProjectRenderHttpTest {
                     Map.of("type", "putClip", "clip", Map.of(
                             "clipId", "clip-narration", "sceneId", "scene-main", "trackId", "audio-main",
                             "source", Map.of("artifactId", narration.artifactId(),
-                                    "artifactVersionId", narration.version().value()),
+                                    "artifactVersionId", narration.versionId()),
                             "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(48, "SOURCE_PRESENTATION"),
                             "storyStart", time(0, "STORY"), "storyDuration", time(48, "STORY")))), false);
             String body = JSON.writeValueAsString(Map.of("requestId", "mp4-1", "revisionId", head,
@@ -439,7 +443,7 @@ class MediaDevProjectRenderHttpTest {
                                                  long sourceTicks, long startTicks, long durationTicks) {
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", trackId,
-                "source", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value()),
+                "source", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId()),
                 "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(sourceTicks, "SOURCE_PRESENTATION"),
                 "storyStart", time(startTicks, "STORY"), "storyDuration", time(durationTicks, "STORY")));
     }
@@ -495,7 +499,7 @@ class MediaDevProjectRenderHttpTest {
                                                    long durationTicks) {
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", trackId,
-                "source", Map.of("artifactId", vtt.artifactId(), "artifactVersionId", vtt.version().value()),
+                "source", Map.of("artifactId", vtt.artifactId(), "artifactVersionId", vtt.versionId()),
                 "sourceIn", time(sourceInTicks, "SOURCE_PRESENTATION"),
                 "sourceOut", time(sourceOutTicks, "SOURCE_PRESENTATION"),
                 "storyStart", time(startTicks, "STORY"), "storyDuration", time(durationTicks, "STORY")));
@@ -569,7 +573,7 @@ class MediaDevProjectRenderHttpTest {
             assertThat(sources).hasSize(3);
             Map<String, Object> captionSource = object(sources.get(2));
             assertThat(captionSource).containsEntry("clipId", "clip-cap").containsEntry("trackKind", "CAPTION")
-                    .containsEntry("artifactId", vtt.artifactId()).containsEntry("artifactVersionId", vtt.version().value())
+                    .containsEntry("artifactId", vtt.artifactId()).containsEntry("artifactVersionId", vtt.versionId())
                     .containsEntry("sourceSha256", vtt.sha256()).containsEntry("sourceCueCount", 5)
                     .containsEntry("cueCount", 3);
 
@@ -727,11 +731,11 @@ class MediaDevProjectRenderHttpTest {
             for (Object entry : (List<?>) mix.get("clips")) mixClips.add(object(entry));
             assertThat(mixClips).hasSize(3);
             assertThat(mixClips.get(0)).containsEntry("clipId", "clip-a").containsEntry("artifactId", a.artifactId())
-                    .containsEntry("artifactVersionId", a.version().value()).containsEntry("storyOffsetSeconds", "0/1")
+                    .containsEntry("artifactVersionId", a.versionId()).containsEntry("storyOffsetSeconds", "0/1")
                     .containsEntry("storyOffsetFrames", 0).containsEntry("gain", 1.0);
-            assertThat(mixClips.get(1)).containsEntry("artifactVersionId", b.version().value())
+            assertThat(mixClips.get(1)).containsEntry("artifactVersionId", b.versionId())
                     .containsEntry("storyOffsetSeconds", "1/2").containsEntry("storyOffsetFrames", 24_000);
-            assertThat(mixClips.get(2)).containsEntry("artifactVersionId", c.version().value())
+            assertThat(mixClips.get(2)).containsEntry("artifactVersionId", c.versionId())
                     .containsEntry("storyOffsetSeconds", "3/2").containsEntry("storyOffsetFrames", 72_000);
 
             Path mp4 = Files.createTempFile(root, "mix-", ".mp4");
@@ -989,14 +993,19 @@ class MediaDevProjectRenderHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         String key) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, CLOCK.instant(), AssuranceSource.SHARED_SECRET_JWT);
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key);
+                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key, principal, "source-" + key, WORKSPACE);
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+        MediaArtifact artifact = runtime.completeUpload(principal, session.uploadId());
+        assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId()))
+                .contains(WORKSPACE);
+        return artifact;
     }
 
     private static byte[] png(int argb) throws Exception {

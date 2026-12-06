@@ -5,6 +5,8 @@ import com.ghatana.media.production.animation.AnimationRenderer;
 import com.ghatana.media.production.rendering.FfmpegMultitrackRenderer;
 import com.ghatana.media.production.rendering.MultitrackRenderPlanner;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
@@ -102,9 +104,16 @@ public final class MediaDevProjectRenderRuntime {
         }
     }
 
+    /** Marker for host-resolved workspace authorization failures that must retain their typed HTTP mapping. */
+    static class WorkspaceRegistrationAuthorityException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        WorkspaceRegistrationAuthorityException(String message) { super(message); }
+    }
+
     /**
-     * Request-scoped, internal correspondence between a verified actor, a fixed output workspace, the simulation
-     * request identity and a resolver that rechecks current authority at each durable registration boundary.
+     * Request-scoped correspondence between a verified actor, a fixed output workspace, a producer request identity,
+     * and a resolver that rechecks current authority at each durable registration boundary.
      */
     record RegistrationContext(AuthenticatedPrincipal authenticatedPrincipal, String workspaceId,
                                String requestId,
@@ -306,13 +315,17 @@ public final class MediaDevProjectRenderRuntime {
      * replay still takes a permit: replay is only recognised by the registrar after the bytes are regenerated and
      * compared, so skipping admission would weaken idempotency verification.
      */
-    public RenderResult render(String tenantId, String principalId, String projectId, RenderRequest request) {
+    public RenderResult render(RegistrationContext context, String projectId, RenderRequest request) {
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
             Objects.requireNonNull(request, "request");
+            requireRegistrationContext(context, request.requestId());
+            context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+            requireProjectWorkspace(context, projectId);
+            context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
             return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_RENDER,
-                    request.format().name().toLowerCase(Locale.ROOT), tenantId,
-                    () -> renderAdmitted(tenantId, principalId, projectId, request));
+                    request.format().name().toLowerCase(Locale.ROOT), context.tenantId(),
+                    () -> renderAdmitted(context, projectId, request));
         } finally {
             // This measures a render attempt through admission and the current authority boundary. A recorded
             // duration does not imply that source use was admitted or that an artifact was rendered.
@@ -321,7 +334,9 @@ public final class MediaDevProjectRenderRuntime {
         }
     }
 
-    private RenderResult renderAdmitted(String tenantId, String principalId, String projectId, RenderRequest request) {
+    private RenderResult renderAdmitted(RegistrationContext context, String projectId, RenderRequest request) {
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
         // The persisted Media source-rights authority is not bound to workspace/project/revision/timeline scope.
         // Fail closed before revision/source resolution, byte reads, decode, render, or output registration.
         requireWorkspaceScopedSourceAuthority();
@@ -342,7 +357,7 @@ public final class MediaDevProjectRenderRuntime {
             throw new RenderNotSupportedException("RENDER_LIMIT_EXCEEDED", "timeline exceeds the clip ceiling");
         }
         if (request.format() == Format.MP4) {
-            return renderMp4(tenantId, principalId, projectId, revision, timeline, tracks, clips, request);
+            return renderMp4(context, tenantId, principalId, projectId, revision, timeline, tracks, clips, request);
         }
         for (Clip clip : clips) {
             if (!VISUAL_TRACKS.contains(tracks.get(clip.trackId()).kind())) {
@@ -424,8 +439,24 @@ public final class MediaDevProjectRenderRuntime {
         lineage.put("frameCount", frameCount);
         lineage.put("sources", sources);
         lineage.put("format", "gif");
-        return registerOutput(tenantId, principalId, projectId, revision, request, bytes, encoded.sha256(),
+        return registerOutput(context, tenantId, principalId, projectId, revision, request, bytes, encoded.sha256(),
                 "image/gif", "gif", lineage);
+    }
+
+    private void requireProjectWorkspace(RegistrationContext context, String projectId) {
+        Project project = projects.project(context.tenantId(), context.principalId(), projectId);
+        if (project == null || !context.tenantId().equals(project.tenantId())
+                || !context.principalId().equals(project.ownerPrincipalId())
+                || !context.workspaceId().equals(project.workspaceId())) {
+            throw new ProjectNotFoundException();
+        }
+    }
+
+    private static void requireRegistrationContext(RegistrationContext context, String requestId) {
+        Objects.requireNonNull(context, "registration context");
+        if (!context.requestId().equals(requestId)) {
+            throw new SecurityException("render request does not match its server-resolved registration context");
+        }
     }
 
     private static void requireWorkspaceScopedSourceAuthority() {
@@ -449,9 +480,14 @@ public final class MediaDevProjectRenderRuntime {
         return lineage;
     }
 
-    private RenderResult registerOutput(String tenantId, String principalId, String projectId, Revision revision,
+    private RenderResult registerOutput(RegistrationContext context, String tenantId, String principalId,
+                                        String projectId, Revision revision,
                                         RenderRequest request, byte[] bytes, String sha256, String contentType,
                                         String extension, Map<String, Object> lineage) {
+        requireRegistrationContext(context, request.requestId());
+        if (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)) {
+            throw new SecurityException("render output actor differs from its server-resolved registration context");
+        }
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "project-render");
         UploadRequest upload = new UploadRequest(tenantId, principalId,
@@ -461,12 +497,14 @@ public final class MediaDevProjectRenderRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + projectId + "\u0000" + request.requestId());
         Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new IllegalStateException("render requestId was already used for a different render", conflict);
             }
             throw new RenderRegistrationFailedException(conflict);
+        } catch (WorkspaceRegistrationAuthorityException authorityFailure) {
+            throw authorityFailure;
         } catch (RuntimeException failure) {
             throw new RenderRegistrationFailedException(failure);
         }
@@ -485,7 +523,8 @@ public final class MediaDevProjectRenderRuntime {
      * starting at 0) is placed exactly and mixed by {@link MediaDevProjectAudioMix} into one timeline-length 16-bit
      * stereo WAV that becomes the AAC track, with each clip's exact version, offset and gain in lineage. The bounded FFmpeg renderer verifies the result with ffprobe before any registration.
      */
-    private RenderResult renderMp4(String tenantId, String principalId, String projectId, Revision revision,
+    private RenderResult renderMp4(RegistrationContext context, String tenantId, String principalId,
+                                   String projectId, Revision revision,
                                    TimelineSnapshot timeline, Map<String, Track> tracks, List<Clip> clips,
                                    RenderRequest request) {
         if (mp4Renderer == null) {
@@ -633,7 +672,8 @@ public final class MediaDevProjectRenderRuntime {
             lineage.put("format", "mp4");
             lineage.put("encoding", encoding);
             if (audioMixLineage != null) lineage.put("audioMix", audioMixLineage);
-            return registerOutput(tenantId, principalId, projectId, revision, request, bytes, result.outputSha256(),
+            return registerOutput(context, tenantId, principalId, projectId, revision, request, bytes,
+                    result.outputSha256(),
                     "video/mp4", "mp4", lineage);
         } catch (IOException failure) {
             throw new RenderExecutionFailedException("IO_ERROR");

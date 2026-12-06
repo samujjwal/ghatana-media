@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.InMemoryManagedStore;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.TENANT;
@@ -62,10 +64,12 @@ class MediaDevRigHttpTest {
 
     private final Map<String, RightsBinding> admitted = new ConcurrentHashMap<>();
     private final AtomicBoolean revoked = new AtomicBoolean();
+    private final AtomicInteger rightsChecks = new AtomicInteger();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
+            rightsChecks.incrementAndGet();
             RightsBinding binding = admitted.get(request.artifactId());
             if (binding == null || !binding.versionId().equals(request.artifactVersion())
                     || !binding.sha256().equals(request.contentSha256())) {
@@ -143,6 +147,14 @@ class MediaDevRigHttpTest {
             assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
             Map<String, Object> view = read(first.body());
             Map<String, Object> manifest = object(view.get("manifest"));
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+            for (String key : List.of("video", "glb", "manifestArtifact")) {
+                Map<String, Object> artifactView = object(view.get(key));
+                MediaArtifact artifact = runtime.artifact(TENANT, OWNER,
+                        (String) artifactView.get("artifactId")).orElseThrow();
+                assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, artifact.artifactId(), artifact.versionId()))
+                        .as(key + " is attributed to the resolved owner workspace").contains(workspaceId);
+            }
             Map<String, Object> mismatchedDocument = new LinkedHashMap<>(manifest);
             Map<String, Object> mismatchedRef = new LinkedHashMap<>(object(manifest.get("glb")));
             mismatchedRef.put("sha256", "0".repeat(64));
@@ -278,6 +290,140 @@ class MediaDevRigHttpTest {
         }
     }
 
+    @Test
+    void sourceWorkspaceMustMatchResolvedOutputWorkspaceBeforeRightsOrRendering() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            MediaArtifact texture = upload(runtime, "cross-workspace.png", "image/png", png(), Map.of(), "workspace-other");
+            admit(texture);
+            int rightsBefore = rightsChecks.get();
+            int artifactsBefore = artifactCount(runtime);
+
+            HttpResponse<String> response = send(base, "POST", RENDERS,
+                    body("cross-workspace-rig", textured(texture), 14), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
+            assertThat(response.body()).contains("SOURCE_VERSION_NOT_FOUND");
+            assertThat(rightsChecks.get()).as("workspace mismatch precedes texture-rights resolution")
+                    .isEqualTo(rightsBefore);
+            assertThat(artifactCount(runtime)).as("no rig output is registered for a cross-workspace texture")
+                    .isEqualTo(artifactsBefore);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void unavailableSourceWorkspaceReadIsTypedAndFailsClosed() throws Exception {
+        AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
+        MediaRuntime runtime = runtime(workspaceReadUnavailable, null, null);
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            MediaArtifact texture = upload(runtime, "workspace-read-outage.png", "image/png", png());
+            admit(texture);
+            int artifactsBefore = artifactCount(runtime);
+            int rightsBefore = rightsChecks.get();
+            workspaceReadUnavailable.set(true);
+
+            HttpResponse<String> response = send(base, "POST", RENDERS,
+                    body("workspace-read-outage-rig", textured(texture), 14), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            assertThat(response.body()).contains("SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(rightsChecks.get()).as("workspace lookup outage precedes texture-rights resolution")
+                    .isEqualTo(rightsBefore);
+            assertThat(artifactCount(runtime)).as("no rig output is registered without source workspace confirmation")
+                    .isEqualTo(artifactsBefore);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void replayRequiresExactOutputWorkspaceBeforeReopeningManifestAndTypesAttributionOutage() throws Exception {
+        AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
+        AtomicBoolean workspaceMismatch = new AtomicBoolean();
+        AtomicInteger contentReads = new AtomicInteger();
+        MediaRuntime runtime = runtime(workspaceReadUnavailable, workspaceMismatch, contentReads);
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            String request = body("rig-workspace-replay", spec(s -> { }), 14);
+            HttpResponse<String> created = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            int artifactsBefore = artifactCount(runtime);
+            int contentReadsBefore = contentReads.get();
+
+            workspaceMismatch.set(true);
+            HttpResponse<String> reopenMismatch = send(base, "GET", RENDERS + "/" + read(created.body()).get("renderId"),
+                    null, OWNER, PERMISSIONS);
+            assertThat(reopenMismatch.statusCode()).as(reopenMismatch.body()).isEqualTo(404);
+            assertThat(reopenMismatch.body()).contains("RIG_RENDER_NOT_FOUND");
+            assertThat(contentReads.get()).as("mismatched GET workspace is rejected before manifest bytes are read")
+                    .isEqualTo(contentReadsBefore);
+
+            HttpResponse<String> mismatch = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
+            assertThat(mismatch.statusCode()).as(mismatch.body()).isEqualTo(404);
+            assertThat(mismatch.body()).contains("RIG_RENDER_NOT_FOUND");
+            assertThat(contentReads.get()).as("mismatched output workspaces are rejected before manifest bytes are read")
+                    .isEqualTo(contentReadsBefore);
+
+            workspaceMismatch.set(false);
+            workspaceReadUnavailable.set(true);
+            HttpResponse<String> reopenUnavailable = send(base, "GET", RENDERS + "/" + read(created.body()).get("renderId"),
+                    null, OWNER, PERMISSIONS);
+            assertThat(reopenUnavailable.statusCode()).as(reopenUnavailable.body()).isEqualTo(503);
+            assertThat(reopenUnavailable.body()).contains("RIG_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(contentReads.get()).isEqualTo(contentReadsBefore);
+
+            HttpResponse<String> unavailable = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
+            assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+            assertThat(unavailable.body()).contains("RIG_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(contentReads.get()).isEqualTo(contentReadsBefore);
+            assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void registrationAuthorityDenialAndUnavailableRetainTheirHttpStatuses() throws Exception {
+        MediaRuntime runtime = runtime();
+        AtomicReference<RuntimeException> registrationFailure = new AtomicReference<>(
+                new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException());
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    String tenantId, String principalId, UploadRequest request, String idempotencyKey, byte[] bytes) {
+                throw new AssertionError("rig registration must use the authority-bound overload");
+            }
+
+            @Override public MediaDevProjectRenderRuntime.Registered register(
+                    MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                    String idempotencyKey, byte[] bytes) {
+                throw registrationFailure.get();
+            }
+        };
+        HttpServer server = server(runtime, rig(runtime, registrar));
+        try {
+            String base = base(server);
+            HttpResponse<String> denied = send(base, "POST", RENDERS,
+                    body("rig-register-denied", spec(s -> { }), 14), OWNER, PERMISSIONS);
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+            assertThat(denied.body()).contains("WORKSPACE_ACCESS_DENIED");
+
+            registrationFailure.set(new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException());
+            HttpResponse<String> unavailable = send(base, "POST", RENDERS,
+                    body("rig-register-unavailable", spec(s -> { }), 14), OWNER, PERMISSIONS);
+            assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+            assertThat(unavailable.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     // ---- spec builders ----
 
     @SuppressWarnings("unchecked")
@@ -326,11 +472,21 @@ class MediaDevRigHttpTest {
     // ---- host builders ----
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
+        return server(runtime, rig(runtime));
+    }
+
+    private MediaDevRigRuntime rig(MediaRuntime runtime) {
+        return rig(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime));
+    }
+
+    private MediaDevRigRuntime rig(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar) {
+        return new MediaDevRigRuntime(runtime, ffmpeg, ffprobe, resolver, registrar, MediaDevRequestLedger.inMemory());
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevRigRuntime rig) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
-        MediaDevRigRuntime rig = new MediaDevRigRuntime(runtime, ffmpeg, ffprobe, resolver,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevRig(rig);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
@@ -339,12 +495,44 @@ class MediaDevRigHttpTest {
     }
 
     private static MediaRuntime runtime() throws Exception {
+        return runtime(null, null, null);
+    }
+
+    private static MediaRuntime runtime(AtomicBoolean workspaceReadUnavailable,
+                                        AtomicBoolean workspaceMismatch,
+                                        AtomicInteger contentReads) throws Exception {
         Path store = Files.createTempDirectory(root, "store-");
+        LocalMediaRuntimeSupport.FileArtifactStore localStore = new LocalMediaRuntimeSupport.FileArtifactStore(store);
+        com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore artifactStore = localStore;
+        if (workspaceReadUnavailable != null || workspaceMismatch != null || contentReads != null) {
+            artifactStore = (com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore)
+                    java.lang.reflect.Proxy.newProxyInstance(
+                            com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class.getClassLoader(),
+                            new Class<?>[] {com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class},
+                            (proxy, method, args) -> {
+                                if ("lifecycleWorkspaceId".equals(method.getName()) && args != null && args.length == 4) {
+                                    if (workspaceReadUnavailable != null && workspaceReadUnavailable.get()) {
+                                        throw new IllegalStateException("simulated artifact workspace read outage");
+                                    }
+                                    if (workspaceMismatch != null && workspaceMismatch.get()) {
+                                        return java.util.Optional.of("workspace-other");
+                                    }
+                                }
+                                if ("copyContent".equals(method.getName()) && contentReads != null) {
+                                    contentReads.incrementAndGet();
+                                }
+                                try {
+                                    return method.invoke(localStore, args);
+                                } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                                    throw wrapped.getCause();
+                                }
+                            });
+        }
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 64L * 1024 * 1024, Duration.ofSeconds(2),
                         2, "", "", true, false, store, 0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
                         MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                new LocalMediaRuntimeSupport.FileArtifactStore(store), new LocalMediaRuntimeSupport.JobStore(false),
+                artifactStore, new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
@@ -362,16 +550,26 @@ class MediaDevRigHttpTest {
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         Map<String, Object> metadata) throws Exception {
+        return upload(runtime, name, contentType, bytes, metadata,
+                MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER));
+    }
+
+    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                        Map<String, Object> metadata, String workspaceId) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, OWNER, java.time.Instant.now(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest, principal,
+                "fixture-" + digest, workspaceId);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+        return runtime.completeUpload(principal, session.uploadId());
     }
 
     private static byte[] content(MediaRuntime runtime, String artifactId) throws Exception {
