@@ -4,6 +4,34 @@ import { describe, expect, it, vi } from "vitest";
 import { MediaTaskFlow } from "./MediaTaskFlow";
 
 describe("MediaTaskFlow instance-scoped accessibility IDs", () => {
+  it("uses a main landmark by default for a standalone workflow", () => {
+    const html = renderToStaticMarkup(React.createElement(MediaTaskFlow, {
+      title: "Standalone workflow",
+      description: "A workflow description.",
+      steps: [{ id: "capture", title: "Capture", description: "Choose a source.", state: "current" }],
+      children: React.createElement("p", null, "Workflow content"),
+    }));
+
+    expect(html.match(/<main(?:\s|>)/gu)).toHaveLength(1);
+    expect(html.match(/<h1(?:\s|>)/gu)).toHaveLength(1);
+  });
+
+  it("uses a named section and level-two title when embedded by a host", () => {
+    const html = renderToStaticMarkup(React.createElement(MediaTaskFlow, {
+      title: "Projects",
+      description: "Create and open projects.",
+      steps: [{ id: "capture", title: "Workspace", description: "Select a workspace.", state: "current" }],
+      landmark: "section",
+      landmarkLabel: "Project workspace",
+      children: React.createElement("p", null, "Project content"),
+    }));
+
+    expect(html).toMatch(/<section[^>]*aria-label="Project workspace"/u);
+    expect(html.match(/<main(?:\s|>)/gu)).toBeNull();
+    expect(html.match(/<h1(?:\s|>)/gu)).toBeNull();
+    expect(html).toMatch(/<h2[^>]*>Projects<\/h2>/u);
+  });
+
   it("keeps IDs unique and resolves label and description references with arbitrary host IDs", () => {
     const flow = (title: string): React.ReactElement => React.createElement(MediaTaskFlow, {
       title,

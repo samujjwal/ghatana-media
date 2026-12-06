@@ -159,6 +159,7 @@ export function MediaTaskFlow({
   const measured = progress?.kind === "determinate" && Number.isFinite(progress.value);
   const boundedProgress = measured ? Math.max(0, Math.min(100, progress.value)) : undefined;
   const Landmark = landmark === "section" ? "section" : "main";
+  const FlowHeading = landmark === "section" ? "h2" : "h1";
 
   return (
     <Landmark className={`media-task-flow ${className ?? ""}`} data-density={density}
@@ -166,7 +167,7 @@ export function MediaTaskFlow({
       aria-label={landmark === "section" ? landmarkLabel : undefined}
       aria-labelledby={landmark === "section" && landmarkLabel ? undefined : scopedId("media-task-flow-title")}>
       <header >
-        <h1 id={scopedId("media-task-flow-title")} >{projection.title}</h1>
+        <FlowHeading id={scopedId("media-task-flow-title")} >{projection.title}</FlowHeading>
         <p >{projection.description}</p>
       </header>
 

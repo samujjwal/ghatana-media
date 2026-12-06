@@ -1,0 +1,32 @@
+{
+  "contractVersion": 1,
+  "playwrightVersion": "1.63.0",
+  "browser": {
+    "name": "Chromium",
+    "version": "153.0.8010.12",
+    "revision": "1243"
+  },
+  "runtime": {
+    "platform": "linux",
+    "architecture": "x64"
+  },
+  "render": {
+    "viewport": {
+      "width": 375,
+      "height": 812
+    },
+    "deviceScaleFactor": 1,
+    "locale": "en-US",
+    "timezoneId": "UTC",
+    "colorScheme": "light",
+    "reducedMotion": "reduce",
+    "fullPage": true,
+    "animations": "disabled",
+    "caret": "hidden",
+    "maskColor": "#ff00ff"
+  },
+  "snapshots": [
+    "project-upload-setup.png",
+    "completed-upload.png"
+  ]
+}

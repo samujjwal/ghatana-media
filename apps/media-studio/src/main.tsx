@@ -18,7 +18,8 @@ const env = (import.meta as ImportMeta & { env: Env }).env;
 let oidc: ReturnType<typeof readOidcConfig> = null;
 try { oidc = readOidcConfig(env, window.location); } catch { /* Keep sign-in unavailable when configured endpoints fail secure URL validation. */ }
 const hostUrl = window.location.origin;
-const workflowData: MediaDataPort = { currentProjection: { title: "Media Studio", description: "Projects, source intake, and exact revision readback.", steps: [{ id: "review", title: "Workspace", description: "Use the workspace selected by the authenticated Media host.", state: "current" }], currentStepId: "review" } };
+const projectWorkflowData: MediaDataPort = { currentProjection: { title: "Projects", description: "Create and open projects in the selected workspace.", steps: [{ id: "review", title: "Workspace", description: "Use the workspace selected by the authenticated Media host.", state: "current" }], currentStepId: "review" } };
+const intakeWorkflowData: MediaDataPort = { currentProjection: { title: "Import media", description: "Upload source media and inspect its exact artifact version.", steps: [{ id: "review", title: "Source intake", description: "Use the selected authorized workspace.", state: "current" }], currentStepId: "review" } };
 const contextPort = { locale: navigator.language || "en-US" };
 
 type ExactVersionReadState =
@@ -237,7 +238,7 @@ function App(): React.ReactElement {
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
       <button onClick={() => { clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
       <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim()}>Confirm workspace</button></section>
-      <FirstUseProjectScreen data={workflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
+      <FirstUseProjectScreen data={projectWorkflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
         landmark="section" landmarkLabel="Project workspace" />
       {access === "resolved" && projects?.map((project) => canOpenObservedDevProject(project.projectId, selectedWorkspaceId, context?.selectedAuthorizedWorkspaceId, projects) ? <button key={project.projectId} onClick={() => void openProject(project.projectId)}>Open {project.title}</button> : null)}
       {selectedWorkspaceId && selectedWorkspaceId !== context?.selectedAuthorizedWorkspaceId && <p role="status">Project readback is unavailable because the confirmed workspace differs from the DEV context.</p>}
@@ -246,7 +247,7 @@ function App(): React.ReactElement {
         && <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
           principalId={context?.principalId ?? null} project={selected.project} revision={revision} onRevisionObserved={onRevisionObserved} />}
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
-      <ArtifactIntakeScreen data={workflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
+      <ArtifactIntakeScreen data={intakeWorkflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
         landmark="section" landmarkLabel="Artifact intake"
         onArtifactCompleted={(artifact) => { setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
         onUploadCompleted={(artifact, uploadId) => { clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}

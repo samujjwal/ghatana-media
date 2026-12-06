@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readFile, realpath } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -42,10 +43,71 @@ assert.equal(runtimePackage.version, expectedPlaywrightVersion);
 assert.equal(corePackage.version, expectedPlaywrightVersion);
 assert.equal(chromiumPin?.revision, chromiumRevision);
 assert.equal(chromiumPin?.browserVersion, chromiumVersion);
+assert.equal(process.platform, "linux", "Media Studio visual baselines are pinned to the reviewed Linux renderer.");
+assert.equal(process.arch, "x64", "Media Studio visual baselines are pinned to the reviewed x64 renderer.");
 const { chromium } = await import(playwrightModule);
 const chromiumBinary = chromium.executablePath();
 assert.ok(chromiumBinary.includes(`chromium-${chromiumRevision}/`));
 assert.ok((await execFile(chromiumBinary, ["--version"])).stdout.includes(chromiumVersion));
+
+const visualBaselineDirectory = resolve(studioRoot, "test/visual-baselines");
+const visualBaselineContractPath = resolve(visualBaselineDirectory, "media-studio.json");
+const visualBaselineContract = {
+  contractVersion: 1,
+  playwrightVersion: expectedPlaywrightVersion,
+  browser: { name: "Chromium", version: chromiumVersion, revision: chromiumRevision },
+  runtime: { platform: process.platform, architecture: process.arch },
+  render: {
+    viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
+    colorScheme: "light", reducedMotion: "reduce", fullPage: true, animations: "disabled", caret: "hidden",
+    maskColor: "#ff00ff",
+  },
+  snapshots: ["project-upload-setup.png", "completed-upload.png"],
+};
+const updateVisualBaseline = process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "true";
+assert.ok(process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === undefined
+  || process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "true"
+  || process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "false",
+"MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, true, or false.");
+
+async function checkVisualBaseline(name, page, masks) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  const image = await page.screenshot({
+    fullPage: true, animations: "disabled", caret: "hide",
+    mask: [...masks, page.getByText(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu)],
+    maskColor: "#ff00ff",
+  });
+  const imagePath = resolve(visualBaselineDirectory, name);
+  if (updateVisualBaseline) {
+    await mkdir(visualBaselineDirectory, { recursive: true });
+    await writeFile(imagePath, image);
+    await writeFile(visualBaselineContractPath, `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
+    process.stderr.write(`Updated Media Studio visual baseline ${name} (${image.length} bytes).\n`);
+    return;
+  }
+
+  let recordedContract;
+  try {
+    recordedContract = JSON.parse(await readFile(visualBaselineContractPath, "utf8"));
+  } catch (error) {
+    throw new Error(`Media Studio visual baseline contract is missing or unreadable at ${visualBaselineContractPath}; `
+      + "run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=true to review and regenerate it.", { cause: error });
+  }
+  assert.deepEqual(recordedContract, visualBaselineContract,
+    "unsupported visual-baseline browser, platform, viewport, or render settings; use the pinned Linux x64 Chromium setup");
+  let expected;
+  try {
+    expected = await readFile(imagePath);
+  } catch (error) {
+    throw new Error(`Media Studio visual baseline image is missing or unreadable at ${imagePath}.`, { cause: error });
+  }
+  assert.ok(image.equals(expected), `${name} differs from the reviewed pixel baseline `
+    + `(expected sha256=${createHash("sha256").update(expected).digest("hex")}, `
+    + `actual sha256=${createHash("sha256").update(image).digest("hex")}); inspect and explicitly regenerate if intended.`);
+}
 
 function requiredEnv(name) {
   const value = process.env[name]?.trim();
@@ -193,7 +255,10 @@ try {
   assert.equal(ready, true, `Media Studio Vite did not become ready:\n${viteOutput.slice(-8_000)}`);
 
   browser = await chromium.launch({ headless: true });
-  const contextPage = await browser.newPage();
+  const contextPage = await browser.newPage({
+    viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
+    colorScheme: "light", reducedMotion: "reduce",
+  });
   const observed = observeApi(contextPage);
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === "/dev/v1/context");
@@ -223,8 +288,9 @@ try {
   assert.equal(narrowLayout.viewportWidth, 375, "the existing Studio screen is evaluated at a narrow viewport");
   assert.ok(narrowLayout.documentWidth <= narrowLayout.viewportWidth && narrowLayout.bodyWidth <= narrowLayout.viewportWidth,
     `the project screen must not overflow horizontally at 375px: ${JSON.stringify(narrowLayout)}`);
+  await checkVisualBaseline("project-upload-setup.png", contextPage, [contextPage.locator("#workspace-selection")]);
 
-  const title = `Media Studio browser project ${crypto.randomUUID()}`;
+  const title = "Media Studio browser project";
   const projectName = contextPage.getByLabel("Project name");
   await projectName.fill(title);
   await projectName.press("Tab");
@@ -405,6 +471,26 @@ try {
     assert.equal(uploadLayout.viewportWidth, 375);
     assert.ok(uploadLayout.documentWidth <= uploadLayout.viewportWidth && uploadLayout.bodyWidth <= uploadLayout.viewportWidth,
       `the completed-upload and exact-version screen must not overflow at 375px: ${JSON.stringify(uploadLayout)}`);
+    const selectedProjectRegion = contextPage.getByRole("region", { name: "Selected project workspace" });
+    const exactVersionRows = exactVersionDetails.locator("div");
+    const uploadRegion = contextPage.getByRole("region", { name: "Artifact intake" });
+    await checkVisualBaseline("completed-upload.png", contextPage, [
+      contextPage.locator("#workspace-selection"),
+      selectedProjectRegion.locator("h2"),
+      selectedProjectRegion.locator("p").filter({ hasText: "Current head:" }),
+      selectedProjectRegion.locator("p").filter({ hasText: "Read back exact revision:" }),
+      contextPage.getByLabel("Project name"),
+      contextPage.getByRole("button", { name: /^Open /u }),
+      contextPage.locator("main.media-studio > p").filter({ hasText: /^Artifact .* · SHA-256 /u }),
+      contextPage.locator("#existing-upload-id"),
+      uploadRegion.locator("p:has-text('Upload ID:') code"),
+      uploadRegion.locator("p:has-text('Upload request identity:') code"),
+      uploadRegion.locator('dl[aria-label="Scoped upload observation"]'),
+      uploadRegion.locator('dl[aria-label="Observed upload available for recovery"]'),
+      exactVersionRows.nth(0).locator("dd"),
+      exactVersionRows.nth(1).locator("dd"),
+      exactVersionRows.nth(4).locator("dd"),
+    ]);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>

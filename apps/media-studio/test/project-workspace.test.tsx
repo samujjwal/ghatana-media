@@ -36,7 +36,7 @@ describe("Media Studio selected project workspace", () => {
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
       project={project} revision={revision} onRevisionObserved={vi.fn()} />);
 
-    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(screen.queryAllByRole("main")).toHaveLength(0);
     expect(screen.getByRole("region", { name: "Selected project workspace" })).toBeTruthy();
     expect(screen.getByText("Read back exact revision: revision-1")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Project timeline workspace" })).toBeTruthy();
