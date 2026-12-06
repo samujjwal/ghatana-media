@@ -4,12 +4,13 @@
  * @doc.layer platform
  * @doc.pattern Adapter
  *
- * <p>This adapter loads the native whisper.cpp shared library and provides
- * JNI bindings for high-performance local speech recognition.
+ * <p>This adapter loads the Media JNI bridge over the native whisper.cpp
+ * shared library for high-performance local speech recognition.
  *
  * <p>Requires:
  * <ul>
- *   <li>libwhisper.so (Linux) / libwhisper.dylib (macOS) / whisper.dll (Windows)</li>
+ *   <li>libghatana_whisper_jni.so (Linux) / libghatana_whisper_jni.dylib (macOS) / ghatana_whisper_jni.dll (Windows)</li>
+ *   <li>the compatible whisper.cpp shared library and its runtime dependencies</li>
  *   <li>Native model files in GGML format (.bin)</li>
  * </ul>
  */
@@ -40,7 +41,9 @@ public final class WhisperCppAdapter implements SttEngine {
     private static final Logger LOG = Logger.getLogger(WhisperCppAdapter.class.getName());
 
     // Native library name
-    private static final String LIBRARY_NAME = "whisper";
+    // Keep the JNI bridge distinct from upstream libwhisper, which has the same
+    // historical basename but does not export this adapter's native methods.
+    private static final String LIBRARY_NAME = "ghatana_whisper_jni";
 
     // Model parameters
     private static final int SAMPLE_RATE = 16000;
@@ -73,11 +76,11 @@ public final class WhisperCppAdapter implements SttEngine {
      */
     private static void loadNativeLibraryFromPath() {
         String[] possiblePaths = {
-            "native/libwhisper.so",
-            "native/libwhisper.dylib",
-            "native/whisper.dll",
-            System.getProperty("user.dir") + "/libwhisper.so",
-            System.getProperty("user.dir") + "/libwhisper.dylib"
+            "native/libghatana_whisper_jni.so",
+            "native/libghatana_whisper_jni.dylib",
+            "native/ghatana_whisper_jni.dll",
+            System.getProperty("user.dir") + "/libghatana_whisper_jni.so",
+            System.getProperty("user.dir") + "/libghatana_whisper_jni.dylib"
         };
 
         for (String path : possiblePaths) {
@@ -94,8 +97,8 @@ public final class WhisperCppAdapter implements SttEngine {
         }
 
         throw new UnsatisfiedLinkError(
-            "Could not load native whisper library. " +
-            "Please ensure libwhisper.so/dylib/dll is available in the library path."
+            "Could not load the Media whisper.cpp JNI bridge. " +
+            "Please ensure libghatana_whisper_jni.so/dylib/dll is available in the library path."
         );
     }
 
