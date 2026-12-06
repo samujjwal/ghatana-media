@@ -63,6 +63,8 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * create replays or conflicts, expired, tampered and wrong-audience tokens are 401, a user removed from the tenant
  * group is refused on the next token, and signing out drops the in-memory token. Test credentials live in
  * {@code integration-tests/src/test/resources/keycloak/ghatana-media-test-realm.json} and are TEST values for this local realm only.
+ * The final Media Studio phase also exercises the real Shared-scoped J-02 upload begin, chunk interruption, persisted
+ * upload inspection after launcher restart, and completion into the exact OIDC principal's authorized workspace.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -75,6 +77,9 @@ class MediaDevOidcFirstUseJourneyIT {
     private static final String SHARED_PURPOSE = "workspace-membership";
     private static final String PROJECT_LIST_SCOPE = "media.operation-slice.list-projects.v1";
     private static final String CREATE_PROJECT_SCOPE = "media.operation-slice.create-project.v1";
+    private static final String BEGIN_UPLOAD_SCOPE = "media.operation-slice.begin-upload.v1";
+    private static final String APPEND_UPLOAD_CHUNK_SCOPE = "media.operation-slice.append-upload-chunk.v1";
+    private static final String COMPLETE_UPLOAD_SCOPE = "media.operation-slice.complete-upload.v1";
     private static final String PROJECT_TIMELINE_READ_SCOPE = "media.operation.project-timeline.read.v1";
     private static final String PROJECT_TIMELINE_WRITE_SCOPE = "media.operation.project-timeline.write.v1";
     private static final String EXPLORER_CLIENT = "ghatana-media-explorer";
@@ -108,7 +113,7 @@ class MediaDevOidcFirstUseJourneyIT {
     }
 
     @Test
-    void keycloakSignInCreatesProjectRevisionAndReopensAfterLauncherRestartWithFaultSuite() throws Exception {
+    void keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite() throws Exception {
         realmJson = JSON.readTree(Files.readString(realmFile()));
         // 127.0.0.1 everywhere: the issuer string is derived from the host name the caller used.
         keycloakBase = "http://127.0.0.1:" + KEYCLOAK.getMappedPort(8080);
@@ -200,7 +205,8 @@ class MediaDevOidcFirstUseJourneyIT {
                     authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), ownerTenant,
                     fixturePrincipal, fixtureWorkspace, membershipRef, currentMembershipRevision, "ACTIVE",
                     membershipIssuedAt, membershipExpiresAt, null, Set.of(PROJECT_LIST_SCOPE, CREATE_PROJECT_SCOPE,
-                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE));
+                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE, BEGIN_UPLOAD_SCOPE,
+                            APPEND_UPLOAD_CHUNK_SCOPE, COMPLETE_UPLOAD_SCOPE));
             String otherTenantToken = token("media-test-direct", otherTenantUser, testPassword);
             JsonNode otherTenantClaims = claims(otherTenantToken);
             String otherTenantPrincipal = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
@@ -463,7 +469,8 @@ class MediaDevOidcFirstUseJourneyIT {
                     fixturePrincipal, fixtureWorkspace, membershipRef, currentMembershipRevision, "ACTIVE",
                     membershipIssuedAt, membershipExpiresAt, null,
                     Set.of(PROJECT_LIST_SCOPE, CREATE_PROJECT_SCOPE,
-                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE));
+                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE, BEGIN_UPLOAD_SCOPE,
+                            APPEND_UPLOAD_CHUNK_SCOPE, COMPLETE_UPLOAD_SCOPE));
             replaceProjectListAllowRule(projectListRules, projectListAllowRule(ownerTenant, fixturePrincipal,
                     fixtureWorkspace, Long.toString(currentMembershipRevision), firstProjectId, firstHeadRevisionId));
             writeProjectListPolicy(policySnapshot, "media-studio-live-test-v2", projectListRules);
@@ -487,7 +494,7 @@ class MediaDevOidcFirstUseJourneyIT {
             studioEnv.put("MEDIA_J01_TEST_PASSWORD", testPassword);
             studioEnv.put("MEDIA_J01_OWNER_USER", ownerUser);
             studioEnv.put("MEDIA_J01_OWNER_TENANT", ownerTenant);
-            studioEnv.put("MEDIA_J01_PROJECT_ONLY", "true");
+            studioEnv.remove("MEDIA_J01_PROJECT_ONLY");
             studioEnv.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             studioEnv.put("MEDIA_DEV_VITE_VERSION", viteVersion);
             studioEnv.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
@@ -525,19 +532,48 @@ class MediaDevOidcFirstUseJourneyIT {
                 studioIn.write("studio-project-authorized\n");
                 studioIn.flush();
 
-                JsonNode studioReopened = readBrowserEvent(browser, studioOut, "studio-project-reopened", browserLog);
-                assertThat(studioReopened.path("principal").asString()).isEqualTo(fixturePrincipal);
-                assertThat(studioReopened.path("projectId").asString()).isEqualTo(studioProjectId);
-                assertThat(studioReopened.path("workspaceId").asString()).isEqualTo(studioWorkspaceId);
-                assertThat(studioReopened.path("revisionId").asString()).isEqualTo(studioRevisionId);
+                JsonNode studioUpload = readBrowserEvent(browser, studioOut, "studio-created", browserLog);
+                assertThat(studioUpload.path("principal").asString()).isEqualTo(fixturePrincipal);
+                assertThat(studioUpload.path("projectId").asString()).isEqualTo(studioProjectId);
+                assertThat(studioUpload.path("workspaceId").asString()).isEqualTo(studioWorkspaceId);
+                assertThat(studioUpload.path("revisionId").asString()).isEqualTo(studioRevisionId);
+                String uploadId = studioUpload.path("uploadId").asString();
+                assertThat(uploadId).isNotBlank();
+                long acknowledgedBytes = studioUpload.path("acknowledgedBytes").asLong();
+                long expectedSizeBytes = studioUpload.path("expectedSizeBytes").asLong();
+                assertThat(acknowledgedBytes).isPositive().isLessThan(expectedSizeBytes);
+                assertThat(expectedSizeBytes).isGreaterThan(10L * 1024 * 1024);
+                String uploadSha256 = studioUpload.path("artifactSha256").asString();
+                assertThat(uploadSha256).matches("[a-f0-9]{64}");
+                assertCurrentUploadMembershipScopes(sharedAuthGateway,
+                        token("media-test-direct", ownerUser, testPassword), ownerTenant, fixtureWorkspace);
+                UploadLedgerState openUpload = uploadLedgerState(ownerTenant, fixturePrincipal, uploadId);
+                assertThat(openUpload.workspaceId()).isEqualTo(fixtureWorkspace);
+                assertThat(openUpload.status()).isEqualTo("OPEN");
+                assertThat(openUpload.bytesReceived()).isEqualTo(acknowledgedBytes);
+                assertThat(openUpload.expectedSizeBytes()).isEqualTo(expectedSizeBytes);
                 HttpResponse<String> studioProject = send(port, "ignored", token("media-test-direct", ownerUser, testPassword),
                         "GET", "/dev/v1/projects/" + studioProjectId, null);
                 assertThat(studioProject.statusCode()).as(studioProject.body()).isEqualTo(200);
                 assertThat(JSON.readTree(studioProject.body()).path("currentRevision").path("revisionId").asString())
                         .isEqualTo(studioRevisionId);
                 assertThat(projectRows(schema, ownerTenant, studioProjectCreated.path("title").asString())).isEqualTo(1);
-                studioIn.write("studio-project-reopened-verified\n");
+                studioIn.write("studio-host-restarted\n");
                 studioIn.flush();
+                JsonNode studioUploadDone = readBrowserEvent(browser, studioOut, "studio-done", browserLog);
+                assertThat(studioUploadDone.path("projectId").asString()).isEqualTo(studioProjectId);
+                assertThat(studioUploadDone.path("revisionId").asString()).isEqualTo(studioRevisionId);
+                assertThat(studioUploadDone.path("uploadId").asString()).isEqualTo(uploadId);
+                assertThat(studioUploadDone.path("artifactSha256").asString()).isEqualTo(uploadSha256);
+                String artifactId = studioUploadDone.path("artifactId").asString();
+                assertThat(artifactId).isNotBlank();
+                assertThat(completedArtifactWorkspace(ownerTenant, fixturePrincipal, artifactId, uploadSha256))
+                        .isEqualTo(fixtureWorkspace);
+                UploadLedgerState completedUpload = uploadLedgerState(ownerTenant, fixturePrincipal, uploadId);
+                assertThat(completedUpload.workspaceId()).isEqualTo(fixtureWorkspace);
+                assertThat(completedUpload.status()).isEqualTo("COMPLETED");
+                assertThat(completedUpload.bytesReceived()).isEqualTo(expectedSizeBytes);
+                assertThat(completedUpload.artifactId()).isEqualTo(artifactId);
                 readBrowserEvent(browser, studioOut, "done", browserLog);
                 assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("Media Studio browser journey; see " + browserLog).isZero();
@@ -685,6 +721,58 @@ class MediaDevOidcFirstUseJourneyIT {
             statement.setString(1, tenant);
             statement.setString(2, projectId);
             try (var rows = statement.executeQuery()) { rows.next(); return rows.getInt(1); }
+        }
+    }
+
+    private record UploadLedgerState(String workspaceId, String status, long bytesReceived,
+                                     long expectedSizeBytes, String artifactId) { }
+
+    private static void assertCurrentUploadMembershipScopes(
+            MediaSharedAuthGatewayFixture gateway, String token, String tenant, String workspace) throws Exception {
+        for (String scope : List.of(BEGIN_UPLOAD_SCOPE, APPEND_UPLOAD_CHUNK_SCOPE, COMPLETE_UPLOAD_SCOPE)) {
+            HttpResponse<String> membership = gateway.resolveMembership(token, tenant, workspace, scope);
+            assertThat(membership.statusCode())
+                    .as("current Shared membership scope " + scope + ": " + membership.body())
+                    .isEqualTo(200);
+        }
+    }
+
+    private static UploadLedgerState uploadLedgerState(
+            String tenant, String principal, String uploadId) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT workspace_id,status,bytes_received,"
+                     + "expected_size_bytes,artifact_id FROM media_upload_sessions "
+                     + "WHERE tenant_id=? AND principal_id=? AND upload_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, uploadId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact persisted upload session").isTrue();
+                UploadLedgerState state = new UploadLedgerState(row.getString(1), row.getString(2),
+                        row.getLong(3), row.getLong(4), row.getString(5));
+                assertThat(row.next()).as("upload identity is unique for its owner").isFalse();
+                return state;
+            }
+        }
+    }
+
+    private static String completedArtifactWorkspace(
+            String tenant, String principal, String artifactId, String sha256) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT workspace_id FROM media_artifacts "
+                     + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND sha256=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, sha256);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact persisted completed artifact").isTrue();
+                String workspaceId = row.getString(1);
+                assertThat(row.next()).as("completed artifact identity is unique").isFalse();
+                return workspaceId;
+            }
         }
     }
 

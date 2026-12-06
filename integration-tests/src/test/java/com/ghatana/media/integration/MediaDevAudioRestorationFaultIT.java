@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,25 @@ class MediaDevAudioRestorationFaultIT {
 
     private static String code(HttpResponse<String> response) throws Exception {
         return JSON.readTree(response.body()).path("error").path("code").asString();
+    }
+
+    private static String storedWorkspaceId(PostgreSQLContainer<?> postgres, String tenant, String principal,
+                                            String artifactId, String artifactVersionId) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var statement = connection.prepareStatement(
+                        "SELECT workspace_id FROM media_artifacts WHERE tenant_id=? AND artifact_id=? AND principal_id=? AND version_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, principal);
+            statement.setString(4, artifactVersionId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("media_artifacts workspace for " + artifactId).isTrue();
+                String workspaceId = row.getString("workspace_id");
+                assertThat(row.next()).as("exactly one durable workspace row for " + artifactId).isFalse();
+                return workspaceId;
+            }
+        }
     }
 
     @Test
@@ -300,6 +320,7 @@ class MediaDevAudioRestorationFaultIT {
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_DEV_AUDIO_RMS_BLOCK_GATE_BIN", gateBinary.toString());
             String token = issueDevToken(tenant, owner);
             launcher = startLauncher(classpath, environment, log);
@@ -361,6 +382,10 @@ class MediaDevAudioRestorationFaultIT {
             String outputSha = succeeded.path("provenance").path("outputDigest").asString().substring("sha256:".length());
             StoredArtifact sourceRow = storedArtifact(POSTGRES, tenant, owner, sourceId);
             StoredArtifact outputRow = storedArtifact(POSTGRES, tenant, owner, outputId);
+            String sourceWorkspace = storedWorkspaceId(POSTGRES, tenant, owner, sourceId, sourceVersion);
+            String outputWorkspace = storedWorkspaceId(POSTGRES, tenant, owner, outputId, outputVersion);
+            assertThat(sourceWorkspace).isNotBlank();
+            assertThat(outputWorkspace).isEqualTo(sourceWorkspace);
             assertThat(outputId).isNotEqualTo(sourceId);
             assertThat(sourceRow.versionId()).isEqualTo(sourceVersion);
             assertThat(outputVersion).isEqualTo(outputRow.versionId()).doesNotStartWith("sha256:");
@@ -536,7 +561,20 @@ class MediaDevAudioRestorationFaultIT {
                     .isEqualTo(packOutputVersion);
             JsonNode packComparisonReplay = post(port, tenant, token, "/dev/v1/audio/comparisons", packCompareRequest, 200);
             assertThat(packComparisonReplay.path("outputId").asString()).isEqualTo(packComparisonId);
-            assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(5);
+            byte[] unscopedSourceBytes = Arrays.copyOf(sourceBytes, sourceBytes.length + 1);
+            unscopedSourceBytes[unscopedSourceBytes.length - 1] = 1;
+            var unscopedSource = MediaDevUnscopedArtifactFixture.create(classpath, environment, services,
+                    tenant, owner, "rms-unscoped-source.wav", "audio/wav", unscopedSourceBytes);
+            assertThat(storedWorkspaceId(POSTGRES, tenant, owner,
+                    unscopedSource.artifactId(), unscopedSource.artifactVersionId())).isNull();
+            int beforeUnscoped = countArtifacts(POSTGRES, tenant, owner, "audio/wav");
+            Map<String, Object> unscopedRequest = rmsRequest("rms-unscoped-" + run,
+                    unscopedSource.artifactId(), unscopedSource.artifactVersionId(), unscopedSourceBytes.length, 1_024);
+            HttpResponse<String> unscoped = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
+                    JSON.writeValueAsString(unscopedRequest));
+            assertThat(unscoped.statusCode()).as(unscoped.body()).isEqualTo(503);
+            assertThat(code(unscoped)).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(beforeUnscoped);
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);

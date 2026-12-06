@@ -1165,6 +1165,17 @@ public final class MediaDevVideoRuntime {
 
     VideoResult register(String tenantId, String principalId, String fileName, String contentType, String kind,
                                  String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution) {
+        return register(null, tenantId, principalId, fileName, contentType, kind, requestId, bytes, lineage, resolution);
+    }
+
+    /** Context-bound registration for source-derived spatial exports; other video producers keep the legacy path. */
+    VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, String fileName, String contentType, String kind,
+                         String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution) {
+        if (context != null && (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
+                || !context.requestId().equals(requestId))) {
+            throw new SecurityException("video output does not match its server-resolved registration context");
+        }
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "video-output");
@@ -1174,7 +1185,9 @@ public final class MediaDevVideoRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = context == null
+                    ? registrar.register(tenantId, principalId, upload, idempotencyKey, bytes)
+                    : registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new VideoRequestReusedException();
@@ -1182,6 +1195,9 @@ public final class MediaDevVideoRuntime {
             logRegistrationFailure(kind, conflict);
             throw new VideoRegistrationFailedException(conflict);
         } catch (RuntimeException failure) {
+            if (context != null && failure instanceof MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+                throw authorityFailure;
+            }
             logRegistrationFailure(kind, failure);
             throw new VideoRegistrationFailedException(failure);
         }

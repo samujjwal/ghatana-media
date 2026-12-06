@@ -5,6 +5,8 @@ import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
@@ -24,6 +26,11 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     private static final String SERVICE = "META-INF/services/"
@@ -43,6 +50,34 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     void missingAuthorityLeavesOnlyTheTranscodeCapabilityUnavailable(@TempDir Path directory) throws Exception {
         try (var loader = serviceLoader(directory)) {
             assertThat(withLoader(loader, MediaRuntime::loadOptionalTranscodeProfileAuthority)).isNull();
+        }
+    }
+
+    @Test
+    void missingProfileAuthorityRejectsCanonicalTranscodeBeforeSourceOrJobEffects(@TempDir Path directory)
+            throws Exception {
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = mock(MediaJobStore.class);
+        when(jobStore.durable()).thenReturn(true);
+        when(jobStore.supportsAtomicAcceptedLifecycleEvent()).thenReturn(true);
+        when(jobStore.recoverableAfter(org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.isNull())).thenReturn(List.of());
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore)) {
+            var request = MediaCanonicalJobSubmitRequest.parseTranscode(JsonMapper.builder().build()
+                    .writeValueAsBytes(transcodeIntent()));
+            var response = runtime.submitCanonicalTranscodeJob(request,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-a", "principal-a", Clock.systemUTC().instant(),
+                            MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED));
+
+            assertThat(response.get("outcome")).isEqualTo("REJECTED");
+            assertThat(((Map<?, ?>) response.get("error")).get("code")).isEqualTo("PROFILE_NOT_ADMITTED");
+            verifyNoInteractions(artifactStore);
+            verify(jobStore, never()).findByRequest("tenant-a", "production-denial-test");
+            verify(jobStore, never()).createTranscodeJob(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
         }
     }
 
@@ -128,13 +163,20 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment) {
+        return runtime(root, authority, environment,
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")),
+                new LocalMediaRuntimeSupport.JobStore());
+    }
+
+    private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment,
+                                        MediaArtifactStore artifactStore, MediaJobStore jobStore) {
         boolean productionLike = "production".equalsIgnoreCase(environment);
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, environment, 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(5), 1, productionLike ? "fixture-artifacts" : "",
                         productionLike ? "fixture-jobs" : "", !productionLike, false, root),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")),
-                new LocalMediaRuntimeSupport.JobStore(),
+                artifactStore,
+                jobStore,
                 new LocalMediaRuntimeSupport.StreamStore(),
                 null,
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),

@@ -1154,6 +1154,31 @@ class MediaDevProjectTimelineHttpTest {
                     PRINCIPAL, TENANT, editorPermissions, true).body());
             assertThat(object(current.get("currentRevision")).get("revisionId"))
                     .isEqualTo(legacyRevision.revisionId());
+
+            workspaceReadUnavailable.set(false);
+            String restorePath = "/dev/v1/projects/" + projectId + "/restore";
+            String restoreBody = JSON.writeValueAsString(Map.of(
+                    "expectedHeadRevisionId", legacyRevision.revisionId(),
+                    "targetRevisionId", putRevisionId,
+                    "requestId", "restore-good-source-replay"));
+            HttpResponse<String> restored = send(base, "POST", restorePath, restoreBody,
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(restored.statusCode()).as(restored.body()).isEqualTo(201);
+            String restoredHead = (String) object(read(restored.body()).get("revision")).get("revisionId");
+            assertThat(restoredHead).isNotEqualTo(legacyRevision.revisionId()).isNotEqualTo(putRevisionId);
+
+            // An exact restore receipt is not permission to bypass current source-workspace correspondence.
+            // The committed head stays intact when a retry cannot revalidate the target's current workspace.
+            workspaceReadUnavailable.set(true);
+            HttpResponse<String> restoreReplayWorkspaceReadFailure = send(base, "POST", restorePath, restoreBody,
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(restoreReplayWorkspaceReadFailure.statusCode())
+                    .as(restoreReplayWorkspaceReadFailure.body()).isEqualTo(503);
+            assertThat(restoreReplayWorkspaceReadFailure.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
+                    .doesNotContain("SOURCE_VERSION_NOT_FOUND");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(restoredHead);
         } finally {
             server.stop(0);
             projectRuntime.close();

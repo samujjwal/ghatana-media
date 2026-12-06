@@ -97,12 +97,23 @@ final class MediaDevSpatialRuntime {
 
     // ------------------------------------------------------------------ export
 
-    MediaDevVideoRuntime.VideoResult export(String tenantId, String principalId, ExportRequest request) {
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "spatial_export", tenantId,
-                () -> exportAdmitted(tenantId, principalId, request));
+    MediaDevVideoRuntime.VideoResult export(
+            MediaDevProjectRenderRuntime.RegistrationContext context, ExportRequest request) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(request, "request");
+        if (!context.requestId().equals(request.requestId())) {
+            throw new SecurityException("spatial export request does not match its server-resolved registration context");
+        }
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        requireSourceWorkspace(context, request.artifactId(), request.artifactVersionId());
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "spatial_export", context.tenantId(),
+                () -> exportAdmitted(context, request));
     }
 
-    private MediaDevVideoRuntime.VideoResult exportAdmitted(String tenantId, String principalId, ExportRequest request) {
+    private MediaDevVideoRuntime.VideoResult exportAdmitted(
+            MediaDevProjectRenderRuntime.RegistrationContext context, ExportRequest request) {
+        String tenantId = context.tenantId();
+        String principalId = context.principalId();
         Declaration declaration = request.declaration();
         if (!"EQUIRECTANGULAR".equals(declaration.projection())) {
             throw refused(422, "PROJECTION_NOT_SUPPORTED", "only a declared EQUIRECTANGULAR source can be exported",
@@ -119,20 +130,45 @@ final class MediaDevSpatialRuntime {
             throw refused(422, "VIDEO_LIMIT_EXCEEDED", "the source exceeds the byte ceiling", Map.of());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.spatial.export.v1", source.artifactId(),
-                source.versionId(), source.sha256(), declaration.projection(), declaration.stereoMode(),
+                source.versionId(), source.sha256(), context.workspaceId(), declaration.projection(), declaration.stereoMode(),
                 Integer.toString(declaration.pose().yawFixed()), Integer.toString(declaration.pose().pitchFixed()),
                 Integer.toString(declaration.pose().rollFixed()));
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, source, resolution),
-                () -> produce(tenantId, principalId, request, source, resolution),
+                outputs -> replay(context, tenantId, principalId, outputs, source, resolution),
+                () -> produce(context, tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
 
-    private MediaDevVideoRuntime.VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs,
+    private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String artifactId, String artifactVersionId) {
+        final String sourceWorkspace;
+        try {
+            sourceWorkspace = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                    artifactId, artifactVersionId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(503, "SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact spatial source workspace could not be confirmed; nothing was read or registered");
+        }
+        if (sourceWorkspace == null || sourceWorkspace.isBlank() || !sourceWorkspace.equals(sourceWorkspace.strip())) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(503, "SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact spatial source has no persisted workspace attribution; nothing was read or registered");
+        }
+        if (!context.workspaceId().equals(sourceWorkspace)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+    }
+
+    private MediaDevVideoRuntime.VideoResult replay(
+                                                    MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                    String tenantId, String principalId, List<OutputRef> outputs,
                                                     MediaArtifact source, Resolution resolution) {
+        if (outputs.size() != 1 || !"export".equals(outputs.getFirst().role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE);
+        }
         OutputRef ref = outputs.getFirst();
+        requireReplayWorkspace(context, tenantId, principalId, ref);
         return find(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> {
@@ -142,7 +178,37 @@ final class MediaDevSpatialRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
-    private MediaDevVideoRuntime.VideoResult produce(String tenantId, String principalId, ExportRequest request,
+    private void requireReplayWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String tenantId, String principalId, OutputRef ref) {
+        final MediaArtifact artifact;
+        try {
+            artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
+                    .filter(found -> ref.versionId().equals(found.versionId())).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(503, "SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact spatial output workspace could not be confirmed");
+        }
+        if (artifact == null) throw MediaDevRequestLedger.outputUnavailable(LANE);
+        final String workspaceId;
+        try {
+            workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifact.artifactId(),
+                    artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(503, "SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact spatial output workspace could not be confirmed");
+        }
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(503, "SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the spatial output has no persisted workspace attribution");
+        }
+        if (!context.workspaceId().equals(workspaceId)) {
+            throw new MediaDevVideoRuntime.VideoRefusedException(404, "SPATIAL_EXPORT_NOT_FOUND",
+                    "spatial export is not available in this workspace");
+        }
+    }
+
+    private MediaDevVideoRuntime.VideoResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                     String tenantId, String principalId, ExportRequest request,
                                                      MediaArtifact source, Resolution resolution) {
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
@@ -186,7 +252,7 @@ final class MediaDevSpatialRuntime {
             Path out = dir.resolve("out.mp4");
             Files.write(out, spatial);
             Map<String, Object> verification = verify(in, out, dir, before, request.declaration(), spatial);
-            return register(tenantId, principalId, request, source, resolution, spatial, before, verification);
+            return register(context, tenantId, principalId, request, source, resolution, spatial, before, verification);
         } catch (IOException failure) {
             throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered");
@@ -334,7 +400,9 @@ final class MediaDevSpatialRuntime {
         return text.substring(4);
     }
 
-    private MediaDevVideoRuntime.VideoResult register(String tenantId, String principalId, ExportRequest request,
+    private MediaDevVideoRuntime.VideoResult register(
+                                                      MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                      String tenantId, String principalId, ExportRequest request,
                                                       MediaArtifact source, Resolution resolution, byte[] bytes,
                                                       MediaDevVideoRuntime.Probe before,
                                                       Map<String, Object> verification) {
@@ -359,7 +427,8 @@ final class MediaDevSpatialRuntime {
                 "note", "The projection is the user's declaration checked only against geometry (2:1, no rotation, no "
                         + "existing spatial metadata); the image content is not classified. No quality, rights, approval "
                         + "or production claim."));
-        return video.register(tenantId, principalId, "spatial-" + MediaDevVideoRuntime.shortHash(request.requestId()) + ".mp4",
+        return video.register(context, tenantId, principalId,
+                "spatial-" + MediaDevVideoRuntime.shortHash(request.requestId()) + ".mp4",
                 "video/mp4", KIND, request.requestId(), bytes, lineage, resolution);
     }
 

@@ -34,6 +34,11 @@ describe("central Media UI treatment", () => {
     expect(styles).toContain("outline: 3px solid Highlight; outline-offset: 2px");
   });
 
+  it("allows long project and artifact identities to wrap in their first-use screens", () => {
+    expect(styles).toContain(".media-screen-body--first-use-project,");
+    expect(styles).toContain(".media-screen-body--artifact-intake { min-width: 0; overflow-wrap: anywhere; }");
+  });
+
   it("keeps focus visible when the interactive player is rendered outside a family wrapper", () => {
     const rule = /\.media-interactive-demo-player :focus-visible\s*\{([^}]+)\}/u.exec(styles)?.[1] ?? "";
 

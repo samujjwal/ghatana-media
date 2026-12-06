@@ -9,6 +9,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -140,24 +141,46 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
             String configuredFfmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
             Path ffmpeg = configuredFfmpeg == null || configuredFfmpeg.isBlank()
                     ? null : Path.of(configuredFfmpeg);
+            // The in-process producer context is a local DEV test fixture only. Every actual output still crosses
+            // the authenticated upload API below, which rechecks the current workspace authority from the OIDC token.
+            MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
+                @Override
+                public MediaDevProjectRenderRuntime.Registered register(String requestTenant, String requestPrincipal,
+                        UploadRequest request, String idempotencyKey, byte[] bytes) {
+                    throw new SecurityException("source-rights fixture requires a server-resolved workspace context");
+                }
+
+                @Override
+                public MediaDevProjectRenderRuntime.Registered register(
+                        MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                        String idempotencyKey, byte[] bytes) {
+                    if (!expectedWorkspace.equals(context.workspaceId())) {
+                        throw new SecurityException("source-rights fixture workspace context mismatch");
+                    }
+                    return registerThroughAuthenticatedHttp(runtime, artifacts, baseUrl, ownerBearer,
+                            expectedWorkspace, context.tenantId(), context.principalId(), request, idempotencyKey, bytes);
+                }
+            };
             MediaDevMasterRuntime master = new MediaDevMasterRuntime(runtime, ffmpeg,
                     com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver.unavailable(),
-                    (requestTenant, requestPrincipal, request, idempotencyKey, bytes) ->
-                            registerThroughAuthenticatedHttp(runtime, artifacts, baseUrl, ownerBearer,
-                                    expectedWorkspace, requestTenant, requestPrincipal, request, idempotencyKey, bytes),
+                    registrar,
                     ledger);
-            MediaDevMasterRuntime.StemResult stem = master.generateStem(tenant, principal,
-                    MediaDevMasterSpec.parseStemRequest(Map.of(
-                            "requestId", "source-rights-stem-" + run,
-                            "spec", Map.of("kind", "TONE", "durationMs", 500, "frequencyHz", 440.0))));
-            MediaDevMasterRuntime.MasterResult result = master.master(tenant, principal,
-                    MediaDevMasterSpec.parseMaster(Map.of(
-                            "requestId", "source-rights-master-" + run,
-                            "stems", List.of(Map.of("artifactId", stem.artifact().artifactId(),
-                                    "artifactVersionId", stem.artifact().versionId(), "gainDb", 0.0,
-                                    "pan", 0.0, "startFrame", 0, "fadeInFrames", 0, "fadeOutFrames", 0)),
-                            "durationFrames", 24_000,
-                            "target", Map.of("integratedLufs", -16.0, "truePeakDbtp", -1.0))));
+            var stemRequest = MediaDevMasterSpec.parseStemRequest(Map.of(
+                    "requestId", "source-rights-stem-" + run,
+                    "spec", Map.of("kind", "TONE", "durationMs", 500, "frequencyHz", 440.0)));
+            MediaDevMasterRuntime.StemResult stem = master.generateStem(
+                    fixtureRegistrationContext(identity.toAuthenticatedPrincipal(), expectedWorkspace, stemRequest.requestId()),
+                    tenant, principal, stemRequest);
+            var masterRequest = MediaDevMasterSpec.parseMaster(Map.of(
+                    "requestId", "source-rights-master-" + run,
+                    "stems", List.of(Map.of("artifactId", stem.artifact().artifactId(),
+                            "artifactVersionId", stem.artifact().versionId(), "gainDb", 0.0,
+                            "pan", 0.0, "startFrame", 0, "fadeInFrames", 0, "fadeOutFrames", 0)),
+                    "durationFrames", 24_000,
+                    "target", Map.of("integratedLufs", -16.0, "truePeakDbtp", -1.0)));
+            MediaDevMasterRuntime.MasterResult result = master.master(
+                    fixtureRegistrationContext(identity.toAuthenticatedPrincipal(), expectedWorkspace, masterRequest.requestId()),
+                    tenant, principal, masterRequest);
             Map<String, Object> output = Map.of(
                     "scope", "DEV_ONLY",
                     "wav", Map.of("artifactId", result.wav().artifactId(),
@@ -167,6 +190,19 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                     "report", result.document());
             System.out.println(JSON.writeValueAsString(output));
         }
+    }
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext fixtureRegistrationContext(
+            AuthenticatedPrincipal identity, String workspaceId, String requestId) {
+        return new MediaDevProjectRenderRuntime.RegistrationContext(identity, workspaceId, requestId, operationScope -> {
+            if (!MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE.equals(operationScope)) {
+                throw new SecurityException("source-rights fixture does not authorize this operation");
+            }
+            return new MediaDevProjectRenderRuntime.RegistrationAuthority(identity.tenantId(), identity.principalId(),
+                    workspaceId, operationScope,
+                    MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                    null, null, null, null);
+        });
     }
 
     /**

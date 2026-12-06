@@ -230,7 +230,13 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         ensureOpen();
         Actor actor = actor(tenantId, principalId);
         requireDevWorkspaceOwner(actor, projectId);
-        return engine.restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId, validateTarget);
+        // The engine intentionally resolves an exact command replay before reading its target or invoking this
+        // validator. A restore replay must still prove that its immutable source references remain current in the
+        // caller's workspace; otherwise an old receipt would bypass the route's current workspace correspondence
+        // check. Validate the owner-scoped immutable target before entering either the replay or commit path.
+        Revision target = engine.revision(actor, projectId, targetRevisionId);
+        validateTarget.accept(target);
+        return engine.restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId);
     }
 
     public static String developmentWorkspaceId(String tenantId, String principalId) {

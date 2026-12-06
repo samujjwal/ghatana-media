@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -74,7 +75,7 @@ class MediaDevAudioRestorationUnitTest {
                     MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
             var restore = new RestoreRequest("restore-id", source.artifactId(), source.versionId(),
                     new Operations(null, null, new Denoise(12, -50, false), null));
-            assertThatThrownBy(() -> audio.restore("tenant", "owner", restore))
+            assertThatThrownBy(() -> audio.restore(registrationContext("restore-id"), "tenant", "owner", restore))
                     .isInstanceOfSatisfying(AudioRefusedException.class,
                             refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED"));
             var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
@@ -158,6 +159,32 @@ class MediaDevAudioRestorationUnitTest {
                 "contentType", "audio/wav");
     }
 
+    @Test
+    void restorationRequiresContextBoundToTheExactActorAndRequestBeforeSourceLookup() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, mock(RightsConsentResolver.class),
+                MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null,
+                Duration.ofSeconds(2));
+        var request = new RestoreRequest("restore-id", "source", "source-version",
+                new Operations(null, null, new Denoise(12, -50, false), null));
+
+        assertThatThrownBy(() -> audio.restore(registrationContext("another-request"), "tenant", "owner", request))
+                .isInstanceOf(SecurityException.class);
+
+        verifyNoInteractions(runtime, registrar);
+    }
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(String requestId) {
+        String workspaceId = "workspace-a";
+        var principal = new AuthenticatedPrincipal("tenant", "owner", Instant.EPOCH);
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId,
+                operationScope -> new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                        "tenant", "owner", workspaceId, operationScope,
+                        MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                        null, null, null, null));
+    }
+
     private static void stubComparisonReport(MediaRuntime runtime, Map<String, Object> metadata,
                                              String digest, byte[] bytes) throws Exception {
         var report = new MediaArtifact("tenant", "owner", "report", "report-version", "compare.json",
@@ -195,7 +222,7 @@ class MediaDevAudioRestorationUnitTest {
                 MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
         var restore = new RestoreRequest("restore-id", oversized.artifactId(), oversized.versionId(),
                 new Operations(null, null, new Denoise(12, -50, false), null));
-        assertThatThrownBy(() -> audio.restore("tenant", "owner", restore))
+        assertThatThrownBy(() -> audio.restore(registrationContext("restore-id"), "tenant", "owner", restore))
                 .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
                     assertThat(refused.status()).isEqualTo(422);
                     assertThat(refused.code()).isEqualTo("AUDIO_LIMIT_EXCEEDED");

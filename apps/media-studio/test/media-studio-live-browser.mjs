@@ -201,14 +201,28 @@ try {
   assert.equal(canonicalList.status(), 200);
   assert.equal(new URL(canonicalList.url()).searchParams.get("workspaceId"), workspaceId);
   await contextPage.getByRole("heading", { name: "Create an empty project" }).waitFor();
+  await contextPage.setViewportSize({ width: 375, height: 812 });
+  const narrowLayout = await contextPage.evaluate(() => ({
+    viewportWidth: document.documentElement.clientWidth,
+    documentWidth: document.documentElement.scrollWidth,
+    bodyWidth: document.body.scrollWidth,
+  }));
+  assert.equal(narrowLayout.viewportWidth, 375, "the existing Studio screen is evaluated at a narrow viewport");
+  assert.ok(narrowLayout.documentWidth <= narrowLayout.viewportWidth && narrowLayout.bodyWidth <= narrowLayout.viewportWidth,
+    `the project screen must not overflow horizontally at 375px: ${JSON.stringify(narrowLayout)}`);
 
   const title = `Media Studio browser project ${crypto.randomUUID()}`;
-  await contextPage.getByLabel("Project name").fill(title);
+  const projectName = contextPage.getByLabel("Project name");
+  await projectName.fill(title);
+  await projectName.press("Tab");
+  const createProjectButton = contextPage.getByRole("button", { name: "Create project", exact: true });
+  assert.equal(await createProjectButton.evaluate((button) => button === document.activeElement), true,
+    "keyboard tab order exposes the named create action immediately after its project-name input");
   const createResponse = contextPage.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/dev/v1/projects");
   const listAfterCreateResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === "/api/v1/projects");
-  await contextPage.getByRole("button", { name: "Create project", exact: true }).click();
+  await contextPage.keyboard.press("Enter");
   const created = await createResponse;
   assert.equal(created.status(), 201);
   const createdBody = await created.json();
@@ -363,6 +377,28 @@ try {
       "recovery must inspect the same upload ID after page and launcher restart");
     assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
       "recovery must complete the same upload session");
+    const beginResponses = observed.responses.filter(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads");
+    assert.equal(beginResponses.length, 1, "the one source file creates one upload session");
+    assert.equal(beginResponses[0].status, 201, "Shared-authorized upload begin is acknowledged");
+    const inspectionResponses = observed.responses.filter(({ method, path }) =>
+      method === "GET" && path === `/api/v1/artifacts/uploads/${uploadId}`);
+    assert.equal(inspectionResponses.length, 1, "restart recovery reads the existing upload session once");
+    assert.equal(inspectionResponses[0].status, 200, "the same persisted upload is observable after restart");
+    const retriedChunkRequests = observed.requests.filter(({ method, path }) =>
+      method === "PUT" && path === `/api/v1/artifacts/uploads/${uploadId}/chunks/1`);
+    assert.equal(retriedChunkRequests.length, 2, "the interrupted chunk is retried once against the same upload");
+    const retriedChunkResponses = observed.responses.filter(({ method, path }) =>
+      method === "PUT" && path === `/api/v1/artifacts/uploads/${uploadId}/chunks/1`);
+    assert.equal(retriedChunkResponses.length, 1, "the retry receives one server response");
+    assert.equal(retriedChunkResponses[0].status, 200, "the resumed chunk is acknowledged");
+    const completionResponses = observed.responses.filter(({ method, path }) =>
+      method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`);
+    assert.equal(completionResponses.length, 1, "recovery finalizes the original upload exactly once");
+    assert.equal(completionResponses[0].status, 201, "the resumed upload registers one immutable artifact");
+    const uploadMutations = observed.requests.filter(({ method, path }) =>
+      ["POST", "PUT"].includes(method) && path.startsWith(`/api/v1/artifacts/uploads/${uploadId}`));
+    assert.ok(uploadMutations.every(({ principal }) => principal === principalId),
+      "each upload mutation stays bound to the principal from the verified OIDC context");
     emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactSha256: artifactMatch[2] });
     emit({ event: "done" });
   }

@@ -32,6 +32,7 @@ describe("FirstUseProjectScreen protected project data", () => {
 
     expect(ready).toContain('aria-describedby="create-project-confirmation"');
     expect(ready).toContain('id="create-project-confirmation"');
+    expect(ready).toContain('media-screen-body--first-use-project');
 
     const unavailable = renderToStaticMarkup(React.createElement(FirstUseProjectScreen, {
       ...baseProps,

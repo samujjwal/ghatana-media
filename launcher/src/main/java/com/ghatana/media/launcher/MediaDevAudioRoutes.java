@@ -36,6 +36,13 @@ final class MediaDevAudioRoutes {
 
     private final MediaDevAudioRestorationRuntime audio;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
 
     private static final class OperationOutcomeFailure extends RuntimeException {
         private final int status;
@@ -48,8 +55,14 @@ final class MediaDevAudioRoutes {
     }
 
     MediaDevAudioRoutes(MediaDevAudioRestorationRuntime audio, MediaRuntime runtime) {
+        this(audio, runtime, null);
+    }
+
+    MediaDevAudioRoutes(MediaDevAudioRestorationRuntime audio, MediaRuntime runtime,
+                        RegistrationContextResolver registrationContextResolver) {
         this.audio = audio;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) { return path.startsWith("/dev/v1/audio/"); }
@@ -68,6 +81,14 @@ final class MediaDevAudioRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact source artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current workspace authorization and canonical source ownership are unavailable",
+                    Map.of());
         } catch (MediaDevAudioRestorationRuntime.AudioRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -117,8 +138,12 @@ final class MediaDevAudioRoutes {
                     } catch (RuntimeException invalid) {
                         throw operationRejected(invalid);
                     }
+                    var context = sourceWorkspace(exchange, tenantId, principalId, request.requestId(),
+                            request.input1().artifactId(), request.input1().versionId());
                     try {
-                        result = audio.suppressNoise(tenantId, principalId, request);
+                        result = audio.suppressNoise(context, tenantId, principalId, request);
+                    } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+                        throw authorityFailure;
                     } catch (RuntimeException failure) {
                         throw operationFailure(failure);
                     }
@@ -128,7 +153,9 @@ final class MediaDevAudioRoutes {
                     var request = new MediaDevAudioRestorationRuntime.RestoreRequest(
                             string(body.get("requestId"), "requestId"), string(body.get("artifactId"), "artifactId"),
                             string(body.get("artifactVersionId"), "artifactVersionId"), operations(body.get("operations")));
-                    result = audio.restore(tenantId, principalId, request);
+                    var context = sourceWorkspace(exchange, tenantId, principalId, request.requestId(),
+                            request.artifactId(), request.artifactVersionId());
+                    result = audio.restore(context, tenantId, principalId, request);
                 }
                 out.json(exchange, result.replayed() ? 200 : 201,
                         capabilityRequest ? operationResultView(result) : view(result));
@@ -140,7 +167,9 @@ final class MediaDevAudioRoutes {
                         versionRef(body.get("restored"), "restored"),
                         body.get("reference") == null ? null : versionRef(body.get("reference"), "reference"),
                         transcript(body.get("transcript")));
-                var result = audio.compare(tenantId, principalId, request);
+                var context = sourceWorkspace(exchange, tenantId, principalId, request.requestId(),
+                        request.source().artifactId(), request.source().artifactVersionId());
+                var result = audio.compare(context, tenantId, principalId, request);
                 out.json(exchange, result.replayed() ? 200 : 201, view(result));
             }
             return;
@@ -164,6 +193,16 @@ final class MediaDevAudioRoutes {
             return;
         }
         out.error(exchange, 404, "NOT_FOUND", "Audio route not found", Map.of());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        if (registrationContextResolver == null) {
+            throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+        }
+        return registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId);
     }
 
     private static Map<String, Object> view(MediaDevAudioRestorationRuntime.AudioOutput result) {

@@ -642,7 +642,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       ? "Workspace access is unavailable. Artifact data is hidden until access is granted."
       : "Workspace access could not be confirmed. Artifact data is hidden.";
   return <MediaTaskScreen {...flow}>
-    <section className="media-screen-body" aria-labelledby="artifact-intake-title">
+    <section className="media-screen-body media-screen-body--artifact-intake" aria-labelledby="artifact-intake-title">
       <header>
         <h3 id="artifact-intake-title">{heading}</h3>
         {mayShowProjectedData && <p>
@@ -677,7 +677,8 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         {selectedFileCount !== undefined && <p role="status" aria-live="polite" aria-atomic="true">
           {selectedFileCount === 0
             ? "No source files are selected locally."
-            : selectedFileCount === 1 ? "1 source file is selected locally." : `${selectedFileCount} source files are selected locally.`}
+            : selectedFileCount === 1 ? "1 source file is selected locally."
+              : `${selectedFileCount} source files are selected locally. Choose one source file at a time to upload.`}
         </p>}
         {uploadCapability?.runtimeAdmission === "ADMITTED" ? <button type="button" disabled={!selectedFile || locked || transfer?.state === "uploading"} onClick={() => { void startUpload(); }}>
           Upload selected source

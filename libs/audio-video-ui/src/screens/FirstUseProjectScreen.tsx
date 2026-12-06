@@ -140,7 +140,7 @@ export function FirstUseProjectScreen({ project, onProjectNameDraftChange, actio
   const flowActions = actions.filter((action) => action.id !== "media.action.create-project");
   const mayShowProjectData = project.accessState === "resolved";
   return <MediaTaskScreen {...flow} actions={flowActions} actionPort={actionPort}>
-    <section className="media-screen-body" aria-labelledby="first-use-project-title">
+    <section className="media-screen-body media-screen-body--first-use-project" aria-labelledby="first-use-project-title">
       <header>
         <h3 id="first-use-project-title">{heading}</h3>
         {mayShowProjectData && project.workspaceName && <p>Workspace: {project.workspaceName}</p>}

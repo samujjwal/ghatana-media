@@ -1,5 +1,6 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -113,8 +114,19 @@ class MediaDevSimulationIT {
             JsonNode newton = solveThroughInstalledClient(sdkConsumer, newtonRequestId,
                     scenario(m("type", "NEWTON_CONSTANT_FORCE", "mass", q(2000, "g"), "force", q(6000, "mN")),
                             m("position", q(0, "m"), "velocity", q(0, "m/s")), solverPolicy(2000, "ms", 0.5, 1e-4, 1000, "ADAPTIVE")));
+            String localOwnerWorkspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            assertArtifactWorkspace(tenant, principal, newton.path("resultArtifact"), localOwnerWorkspace);
+            assertArtifactWorkspace(tenant, principal, newton.path("plotArtifact"), localOwnerWorkspace);
             JsonNode newtonDoc = stored(newton);
             JsonNode newtonLast = lastRow(newtonDoc);
+            assertThat(newtonDoc.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(newtonDoc.path("evidenceClass").asString())
+                    .isEqualTo("DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+            assertThat(newtonDoc.path("productionEligible").asBoolean()).isFalse();
+            assertThat(newtonDoc.path("requestId").asString()).isEqualTo(newtonRequestId);
+            assertThat(newtonDoc.path("scenarioSha256").asString()).matches("[a-f0-9]{64}")
+                    .isEqualTo(newton.path("lineage").path("scenarioSha256").asString());
+            assertThat(newtonDoc.path("trace").path("units").asString()).isEqualTo("SI");
             assertThat(newtonLast.get(0).asDouble()).isEqualTo(2.0);
             assertThat(newtonLast.get(5).asDouble()).as("a = F/m").isEqualTo(3.0);
             assertThat(newtonLast.get(3).asDouble()).isCloseTo(6.0, within(1e-12));
@@ -224,6 +236,9 @@ class MediaDevSimulationIT {
                     m("x", q(0, "m"), "y", q(y0, "m"), "speed", q(speed, "m/s"), "angle", q(angle, "rad")), withImpact(solverPolicy(30.0, "s", 0.1, 1e-5, 5000, "ADAPTIVE")));
             animated.put("render", m("plot", true, "video", true));
             JsonNode anim = solve("anim-" + run, animated, 201);
+            assertArtifactWorkspace(tenant, principal, anim.path("resultArtifact"), localOwnerWorkspace);
+            assertArtifactWorkspace(tenant, principal, anim.path("plotArtifact"), localOwnerWorkspace);
+            assertArtifactWorkspace(tenant, principal, anim.path("videoArtifact"), localOwnerWorkspace);
             JsonNode animDoc = stored(anim);
             double tFlight = (vy0 + Math.sqrt(vy0 * vy0 + 2 * G * y0)) / G;
             assertThat(animDoc.path("impact").path("timeSeconds").asDouble()).isCloseTo(tFlight, within(1e-9));
@@ -334,6 +349,8 @@ class MediaDevSimulationIT {
                     m("id", "energy", "observable", "TOTAL_ENERGY", "aggregate", "FINAL", "op", "GE", "limit", q(0.01, "J"))));
             String passed15RequestId = "validated-" + run;
             JsonNode passed15 = solveThroughInstalledClient(sdkConsumer, passed15RequestId, satisfied);
+            assertArtifactWorkspace(tenant, principal, passed15.path("resultArtifact"), localOwnerWorkspace);
+            assertArtifactWorkspace(tenant, principal, passed15.path("plotArtifact"), localOwnerWorkspace);
             assertThat(passed15.path("outcome").asString()).isEqualTo("COMPLETED");
             String passed15SimulationId = passed15.path("simulationId").asString();
             String passed15ArtifactSha = passed15.path("resultArtifact").path("sha256").asString();
@@ -759,6 +776,26 @@ class MediaDevSimulationIT {
 
     private static int rowsOfKind(String tenant, String principal, String requestId, String kind) throws Exception {
         return count(tenant, principal, "(metadata_json LIKE ? AND metadata_json LIKE ?)", "%" + requestId + "%", "%\"kind\":\"" + kind + "\"%");
+    }
+
+    /** Confirms immutable artifact-version ownership in PostgreSQL for this local DEV-only owner workspace. */
+    private static void assertArtifactWorkspace(String tenant, String principal, JsonNode artifact,
+                                                String expectedWorkspace) throws Exception {
+        assertThat(artifact.path("artifactId").asString()).isNotBlank();
+        assertThat(artifact.path("artifactVersionId").asString()).isNotBlank();
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT workspace_id FROM media_artifacts "
+                     + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifact.path("artifactId").asString());
+            statement.setString(4, artifact.path("artifactVersionId").asString());
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact registered artifact version exists").isTrue();
+                assertThat(row.getString("workspace_id")).isEqualTo(expectedWorkspace);
+                assertThat(row.next()).as("one exact registered artifact version row").isFalse();
+            }
+        }
     }
 
     private static int count(String tenant, String principal, String predicate, String a, String b) throws Exception {

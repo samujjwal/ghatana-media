@@ -272,6 +272,8 @@
 .media-task-flow ol { padding-inline-start: 1.5rem; }
 .media-task-flow [role="status"]:not(.gh-empty-state) { border-inline-start: .2rem solid Highlight; padding-inline-start: .65rem; }
 .media-task-flow .media-screen-body { display: grid; gap: var(--media-space-standard); }
+.media-task-flow .media-screen-body--first-use-project,
+.media-task-flow .media-screen-body--artifact-intake { min-width: 0; overflow-wrap: anywhere; }
 .media-task-flow .media-screen-body > header { display: grid; gap: var(--media-space-compact); }
 .media-task-flow .media-screen-body > ul,
 .media-task-flow .media-screen-body > ol { margin: 0; }

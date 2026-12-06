@@ -43,11 +43,21 @@ final class MediaDevSpatialRoutes {
     private final MediaDevSpatialRuntime spatial;
     private final MediaDevInteractiveDemoRuntime demos;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
 
-    MediaDevSpatialRoutes(MediaDevSpatialRuntime spatial, MediaDevInteractiveDemoRuntime demos, MediaRuntime runtime) {
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
+
+    MediaDevSpatialRoutes(MediaDevSpatialRuntime spatial, MediaDevInteractiveDemoRuntime demos, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver) {
         this.spatial = spatial;
         this.demos = demos;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -116,7 +126,11 @@ final class MediaDevSpatialRoutes {
                     new TypeReference<Map<String, Object>>() { });
             if (body == null) throw new IllegalArgumentException("request body is required");
             if (EXPORTS.equals(path)) {
-                var result = spatial.export(tenantId, principalId, parseExport(body));
+                MediaDevSpatialRuntime.ExportRequest request = parseExport(body);
+                MediaDevProjectRenderRuntime.RegistrationContext context = registrationContextResolver.resolve(
+                        exchange, tenantId, principalId, request.requestId(), request.artifactId(),
+                        request.artifactVersionId());
+                var result = spatial.export(context, request);
                 out.json(exchange, result.replayed() ? 200 : 201, exportView(result));
             } else if (VIEWPORTS.equals(path)) {
                 var viewport = spatial.viewport(tenantId, principalId, parseViewport(body));

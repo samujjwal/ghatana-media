@@ -22,8 +22,9 @@ describe("ArtifactIntakeScreen local source selection", () => {
     const files = [new File(["a"], "one.mp4"), new File(["b"], "two.wav")];
     fireEvent.change(input, { target: { files } });
 
-    const announcement = screen.getByText("2 source files are selected locally.");
+    const announcement = screen.getByText(/2 source files are selected locally/u);
     expect(announcement.getAttribute("role")).toBe("status");
+    expect(announcement.textContent).toContain("Choose one source file at a time to upload.");
     expect(onSourceFilesSelected).toHaveBeenCalledWith(files);
   });
 

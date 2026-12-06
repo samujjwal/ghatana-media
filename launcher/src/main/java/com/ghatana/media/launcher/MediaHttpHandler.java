@@ -377,7 +377,10 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     MediaHttpHandler withDevAudio(MediaDevAudioRestorationRuntime audio) {
-        this.devAudio = audio == null ? null : new MediaDevAudioRoutes(audio, runtime);
+        this.devAudio = audio == null ? null : new MediaDevAudioRoutes(audio, runtime,
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        audioSourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId));
         return this;
     }
 
@@ -392,7 +395,10 @@ public final class MediaHttpHandler implements HttpHandler {
         this.devVideo = videoRuntime == null ? null : new MediaDevVideoRoutes(videoRuntime, runtime);
         this.devSpatial = videoRuntime == null ? null : new MediaDevSpatialRoutes(
                 new MediaDevSpatialRuntime(runtime, videoRuntime),
-                new MediaDevInteractiveDemoRuntime(runtime, videoRuntime), runtime);
+                new MediaDevInteractiveDemoRuntime(runtime, videoRuntime), runtime,
+                (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) ->
+                        sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId));
         return this;
     }
 
@@ -2894,6 +2900,11 @@ public final class MediaHttpHandler implements HttpHandler {
     private String requireSelectedWorkspaceProducerAuthority(
             HttpExchange exchange, String tenantId, String principalId, String operationScope) {
         String selectedWorkspace = selectedWorkspacePreference(tenantId, principalId);
+        if (selectedWorkspace == null && localDevOwnerAuthority(exchange)
+                && isArtifactUploadProducerScope(operationScope)) {
+            if (devProjectTimeline == null) throw new WorkspaceProducerAuthorityUnavailableException();
+            selectedWorkspace = devProjectTimeline.workspaceId(tenantId, principalId);
+        }
         if (selectedWorkspace == null) throw new WorkspaceProducerAuthorityUnavailableException();
         return requireCurrentWorkspaceProducerAuthority(exchange, selectedWorkspace, operationScope);
     }
@@ -2905,7 +2916,24 @@ public final class MediaHttpHandler implements HttpHandler {
      */
     private String requireCurrentWorkspaceProducerAuthority(
             HttpExchange exchange, String workspaceId, String operationScope) {
+        if (localDevOwnerAuthority(exchange) && isArtifactUploadProducerScope(operationScope)) {
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")
+                    || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                throw new WorkspaceProducerAuthorityDeniedException();
+            }
+            if (devProjectTimeline == null) throw new WorkspaceProducerAuthorityUnavailableException();
+            String ownerWorkspace = devProjectTimeline.workspaceId(principal.tenantId(), principal.principalId());
+            if (!ownerWorkspace.equals(workspaceId)) throw new WorkspaceProducerAuthorityDeniedException();
+            return ownerWorkspace;
+        }
         return resolveCurrentWorkspaceProducerAuthority(exchange, workspaceId, operationScope).workspaceId();
+    }
+
+    private static boolean isArtifactUploadProducerScope(String operationScope) {
+        return MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE.equals(operationScope)
+                || MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE.equals(operationScope)
+                || MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE.equals(operationScope);
     }
 
     private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
@@ -2957,10 +2985,29 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevProjectRenderRuntime.RegistrationContext sourceArtifactRegistrationContext(
             HttpExchange exchange, String tenantId, String principalId, String requestId,
             String artifactId, String artifactVersionId) {
+        return sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId, false);
+    }
+
+    /** Audio's existing stale-version contract is 409 for an owned artifact; the runtime rejects before effects. */
+    private MediaDevProjectRenderRuntime.RegistrationContext audioSourceArtifactRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        return sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                artifactId, artifactVersionId, true);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceArtifactRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId, boolean allowCurrentVersionForStaleRequest) {
+        final String persistedVersionId;
         try {
-            runtime.artifact(tenantId, principalId, artifactId)
-                    .filter(artifact -> artifact.versionId().equals(artifactVersionId))
+            var artifact = runtime.artifact(tenantId, principalId, artifactId)
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            if (!allowCurrentVersionForStaleRequest && !artifact.versionId().equals(artifactVersionId)) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            persistedVersionId = artifact.versionId();
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) {
             throw missing;
         } catch (RuntimeException unavailable) {
@@ -2968,7 +3015,7 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         final String workspaceId;
         try {
-            workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifactId, artifactVersionId)
+            workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifactId, persistedVersionId)
                     .orElse(null);
         } catch (RuntimeException unavailable) {
             throw new WorkspaceProducerAuthorityUnavailableException();

@@ -84,6 +84,9 @@ class PostgresqlMediaOutboxPublisherCrashProcessTest {
                 awaitAcceptance(firstPublisher, acceptedMarker, firstLog, eventId.toString());
                 assertThat(publishedAt(eventId)).isNull();
                 assertThat(attemptStatuses(eventId)).containsExactly("CLAIMED");
+                assertThat(firstPublisher.isAlive())
+                        .as("publisher remains blocked after destination acceptance and before PostgreSQL ACK")
+                        .isTrue();
                 firstPublisher.destroyForcibly();
                 assertThat(firstPublisher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             } finally {
