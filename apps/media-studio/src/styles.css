@@ -11,3 +11,9 @@
 .media-studio button { margin: .35rem; }
 .media-studio [aria-label="Exact artifact version"] { min-width: 0; max-width: 100%; }
 .media-studio [aria-label="Exact artifact version"] dd { min-width: 0; overflow-wrap: anywhere; }
+.media-studio-project-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.media-studio-project-head-refresh:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 600px) {
+  .media-studio-project-workspace-header { align-items: stretch; flex-direction: column; gap: .25rem; }
+  .media-studio-project-head-refresh { width: 100%; max-width: 100%; margin-inline: 0 !important; }
+}
