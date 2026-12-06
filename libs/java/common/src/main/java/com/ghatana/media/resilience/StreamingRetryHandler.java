@@ -9,7 +9,10 @@ package com.ghatana.media.resilience;
 import com.ghatana.media.config.TimeoutConfig;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
@@ -143,14 +146,12 @@ public class StreamingRetryHandler {
             } catch (Exception e) {
                 // Cancellation is terminal even when a caller's retry predicate is broad.
                 // Preserve it so fallback callers cannot mistake cancellation for exhaustion.
-                if (e instanceof CancellationException cancellation) {
-                    throw cancellation;
-                }
-                if (e instanceof com.ghatana.core.exception.CancellationException cancellation) {
+                RuntimeException detectedCancellation = cancellationCause(e);
+                if (detectedCancellation != null) {
                     // Keep Shared's platform cancellation terminal too. RetryPolicy in
                     // libs/common applies the same rule, and a broad predicate must not
                     // restart work cancelled by either runtime contract.
-                    throw cancellation;
+                    throw detectedCancellation;
                 }
                 lastException = e;
 
@@ -181,6 +182,17 @@ public class StreamingRetryHandler {
         // Should never reach here
         throw new StreamingRetryExhaustedException(
             "Unexpected retry exhaustion for: " + context, lastException, attempt);
+    }
+
+    private static RuntimeException cancellationCause(Throwable failure) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof CancellationException
+                    || current instanceof com.ghatana.core.exception.CancellationException) {
+                return (RuntimeException) current;
+            }
+        }
+        return null;
     }
 
     /**

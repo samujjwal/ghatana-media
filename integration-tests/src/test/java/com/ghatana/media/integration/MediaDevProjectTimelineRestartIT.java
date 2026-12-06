@@ -121,14 +121,18 @@ class MediaDevProjectTimelineRestartIT {
     void ownerProjectTimelineCanBeReopenedAfterLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-project-" + run;
-        String principal = "media-dev-owner-" + run;
+        String subject = "media-dev-owner-" + run;
+        String principal = null;
         String bucket = "media-dev-project-" + run;
         String schema = "media_dev_" + run;
+        String authSchema = "media_auth_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-project-services-");
         Path log = Files.createTempFile("media-dev-project-process-", ".log");
         Process launcher = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
         try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -138,18 +142,54 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port, schema, run);
-            String token = issueDevToken(tenant, principal, true);
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-project-timeline-" + run)
+                    .algorithm(JWSAlgorithm.RS256).generate();
+            idp = oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+            createSchema(authSchema);
+            String authJdbcUrl = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipIssuedAt = Instant.now().minusSeconds(1);
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal, workspaceId,
+                    UUID.randomUUID().toString(), 1, "ACTIVE", membershipIssuedAt,
+                    membershipIssuedAt.plusSeconds(900), null, Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.create-project.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1",
+                            "media.operation.project-timeline.read.v1",
+                            "media.operation.project-timeline.write.v1"));
+            authGateway = MediaSharedAuthGatewayFixture.start(services.resolve("shared-auth"), authJdbcUrl,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
+                    "ghatana-media", "workspace-membership");
+            environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            List<String> permissions = List.of("media:project:dev:read", "media:project:dev:write",
+                    "media:project:dev:create", "media:artifact:create", "media:artifact:read", "media:artifact:write");
+            String token = issueOidcToken(signingKey, issuer, tenant, subject, permissions);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            selectWorkspaceContext(port, tenant, token, workspaceId);
 
             HttpResponse<String> context = send(port, tenant, token, "GET", "/dev/v1/context", null);
             assertThat(context.statusCode()).as(context.body()).isEqualTo(200);
             JsonNode contextBody = JSON.readTree(context.body());
             assertThat(contextBody.path("scope").asString()).isEqualTo("DEV_ONLY");
             assertThat(contextBody.path("authority").asString())
-                    .contains("no Shared membership or production authority");
-            String workspaceId = contextBody.path("selectedAuthorizedWorkspaceId").asString();
-            assertThat(workspaceId).startsWith("dev-workspace.");
+                    .contains("verified OIDC identity; current Shared membership is required per workspace operation");
+            assertThat(contextBody.path("selectedAuthorizedWorkspaceId").asString()).isEqualTo(workspaceId);
 
             String requestId = "dev-project-create-" + run;
             HttpResponse<String> created = send(port, tenant, token, "POST", "/dev/v1/projects",
@@ -203,15 +243,16 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(JSON.readTree(replay.body()).path("project").path("projectId").asString())
                     .isEqualTo(projectId);
 
-            String otherOwnerToken = issueDevToken(tenant, "media-dev-other-" + run);
+            String otherOwnerToken = issueOidcToken(signingKey, issuer, tenant, "media-dev-other-" + run,
+                    List.of("media:project:dev:read"));
             HttpResponse<String> wrongOwner = send(port, tenant, otherOwnerToken, "GET",
                     "/dev/v1/projects/" + projectId, null);
-            assertThat(wrongOwner.statusCode()).as(wrongOwner.body()).isEqualTo(403);
+            assertThat(wrongOwner.statusCode()).as(wrongOwner.body()).isEqualTo(404);
             assertProjectAccessDeniedWithoutDisclosure(wrongOwner, projectId, initialRevisionId,
                     timelineRevisionId, "Restart-persisted project");
 
             String otherTenant = "tenant-dev-other-" + run;
-            String otherTenantToken = issueDevToken(otherTenant, principal);
+            String otherTenantToken = issueOidcToken(signingKey, issuer, otherTenant, subject, permissions);
             HttpResponse<String> wrongTenant = send(port, otherTenant, otherTenantToken, "GET",
                     "/dev/v1/projects/" + projectId, null);
             assertThat(wrongTenant.statusCode()).as(wrongTenant.body()).isEqualTo(404);
@@ -234,7 +275,10 @@ class MediaDevProjectTimelineRestartIT {
                     authoredId, timelineRevisionId, artifactId, artifactVersion, run);
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (authGateway != null) authGateway.close();
+            if (idp != null) idp.stop(0);
             dropSchema(schema);
+            dropSchema(authSchema);
             deleteBucket(bucket);
             Files.deleteIfExists(log);
             if (Files.exists(services)) try (var paths = Files.walk(services)) {

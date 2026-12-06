@@ -408,7 +408,8 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY deterministic 2D animation render routes (J-12). */
     MediaHttpHandler withDevAnimation(MediaDevAnimationRuntime animationRuntime) {
-        this.devAnimation = animationRuntime == null ? null : new MediaDevAnimationRoutes(animationRuntime, runtime);
+        this.devAnimation = animationRuntime == null ? null
+                : new MediaDevAnimationRoutes(animationRuntime, runtime, this::simulationRegistrationContext);
         return this;
     }
 

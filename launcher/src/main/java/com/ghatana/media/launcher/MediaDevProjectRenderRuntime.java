@@ -74,8 +74,7 @@ public final class MediaDevProjectRenderRuntime {
         /** Authority-bound registration path for callers that have a server-resolved workspace target. */
         default Registered register(RegistrationContext context, UploadRequest request,
                                     String idempotencyKey, byte[] bytes) {
-            Objects.requireNonNull(context, "context");
-            return register(context.tenantId(), context.principalId(), request, idempotencyKey, bytes);
+            throw new SecurityException("output registrar does not support authority-bound registration");
         }
     }
 

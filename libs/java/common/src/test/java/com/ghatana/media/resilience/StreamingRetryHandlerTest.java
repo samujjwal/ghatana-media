@@ -183,6 +183,37 @@ class StreamingRetryHandlerTest {
     }
 
     @Test
+    @DisplayName("Wrapped cancellation is terminal and is not retried or converted to fallback")
+    void wrappedCancellationIsTerminalEvenWhenRetryPredicateAcceptsEveryFailure() {
+        StreamingRetryHandler handler = StreamingRetryHandler.builder()
+            .maxRetries(3)
+            .initialDelay(Duration.ofMillis(1))
+            .build();
+
+        for (RuntimeException cancellation : java.util.List.of(
+                new CancellationException("caller cancelled"),
+                new com.ghatana.core.exception.CancellationException("platform cancelled"))) {
+            AtomicInteger calls = new AtomicInteger();
+            RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> handler.executeWithRetry(() -> {
+                    calls.incrementAndGet();
+                    throw new java.util.concurrent.CompletionException(
+                        new java.util.concurrent.ExecutionException(cancellation));
+                }, "wrapped cancellation", ignored -> true));
+
+            assertSame(cancellation, thrown, "wrapped cancellation identity should be preserved");
+            assertEquals(1, calls.get(), "wrapped cancellation must not trigger retry");
+
+            assertSame(cancellation, assertThrows(RuntimeException.class,
+                () -> handler.executeWithFallback(() -> {
+                    throw new java.util.concurrent.CompletionException(
+                        new java.util.concurrent.ExecutionException(cancellation));
+                }, "fallback", "wrapped cancellation")),
+                "wrapped cancellation must not be converted to fallback");
+        }
+    }
+
+    @Test
     @DisplayName("Interrupting retry backoff stops retries and preserves interruption")
     void interruptDuringBackoffStopsRetriesAndDoesNotReturnFallback() throws Exception {
         StreamingRetryHandler handler = StreamingRetryHandler.builder()

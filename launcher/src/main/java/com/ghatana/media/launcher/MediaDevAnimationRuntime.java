@@ -324,16 +324,32 @@ final class MediaDevAnimationRuntime {
     // ------------------------------------------------------------------ render
 
     Render render(String tenantId, String principalId, RenderRequest request) {
+        return render(null, tenantId, principalId, request);
+    }
+
+    Render render(MediaDevProjectRenderRuntime.RegistrationContext context, RenderRequest request) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(request, "request");
+        if (!context.requestId().equals(request.requestId())) {
+            throw new SecurityException("animation request does not match its server-resolved registration context");
+        }
+        return render(context, context.tenantId(), context.principalId(), request);
+    }
+
+    private Render render(MediaDevProjectRenderRuntime.RegistrationContext context,
+                          String tenantId, String principalId, RenderRequest request) {
         Objects.requireNonNull(request, "request");
         // Parse and budget first: an invalid or over-budget spec costs no permit, no lookup and no rights call.
         MediaDevAnimationSpec.Parsed parsed = MediaDevAnimationSpec.parse(request.spec());
+        if (context != null) context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "animation_render", tenantId,
-                () -> renderAdmitted(tenantId, principalId, request, parsed));
+                () -> renderAdmitted(context, tenantId, principalId, request, parsed));
     }
 
-    private Render renderAdmitted(String tenantId, String principalId, RenderRequest request,
+    private Render renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, RenderRequest request,
                                   MediaDevAnimationSpec.Parsed parsed) {
-        List<ResolvedAsset> assets = resolveAssets(tenantId, principalId, parsed);
+        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed);
         String specJson = canonicalJson(parsed.canonical());
         String specSha = MediaDevProjectRenderRuntime.sha256Hex(specJson);
         StringBuilder assetDigests = new StringBuilder();
@@ -347,19 +363,22 @@ final class MediaDevAnimationRuntime {
                 : MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
                         assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, request.requestId(), specSha, outputs),
-                () -> produce(tenantId, principalId, request, parsed, specSha, assets),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), specSha, outputs),
+                () -> produce(context, tenantId, principalId, request, parsed, specSha, assets),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId())),
                 AnimationRequestReusedException::new);
     }
 
-    private Render replay(String tenantId, String principalId, String requestId, String specSha, List<OutputRef> outputs) {
+    private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
+                          String tenantId, String principalId, String requestId, String specSha,
+                          List<OutputRef> outputs) {
         if (outputs.size() != 2 || !"manifest".equals(outputs.getFirst().role())
                 || !"video".equals(outputs.get(1).role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
         }
+        if (context != null) requireReplayWorkspace(context, tenantId, principalId, outputs);
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
@@ -369,13 +388,43 @@ final class MediaDevAnimationRuntime {
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
+    private void requireReplayWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String tenantId, String principalId, List<OutputRef> outputs) {
+        for (OutputRef ref : outputs) {
+            final MediaArtifact artifact;
+            try {
+                artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
+                        .filter(found -> ref.versionId().equals(found.versionId())).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new AnimationRefusedException(503, "ANIMATION_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                        "the exact animation output workspace could not be confirmed", Map.of());
+            }
+            if (artifact == null) throw MediaDevRequestLedger.outputUnavailable(LANE);
+            final String workspaceId;
+            try {
+                workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifact.artifactId(),
+                        artifact.versionId()).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new AnimationRefusedException(503, "ANIMATION_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                        "the exact animation output workspace could not be confirmed", Map.of());
+            }
+            if (!context.workspaceId().equals(workspaceId)) {
+                throw new AnimationRefusedException(404, "ANIMATION_RENDER_NOT_FOUND",
+                        "animation render is not available in this workspace", Map.of());
+            }
+        }
+    }
+
     /** Exact visible version, image type and size, then the PROCESSING admission: no content is read before all pass. */
-    private List<ResolvedAsset> resolveAssets(String tenantId, String principalId, MediaDevAnimationSpec.Parsed parsed) {
+    private List<ResolvedAsset> resolveAssets(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId,
+                                              MediaDevAnimationSpec.Parsed parsed) {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevAnimationSpec.AssetRef ref : parsed.assets()) {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            if (context != null) requireSourceWorkspace(context, artifact);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
             if (!type.equals("image/png") && !type.equals("image/jpeg")) {
                 throw new AnimationRefusedException(422, "ASSET_NOT_SUPPORTED",
@@ -387,6 +436,21 @@ final class MediaDevAnimationRuntime {
             resolved.add(new ResolvedAsset(ref, artifact, admit(tenantId, artifact, ref.path())));
         }
         return resolved;
+    }
+
+    private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        MediaArtifact artifact) {
+        final String sourceWorkspace;
+        try {
+            sourceWorkspace = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                    artifact.artifactId(), artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new AnimationRefusedException(503, "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact source artifact workspace could not be confirmed; nothing was read or rendered", Map.of());
+        }
+        if (!context.workspaceId().equals(sourceWorkspace)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
     }
 
     private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
@@ -410,7 +474,8 @@ final class MediaDevAnimationRuntime {
                 "an image asset has no current PROCESSING rights and consent admission; nothing was rendered", details);
     }
 
-    private Render produce(String tenantId, String principalId, RenderRequest request,
+    private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, RenderRequest request,
                            MediaDevAnimationSpec.Parsed parsed, String specSha, List<ResolvedAsset> assets) {
         List<RasterAsset> raster = new ArrayList<>();
         for (ResolvedAsset asset : assets) raster.add(decodeAsset(tenantId, principalId, asset));
@@ -475,7 +540,7 @@ final class MediaDevAnimationRuntime {
                 entry.put("ptsTicks", (long) (int) entry.get("index") * ticksPerFrame);
             }
             byte[] mp4 = Files.readAllBytes(out);
-            return register(tenantId, principalId, request, parsed, specSha, frameSetSha, frames, verification, timescale,
+            return register(context, tenantId, principalId, request, parsed, specSha, frameSetSha, frames, verification, timescale,
                     assets, mp4);
         } catch (IOException failure) {
             throw new AnimationRefusedException(503, "ANIMATION_TOOLS_UNAVAILABLE",
@@ -637,7 +702,8 @@ final class MediaDevAnimationRuntime {
 
     // ------------------------------------------------------------------ registration
 
-    private Render register(String tenantId, String principalId, RenderRequest request,
+    private Render register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, RenderRequest request,
                             MediaDevAnimationSpec.Parsed parsed, String specSha, String frameSetSha,
                             List<Map<String, Object>> frames, Map<String, Object> verification, long timescale,
                             List<ResolvedAsset> assets, byte[] mp4) {
@@ -706,7 +772,7 @@ final class MediaDevAnimationRuntime {
         Map<String, Object> videoLineage = new LinkedHashMap<>(shared);
         videoLineage.put("kind", KIND_VIDEO);
         videoLineage.put("resultSha256", mp4Sha);
-        MediaArtifact video = registerOne(tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
+        MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                 "animation-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage).artifact();
 
         Map<String, Object> manifest = new LinkedHashMap<>();
@@ -736,13 +802,14 @@ final class MediaDevAnimationRuntime {
         Map<String, Object> manifestLineage = new LinkedHashMap<>(shared);
         manifestLineage.put("kind", KIND_MANIFEST);
         manifestLineage.put("siblings", Map.of("video", MediaDevDubSupport.ref(video)));
-        MediaArtifact manifestArtifact = registerOne(tenantId, principalId, "manifest", request.requestId(),
+        MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(),
                 MediaDevDubSupport.json(manifest), "application/json", "json",
                 "animation-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage).artifact();
         return new Render(video, manifestArtifact, manifest, videoLineage, false);
     }
 
-    private MediaDevDubSupport.Output registerOne(String tenantId, String principalId, String role, String requestId,
+    private MediaDevDubSupport.Output registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                  String tenantId, String principalId, String role, String requestId,
                                                   byte[] bytes, String contentType, String extension, String namePrefix,
                                                   Map<String, Object> lineage) {
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -754,7 +821,9 @@ final class MediaDevAnimationRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = context == null
+                    ? registrar.register(tenantId, principalId, upload, idempotencyKey, bytes)
+                    : registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new AnimationRequestReusedException();

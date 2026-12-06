@@ -253,6 +253,25 @@ class MediaDevSimulationHttpTest {
     }
 
     @Test
+    void legacyRegistrarCannotDropServerResolvedWorkspaceAuthority() {
+        AtomicBoolean legacyRegistrationCalled = new AtomicBoolean();
+        MediaDevProjectRenderRuntime.OutputRegistrar legacy = (tenant, principal, request, key, bytes) -> {
+            legacyRegistrationCalled.set(true);
+            return null;
+        };
+        byte[] bytes = "scoped output".getBytes(StandardCharsets.UTF_8);
+        UploadRequest request = new UploadRequest(TENANT, OWNER, "result.json", "application/json", bytes.length,
+                MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofMinutes(30),
+                Map.of("purpose", "simulation-output", "requestId", "scoped-run"));
+
+        assertThatThrownBy(() -> legacy.register(registrationContext("scoped-run", "workspace-a"), request,
+                "dev-sim:result:scoped", bytes))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("does not support authority-bound registration");
+        assertThat(legacyRegistrationCalled).isFalse();
+    }
+
+    @Test
     void canonicalRegistrarPersistsWorkspaceAndRefusesWorkspaceSwitchOnReplay() throws Exception {
         MediaRuntime runtime = runtime();
         try {

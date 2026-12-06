@@ -41,10 +41,19 @@ final class MediaDevAnimationRoutes {
 
     private final MediaDevAnimationRuntime animation;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
 
-    MediaDevAnimationRoutes(MediaDevAnimationRuntime animation, MediaRuntime runtime) {
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
+
+    MediaDevAnimationRoutes(MediaDevAnimationRuntime animation, MediaRuntime runtime,
+                            RegistrationContextResolver registrationContextResolver) {
         this.animation = animation;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -130,7 +139,8 @@ final class MediaDevAnimationRoutes {
             if (!(body.get("requestId") instanceof String requestId)) {
                 throw new IllegalArgumentException("requestId must be a string");
             }
-            MediaDevAnimationRuntime.Render render = animation.render(tenantId, principalId,
+            var registrationContext = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId);
+            MediaDevAnimationRuntime.Render render = animation.render(registrationContext,
                     new MediaDevAnimationRuntime.RenderRequest(requestId, body.get("spec"), crf));
             out.json(exchange, render.replayed() ? 200 : 201, view(render));
             return;

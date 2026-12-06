@@ -45,6 +45,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -706,6 +708,99 @@ class MediaDevProjectTimelineHttpTest {
             HttpResponse<String> ordinaryToken = send(base, "GET", "/dev/v1/context",
                     null, PRINCIPAL, TENANT, Set.of("media:project:dev:read"), false);
             assertThat(ordinaryToken.statusCode()).isEqualTo(401);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void twoAuthenticatedHttpClientsRacingSameHeadCommitExactlyOneRevision() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-http-cas-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            Map<String, Object> context = read(send(base, "GET", "/dev/v1/context", null,
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true).body());
+            String workspaceId = (String) context.get("selectedAuthorizedWorkspaceId");
+            HttpResponse<String> created = send(base, "POST", "/dev/v1/projects", JSON.writeValueAsString(Map.of(
+                    "selectedAuthorizedWorkspaceId", workspaceId,
+                    "title", "Concurrent edit",
+                    "requestId", "create-concurrent-edit")), PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            Map<String, Object> createdBody = read(created.body());
+            String projectId = (String) object(createdBody.get("project")).get("projectId");
+            String initialRevisionId = (String) object(createdBody.get("initialRevision")).get("revisionId");
+            HttpResponse<String> timeline = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-main", "requestId", "create-concurrent-timeline")),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
+            String expectedHead = (String) object(read(timeline.body()).get("revision")).get("revisionId");
+            String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits";
+            String firstBody = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", expectedHead,
+                    "requestId", "concurrent-edit-first",
+                    "edits", List.of(Map.of("type", "addScene", "sceneId", "scene-first", "order", 0))));
+            String secondBody = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", expectedHead,
+                    "requestId", "concurrent-edit-second",
+                    "edits", List.of(Map.of("type", "addScene", "sceneId", "scene-second", "order", 1))));
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            CompletableFuture<HttpResponse<String>> firstClient = CompletableFuture.supplyAsync(() -> {
+                ready.countDown();
+                try {
+                    if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("CAS start was not released");
+                    return send(base, "POST", editPath, firstBody, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+                } catch (Exception failure) {
+                    throw new IllegalStateException("first authenticated HTTP client failed", failure);
+                }
+            });
+            CompletableFuture<HttpResponse<String>> secondClient = CompletableFuture.supplyAsync(() -> {
+                ready.countDown();
+                try {
+                    if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("CAS start was not released");
+                    return send(base, "POST", editPath, secondBody, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+                } catch (Exception failure) {
+                    throw new IllegalStateException("second authenticated HTTP client failed", failure);
+                }
+            });
+            boolean bothClientsReady = ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+            assertThat(bothClientsReady).isTrue();
+
+            HttpResponse<String> first = firstClient.get(10, TimeUnit.SECONDS);
+            HttpResponse<String> second = secondClient.get(10, TimeUnit.SECONDS);
+            assertThat(List.of(first.statusCode(), second.statusCode())).containsExactlyInAnyOrder(201, 409);
+            HttpResponse<String> winner = first.statusCode() == 201 ? first : second;
+            HttpResponse<String> conflict = first.statusCode() == 409 ? first : second;
+            String winningScene = first.statusCode() == 201 ? "scene-first" : "scene-second";
+            String losingScene = first.statusCode() == 409 ? "scene-first" : "scene-second";
+            String winningRevisionId = (String) object(read(winner.body()).get("revision")).get("revisionId");
+            assertThat(conflict.body()).contains("REVISION_CONFLICT", winningRevisionId);
+
+            Map<String, Object> current = object(read(send(base, "GET", "/dev/v1/projects/" + projectId,
+                    null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true).body()).get("currentRevision"));
+            assertThat(current.get("revisionId")).isEqualTo(winningRevisionId);
+            List<?> timelines = (List<?>) current.get("timelines");
+            Map<String, Object> graph = object(object(timelines.getFirst()).get("graph"));
+            List<?> scenes = (List<?>) graph.get("scenes");
+            assertThat(scenes).extracting(scene -> object(scene).get("sceneId")).containsExactly(winningScene);
+            assertThat(scenes).extracting(scene -> object(scene).get("sceneId")).doesNotContain(losingScene);
+
+            Map<String, Object> unchanged = object(read(send(base, "GET",
+                    "/dev/v1/projects/" + projectId + "/revisions/" + expectedHead,
+                    null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true).body()).get("revision"));
+            assertThat(unchanged.get("revisionId")).isEqualTo(expectedHead);
+            Map<String, Object> unchangedGraph = object(
+                    object(((List<?>) unchanged.get("timelines")).getFirst()).get("graph"));
+            assertThat(unchangedGraph.get("scenes")).isEqualTo(List.of());
         } finally {
             server.stop(0);
             projectRuntime.close();

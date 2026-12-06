@@ -242,6 +242,30 @@ class RetryPolicyTest {
         }
     }
 
+    @Test
+    @DisplayName("executeWithResult: wrapped cancellation propagates without retry")
+    void executeWithResult_wrappedCancellationPropagatesEvenWhenPredicateAllowsRetry() {
+        RetryPolicy policy = RetryPolicy.builder()
+                .maxAttempts(5)
+                .initialDelay(Duration.ofMillis(1))
+                .jitterFactor(0)
+                .retryOn(ignored -> true)
+                .build();
+
+        for (RuntimeException cancellation : List.of(
+                new java.util.concurrent.CancellationException("caller cancelled"),
+                new com.ghatana.core.exception.CancellationException("platform cancelled"))) {
+            AtomicInteger calls = new AtomicInteger();
+
+            assertThatThrownBy(() -> policy.executeWithResult(() -> {
+                calls.incrementAndGet();
+                throw new java.util.concurrent.CompletionException(
+                        new java.util.concurrent.ExecutionException(cancellation));
+            })).isSameAs(cancellation);
+            assertThat(calls).hasValue(1);
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // execute (void variant) 
     // ─────────────────────────────────────────────────────────────────────────

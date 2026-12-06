@@ -4,6 +4,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
@@ -126,11 +129,11 @@ public final class RetryPolicy {
                 Thread.currentThread().interrupt();
                 throw ie;
             } catch (Exception e) {
-                if (e instanceof java.util.concurrent.CancellationException
-                        || e instanceof com.ghatana.core.exception.CancellationException) {
+                RuntimeException cancellation = cancellationCause(e);
+                if (cancellation != null) {
                     // Cancellation is a terminal lifecycle signal. Even a broad retry predicate
                     // must not restart work after the caller or platform has cancelled it.
-                    throw (RuntimeException) e;
+                    throw cancellation;
                 }
                 lastError = e;
                 if (!retryOn.test(e)) {
@@ -166,6 +169,17 @@ public final class RetryPolicy {
                 "Retry policy exhausted after " + attemptsMade + " attempts",
                 lastError,
                 attemptsMade);
+    }
+
+    private static RuntimeException cancellationCause(Throwable failure) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof java.util.concurrent.CancellationException
+                    || current instanceof com.ghatana.core.exception.CancellationException) {
+                return (RuntimeException) current;
+            }
+        }
+        return null;
     }
 
     private long applyJitter(long delayMs) {
