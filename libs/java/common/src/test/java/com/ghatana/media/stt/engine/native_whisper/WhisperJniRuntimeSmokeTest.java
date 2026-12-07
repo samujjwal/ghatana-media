@@ -37,10 +37,14 @@ class WhisperJniRuntimeSmokeTest {
     private static final String ENABLED_PROPERTY = "media.whisper.nativeSmoke.enabled";
     private static final String INFERENCE_ENABLED_PROPERTY = "media.whisper.nativeInference.enabled";
     private static final String SPEECH_FIXTURE_ENABLED_PROPERTY = "media.whisper.nativeSpeechFixture.enabled";
+    private static final String EXPECTED_SPEECH_TEXT_PROPERTY =
+            "media.whisper.nativeSpeechFixture.expectedText";
+    private static final String SPEECH_LANGUAGE_PROPERTY = "media.whisper.nativeSpeechFixture.language";
     private static final String REQUIRE_POSITIVE_WORD_TIMINGS_PROPERTY =
             "media.whisper.requirePositiveWordTimings";
     private static final String SPEECH_FIXTURE_ENV = "MEDIA_LOCAL_SPEECH_FIXTURE";
-    private static final String EXPECTED_SPEECH_TEXT = "apple window garden";
+    private static final String DEFAULT_EXPECTED_SPEECH_TEXT = "apple window garden";
+    private static final String DEFAULT_SPEECH_LANGUAGE = "en";
     private static final String LARGE_V3_TURBO_SHA256 =
             "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69";
     private static final Set<String> NON_RETRYABLE_TIMESTAMP_ERRORS = Set.of(
@@ -68,15 +72,15 @@ class WhisperJniRuntimeSmokeTest {
                 .maxAudioLengthSeconds(30)
                 .timeout(Duration.ofMinutes(3))
                 .build();
+        byte[] oneSecondSilence = new byte[16_000 * Short.BYTES];
+        AudioData audio = new AudioData(oneSecondSilence, 16_000, 1, 16);
+        TranscriptionOptions options = TranscriptionOptions.builder()
+                .language(Locale.ENGLISH)
+                .enableTimestamps(false)
+                .timeout(Duration.ofMinutes(3))
+                .build();
         WhisperCppAdapter adapter = new WhisperCppAdapter(config, new AudioVideoLibrary.LibraryState());
         try {
-            byte[] oneSecondSilence = new byte[16_000 * Short.BYTES];
-            AudioData audio = new AudioData(oneSecondSilence, 16_000, 1, 16);
-            TranscriptionOptions options = TranscriptionOptions.builder()
-                    .language(Locale.ENGLISH)
-                    .enableTimestamps(false)
-                    .timeout(Duration.ofMinutes(3))
-                    .build();
             var result = adapter.transcribe(audio, options);
 
             assertThat(result).isNotNull();
@@ -135,6 +139,29 @@ class WhisperJniRuntimeSmokeTest {
             adapter.close();
         }
         assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.CLOSED);
+        assertThat(activeCancellationHandleOrZero(adapter))
+                .as("closing the cancellation/retry adapter releases every cancellation handle")
+                .isZero();
+
+        for (int cycle = 1; cycle <= 2; cycle++) {
+            WhisperCppAdapter sequentialAdapter = new WhisperCppAdapter(config, new AudioVideoLibrary.LibraryState());
+            try {
+                assertThat(sequentialAdapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+                var sequentialResult = sequentialAdapter.transcribe(audio, options);
+                assertThat(sequentialResult).isNotNull();
+                assertThat(sequentialResult.modelId()).isEqualTo("whisper-large-v3-turbo-dev-jni-smoke");
+                assertThat(sequentialAdapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+                assertThat(activeCancellationHandleOrZero(sequentialAdapter))
+                        .as("sequential context %s has released its completed inference cancellation handle", cycle)
+                        .isZero();
+            } finally {
+                sequentialAdapter.close();
+            }
+            assertThat(sequentialAdapter.getStatus().state()).isEqualTo(EngineStatus.State.CLOSED);
+            assertThat(activeCancellationHandleOrZero(sequentialAdapter))
+                    .as("sequential context %s closes without active cancellation handles", cycle)
+                    .isZero();
+        }
     }
 
     @Test
@@ -147,6 +174,14 @@ class WhisperJniRuntimeSmokeTest {
         assertThat(configuredFixture).as(SPEECH_FIXTURE_ENV).isNotBlank();
         Path fixture = Path.of(configuredFixture).toAbsolutePath().normalize();
         assertThat(Files.isRegularFile(fixture)).as("local speech fixture WAV").isTrue();
+        String expectedTranscript = normalizeTranscript(System.getProperty(
+                EXPECTED_SPEECH_TEXT_PROPERTY, DEFAULT_EXPECTED_SPEECH_TEXT));
+        assertThat(expectedTranscript).as(EXPECTED_SPEECH_TEXT_PROPERTY).isNotBlank();
+        assertThat(normalizeTranscript("año")).isNotEqualTo(normalizeTranscript("ano"));
+        assertThat(normalizeTranscript("sí")).isNotEqualTo(normalizeTranscript("si"));
+        String configuredLanguage = System.getProperty(SPEECH_LANGUAGE_PROPERTY, DEFAULT_SPEECH_LANGUAGE);
+        Locale speechLanguage = Locale.forLanguageTag(configuredLanguage);
+        assertThat(speechLanguage.getLanguage()).as(SPEECH_LANGUAGE_PROPERTY).isNotBlank();
 
         Path model = localLargeV3TurboPath();
         assertThat(Files.isRegularFile(model)).as("installed Whisper GGML weights").isTrue();
@@ -166,7 +201,7 @@ class WhisperJniRuntimeSmokeTest {
         try {
             String normalizedTranscript;
             TranscriptionOptions timestampOptions = TranscriptionOptions.builder()
-                    .language(Locale.ENGLISH)
+                    .language(speechLanguage)
                     .enableTimestamps(true)
                     .timeout(Duration.ofMinutes(3))
                     .build();
@@ -180,7 +215,7 @@ class WhisperJniRuntimeSmokeTest {
                         .collect(Collectors.joining(" ")));
                 assertThat(normalizedTimedWords)
                         .as("timestamped words match the known synthetic utterance")
-                        .isEqualTo(EXPECTED_SPEECH_TEXT);
+                        .isEqualTo(expectedTranscript);
                 double audioDurationSeconds = audio.duration().toNanos() / 1_000_000_000.0;
                 double previousStartSeconds = -1.0;
                 for (var word : words) {
@@ -199,7 +234,7 @@ class WhisperJniRuntimeSmokeTest {
                                 timingFailure.getMessage())
                         .isFalse();
                 TranscriptionOptions textOnlyOptions = TranscriptionOptions.builder()
-                        .language(Locale.ENGLISH)
+                        .language(speechLanguage)
                         .enableTimestamps(false)
                         .timeout(Duration.ofMinutes(3))
                         .build();
@@ -208,8 +243,8 @@ class WhisperJniRuntimeSmokeTest {
                 assertThat(textOnly.modelId()).isEqualTo("whisper-large-v3-turbo-dev-speech-fixture");
             }
             assertThat(normalizedTranscript)
-                    .as("JNI inference matches the known synthetic utterance")
-                    .isEqualTo(EXPECTED_SPEECH_TEXT);
+                    .as("JNI inference matches the configured synthetic utterance")
+                    .isEqualTo(expectedTranscript);
             assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
         } finally {
             adapter.close();
@@ -370,7 +405,7 @@ class WhisperJniRuntimeSmokeTest {
     private static String normalizeTranscript(String text) {
         return Normalizer.normalize(text, Normalizer.Form.NFKC)
                 .toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", " ")
+                .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ")
                 .trim()
                 .replaceAll("\\s+", " ");
     }

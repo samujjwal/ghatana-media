@@ -18,6 +18,9 @@ make -C libs/java/common/native/whisper-jni \
   JAVA_HOME=/path/to/jdk
 ```
 
+Set `CMAKE` explicitly if CMake is installed locally but is not on `PATH`;
+the build does not download toolchains.
+
 The Makefile checks for modified, untracked, or uninitialized-submodule source
 on every invocation. It rebuilds through an out-of-tree CMake wrapper when the
 pinned source or build configuration changes, and verifies the packaged hashes,
@@ -52,7 +55,11 @@ From the repository root, use JDK 27 and the built package path:
 export JAVA_HOME=/path/to/jdk-27
 export PATH="$JAVA_HOME/bin:$PATH"
 export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeSmoke.enabled=true"
-./gradlew --no-daemon :services:media:libs:java:common:test \
+./gradlew --offline --no-daemon \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.compositeScope=FOCUSED \
+  -Pghatana.media.focusedModules=stt \
+  :services:media:libs:java:common:test \
   --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest'
 ```
 
@@ -64,9 +71,11 @@ GGML file. It verifies the pinned weight SHA-256
 the v1.9.6 JNI package, transcribes generated silence, interrupts a 30-second
 inference after it enters the native call, verifies the cancellation handle is
 released, then confirms another inference succeeds before closing the native
-context. It checks the local DEV inference, cancellation, retry and resource
-close paths; the synthetic input does not establish recognition quality or
-production eligibility. The model manifest is identity/license-only and keeps
+context. It then opens two more native contexts sequentially, runs a short
+inference in each, and verifies each closes without active cancellation handles.
+It checks the local DEV inference, cancellation, retry and resource-close paths;
+the synthetic input does not establish recognition quality or production
+eligibility. The model manifest is identity/license-only and keeps
 `productionEligible=false`.
 
 The test skips in the default suite unless
@@ -80,7 +89,8 @@ export MEDIA_LOCAL_MODEL_ROOT="$HOME/.local/share/ghatana-media"
 export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeInference.enabled=true"
 ./gradlew --offline --no-daemon \
   -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
-  -Pghatana.media.compositeScope=FULL \
+  -Pghatana.media.compositeScope=FOCUSED \
+  -Pghatana.media.focusedModules=stt \
   :services:media:libs:java:common:test \
   --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest.installedLargeV3TurboRunsNativeInferenceAndReleasesContext'
 ```
@@ -101,7 +111,13 @@ word timing and reject the explicit-refusal fallback for that run. Set
 `MEDIA_LOCAL_SPEECH_FIXTURE` to an existing file, for example
 `/path/to/local/synthetic-speech.wav`; the test does not create, copy, or store
 the fixture. The selector is disabled by default and requires
-`-Dmedia.whisper.nativeSpeechFixture.enabled=true`.
+`-Dmedia.whisper.nativeSpeechFixture.enabled=true`. To select another
+manifest-admitted language, set `media.whisper.nativeSpeechFixture.language`
+and `media.whisper.nativeSpeechFixture.expectedText`; defaults are `en` and
+`apple window garden`. Transcript comparison preserves Unicode letters and
+accent marks while normalizing punctuation and spacing, so shell-safe Spanish
+expected text may use underscores, for example
+`gracias_por_su_atención_y_hasta_la_próxima`.
 
 This is local DEV inference evidence only. Keep the input synthetic and local;
 the model manifest establishes artifact identity/license only and keeps
@@ -116,7 +132,8 @@ export MEDIA_LOCAL_SPEECH_FIXTURE="/path/to/local/synthetic-speech.wav"
 export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeSpeechFixture.enabled=true"
 ./gradlew --offline --no-daemon \
   -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
-  -Pghatana.media.compositeScope=FULL \
+  -Pghatana.media.compositeScope=FOCUSED \
+  -Pghatana.media.focusedModules=stt \
   :services:media:libs:java:common:test \
   --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest.installedLargeV3TurboTranscribesLocalSpeechAndChecksFailClosedTiming'
 ```

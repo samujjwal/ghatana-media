@@ -638,6 +638,67 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void masterEngagesLimiterForSyntheticSnareAndStoredWavHonorsTheTruePeakCeiling() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            Map<String, Object> bed = stem(base, "limiter-bed", new LinkedHashMap<>(Map.of(
+                    "kind", "TONE", "durationMs", 3000, "frequencyHz", 997, "amplitudeDb", -15.0)));
+            Map<String, Object> snare = stem(base, "limiter-snare", new LinkedHashMap<>(Map.of(
+                    "kind", "DRUM", "drum", "SNARE", "durationMs", 300, "seed", 7, "amplitudeDb", 0.0)));
+            List<Map<String, Object>> placements = List.of(
+                    placement(bed, 0.0, 0.0, 0, 0, 0),
+                    placement(snare, 0.0, 0.0, 0, 0, 0));
+
+            HttpResponse<String> response = send(base, "POST", MASTERS,
+                    masterBody("m-limiter-snare", placements, null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            Map<String, Object> view = read(response.body());
+            Map<String, Object> report = object(view.get("report"));
+            Map<String, Object> measurement = object(report.get("measurement"));
+            Map<String, Object> limiter = object(measurement.get("limiter"));
+            Map<String, Object> mix = object(measurement.get("mix"));
+            assertThat(measurement).containsEntry("targetMet", true).containsEntry("clippedSamples", 0);
+            assertThat(((Number) measurement.get("integratedLufs")).doubleValue()).isBetween(-16.25, -15.75);
+            assertThat(((Number) mix.get("truePeakDbtp4x")).doubleValue())
+                    .as("the pre-limiter mix exceeds the requested ceiling")
+                    .isGreaterThan(-1.0);
+            assertThat(((Number) limiter.get("limitedFrames")).longValue()).isPositive();
+            assertThat(((Number) limiter.get("maxGainReductionDb")).doubleValue()).isPositive();
+            assertThat(((Number) limiter.get("internalCeilingDbtp")).doubleValue()).isLessThanOrEqualTo(-1.0);
+            double reportedTruePeak = ((Number) measurement.get("truePeakDbtp")).doubleValue();
+            assertThat(reportedTruePeak).isLessThanOrEqualTo(-1.0);
+
+            byte[] wav = content(runtime, (String) object(view.get("wav")).get("artifactId"));
+            byte[] flac = content(runtime, (String) object(view.get("flac")).get("artifactId"));
+            MediaDevAudioWav.Pcm master = MediaDevAudioWav.parse(wav, true);
+            assertThat(master.frames()).isEqualTo(3 * 48_000);
+            long fullScale = 0;
+            for (short sample : master.raw()) if (Math.abs((int) sample) >= 32767) fullScale++;
+            assertThat(fullScale).as("the stored WAV contains no clipped samples").isZero();
+
+            Path wavFile = root.resolve("m-limiter-snare.wav");
+            Files.write(wavFile, wav);
+            double[] ffmpegMeasure = ebur128(wavFile);
+            assertThat(ffmpegMeasure[1]).as("independent FFmpeg true peak stays under the requested ceiling")
+                    .isLessThanOrEqualTo(-1.0);
+            assertThat(Math.abs(ffmpegMeasure[1] - reportedTruePeak))
+                    .as("independent and reported true peak agree")
+                    .isLessThanOrEqualTo(0.5);
+
+            Path flacFile = root.resolve("m-limiter-snare.flac");
+            Files.write(flacFile, flac);
+            byte[] decoded = runBytes(ffmpeg.toString(), "-nostdin", "-v", "error", "-i", flacFile.toString(),
+                    "-f", "s16le", "-acodec", "pcm_s16le", "-");
+            assertThat(decoded).isEqualTo(Arrays.copyOfRange(wav, 44, 44 + master.raw().length * 2));
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void monoStereoPanAndExactGainAreHandledSampleForSample() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);
