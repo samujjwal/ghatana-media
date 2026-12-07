@@ -307,6 +307,60 @@ class MediaDevAnimationHttpTest {
     }
 
     @Test
+    void partialOutputRegistrationIsUnconfirmedAndSameRequestRetryReusesRegisteredOutputWithoutDuplicates()
+            throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical =
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        AtomicInteger registrations = new AtomicInteger();
+        MediaDevProjectRenderRuntime.OutputRegistrar failSecondRegistrationOnce = (context, request, key, bytes) -> {
+            if (registrations.incrementAndGet() == 2) {
+                throw new IllegalStateException("simulated manifest registration outage");
+            }
+            return canonical.register(context, request, key, bytes);
+        };
+        MediaDevAnimationRuntime animation = new MediaDevAnimationRuntime(runtime, ffmpeg, ffprobe, resolver,
+                failSecondRegistrationOnce, MediaDevRequestLedger.inMemory());
+        HttpServer server = server(runtime, animation);
+        try {
+            String base = base(server);
+            String requestBody = body("anim-partial-register-1", baseSpec(), 14);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> incomplete = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(incomplete.statusCode()).as(incomplete.body()).isEqualTo(502);
+            Map<String, Object> envelope = read(incomplete.body());
+            assertThat(envelope).containsOnlyKeys("error", "meta")
+                    .doesNotContainKeys("video", "manifest", "manifestArtifact", "renderId");
+            Map<String, Object> error = object(envelope.get("error"));
+            assertThat(error).containsEntry("code", "ANIMATION_OUTPUT_REGISTRATION_FAILED");
+            assertThat(error.get("message").toString())
+                    .contains("registration could not be confirmed", "one or more outputs may already be registered")
+                    .contains("Retry the same requestId", "matching registered outputs are reused")
+                    .doesNotContain("output was not registered", "resume");
+            // The first durable output (video) exists although the manifest attempt failed.
+            assertThat(artifactCount(runtime)).as("one output may have committed before the failure")
+                    .isEqualTo(before + 2);
+
+            HttpResponse<String> retry = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);
+            Map<String, Object> result = read(retry.body());
+            assertThat(result).containsKeys("video", "manifestArtifact", "manifest");
+            assertThat(artifactCount(runtime)).as("retry reuses the video and completes one manifest")
+                    .isEqualTo(before + 4);
+
+            HttpResponse<String> replay = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("replayed", true);
+            assertThat(artifactCount(runtime)).as("completed replay creates no additional artifacts")
+                    .isEqualTo(before + 4);
+            assertThat(registrations).hasValue(4);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void imageAssetNeedsAdmittedProcessingRightsOnEveryCallAndIsOwnerScoped() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);

@@ -122,11 +122,13 @@ describe("Media Studio selected project workspace", () => {
     const { rerender } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
       tenantId={null} principalId={null} project={project} revision={revision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+    onRevisionObserved.mockClear();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
     rerender(<MediaStudioProjectWorkspace client={client} accessToken={null}
       tenantId={null} principalId={null} project={nextProject} revision={nextRevision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+    onRevisionObserved.mockClear();
     await act(async () => {
       pendingProject.reject(new MediaDevProjectTimelineError("ACCESS_DENIED", 403, "denied"));
       await pendingProject.promise.catch(() => undefined);
@@ -155,6 +157,7 @@ describe("Media Studio selected project workspace", () => {
     const { unmount } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
       tenantId={null} principalId={null} project={project} revision={revision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+    onRevisionObserved.mockClear();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
     unmount();

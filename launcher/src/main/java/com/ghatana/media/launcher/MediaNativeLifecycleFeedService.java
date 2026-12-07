@@ -29,7 +29,8 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     private final Store store;
     private final Policy policy;
     private final Clock clock;
-    private volatile boolean workspaceAuthorizationConfigured;
+    private volatile boolean hostWorkspaceAuthorizationConfigured;
+    private volatile boolean workloadWorkspaceAuthorizationConfigured;
     private volatile MediaNativeLifecycleSubscriberService subscriber =
             MediaNativeLifecycleSubscriberService.unavailable();
 
@@ -220,7 +221,10 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     }
 
     boolean workspaceAuthorizationReady() {
-        try { return workspaceAuthorizationConfigured && policy != null && policy.workspaceAuthorizationReady(); }
+        try {
+            return (hostWorkspaceAuthorizationConfigured || workloadWorkspaceAuthorizationConfigured)
+                    && policy != null && policy.workspaceAuthorizationReady();
+        }
         catch (RuntimeException unavailable) { return false; }
     }
 
@@ -235,9 +239,14 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         subscriber = java.util.Objects.requireNonNull(configured, "configured");
     }
 
-    /** Installed by the HTTP host only when OIDC, the retained selection store, and Shared membership are wired. */
+    /** HTTP host readiness for request-scoped OIDC, retained workspace selection, and Shared membership. */
     void configureWorkspaceAuthorization(boolean available) {
-        workspaceAuthorizationConfigured = available;
+        hostWorkspaceAuthorizationConfigured = available;
+    }
+
+    /** Workload readiness for the opt-in subscriber's exact configured workspace and Shared membership. */
+    void configureWorkloadAuthorization(boolean available) {
+        workloadWorkspaceAuthorizationConfigured = available;
     }
 
     @Override public void close() {

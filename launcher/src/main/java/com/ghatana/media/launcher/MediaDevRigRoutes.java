@@ -103,7 +103,9 @@ final class MediaDevRigRoutes {
                     "requestId was already used with a different rig render request", Map.of());
         } catch (MediaDevRigRuntime.RigRegistrationFailedException failure) {
             out.error(exchange, 502, "RIG_OUTPUT_REGISTRATION_FAILED",
-                    "The output was not registered; retry with the same requestId to resume", Map.of());
+                    "Artifact registration is unconfirmed; outputs may already exist. Retry the identical request with "
+                            + "the same requestId; matching registered outputs will be reused",
+                    Map.of());
         } catch (IllegalArgumentException | IllegalStateException | SecurityException handled) {
             throw handled; // mapped to 400/409/403 by the host handler
         } catch (RuntimeException unexpected) {

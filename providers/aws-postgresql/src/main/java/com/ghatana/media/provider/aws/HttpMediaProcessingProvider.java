@@ -36,8 +36,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class HttpMediaProcessingProvider implements MediaProcessingProvider {
     private static final Set<String> BIOMETRIC_PARAMETER_KEYS = Set.of(
-            "biometric", "faceDetection", "faceRecognition", "speakerIdentification",
-            "speakerEmbedding", "voicePrint", "voiceClone", "voiceCloning");
+            "biometric", "biometricProcessing", "faceDetection", "faceRecognition", "speakerIdentification",
+            "speakerEmbedding", "voicePrint", "voiceprint", "voiceClone", "voiceCloning");
     private static final Duration CANCELLATION_TOMBSTONE_MARGIN = Duration.ofMinutes(1);
 
     private final MediaHttpProviderClient client;

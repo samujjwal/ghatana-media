@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.integration.MediaLauncherProcessFixtures;
 import com.ghatana.media.integration.MediaSharedAuthGatewayFixture;
 import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
@@ -429,6 +430,139 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         }
     }
 
+    @Test
+    void realSubscriberRefreshesMembershipAtAckAndReplaysCommittedProjectionAfterRevisionRestore() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String bucket = "media-subscriber-membership-" + run;
+        String timelineSchema = "media_dev_shared_" + run;
+        String runtimeSchema = "media_runtime_shared_" + run;
+        int sharedPort = freePort();
+        int mediaPort = freePort();
+        Path work = Files.createTempDirectory("media-subscriber-membership-it-");
+        Path services = work.resolve("services");
+        Path mediaLog = work.resolve("media.log");
+        Path policySnapshot = work.resolve("media-policy.json");
+        Process media = null;
+        GenericContainer<?> keycloak = null;
+        MediaSharedAuthGatewayFixture authGatewayFixture = null;
+        boolean bucketCreated = false;
+        boolean passed = false;
+        try {
+            MediaSharedAuthGatewayFixture.migrate(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+            createMediaRuntimeSchema(runtimeSchema);
+            createBucket(bucket);
+            bucketCreated = true;
+
+            keycloak = keycloakContainer();
+            keycloak.start();
+            KEYCLOAK_PROXY.routeTo(keycloak);
+            String issuer = KEYCLOAK_PROXY.baseUrl() + "/realms/" + REALM;
+            String jwksUri = issuer + "/protocol/openid-connect/certs";
+            String token = keycloakToken(KEYCLOAK_PROXY.baseUrl(), CLIENT,
+                    "test-owner-tenant-a", PASSWORD);
+            JsonNode claims = jwtClaims(token);
+            assertOidcWorkspaceClaims(claims, issuer, TENANT, AUDIENCE);
+            String principalId = MediaVerifiedIdentityContracts.oidcPrincipalId(
+                    issuer, claims.path("sub").asString());
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, principalId);
+            String membershipRef = UUID.randomUUID().toString();
+            Instant now = Instant.now();
+            insertMembershipRevision(principalId, workspaceId, membershipRef, 1,
+                    "ACTIVE", now.minusSeconds(1), now.plusSeconds(600), null, SHARED_WORKSPACE_SCOPES);
+
+            authGatewayFixture = MediaSharedAuthGatewayFixture.start(
+                    work.resolve("shared-auth"), POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword(), sharedPort, issuer, jwksUri, AUDIENCE, SHARED_PURPOSE);
+            Map<String, String> mediaEnvironment = mediaEnvironment(bucket, mediaPort, timelineSchema, runtimeSchema);
+            mediaEnvironment.put("AUTH_GATEWAY_URL", authGatewayFixture.baseUrl());
+            mediaEnvironment.put("JAVA_TOOL_OPTIONS", authGatewayFixture.javaToolOptions());
+            mediaEnvironment.put("MEDIA_OIDC_ISSUER", issuer);
+            mediaEnvironment.put("MEDIA_OIDC_AUDIENCE", AUDIENCE);
+            mediaEnvironment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            mediaEnvironment.put("MEDIA_OIDC_TENANT_CLAIM", "media_tenant");
+            mediaEnvironment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "media_permissions");
+            mediaEnvironment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            mediaEnvironment.put("MEDIA_OIDC_JWKS_TTL_SECONDS", "10");
+            mediaEnvironment.put("MEDIA_OIDC_JWKS_MIN_REFRESH_SECONDS", "1");
+            mediaEnvironment.put("MEDIA_OIDC_REQUIRED", "true");
+            Path tokenFile = work.resolve("subscriber-token.txt");
+            Files.writeString(tokenFile, token + "\n", StandardCharsets.UTF_8);
+            mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED", "true");
+            mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID", workspaceId);
+            mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_PAGE_SIZE", "10");
+            mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_POLL_INTERVAL_MS", "1000");
+            mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_FILE", tokenFile.toAbsolutePath().toString());
+            String sessionId = "shared-it-session-" + run;
+            String eventId = "media:media.stream.opened:" + sessionId + ":1";
+            String publicEventRef = new HmacMediaLifecycleIdentifierRedactor(
+                    mediaEnvironment.get("MEDIA_DEV_LIVE_REDACTION_KEY").getBytes(StandardCharsets.UTF_8))
+                    .redact("event", eventId);
+            writeLifecyclePolicy(policySnapshot, TENANT, principalId, workspaceId,
+                    "unused-test-target", publicEventRef);
+            mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
+            mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
+            installProcessingProvider(services);
+            installStreamEffectProbe(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved integration runtime classpath").isNotBlank();
+            String mediaClasspath = services + java.io.File.pathSeparator + childClasspath;
+
+            media = startMediaLauncher(mediaClasspath, mediaEnvironment, mediaLog);
+            awaitMediaReady(media, mediaPort);
+            installProjectionCommitMembershipRevocation(runtimeSchema, principalId, workspaceId, membershipRef,
+                    withoutProjectionApplyScope());
+
+            awaitMembershipResolveCount(authGatewayFixture, 2, Duration.ofSeconds(30));
+            int resolveCountBeforeEvent = authGatewayFixture.membershipResolveCount();
+            awaitMembershipResolveCount(authGatewayFixture, resolveCountBeforeEvent + 2, Duration.ofSeconds(30));
+            int projectionResolveCountAtSeed = authGatewayFixture.membershipResolutionCount(
+                    Operation.PROJECTION_APPLY.membershipScope(), "ALLOWED", "1");
+            int ackResolveCountAtSeed = authGatewayFixture.membershipResolutionCount(
+                    Operation.CHECKPOINT_ACK.membershipScope(), "ALLOWED", "2");
+            seedNativeLifecycleEvent(mediaEnvironment, TENANT, principalId, workspaceId, run);
+
+            awaitProjectionCommitMembershipRevocation(
+                    runtimeSchema, authGatewayFixture, projectionResolveCountAtSeed + 1,
+                    ackResolveCountAtSeed + 1, Duration.ofSeconds(45));
+            awaitMediaLogContains(mediaLog,
+                    "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CYCLE_FAILED failureKind=CONFLICT",
+                    Duration.ofSeconds(15));
+            assertThat(membershipScopes(principalId, workspaceId, 2))
+                    .containsExactlyInAnyOrderElementsOf(withoutProjectionApplyScope());
+            assertThat(projectionReceiptCount(runtimeSchema, TENANT, workspaceId)).isEqualTo(1);
+            assertThat(projectionHeadCount(runtimeSchema, TENANT, workspaceId)).isEqualTo(1);
+            assertCheckpointUnchanged(principalId, workspaceId, 0, 0, runtimeSchema);
+            assertAckReceiptCount(runtimeSchema, principalId, workspaceId, 0);
+
+            int ackResolveCountAtRevisionThree = authGatewayFixture.membershipResolutionCount(
+                    Operation.CHECKPOINT_ACK.membershipScope(), "ALLOWED", "3");
+            insertActiveRevision(principalId, workspaceId, membershipRef, 3, SHARED_WORKSPACE_SCOPES);
+            awaitMembershipResolutionCount(authGatewayFixture,
+                    Operation.CHECKPOINT_ACK.membershipScope(), "ALLOWED", "3",
+                    ackResolveCountAtRevisionThree + 1, Duration.ofSeconds(45));
+            awaitCheckpoint(principalId, workspaceId, 1, 1, runtimeSchema, Duration.ofSeconds(45));
+            assertThat(projectionReceiptCount(runtimeSchema, TENANT, workspaceId)).isEqualTo(1);
+            assertThat(projectionHeadCount(runtimeSchema, TENANT, workspaceId)).isEqualTo(1);
+            assertCheckpointUnchanged(principalId, workspaceId, 1, 1, runtimeSchema);
+            assertAckReceiptCount(runtimeSchema, principalId, workspaceId, 1);
+            passed = true;
+        } finally {
+            if (media != null) stopProcess(media);
+            if (authGatewayFixture != null) authGatewayFixture.close();
+            if (keycloak != null) keycloak.stop();
+            KEYCLOAK_PROXY.clearBackend();
+            dropTimelineSchema(timelineSchema);
+            dropMediaRuntimeSchema(runtimeSchema);
+            if (bucketCreated) deleteBucket(bucket);
+            if (passed) {
+                deleteTree(work);
+            } else {
+                System.err.println("Shared subscriber integration logs retained in " + work);
+            }
+        }
+    }
+
     private static GenericContainer<?> keycloakContainer() {
         return new GenericContainer<>(DockerImageName.parse(KEYCLOAK_IMAGE))
                 .withEnv("KC_BOOTSTRAP_ADMIN_USERNAME", "it-admin")
@@ -640,6 +774,12 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static void writeLifecyclePolicy(
             Path path, String tenant, String principal, String workspace, String terminalAggregateRef)
             throws Exception {
+        writeLifecyclePolicy(path, tenant, principal, workspace, terminalAggregateRef, "media.lifecycle.v1");
+    }
+
+    private static void writeLifecyclePolicy(
+            Path path, String tenant, String principal, String workspace, String terminalAggregateRef,
+            String projectionEventRef) throws Exception {
         List<Map<String, Object>> rules = new ArrayList<>();
         int index = 0;
         for (Operation operation : List.of(Operation.FEED_READ, Operation.CHECKPOINT_READ,
@@ -652,8 +792,17 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             };
             String action = operation == Operation.CHECKPOINT_ACK || operation == Operation.PROJECTION_APPLY
                     ? "WRITE_REVERSIBLE" : "READ";
-            String policyTargetId = operation == Operation.TERMINAL_JOB_READBACK
-                    ? terminalAggregateRef : "media.lifecycle.v1";
+            String policyTargetId = switch (operation) {
+                case TERMINAL_JOB_READBACK -> terminalAggregateRef;
+                case PROJECTION_APPLY -> projectionEventRef;
+                default -> "media.lifecycle.v1";
+            };
+            Map<String, String> conditions = new LinkedHashMap<>(Map.of(
+                    "actorPrincipalId", principal,
+                    "workspaceId", workspace,
+                    "operation", operation.operationId(),
+                    "policyTargetType", targetType));
+            conditions.put("policyTargetId", policyTargetId);
             rules.add(Map.of(
                     "id", "shared-it-lifecycle-" + (++index),
                     "name", "single actor lifecycle integration rule",
@@ -662,12 +811,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                     "applicableCriticalities", List.of("HIGH"),
                     "tenantScopes", List.of(tenant),
                     "decision", "ALLOW",
-                    "conditions", Map.of(
-                            "actorPrincipalId", principal,
-                            "workspaceId", workspace,
-                            "operation", operation.operationId(),
-                            "policyTargetType", targetType,
-                            "policyTargetId", policyTargetId),
+                    "conditions", conditions,
                     "enabled", true));
         }
         byte[] bytes = JSON.writeValueAsBytes(Map.of(
@@ -788,6 +932,247 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                 assertThat(rows.getLong("checkpoint_version")).isEqualTo(expectedVersion);
                 assertThat(rows.getLong("native_position")).isEqualTo(expectedPosition);
                 assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    private static Set<String> withoutProjectionApplyScope() {
+        Set<String> scopes = new LinkedHashSet<>(SHARED_WORKSPACE_SCOPES);
+        scopes.remove(Operation.PROJECTION_APPLY.membershipScope());
+        return scopes;
+    }
+
+    private static void installProjectionCommitMembershipRevocation(
+            String runtimeSchema, String principal, String workspace, String membershipRef, Set<String> remainingScopes)
+            throws Exception {
+        if (!runtimeSchema.matches("media_runtime_shared_[a-z0-9]{12}")) {
+            throw new IllegalArgumentException("Invalid isolated Media runtime schema");
+        }
+        String createTable = """
+                CREATE TABLE "%s".media_test_projection_membership_transition (
+                    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                    tenant_id TEXT NOT NULL,
+                    principal_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    membership_ref TEXT NOT NULL,
+                    remaining_scopes TEXT[] NOT NULL,
+                    fired BOOLEAN NOT NULL DEFAULT FALSE
+                );
+                """.formatted(runtimeSchema);
+        String createFunction = """
+                CREATE OR REPLACE FUNCTION "%s".media_test_revoke_projection_after_receipt()
+                RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                DECLARE transition RECORD;
+                BEGIN
+                    SELECT * INTO transition
+                    FROM "%s".media_test_projection_membership_transition
+                    WHERE singleton_id = 1 AND NOT fired
+                    FOR UPDATE;
+                    IF FOUND THEN
+                        IF NEW.tenant_id = transition.tenant_id
+                                AND NEW.workspace_id = transition.workspace_id
+                                AND NEW.subscription_id = 'media.lifecycle.v1' THEN
+                            INSERT INTO public.auth_workspace_membership_revision
+                                (tenant_id,principal_id,workspace_id,membership_revision,membership_state,
+                                 issued_at,expires_at,revoked_at,membership_ref)
+                            VALUES (transition.tenant_id,transition.principal_id,transition.workspace_id,
+                                    2::numeric,'ACTIVE',CURRENT_TIMESTAMP,
+                                    CURRENT_TIMESTAMP + INTERVAL '10 minutes',NULL,transition.membership_ref);
+                            INSERT INTO public.auth_workspace_membership_scope
+                                (tenant_id,principal_id,workspace_id,membership_revision,scope_id)
+                            SELECT transition.tenant_id,transition.principal_id,transition.workspace_id,
+                                   2::numeric,scopes.scope_id
+                            FROM unnest(transition.remaining_scopes) AS scopes(scope_id);
+                            UPDATE "%s".media_test_projection_membership_transition
+                            SET fired = TRUE WHERE singleton_id = 1;
+                        END IF;
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$;
+                """.formatted(runtimeSchema, runtimeSchema, runtimeSchema);
+        String createTrigger = """
+                CREATE TRIGGER media_test_projection_membership_transition
+                AFTER INSERT ON "%s".media_lifecycle_projection_receipts
+                FOR EACH ROW EXECUTE FUNCTION "%s".media_test_revoke_projection_after_receipt();
+                """.formatted(runtimeSchema, runtimeSchema);
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute(createTable);
+            statement.execute(createFunction);
+            statement.execute(createTrigger);
+        }
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement insert = connection.prepareStatement("""
+                     INSERT INTO "%s".media_test_projection_membership_transition
+                         (singleton_id,tenant_id,principal_id,workspace_id,membership_ref,remaining_scopes)
+                     VALUES (1,?,?,?,?,?)
+                     """.formatted(runtimeSchema))) {
+            insert.setString(1, TENANT);
+            insert.setString(2, principal);
+            insert.setString(3, workspace);
+            insert.setString(4, membershipRef);
+            insert.setArray(5, connection.createArrayOf("text", remainingScopes.toArray(String[]::new)));
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void awaitMembershipResolveCount(
+            MediaSharedAuthGatewayFixture fixture, int minimum, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (fixture.membershipResolveCount() >= minimum) return;
+            Thread.sleep(50);
+        }
+        assertThat(fixture.membershipResolveCount()).isGreaterThanOrEqualTo(minimum);
+    }
+
+    private static void awaitProjectionCommitMembershipRevocation(
+            String runtimeSchema, MediaSharedAuthGatewayFixture fixture, int minimumProjectionResolveCount,
+            int minimumAckResolveCount, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (projectionMembershipTransitionFired(runtimeSchema)
+                    && fixture.membershipResolutionCount(Operation.PROJECTION_APPLY.membershipScope(), "ALLOWED", "1")
+                            >= minimumProjectionResolveCount
+                    && fixture.membershipResolutionCount(Operation.CHECKPOINT_ACK.membershipScope(), "ALLOWED", "2")
+                            >= minimumAckResolveCount) return;
+            Thread.sleep(50);
+        }
+        assertThat(projectionMembershipTransitionFired(runtimeSchema)).isTrue();
+        assertThat(fixture.membershipResolutionCount(
+                Operation.PROJECTION_APPLY.membershipScope(), "ALLOWED", "1"))
+                .isGreaterThanOrEqualTo(minimumProjectionResolveCount);
+        assertThat(fixture.membershipResolutionCount(
+                Operation.CHECKPOINT_ACK.membershipScope(), "ALLOWED", "2"))
+                .isGreaterThanOrEqualTo(minimumAckResolveCount);
+    }
+
+    private static void awaitMembershipResolutionCount(
+            MediaSharedAuthGatewayFixture fixture, String scope, String decision, String revision,
+            int minimum, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (fixture.membershipResolutionCount(scope, decision, revision) >= minimum) return;
+            Thread.sleep(50);
+        }
+        assertThat(fixture.membershipResolutionCount(scope, decision, revision)).isGreaterThanOrEqualTo(minimum);
+    }
+
+    private static void awaitMediaLogContains(Path mediaLog, String expected, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (Files.exists(mediaLog) && Files.readString(mediaLog).contains(expected)) return;
+            Thread.sleep(50);
+        }
+        assertThat(Files.exists(mediaLog) ? Files.readString(mediaLog) : "").contains(expected);
+    }
+
+    private static boolean projectionMembershipTransitionFired(String runtimeSchema) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT fired FROM media_test_projection_membership_transition WHERE singleton_id=1");
+             ResultSet rows = query.executeQuery()) {
+            return rows.next() && rows.getBoolean(1);
+        }
+    }
+
+    private static Set<String> membershipScopes(String principal, String workspace, long revision) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT scope_id FROM auth_workspace_membership_scope
+                     WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND membership_revision=?::numeric
+                     ORDER BY scope_id
+                     """)) {
+            query.setString(1, TENANT);
+            query.setString(2, principal);
+            query.setString(3, workspace);
+            query.setBigDecimal(4, java.math.BigDecimal.valueOf(revision));
+            try (ResultSet rows = query.executeQuery()) {
+                Set<String> scopes = new LinkedHashSet<>();
+                while (rows.next()) scopes.add(rows.getString(1));
+                return scopes;
+            }
+        }
+    }
+
+    private static long projectionReceiptCount(String runtimeSchema, String tenant, String workspace)
+            throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT count(*) FROM media_lifecycle_projection_receipts
+                     WHERE tenant_id=? AND workspace_id=? AND subscription_id='media.lifecycle.v1'
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, workspace);
+            try (ResultSet rows = query.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
+            }
+        }
+    }
+
+    private static long projectionHeadCount(String runtimeSchema, String tenant, String workspace)
+            throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT count(*) FROM media_lifecycle_projection_heads
+                     WHERE tenant_id=? AND workspace_id=? AND subscription_id='media.lifecycle.v1'
+                       AND aggregate_version=1
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, workspace);
+            try (ResultSet rows = query.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
+            }
+        }
+    }
+
+    private static void awaitCheckpoint(String principal, String workspace, long expectedVersion,
+            long expectedPosition, String runtimeSchema, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            try (Connection connection = DriverManager.getConnection(
+                         mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement query = connection.prepareStatement("""
+                         SELECT checkpoint_version,native_position FROM media_lifecycle_workspace_checkpoints
+                         WHERE tenant_id=? AND principal_id=? AND workspace_id=?
+                           AND family_key='media.lifecycle.v1'
+                         """)) {
+                query.setString(1, TENANT);
+                query.setString(2, principal);
+                query.setString(3, workspace);
+                try (ResultSet rows = query.executeQuery()) {
+                    if (rows.next() && rows.getLong(1) == expectedVersion
+                            && rows.getLong(2) == expectedPosition) return;
+                }
+            }
+            Thread.sleep(50);
+        }
+        assertCheckpointUnchanged(principal, workspace, expectedVersion, expectedPosition, runtimeSchema);
+    }
+
+    private static void assertAckReceiptCount(
+            String runtimeSchema, String principal, String workspace, long expectedCount) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT count(*) FROM media_lifecycle_workspace_ack_receipts
+                     WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND family_key='media.lifecycle.v1'
+                     """)) {
+            query.setString(1, TENANT);
+            query.setString(2, principal);
+            query.setString(3, workspace);
+            try (ResultSet rows = query.executeQuery()) {
+                rows.next();
+                assertThat(rows.getLong(1)).isEqualTo(expectedCount);
             }
         }
     }

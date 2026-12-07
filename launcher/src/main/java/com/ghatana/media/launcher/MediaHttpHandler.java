@@ -2353,6 +2353,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void openStream(HttpExchange exchange, String tenantId, String principalId) throws IOException {
         rejectQuery(exchange);
+        requireJsonRequest(exchange);
         StreamSessionRequest request;
         try {
             request = mapper.readValue(
@@ -2514,6 +2515,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private void registerCaptionVersion(
             HttpExchange exchange, String tenantId, String principalId) throws IOException {
         rejectQuery(exchange);
+        requireJsonRequest(exchange);
         MediaCaptionRuntime captionRuntime = requireCaptionRuntime();
         CaptionRegistrationBody body;
         try {

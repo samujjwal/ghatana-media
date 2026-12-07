@@ -55,3 +55,68 @@ export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native
 ./gradlew --no-daemon :services:media:libs:java:common:test \
   --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest'
 ```
+
+## Opt-in installed-model inference
+
+The model-backed selector uses the already-installed `whisper-large-v3-turbo`
+GGML file. It verifies the pinned weight SHA-256
+`1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`, loads
+the v1.9.6 JNI package, transcribes generated silence, interrupts a 30-second
+inference after it enters the native call, verifies the cancellation handle is
+released, then confirms another inference succeeds before closing the native
+context. It checks the local DEV inference, cancellation, retry and resource
+close paths; the synthetic input does not establish recognition quality or
+production eligibility. The model manifest is identity/license-only and keeps
+`productionEligible=false`.
+
+The test skips in the default suite unless
+`media.whisper.nativeInference.enabled=true` is set. `MEDIA_LOCAL_MODEL_ROOT`
+defaults to `$HOME/.local/share/ghatana-media` when unset.
+
+```sh
+export JAVA_HOME=/path/to/jdk-27
+export PATH="$JAVA_HOME/bin:$PATH"
+export MEDIA_LOCAL_MODEL_ROOT="$HOME/.local/share/ghatana-media"
+export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeInference.enabled=true"
+./gradlew --offline --no-daemon \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.compositeScope=FULL \
+  :services:media:libs:java:common:test \
+  --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest.installedLargeV3TurboRunsNativeInferenceAndReleasesContext'
+```
+
+## Optional local speech and timestamp smoke
+
+An additional selector transcribes a caller-provided local synthetic speech
+WAV through the same JNI package. It accepts only mono, signed little-endian
+PCM16 WAV at 16 kHz or 24 kHz, checks the installed large-v3-turbo weight
+digest, and confirms the adapter closes. With timestamps enabled, valid
+ordered, bounded word timings are accepted; if token alignment is unusable,
+the selector requires one of the mapper or adapter's explicit nonretryable
+alignment or timestamp errors, then retries transcription without timestamps.
+On the valid-timing path, it checks the timed words and uses that result's text
+directly. Both paths check the normalized utterance `apple window garden`.
+Set `-Dmedia.whisper.requirePositiveWordTimings=true` to require successful
+word timing and reject the explicit-refusal fallback for that run. Set
+`MEDIA_LOCAL_SPEECH_FIXTURE` to an existing file, for example
+`/path/to/local/synthetic-speech.wav`; the test does not create, copy, or store
+the fixture. The selector is disabled by default and requires
+`-Dmedia.whisper.nativeSpeechFixture.enabled=true`.
+
+This is local DEV inference evidence only. Keep the input synthetic and local;
+the model manifest establishes artifact identity/license only and keeps
+`productionEligible=false`. The test does not qualify recognition quality or
+production use.
+
+```sh
+export JAVA_HOME=/path/to/jdk-27
+export PATH="$JAVA_HOME/bin:$PATH"
+export MEDIA_LOCAL_MODEL_ROOT="$HOME/.local/share/ghatana-media"
+export MEDIA_LOCAL_SPEECH_FIXTURE="/path/to/local/synthetic-speech.wav"
+export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeSpeechFixture.enabled=true"
+./gradlew --offline --no-daemon \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.compositeScope=FULL \
+  :services:media:libs:java:common:test \
+  --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest.installedLargeV3TurboTranscribesLocalSpeechAndChecksFailClosedTiming'
+```

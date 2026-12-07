@@ -477,6 +477,167 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void partialMasterOutputRegistrationIsUnconfirmedAndSameRequestRetryReusesOutputs() throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical =
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        AtomicInteger registrations = new AtomicInteger();
+        List<String> registeredNames = new ArrayList<>();
+        List<String> idempotencyKeys = new ArrayList<>();
+        MediaDevProjectRenderRuntime.OutputRegistrar failSecondRegistrationOnce = (context, request, key, bytes) -> {
+            int attempt = registrations.incrementAndGet();
+            registeredNames.add(request.fileName());
+            idempotencyKeys.add(key);
+            if (attempt == 2) throw new IllegalStateException("simulated FLAC registration outage");
+            return canonical.register(context, request, key, bytes);
+        };
+        HttpServer server = server(runtime, resolver, failSecondRegistrationOnce);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "partial-master-source.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(
+                            48_000, 1, tonePcm(48_000, 220, 72_000))));
+            admitted.add(source.artifactId());
+            String requestBody = masterBody("partial-master-registration", List.of(
+                    placementOf(source, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> incomplete = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(incomplete.statusCode()).as(incomplete.body()).isEqualTo(502);
+            Map<String, Object> incompleteBody = read(incomplete.body());
+            assertThat(incompleteBody).containsOnlyKeys("error", "meta")
+                    .doesNotContainKeys("wav", "flac", "reportArtifact", "report");
+            Map<String, Object> error = object(incompleteBody.get("error"));
+            assertThat(error).containsEntry("code", "MASTER_OUTPUT_REGISTRATION_FAILED");
+            assertThat(error.get("message").toString())
+                    .contains("registration could not be confirmed", "one or more outputs may already be registered")
+                    .doesNotContain("output was not registered");
+            assertThat(artifactCount(runtime)).as("the WAV committed before FLAC registration failed")
+                    .isEqualTo(before + 2);
+
+            HttpResponse<String> resumed = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(resumed.statusCode()).as(resumed.body()).isEqualTo(201);
+            Map<String, Object> result = read(resumed.body());
+            assertThat(result).containsKeys("wav", "flac", "reportArtifact", "report")
+                    .containsEntry("replayed", false);
+            assertThat(artifactCount(runtime)).as("retry reuses the WAV and creates one FLAC and report")
+                    .isEqualTo(before + 6);
+            assertThat(registeredNames).containsExactly(
+                    "master.wav", "master.flac", "master.wav", "master.flac", "master-report.json");
+            assertThat(idempotencyKeys.get(0)).isEqualTo(idempotencyKeys.get(2));
+
+            HttpResponse<String> replay = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("replayed", true);
+            assertThat(artifactCount(runtime)).as("completed replay creates no duplicate outputs")
+                    .isEqualTo(before + 6);
+            assertThat(registrations).hasValue(5);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void reportRegistrationFailureAfterWavAndFlacCommitRetriesSameRequestWithoutDuplicateOutputs() throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical =
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        AtomicInteger registrations = new AtomicInteger();
+        List<String> registeredNames = new ArrayList<>();
+        List<String> idempotencyKeys = new ArrayList<>();
+        List<MediaArtifact> registeredArtifacts = new ArrayList<>();
+        MediaDevProjectRenderRuntime.OutputRegistrar failReportRegistrationOnce = (context, request, key, bytes) -> {
+            int attempt = registrations.incrementAndGet();
+            registeredNames.add(request.fileName());
+            idempotencyKeys.add(key);
+            if (attempt == 3) throw new IllegalStateException("simulated report registration outage");
+            MediaDevProjectRenderRuntime.Registered registered = canonical.register(context, request, key, bytes);
+            registeredArtifacts.add(registered.artifact());
+            return registered;
+        };
+        HttpServer server = server(runtime, resolver, failReportRegistrationOnce);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "partial-report-master-source.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(
+                            48_000, 1, tonePcm(48_000, 220, 72_000))));
+            admitted.add(source.artifactId());
+            String requestBody = masterBody("partial-report-master-registration", List.of(
+                    placementOf(source, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> incomplete = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(incomplete.statusCode()).as(incomplete.body()).isEqualTo(502);
+            Map<String, Object> incompleteBody = read(incomplete.body());
+            assertThat(incompleteBody).containsOnlyKeys("error", "meta")
+                    .doesNotContainKeys("wav", "flac", "reportArtifact", "report");
+            Map<String, Object> error = object(incompleteBody.get("error"));
+            assertThat(error).containsEntry("code", "MASTER_OUTPUT_REGISTRATION_FAILED");
+            assertThat(error.get("message").toString())
+                    .contains("registration could not be confirmed", "one or more outputs may already be registered")
+                    .doesNotContain("output was not registered");
+            assertThat(artifactCount(runtime)).as("WAV and FLAC committed before report registration failed")
+                    .isEqualTo(before + 4);
+            assertThat(registeredArtifacts).hasSize(2);
+
+            HttpResponse<String> retried = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(retried.statusCode()).as(retried.body()).isEqualTo(201);
+            Map<String, Object> result = read(retried.body());
+            assertThat(result).containsKeys("wav", "flac", "reportArtifact", "report")
+                    .containsEntry("replayed", false);
+            Map<String, Object> wav = object(result.get("wav"));
+            Map<String, Object> flac = object(result.get("flac"));
+            Map<String, Object> report = object(result.get("reportArtifact"));
+            assertThat(wav).containsEntry("artifactId", registeredArtifacts.get(0).artifactId())
+                    .containsEntry("artifactVersionId", registeredArtifacts.get(0).versionId())
+                    .containsEntry("sha256", registeredArtifacts.get(0).sha256());
+            assertThat(flac).containsEntry("artifactId", registeredArtifacts.get(1).artifactId())
+                    .containsEntry("artifactVersionId", registeredArtifacts.get(1).versionId())
+                    .containsEntry("sha256", registeredArtifacts.get(1).sha256());
+            assertThat(registeredArtifacts.get(2).artifactId()).isEqualTo(registeredArtifacts.get(0).artifactId());
+            assertThat(registeredArtifacts.get(2).versionId()).isEqualTo(registeredArtifacts.get(0).versionId());
+            assertThat(registeredArtifacts.get(2).sha256()).isEqualTo(registeredArtifacts.get(0).sha256());
+            assertThat(registeredArtifacts.get(3).artifactId()).isEqualTo(registeredArtifacts.get(1).artifactId());
+            assertThat(registeredArtifacts.get(3).versionId()).isEqualTo(registeredArtifacts.get(1).versionId());
+            assertThat(registeredArtifacts.get(3).sha256()).isEqualTo(registeredArtifacts.get(1).sha256());
+            assertThat(report).containsEntry("artifactId", registeredArtifacts.get(4).artifactId())
+                    .containsEntry("artifactVersionId", registeredArtifacts.get(4).versionId())
+                    .containsEntry("sha256", registeredArtifacts.get(4).sha256());
+            assertThat(artifactCount(runtime)).as("retry reuses WAV and FLAC and adds only the report")
+                    .isEqualTo(before + 6);
+            assertThat(registeredNames).containsExactly(
+                    "master.wav", "master.flac", "master-report.json",
+                    "master.wav", "master.flac", "master-report.json");
+            assertThat(idempotencyKeys.get(0)).isEqualTo(idempotencyKeys.get(3));
+            assertThat(idempotencyKeys.get(1)).isEqualTo(idempotencyKeys.get(4));
+            assertThat(idempotencyKeys.get(2)).isEqualTo(idempotencyKeys.get(5));
+
+            HttpResponse<String> replay = send(base, "POST", MASTERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            Map<String, Object> replayBody = read(replay.body());
+            assertThat(replayBody).containsEntry("replayed", true);
+            assertThat(object(replayBody.get("wav"))).containsEntry("artifactId", wav.get("artifactId"))
+                    .containsEntry("artifactVersionId", wav.get("artifactVersionId"))
+                    .containsEntry("sha256", wav.get("sha256"));
+            assertThat(object(replayBody.get("flac"))).containsEntry("artifactId", flac.get("artifactId"))
+                    .containsEntry("artifactVersionId", flac.get("artifactVersionId"))
+                    .containsEntry("sha256", flac.get("sha256"));
+            assertThat(object(replayBody.get("reportArtifact")))
+                    .containsEntry("artifactId", report.get("artifactId"))
+                    .containsEntry("artifactVersionId", report.get("artifactVersionId"))
+                    .containsEntry("sha256", report.get("sha256"));
+            assertThat(artifactCount(runtime)).as("completed replay creates no duplicate outputs")
+                    .isEqualTo(before + 6);
+            assertThat(registrations).hasValue(6);
+            assertThat(registeredArtifacts).hasSize(5);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void monoStereoPanAndExactGainAreHandledSampleForSample() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);
@@ -579,6 +740,36 @@ class MediaDevMasterHttpTest {
                     stem(base, "tiny", tone(440.0, 100)), 0, 0.0, 0, 0, 0)), null, -16.0, -1.0), OWNER, PERMISSIONS);
             assertThat(shortMaster.statusCode()).isEqualTo(422);
             assertThat(shortMaster.body()).contains("MASTER_TOO_SHORT_TO_MEASURE");
+
+            Map<String, Object> placementBoundaryStem = stem(base, "placement-boundary", tone(440.0, 1_000));
+            List<Map<String, Object>> atPlacementLimit = new ArrayList<>();
+            for (int index = 0; index < MediaDevMasterSpec.MAX_PLACEMENTS; index++) {
+                atPlacementLimit.add(placement(placementBoundaryStem, 0.0, 0.0, 0, 0, 0));
+            }
+            int beforeBoundaryMaster = artifactCount(runtime);
+            HttpResponse<String> atLimit = send(base, "POST", MASTERS,
+                    masterBody("placements-at-limit", atPlacementLimit, null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(atLimit.statusCode()).as(atLimit.body()).isEqualTo(201);
+            Map<String, Object> atLimitReport = object(read(atLimit.body()).get("report"));
+            assertThat((List<?>) atLimitReport.get("stems")).hasSize(MediaDevMasterSpec.MAX_PLACEMENTS);
+            int afterBoundaryMaster = artifactCount(runtime);
+            assertThat(afterBoundaryMaster).as("WAV, FLAC, and report artifacts plus their metadata files are registered")
+                    .isEqualTo(beforeBoundaryMaster + 6);
+
+            List<Map<String, Object>> abovePlacementLimit = new ArrayList<>(atPlacementLimit);
+            abovePlacementLimit.add(placement(placementBoundaryStem, 0.0, 0.0, 0, 0, 0));
+            HttpResponse<String> overLimit = send(base, "POST", MASTERS,
+                    masterBody("placements-over-limit", abovePlacementLimit, null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(overLimit.statusCode()).as(overLimit.body()).isEqualTo(422);
+            Map<String, Object> limitError = object(read(overLimit.body()).get("error"));
+            assertThat(limitError).containsEntry("code", "MASTER_BUDGET_EXCEEDED");
+            assertThat(object(limitError.get("details")))
+                    .containsEntry("path", "$.stems")
+                    .containsEntry("limit", "stem placements")
+                    .containsEntry("ceiling", MediaDevMasterSpec.MAX_PLACEMENTS)
+                    .containsEntry("requested", MediaDevMasterSpec.MAX_PLACEMENTS + 1);
+            assertThat(artifactCount(runtime)).as("the rejected boundary request creates no outputs")
+                    .isEqualTo(afterBoundaryMaster);
         } finally {
             server.stop(0);
         }
@@ -920,12 +1111,17 @@ class MediaDevMasterHttpTest {
     }
 
     private HttpServer server(MediaRuntime runtime, RightsConsentResolver rightsResolver) throws Exception {
+        return server(runtime, rightsResolver, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime));
+    }
+
+    private HttpServer server(MediaRuntime runtime, RightsConsentResolver rightsResolver,
+                              MediaDevProjectRenderRuntime.OutputRegistrar registrar) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         ownerWorkspaceId = projects.workspaceId(TENANT, OWNER);
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaDevMasterRuntime masters = new MediaDevMasterRuntime(runtime, ffmpeg, rightsResolver,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
+                registrar, MediaDevRequestLedger.inMemory());
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevMasters(masters);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),

@@ -452,47 +452,75 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
         }
         long snapshotEpoch = snapshot.get("revocationEpoch").longValue();
         long now = System.currentTimeMillis();
-        long decisionEpoch;
-        try (PreparedStatement decision = connection.prepareStatement("""
-                SELECT artifact_id,source_version,principal_id,operation,provider_id,revocation_epoch,
-                       expires_at,revoked_at
-                  FROM media_source_rights_decisions
-                 WHERE tenant_id=? AND decision_id=? FOR UPDATE
+        String decisionSourceVersion;
+        try (PreparedStatement lookup = connection.prepareStatement("""
+                SELECT source_version FROM media_source_rights_decisions
+                 WHERE tenant_id=? AND decision_id=?
                 """)) {
-            decision.setString(1, draft.tenantId()); decision.setString(2, draft.rightsDecisionId());
-            try (ResultSet row = decision.executeQuery()) {
+            lookup.setString(1, draft.tenantId()); lookup.setString(2, draft.rightsDecisionId());
+            try (ResultSet row = lookup.executeQuery()) {
+                if (!row.next()) {
+                    throw new IllegalStateException(
+                            "Production transcript rights decision is missing, revoked, expired, or mismatched");
+                }
+                decisionSourceVersion = row.getString("source_version");
+            }
+        }
+        String sourceOwnerId;
+        long sourceEpoch;
+        try (PreparedStatement source = connection.prepareStatement("""
+                SELECT source.source_owner_id,source.source_sha256,source.revocation_epoch,
+                       source.expires_at,source.revoked_at
+                  FROM media_source_records source
+                  JOIN media_artifacts artifact
+                    ON artifact.tenant_id=source.tenant_id AND artifact.artifact_id=source.artifact_id
+                   AND artifact.version_id=source.source_version AND artifact.sha256=source.source_sha256
+                   AND artifact.principal_id=source.principal_id
+                 WHERE source.tenant_id=? AND source.artifact_id=? AND source.source_version=?
+                   AND source.principal_id=?
+                 FOR UPDATE OF source
+                """)) {
+            source.setString(1, draft.tenantId()); source.setString(2, draft.sourceArtifactId());
+            source.setString(3, decisionSourceVersion); source.setString(4, draft.principalId());
+            try (ResultSet row = source.executeQuery()) {
                 if (!row.next()
                         || row.getObject("revoked_at") != null
                         || row.getLong("expires_at") <= now
-                        || !draft.sourceArtifactId().equals(row.getString("artifact_id"))
-                        || !draft.sourceVersion().equals(row.getString("source_version"))
-                        || !draft.principalId().equals(row.getString("principal_id"))
-                        || !"SPEECH_TO_TEXT".equals(row.getString("operation"))
-                        || !draft.providerId().equals(row.getString("provider_id"))) {
+                        || !draft.sourceSha256().equals(row.getString("source_sha256"))
+                        || !draft.sourceVersion().equals("sha256:" + row.getString("source_sha256"))) {
+                    throw new IllegalStateException(
+                            "Production transcript source rights are missing, revoked, expired, or stale");
+                }
+                sourceOwnerId = row.getString("source_owner_id");
+                sourceEpoch = row.getLong("revocation_epoch");
+            }
+        }
+        long decisionEpoch;
+        try (PreparedStatement decision = connection.prepareStatement("""
+                SELECT revocation_epoch FROM media_source_rights_decisions
+                 WHERE tenant_id=? AND decision_id=? AND artifact_id=? AND source_version=?
+                   AND principal_id=? AND source_owner_id=? AND operation=? AND purpose=? AND provider_id=?
+                   AND policy_decision_id=? AND policy_version=? AND revocation_epoch=?
+                   AND expires_at>? AND revoked_at IS NULL
+                 FOR UPDATE
+                """)) {
+            decision.setString(1, draft.tenantId()); decision.setString(2, draft.rightsDecisionId());
+            decision.setString(3, draft.sourceArtifactId()); decision.setString(4, decisionSourceVersion);
+            decision.setString(5, draft.principalId()); decision.setString(6, sourceOwnerId);
+            decision.setString(7, "SPEECH_TO_TEXT"); decision.setString(8, draft.processingPurpose());
+            decision.setString(9, draft.providerId()); decision.setString(10, text(snapshot, "policyDecisionId"));
+            decision.setString(11, draft.policyVersion()); decision.setLong(12, snapshotEpoch);
+            decision.setLong(13, now);
+            try (ResultSet row = decision.executeQuery()) {
+                if (!row.next()) {
                     throw new IllegalStateException(
                             "Production transcript rights decision is missing, revoked, expired, or mismatched");
                 }
                 decisionEpoch = row.getLong("revocation_epoch");
             }
         }
-        if (decisionEpoch != snapshotEpoch) {
+        if (decisionEpoch != snapshotEpoch || sourceEpoch != snapshotEpoch) {
             throw new IllegalStateException("Production transcript rights decision epoch does not match the job snapshot");
-        }
-        try (PreparedStatement record = connection.prepareStatement("""
-                SELECT revocation_epoch,expires_at,revoked_at FROM media_source_records
-                 WHERE tenant_id=? AND artifact_id=? AND source_version=? FOR UPDATE
-                """)) {
-            record.setString(1, draft.tenantId()); record.setString(2, draft.sourceArtifactId());
-            record.setString(3, draft.sourceVersion());
-            try (ResultSet row = record.executeQuery()) {
-                if (!row.next()
-                        || row.getObject("revoked_at") != null
-                        || row.getLong("expires_at") <= now
-                        || row.getLong("revocation_epoch") != snapshotEpoch) {
-                    throw new IllegalStateException(
-                            "Production transcript source rights are missing, revoked, expired, or stale");
-                }
-            }
         }
     }
 

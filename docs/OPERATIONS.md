@@ -48,6 +48,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Consent/admin | MEDIA_CONSENT_ADMINISTRATION_ID, MEDIA_PRIVACY_MAINTENANCE_ID, MEDIA_PRIVACY_MAINTENANCE_INTERVAL_SECONDS, MEDIA_PRIVACY_PURGE_BATCH_SIZE | Consent authority and privacy maintenance must be selected for durable operation; maintenance interval default is one day |
 | Retention | MEDIA_JOB_RETENTION_DAYS, MEDIA_STREAM_RETENTION_DAYS | Configure according to approved retention policy; maintenance must remove physical data, not only metadata |
 | Native lifecycle feed | PostgreSQL native store and policy providers | Persistent hosts require atomic native lifecycle writes for core execution; full-product readiness also requires the feed store, policy engine, and workspace authorization. Protected operations remain unavailable without request-scoped workspace authority. |
+| Native lifecycle subscriber | MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED, _WORKSPACE_ID, _TOKEN_FILE, _PAGE_SIZE, _POLL_INTERVAL_MS | Disabled by default. Opt-in requires an exact workspace, protected rotated OIDC token file, Shared Auth Gateway, and current membership for the four subscriber operations. Page size defaults to 100 (1–100); fixed-delay poll interval defaults to 5000 ms (1000–300000). |
 | Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
 | Redaction | MEDIA_SEMANTIC_REDACTION_PROVIDER_ID | Required when a request demands semantic de-identification |
 | Auth | MEDIA_API_KEY, bootstrap API-key settings, MEDIA_JWT_HMAC_SECRET_REFERENCE, MEDIA_JWT_ISSUER, MEDIA_JWT_AUDIENCE | Business routes require tenant/principal identity and permission; use typed secret references |
@@ -58,6 +59,40 @@ and e2e) forbid local stores/providers and require selected durable stores,
 consent authority where external providers are used, and production-eligible
 providers. Never put secret values in a configuration file, command line, log,
 or incident ticket.
+
+The native lifecycle subscriber starts only when
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED=true`. Set the exact
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID` and mount the rotated bearer at
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_FILE`; the worker rereads the file at
+each authorization boundary. Configure Media's OIDC verifier and Shared Auth Gateway for the same
+trusted RS256 issuer, JWKS, and audience. Set Media's
+`MEDIA_OIDC_ISSUER`, `MEDIA_OIDC_JWKS_URI`, and `MEDIA_OIDC_AUDIENCE` to those
+values and set `MEDIA_OIDC_TENANT_CLAIM=tenantId`; Shared requires that exact
+claim. Set
+`WORKSPACE_AUTH_POLICY=OIDC_RS256` in Shared and configure
+`WORKSPACE_OIDC_ISSUER`, `WORKSPACE_OIDC_JWKS_URL`,
+`WORKSPACE_OIDC_AUDIENCE`, and `WORKSPACE_OIDC_PURPOSE`; its default HS256
+policy will reject this bearer.
+The access token must carry the matching `sub`, `tenantId`, configured `purpose`,
+`typ=Bearer`, `iat`, `nbf`, `exp`, and `jti` claims. Provision current membership
+for exactly these scopes:
+
+- `media.operation.lifecycle-events.read.v1`
+- `media.operation.lifecycle-events.checkpoint.read.v1`
+- `media.operation.lifecycle-events.projection.apply.v1`
+- `media.operation.lifecycle-events.checkpoint.ack.v1`
+
+The worker does not use terminal-job readback. It resolves Shared membership
+before checkpoint read, feed-page read, each individual projection effect, and
+checkpoint ACK. A non-empty page of `n` events therefore makes `n + 3`
+sequential membership lookups; an empty page makes two. Polls do not overlap,
+and fixed delay prevents an unbounded backlog. Membership does not establish
+producer rights or production eligibility. Keep the
+subscriber disabled until the issuer trust and owner-provisioned membership
+have been configured in the target environment. Provision the membership for
+Media's issuer-qualified OIDC subject
+(`oidc:<first 12 bytes of SHA-256(issuer), lowercase hex>:<subject>`), not an
+email or display name.
 
 ## Startup and shutdown
 

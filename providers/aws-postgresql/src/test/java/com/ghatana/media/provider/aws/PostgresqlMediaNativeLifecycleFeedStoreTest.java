@@ -643,6 +643,73 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
     }
 
     @Test
+    void rotatedTokenEpochCanResumeCurrentCursorButChangedMembershipRevisionCannot() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-native-rotated-token-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "native-rotated-tenant-" + suffix;
+        String principal = "native-rotated-principal-" + suffix;
+        String workspace = workspaceForTenant(tenant);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                try (var connection = state.connection()) {
+                    connection.setAutoCommit(false);
+                    insertWorkspaceEvent(connection, state.mapper(),
+                            acceptedEvent("event-native-rotated-" + suffix, tenant, principal,
+                                    "job-native-rotated-" + suffix), state.lifecycleIdentifierRedactor());
+                    connection.commit();
+                }
+
+                try (MediaNativeLifecycleFeedContracts.Store store =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    var checkpointReadAtEpoch7 = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ, "revision-1", 7L);
+                    var feedReadAtEpoch7 = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-1", 7L);
+                    var firstCheckpoint = store.readCheckpoint(checkpointReadAtEpoch7);
+                    var page = store.pull(feedReadAtEpoch7, 10, firstCheckpoint.cursor());
+                    assertThat(page.records()).hasSize(1);
+
+                    var ackAtRotatedEpoch8 = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK, "revision-1", 8L);
+                    var acknowledged = store.acknowledge(ackAtRotatedEpoch8,
+                            new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                    page.checkpointVersion(), page.deliveryReceipt()));
+                    assertThat(acknowledged.version()).isEqualTo(1);
+
+                    var checkpointReadAtEpoch8 = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ, "revision-1", 8L);
+                    var checkpoint = store.readCheckpoint(checkpointReadAtEpoch8);
+                    assertThat(checkpoint.cursor()).isNotBlank();
+                    var feedReadAtEpoch9 = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-1", 9L);
+                    assertThat(store.pull(feedReadAtEpoch9, 50, checkpoint.cursor()).records()).isEmpty();
+
+                    var changedRevisionFeedRead = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-2", 10L);
+                    assertThatThrownBy(() -> store.pull(
+                            changedRevisionFeedRead, 50, checkpoint.cursor()))
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.RESET_REQUIRED));
+                    var changedRevisionAck = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK, "revision-2", 10L);
+                    assertThatThrownBy(() -> store.acknowledge(changedRevisionAck,
+                            new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                    page.checkpointVersion(), page.deliveryReceipt())))
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.CONFLICT));
+                    assertThat(store.readCheckpoint(checkpointReadAtEpoch8).version()).isEqualTo(1);
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
     void nativeFeedConsumerEffectCommitsBeforeAckAndReplaysAfterProjectionStoreRestart() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-native-consumer-" + suffix;
@@ -1326,10 +1393,16 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
     private static MediaNativeLifecycleFeedContracts.Scope testScope(
             String tenantId, String principalId, String workspaceId,
             MediaNativeLifecycleFeedContracts.Operation operation, String revision) {
+        return testScope(tenantId, principalId, workspaceId, operation, revision, 7L);
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope testScope(
+            String tenantId, String principalId, String workspaceId,
+            MediaNativeLifecycleFeedContracts.Operation operation, String revision, long identityEpoch) {
         Instant now = Instant.now();
         return new MediaNativeLifecycleFeedContracts.Scope(
                 new AuthenticatedPrincipal(tenantId, principalId, now, AssuranceSource.OIDC_VERIFIED),
-                7L, workspaceId, operation.membershipScope(), revision, now, now.plusSeconds(3600));
+                identityEpoch, workspaceId, operation.membershipScope(), revision, now, now.plusSeconds(3600));
     }
 
     /** Adapts existing store behavior tests to each route's independently resolved current scope. */

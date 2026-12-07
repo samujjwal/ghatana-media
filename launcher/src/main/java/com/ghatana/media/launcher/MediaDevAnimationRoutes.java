@@ -100,7 +100,8 @@ final class MediaDevAnimationRoutes {
                     "requestId was already used with a different animation request", Map.of());
         } catch (MediaDevAnimationRuntime.AnimationRegistrationFailedException failure) {
             out.error(exchange, 502, "ANIMATION_OUTPUT_REGISTRATION_FAILED",
-                    "The output was not registered; retry with the same requestId to resume", Map.of());
+                    "Output registration could not be confirmed; one or more outputs may already be registered. "
+                            + "Retry the same requestId; matching registered outputs are reused", Map.of());
         } catch (IllegalArgumentException | IllegalStateException | SecurityException handled) {
             throw handled; // mapped to 400/409/403 by the host handler
         } catch (RuntimeException unexpected) {

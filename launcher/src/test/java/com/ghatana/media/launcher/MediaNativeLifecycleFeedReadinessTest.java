@@ -23,6 +23,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaNativeLifecycleFeedReadinessTest {
     @Test
+    void httpHostRefreshCannotDisableConfiguredWorkloadAuthorization() {
+        MediaNativeLifecycleFeedService feed = new MediaNativeLifecycleFeedService(
+                new RecordingStore(), new WorkspaceAvailablePolicy());
+
+        feed.configureWorkloadAuthorization(true);
+        feed.configureWorkspaceAuthorization(true);
+        feed.configureWorkspaceAuthorization(false);
+
+        assertThat(feed.workspaceAuthorizationReady()).isTrue();
+        assertThat(feed.ready()).isTrue();
+    }
+
+    @Test
     void unavailableWorkspaceAuthorizationKeepsProtectedFeedOperationsUnavailableBeforeStoreAccess() {
         RecordingStore store = new RecordingStore();
         WorkspaceUnavailablePolicy policy = new WorkspaceUnavailablePolicy();
@@ -65,6 +78,14 @@ class MediaNativeLifecycleFeedReadinessTest {
         @Override public boolean ready() { return true; }
         @Override public boolean workspaceAuthorizationReady() { return false; }
         int authorizationCalls() { return authorizationCalls.get(); }
+    }
+
+    private static final class WorkspaceAvailablePolicy implements MediaNativeLifecycleFeedContracts.Policy {
+        @Override public AuthorizationDecision authorize(Operation operation, Scope scope, String targetScope) {
+            return new AuthorizationDecision(AuthorizationStatus.ALLOW, "policy-decision-a");
+        }
+        @Override public boolean ready() { return true; }
+        @Override public boolean workspaceAuthorizationReady() { return true; }
     }
 
     private static final class RecordingStore implements Store {

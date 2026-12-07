@@ -521,6 +521,197 @@ class MediaDevRigHttpTest {
         }
     }
 
+    @Test
+    void partialRegistrationFailureIsUnknownAndSameRequestRetryReusesCommittedVideo() throws Exception {
+        MediaRuntime runtime = runtime();
+        AtomicBoolean failGlbRegistrationOnce = new AtomicBoolean(true);
+        AtomicReference<MediaArtifact> firstVideo = new AtomicReference<>();
+        List<byte[]> videoInputs = new ArrayList<>();
+        List<String> registrationTypes = new ArrayList<>();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical =
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = (context, request, idempotencyKey, bytes) -> {
+            registrationTypes.add(request.contentType());
+            if ("video/mp4".equals(request.contentType())) videoInputs.add(bytes.clone());
+            if ("model/gltf-binary".equals(request.contentType())
+                    && failGlbRegistrationOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("injected failure before GLB registration");
+            }
+            MediaDevProjectRenderRuntime.Registered registered =
+                    canonical.register(context, request, idempotencyKey, bytes);
+            if ("video/mp4".equals(request.contentType())) firstVideo.compareAndSet(null, registered.artifact());
+            return registered;
+        };
+        HttpServer server = server(runtime, rig(runtime, registrar));
+        try {
+            String base = base(server);
+            String requestBody = body("rig-partial-registration-1", spec(s -> { }), 14);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> failed = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(failed.statusCode()).as(failed.body()).isEqualTo(502);
+            Map<String, Object> failureEnvelope = read(failed.body());
+            assertThat(failureEnvelope.keySet()).containsExactlyInAnyOrder("error", "meta");
+            Map<String, Object> error = object(failureEnvelope.get("error"));
+            assertThat(error.keySet()).containsExactlyInAnyOrder(
+                    "code", "message", "retryable", "evidenceRefs", "actionRefs");
+            assertThat(error).containsEntry("code", "RIG_OUTPUT_REGISTRATION_FAILED");
+            assertThat(error.get("message").toString())
+                    .contains("registration is unconfirmed", "outputs may already exist");
+            assertThat(object(failureEnvelope.get("meta"))).containsKeys(
+                    "requestId", "correlationId", "timestamp", "apiVersion");
+            assertThat(registrationTypes).containsExactly("video/mp4", "model/gltf-binary");
+            assertThat(firstVideo.get()).isNotNull();
+            assertThat(runtime.artifact(TENANT, OWNER, firstVideo.get().artifactId()))
+                    .contains(firstVideo.get());
+            assertThat(content(runtime, firstVideo.get().artifactId())).containsExactly(videoInputs.getFirst());
+            assertThat(artifactCount(runtime))
+                    .as("only the committed video exists after the injected second-registration failure")
+                    .isEqualTo(before + 2);
+
+            HttpResponse<String> retry = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);
+            Map<String, Object> result = read(retry.body());
+            Map<String, Object> video = object(result.get("video"));
+            assertThat(video).containsEntry("artifactId", firstVideo.get().artifactId())
+                    .containsEntry("artifactVersionId", firstVideo.get().versionId())
+                    .containsEntry("sha256", firstVideo.get().sha256());
+            assertThat(videoInputs).hasSize(2);
+            assertThat(videoInputs.get(1)).containsExactly(videoInputs.getFirst());
+            assertThat(registrationTypes).containsExactly(
+                    "video/mp4", "model/gltf-binary", "video/mp4", "model/gltf-binary", "application/json");
+            assertThat(artifactCount(runtime)).as("retry commits one GLB and one manifest and reuses the video")
+                    .isEqualTo(before + 6);
+            assertThat(List.of(video.get("artifactId"), object(result.get("glb")).get("artifactId"),
+                    object(result.get("manifestArtifact")).get("artifactId"))).doesNotHaveDuplicates();
+
+            HttpResponse<String> replay = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            Map<String, Object> replayResult = read(replay.body());
+            assertThat(replayResult).containsEntry("replayed", true)
+                    .containsEntry("renderId", result.get("renderId"));
+            for (String output : List.of("video", "glb", "manifestArtifact", "manifest")) {
+                assertThat(replayResult.get(output)).as("replayed %s view", output)
+                        .isEqualTo(result.get(output));
+            }
+            assertThat(artifactCount(runtime)).isEqualTo(before + 6);
+            assertThat(registrationTypes).hasSize(5);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void committedGlbWithLostRegistrationResponseReusesVideoAndGlbOnRetryAndReplay() throws Exception {
+        MediaRuntime runtime = runtime();
+        AtomicBoolean loseGlbResponseOnce = new AtomicBoolean(true);
+        AtomicReference<MediaArtifact> committedVideo = new AtomicReference<>();
+        AtomicReference<MediaArtifact> committedGlb = new AtomicReference<>();
+        List<byte[]> videoInputs = new ArrayList<>();
+        List<byte[]> glbInputs = new ArrayList<>();
+        List<String> videoIdempotencyKeys = new ArrayList<>();
+        List<String> glbIdempotencyKeys = new ArrayList<>();
+        List<String> registrationTypes = new ArrayList<>();
+        Map<String, List<MediaArtifact>> registeredArtifacts = new LinkedHashMap<>();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical =
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        MediaDevProjectRenderRuntime.OutputRegistrar registrar = (context, request, idempotencyKey, bytes) -> {
+            registrationTypes.add(request.contentType());
+            if ("video/mp4".equals(request.contentType())) {
+                videoInputs.add(bytes.clone());
+                videoIdempotencyKeys.add(idempotencyKey);
+            } else if ("model/gltf-binary".equals(request.contentType())) {
+                glbInputs.add(bytes.clone());
+                glbIdempotencyKeys.add(idempotencyKey);
+            }
+            MediaDevProjectRenderRuntime.Registered registered =
+                    canonical.register(context, request, idempotencyKey, bytes);
+            registeredArtifacts.computeIfAbsent(request.contentType(), ignored -> new ArrayList<>())
+                    .add(registered.artifact());
+            if ("video/mp4".equals(request.contentType())) {
+                committedVideo.compareAndSet(null, registered.artifact());
+            } else if ("model/gltf-binary".equals(request.contentType())) {
+                committedGlb.compareAndSet(null, registered.artifact());
+                if (loseGlbResponseOnce.compareAndSet(true, false)) {
+                    throw new IllegalStateException("injected lost response after GLB commit");
+                }
+            }
+            return registered;
+        };
+        HttpServer server = server(runtime, rig(runtime, registrar));
+        try {
+            String base = base(server);
+            String requestBody = body("rig-ambiguous-glb-registration-1", spec(s -> { }), 14);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> ambiguous = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(ambiguous.statusCode()).as(ambiguous.body()).isEqualTo(502);
+            Map<String, Object> failureEnvelope = read(ambiguous.body());
+            assertThat(failureEnvelope.keySet()).containsExactlyInAnyOrder("error", "meta");
+            Map<String, Object> error = object(failureEnvelope.get("error"));
+            assertThat(error).containsEntry("code", "RIG_OUTPUT_REGISTRATION_FAILED");
+            assertThat(error.get("message").toString())
+                    .contains("registration is unconfirmed", "outputs may already exist");
+            assertThat(registrationTypes).containsExactly("video/mp4", "model/gltf-binary");
+            MediaArtifact firstVideo = committedVideo.get();
+            MediaArtifact firstGlb = committedGlb.get();
+            assertThat(firstVideo).isNotNull();
+            assertThat(firstGlb).isNotNull();
+            assertThat(runtime.artifact(TENANT, OWNER, firstVideo.artifactId())).contains(firstVideo);
+            assertThat(runtime.artifact(TENANT, OWNER, firstGlb.artifactId())).contains(firstGlb);
+            byte[] firstVideoBytes = content(runtime, firstVideo.artifactId());
+            byte[] firstGlbBytes = content(runtime, firstGlb.artifactId());
+            assertThat(firstVideoBytes).containsExactly(videoInputs.getFirst());
+            assertThat(firstGlbBytes).containsExactly(glbInputs.getFirst());
+            assertThat(artifactCount(runtime))
+                    .as("video and GLB are committed even though the GLB registrar response was lost")
+                    .isEqualTo(before + 4);
+
+            HttpResponse<String> retry = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);
+            Map<String, Object> result = read(retry.body());
+            Map<String, Object> video = object(result.get("video"));
+            Map<String, Object> glb = object(result.get("glb"));
+            assertThat(video).containsEntry("artifactId", firstVideo.artifactId())
+                    .containsEntry("artifactVersionId", firstVideo.versionId())
+                    .containsEntry("sha256", firstVideo.sha256());
+            assertThat(glb).containsEntry("artifactId", firstGlb.artifactId())
+                    .containsEntry("artifactVersionId", firstGlb.versionId())
+                    .containsEntry("sha256", firstGlb.sha256());
+            assertThat(videoIdempotencyKeys).hasSize(2).containsOnly(videoIdempotencyKeys.getFirst());
+            assertThat(glbIdempotencyKeys).hasSize(2).containsOnly(glbIdempotencyKeys.getFirst());
+            assertThat(videoInputs).hasSize(2);
+            assertThat(glbInputs).hasSize(2);
+            assertThat(videoInputs.get(1)).containsExactly(videoInputs.getFirst());
+            assertThat(glbInputs.get(1)).containsExactly(glbInputs.getFirst());
+            assertThat(content(runtime, firstVideo.artifactId())).containsExactly(firstVideoBytes);
+            assertThat(content(runtime, firstGlb.artifactId())).containsExactly(firstGlbBytes);
+            assertThat(registeredArtifacts.get("video/mp4")).containsExactly(firstVideo, firstVideo);
+            assertThat(registeredArtifacts.get("model/gltf-binary")).containsExactly(firstGlb, firstGlb);
+            assertThat(registeredArtifacts.get("application/json")).hasSize(1);
+            assertThat(registrationTypes).containsExactly(
+                    "video/mp4", "model/gltf-binary", "video/mp4", "model/gltf-binary", "application/json");
+            Map<String, Object> manifest = object(result.get("manifest"));
+            assertThat(object(manifest.get("video"))).containsEntry("artifactId", firstVideo.artifactId())
+                    .containsEntry("artifactVersionId", firstVideo.versionId());
+            assertThat(object(manifest.get("glb"))).containsEntry("artifactId", firstGlb.artifactId())
+                    .containsEntry("artifactVersionId", firstGlb.versionId());
+            assertThat(artifactCount(runtime)).as("retry adds one manifest without duplicating video or GLB")
+                    .isEqualTo(before + 6);
+            assertThat(List.of(video.get("artifactId"), glb.get("artifactId"),
+                    object(result.get("manifestArtifact")).get("artifactId"))).doesNotHaveDuplicates();
+
+            HttpResponse<String> replay = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("replayed", true)
+                    .containsEntry("renderId", result.get("renderId"));
+            assertThat(artifactCount(runtime)).isEqualTo(before + 6);
+            assertThat(registrationTypes).hasSize(5);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     // ---- spec builders ----
 
     @SuppressWarnings("unchecked")

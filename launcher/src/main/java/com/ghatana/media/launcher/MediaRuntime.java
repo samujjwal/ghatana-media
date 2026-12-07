@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
@@ -199,6 +200,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private static final String META_CONSENT_EXTERNAL_ALLOWED = "governance.consentExternalProcessingAllowed";
     private static final String META_CONSENT_BIOMETRIC_ALLOWED = "governance.consentBiometricProcessingAllowed";
     private static final String META_CONSENT_ALLOWED_PROVIDER_RETENTION = "governance.consentAllowedProviderRetention";
+    private static final Set<String> BIOMETRIC_PROCESSING_PARAMETER_KEYS = Set.of(
+            "biometric", "biometricProcessing", "faceDetection", "faceRecognition",
+            "speakerIdentification", "speakerEmbedding", "voicePrint", "voiceprint",
+            "voiceClone", "voiceCloning");
     /** Wave-2 job types with an evidence-bearing source-rights dispatch path. */
     private static final Set<com.ghatana.media.runtime.MediaRuntimeContracts.JobType>
             WAVE2_SOURCE_RIGHTS_JOB_TYPES = Set.of(
@@ -306,6 +311,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     });
     private final ScheduledExecutorService lifecycleBridgeScheduler;
     private final AtomicInteger lifecycleBridgeThreadSequence = new AtomicInteger();
+    private MediaNativeLifecycleSubscriberWorker nativeLifecycleSubscriberWorker;
 
     MediaRuntime(
             MediaRuntimeConfig config,
@@ -716,6 +722,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     sourceAuthorizationAuthority, transcriptStore, Clock.systemUTC(), rightsConsentAdministration,
                     nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority);
             requireCoreExecutionReadiness(runtime);
+            runtime.configureNativeLifecycleSubscriber(environment);
             return runtime;
         } catch (RuntimeException failure) {
             if (runtime != null) {
@@ -2418,12 +2425,32 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         response.put("resolvedAttemptId", receipt.resolvedAttemptId());
         response.put("jobVersion", receipt.jobVersion());
         if ("SUCCEEDED".equals(receipt.outcome())) {
+            String manifestDigest = receipt.outputManifestDigest();
+            boolean completeTerminalEvidence = canonicalArtifactVersionReference(receipt.outputVersionRef())
+                    && !receipt.packageRegistrationReceiptRef().isBlank()
+                    && manifestDigest.matches("sha256:[0-9a-f]{64}")
+                    && receipt.outputManifestRef().equals("media-transcode-output-manifest:v1:"
+                            + manifestDigest.substring("sha256:".length()))
+                    && !receipt.t05TransitionRef().isBlank()
+                    && !receipt.terminalJobRevisionRef().isBlank()
+                    && !receipt.terminalReadbackRef().isBlank();
+            if (!completeTerminalEvidence) {
+                throw new IllegalStateException("Durable reconciliation receipt is incomplete");
+            }
             response.put("outputs", List.of(Map.of("artifactVersionRef", receipt.outputVersionRef())));
         } else {
             response.put("outputs", List.of());
         }
         response.put("observedAt", clock.instant().toString());
         return Map.copyOf(response);
+    }
+
+    private static boolean canonicalArtifactVersionReference(String value) {
+        try {
+            return MediaArtifactVersionReference.parse(value).canonicalRef().equals(value);
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
     }
 
     private static boolean exactPackageByteCount(Object observed, long expected) {
@@ -7221,6 +7248,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return nativeLifecycleFeed.subscriber();
     }
 
+    private void configureNativeLifecycleSubscriber(Map<String, String> environment) {
+        MediaNativeLifecycleSubscriberWorker.compose(environment, nativeLifecycleFeed,
+                nativeLifecycleSubscriber(), AuthGatewayClient.getInstance()).ifPresent(worker -> {
+                    nativeLifecycleSubscriberWorker = worker;
+                    worker.start(failure -> {
+                        String failureKind = failure instanceof com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedException feedFailure
+                                ? feedFailure.failure().name() : failure.getClass().getSimpleName();
+                        audit.error("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CYCLE_FAILED failureKind={}", failureKind);
+                    });
+                });
+    }
+
     boolean recorderSourcePolicyReady() {
         return !closed.get() && !config.productionLike() && sourceAuthorizationAuthority != null
                 && safeReady(sourceAuthorizationAuthority::ready);
@@ -7959,9 +7998,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalStateException("Cannot close MediaRuntime from an active artifact copy");
         }
         boolean interrupted = false;
+        RuntimeException failure = null;
         synchronized (artifactReadLifecycle) {
             if (closed.get()) return;
             closed.set(true);
+            if (nativeLifecycleSubscriberWorker != null) {
+                failure = close(nativeLifecycleSubscriberWorker, failure);
+            }
             while (activeArtifactCopies != 0) {
                 try {
                     artifactReadLifecycle.wait();
@@ -7982,7 +8025,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         activeStreams.values().forEach(control -> control.cancellation().cancel());
         activeStreams.clear();
         streamOperationLocks.clear();
-        RuntimeException failure = null;
         for (int index = lifecycleOutboxSources.size() - 1; index >= 0; index--) {
             failure = close(lifecycleOutboxSources.get(index), failure);
         }
@@ -10436,7 +10478,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private static boolean requestsBiometricProcessing(Map<String, Object> parameters) {
         if (parameters == null) return false;
-        for (String key : List.of("biometric", "biometricProcessing", "faceRecognition", "voiceprint")) {
+        for (String key : BIOMETRIC_PROCESSING_PARAMETER_KEYS) {
             Object value = parameters.get(key);
             if (Boolean.TRUE.equals(value)
                     || value instanceof String text && "true".equalsIgnoreCase(text.trim())) return true;

@@ -205,6 +205,33 @@ class MediaDevSourceRightsProvisioningIT {
                     "--expires-at", expiry,
                     "--correlation-id", "source-rights-owner-image-" + run);
 
+            List<String> artifactPermissions = List.of("media:artifact:create", "media:artifact:read");
+            String missingOperatorScope = issueToken(signingKey, issuer, tenant, subject, artifactPermissions);
+            CommandResult missingOperator = runCoreProvisioner(launcherClasspath, environment, missingOperatorScope,
+                    commandLog, "apply", sourceOptions);
+            assertThat(missingOperator.exitCode()).as(missingOperator.output()).isNotZero();
+            assertThat(missingOperator.output()).contains("VERIFIED_SOURCE_OWNER_OPERATOR_REQUIRED");
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
+
+            List<String> ownerPermissions = List.of("media:artifact:create", "media:artifact:read", OPERATOR_PERMISSION);
+            String foreignTenant = tenant + "-foreign";
+            String foreignTenantToken = issueToken(signingKey, issuer, foreignTenant,
+                    subject + "-foreign-tenant", ownerPermissions);
+            CommandResult wrongTenant = runCoreProvisioner(launcherClasspath, environment, foreignTenantToken,
+                    commandLog, "apply", sourceOptions);
+            assertThat(wrongTenant.exitCode()).as(wrongTenant.output()).isNotZero();
+            assertThat(wrongTenant.output()).contains("EXACT_SOURCE_ARTIFACT_UNAVAILABLE");
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
+            assertThat(sourceRecordCount(foreignTenant, imageId, imageVersion)).isZero();
+
+            String foreignPrincipalToken = issueToken(signingKey, issuer, tenant,
+                    subject + "-foreign-principal", ownerPermissions);
+            CommandResult wrongPrincipal = runCoreProvisioner(launcherClasspath, environment,
+                    foreignPrincipalToken, commandLog, "apply", sourceOptions);
+            assertThat(wrongPrincipal.exitCode()).as(wrongPrincipal.output()).isNotZero();
+            assertThat(wrongPrincipal.output()).contains("EXACT_SOURCE_OWNER_OR_VERSION_MISMATCH");
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
+
             // Synthetic fixture reference only; this test creates no real consent or rights decision.
             CommandResult sourcePlan = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
                     "plan", sourceOptions);
@@ -265,11 +292,17 @@ class MediaDevSourceRightsProvisioningIT {
     }
 
     private static String issueOwnerToken(RSAKey key, String issuer, String tenant, String subject) throws Exception {
+        return issueToken(key, issuer, tenant, subject,
+                List.of("media:artifact:create", "media:artifact:read", OPERATOR_PERMISSION));
+    }
+
+    private static String issueToken(RSAKey key, String issuer, String tenant, String subject,
+            List<String> permissions) throws Exception {
         Instant now = Instant.now();
         JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience(AUDIENCE).subject(subject)
                 .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(300)))
                 .claim("typ", "Bearer").claim("tenant_id", tenant)
-                .claim("permissions", List.of("media:artifact:create", "media:artifact:read", OPERATOR_PERMISSION))
+                .claim("permissions", permissions)
                 .build();
         SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(), claims);
         signed.sign(new RSASSASigner(key));

@@ -97,7 +97,9 @@ final class MediaDevMasterRoutes {
         } catch (MediaDevMasterRuntime.MasterRegistrationFailedException failure) {
             log.warn("DEV master output registration failed cause={}", String.valueOf(failure.getCause()), failure.getCause());
             out.error(exchange, 502, "MASTER_OUTPUT_REGISTRATION_FAILED",
-                    "The output was not registered; retry with the same requestId to resume", Map.of());
+                    "Output registration could not be confirmed; one or more outputs may already be registered. "
+                            + "Retry with the same requestId; already registered identical outputs will be reused",
+                    Map.of());
         } catch (IllegalArgumentException | IllegalStateException | SecurityException handled) {
             throw handled; // mapped to 400/409/403 by the host handler
         } catch (RuntimeException unexpected) {

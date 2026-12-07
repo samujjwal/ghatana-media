@@ -184,6 +184,58 @@ class MediaLifecycleEventConsumerTest {
     }
 
     @Test
+    void legacyV011SharedEnvelopeIsRejectedByPublicV1ConsumerBeforeEffects() {
+        int[] authorizationCalls = {0};
+        int[] projectionCalls = {0};
+        var store = new MemoryProjection() {
+            @Override
+            public synchronized MediaLifecycleEventConsumer.ProjectionDisposition apply(
+                    Scope scope, String subscriptionId, String aggregateType, String aggregateRef,
+                    long aggregateVersion, String eventRef, String payloadFingerprint) {
+                projectionCalls[0]++;
+                return super.apply(scope, subscriptionId, aggregateType, aggregateRef,
+                        aggregateVersion, eventRef, payloadFingerprint);
+            }
+        };
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, new MediaLifecycleEventConsumer.Authorization() {
+            @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) {
+                authorizationCalls[0]++;
+                return true;
+            }
+            @Override public boolean mayApplyProjection(
+                    Scope scope, String subscriptionId, MediaPublicLifecycleEvent event) {
+                authorizationCalls[0]++;
+                return true;
+            }
+            @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) {
+                authorizationCalls[0]++;
+                return true;
+            }
+        }, store, (principal, tenant, jobRef) -> {
+            authorizationCalls[0]++;
+            return Optional.empty();
+        });
+
+        // V011 Shared publication carries its legacy event name and generic payload;
+        // subjectId is only the transport partition key, not a public-v1 aggregate or principal.
+        var legacyV011 = new EventEnvelope<>(SimpleEventId.of("legacy-v011-event"),
+                Map.of("state", "ACCEPTED"), Instant.parse("2026-11-05T12:00:00Z").toEpochMilli(),
+                MediaLifecycleEventConsumer.TOPIC, "MEDIA_JOB_ACCEPTED", MediaPublicLifecycleEvent.SCHEMA_VERSION,
+                "media-runtime", "tenant-private", "correlation-private", MediaPublicLifecycleEvent.SCHEMA_URI,
+                "job-private", "legacy-v011-event", Map.of(), "application/json");
+
+        assertThatThrownBy(() -> consumer.consume(projectionScope(
+                "consumer-a", "tenant-private", "workspace-a",
+                MediaLifecycleEventConsumer.PROJECTION_EFFECT_SCOPE, Instant.now()),
+                "media.lifecycle.v1", legacyV011))
+                .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
+                .isEqualTo(MediaLifecycleEventConsumer.Failure.INVALID_ABI);
+        assertThat(authorizationCalls[0]).isZero();
+        assertThat(projectionCalls[0]).isZero();
+    }
+
+    @Test
     void invalidConsumerIdentityIsTypedAndHasNoAuthorizationProjectionOrReadbackEffect() {
         int[] calls = {0};
         var consumer = new MediaLifecycleEventConsumer(REDACTOR, new MediaLifecycleEventConsumer.Authorization() {

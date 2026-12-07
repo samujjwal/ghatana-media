@@ -68,7 +68,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Canonical durable path for the local speech models, driven the way an agent drives it: the
  * {@code av.speech-to-text} / {@code av.text-to-speech} tool handlers -> MediaToolJobBridge ->
- * RuntimeMediaJobSubmissionPort -> MediaRuntime job admission, provider attempt, fenced commit -> PostgreSQL job and
+ * a host workspace-bound submission port -> MediaRuntime job admission, provider attempt, fenced commit -> PostgreSQL job and
  * transcript stores, with the REAL pinned Whisper large-v3-turbo (whisper.cpp) and Kokoro-82M runtimes.
  *
  * <p>Rights and policy are explicit TEST FIXTURES (an ALLOW policy engine and a registered source-rights record);
@@ -83,6 +83,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
     private static final String TENANT = "tenant-a";
     private static final String PRINCIPAL = "principal-a";
+    private static final String WORKSPACE = "workspace-local-speech";
     private static final String SENTENCE = "The quick brown fox jumps over the lazy dog.";
     private static com.sun.net.httpserver.HttpsServer s3Stub;
     private static Path keystore;
@@ -178,7 +179,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
              var jobStore = new PostgresqlMediaJobStore();
              var streamStore = new PostgresqlMediaStreamSessionStore();
              var consentAuthority = new PostgresqlMediaConsentAuthority();
-             var authority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy());
+             var authority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy(), "policy-v1");
              var transcriptStore = new PostgresqlMediaTranscriptStore();
              var administration = new PostgresqlMediaSourceRightsAdministration();
              var runtime = new MediaRuntime(
@@ -194,11 +195,13 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             MediaArtifact source = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-1");
             MediaArtifact unregistered = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-2");
             assertThat(unregistered.artifactId()).isNotEqualTo(source.artifactId());
+            assertThat(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, source.artifactId(), source.versionId()))
+                    .contains(WORKSPACE);
 
             // Rights fixture: only `source` has a registered, current, source-owner rights record.
             MediaSourceRightsAdministration.SourceRecord record = administration.register(
                     new MediaSourceRightsAdministration.RegisterRequest(TENANT, PRINCIPAL, source.artifactId(),
-                            source.version().value(), wavSha, PRINCIPAL,
+                            source.versionId(), wavSha, PRINCIPAL,
                             MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                             MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                             "", Set.of("speech_to_text", "caption_version_write"), Set.of("transcription"),
@@ -208,7 +211,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             assertThat(record.revoked()).isFalse();
 
             var profile = stt.speechToTextProfile().orElseThrow();
-            var bridge = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "test",
+            var bridge = new MediaToolJobBridge(new WorkspaceBoundTestSubmissionPort(runtime, WORKSPACE), "test",
                     new MediaToolJobBridge.SpeechProfilePin(profile.profileId(), profile.profileVersion(),
                             profile.configurationDigest()), Duration.ofMinutes(5),
                     Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT, governance()))
@@ -352,7 +355,8 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                  var restartedJobs = new PostgresqlMediaJobStore();
                  var restartedStreams = new PostgresqlMediaStreamSessionStore();
                  var restartedConsent = new PostgresqlMediaConsentAuthority();
-                 var restartedAuthority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy());
+                 var restartedAuthority = new PostgresqlMediaSourceAuthorizationAuthority(
+                         new AllowPolicy(), "policy-v1");
                  var restartedTranscripts = new PostgresqlMediaTranscriptStore();
                  var restartedRuntime = new MediaRuntime(
                          new MediaRuntimeConfig(true, "test", 8094, 8 * 1024 * 1024, 4 * 1024 * 1024,
@@ -430,7 +434,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
              var jobStore = new PostgresqlMediaJobStore();
              var streamStore = new PostgresqlMediaStreamSessionStore();
              var consentAuthority = new PostgresqlMediaConsentAuthority();
-             var authority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy());
+             var authority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy(), "policy-v1");
              var transcriptStore = new PostgresqlMediaTranscriptStore();
              var administration = new PostgresqlMediaSourceRightsAdministration()) {
             var engine = new com.ghatana.audio.video.vision.local.LocalVisionEngine(
@@ -476,7 +480,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 // Rights fixture: only `source` has a current source-owner rights record, for exactly the operations
                 // the parent and its two children use. It is a TEST FIXTURE, not a real rights decision.
                 administration.register(new MediaSourceRightsAdministration.RegisterRequest(TENANT, PRINCIPAL,
-                        source.artifactId(), source.version().value(), mp4Sha, PRINCIPAL,
+                        source.artifactId(), source.versionId(), mp4Sha, PRINCIPAL,
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
                         Set.of("multimodal", "speech_to_text", "vision", "caption_version_write"),
@@ -606,12 +610,38 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
     private static MediaArtifact upload(MediaRuntime runtime, byte[] wav, String wavSha, int samples, String key)
             throws Exception {
+        var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now());
         var upload = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "speech.wav", "audio/wav", wav.length,
                 wavSha, "CONFIDENTIAL", Duration.ofMinutes(30), Map.of("sourceClockId", "fixture-clock",
                 "sourceClockMappingEvidenceRef", "fixture-clock-evidence", "sourceClockTicksPerSecond", 1,
-                "sourceDurationTicks", samples)), key);
+                "sourceDurationTicks", samples)), key, caller, key + "-origin", WORKSPACE);
         runtime.appendChunk(TENANT, PRINCIPAL, upload.uploadId(), 0, wav);
         return runtime.completeUpload(TENANT, PRINCIPAL, upload.uploadId());
+    }
+
+    /** Test host seam: carries the source's already persisted workspace into canonical job admission. */
+    private static final class WorkspaceBoundTestSubmissionPort
+            implements com.ghatana.audio.video.tools.MediaJobSubmissionPort {
+        private final MediaRuntime runtime;
+        private final String workspaceId;
+
+        private WorkspaceBoundTestSubmissionPort(MediaRuntime runtime, String workspaceId) {
+            this.runtime = runtime;
+            this.workspaceId = workspaceId;
+        }
+
+        @Override
+        public com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob submit(
+                com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest request,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            return runtime.submit(request, authenticated, workspaceId);
+        }
+
+        @Override
+        public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob> findByRequestId(
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String requestId) {
+            return runtime.jobByRequestId(requestId, authenticated);
+        }
     }
 
     /** Mirrors the artifact store's durable admission record for the fixture upload (as the existing STT IT does). */

@@ -1,8 +1,29 @@
 package com.ghatana.media.stt.engine.native_whisper;
 
+import com.ghatana.media.AudioVideoLibrary;
+import com.ghatana.media.common.AudioData;
+import com.ghatana.media.common.EngineStatus;
+import com.ghatana.media.common.InferenceError;
+import com.ghatana.media.config.SttConfig;
+import com.ghatana.media.stt.api.TranscriptionOptions;
+import com.ghatana.media.stt.api.WordTiming;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,11 +32,190 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 
-/** Opt-in checks for JNI bridge entry points that do not require a Whisper model. */
+/** Opt-in checks for the JNI bridge, including model-free and installed-model paths. */
 class WhisperJniRuntimeSmokeTest {
     private static final String ENABLED_PROPERTY = "media.whisper.nativeSmoke.enabled";
+    private static final String INFERENCE_ENABLED_PROPERTY = "media.whisper.nativeInference.enabled";
+    private static final String SPEECH_FIXTURE_ENABLED_PROPERTY = "media.whisper.nativeSpeechFixture.enabled";
+    private static final String REQUIRE_POSITIVE_WORD_TIMINGS_PROPERTY =
+            "media.whisper.requirePositiveWordTimings";
+    private static final String SPEECH_FIXTURE_ENV = "MEDIA_LOCAL_SPEECH_FIXTURE";
+    private static final String EXPECTED_SPEECH_TEXT = "apple window garden";
+    private static final String LARGE_V3_TURBO_SHA256 =
+            "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69";
+    private static final Set<String> NON_RETRYABLE_TIMESTAMP_ERRORS = Set.of(
+            "Native Whisper token alignment cannot separate multiple words in one token",
+            "Native Whisper returned an invalid token timestamp",
+            "Native Whisper did not timestamp every transcript word",
+            "Native Whisper did not return usable word timestamps");
     private static final String ADAPTER_CLASS =
             "com.ghatana.media.stt.engine.native_whisper.WhisperCppAdapter";
+
+    @Test
+    void installedLargeV3TurboRunsNativeInferenceAndReleasesContext() throws Exception {
+        Assumptions.assumeTrue(Boolean.getBoolean(INFERENCE_ENABLED_PROPERTY),
+                "Set -D" + INFERENCE_ENABLED_PROPERTY + "=true with the built native package and model");
+
+        Path model = localLargeV3TurboPath();
+        assertThat(Files.isRegularFile(model)).as("installed Whisper GGML weights").isTrue();
+        assertThat(sha256(model)).as("the identity/license-only model manifest weight digest")
+                .isEqualTo(LARGE_V3_TURBO_SHA256);
+
+        SttConfig config = SttConfig.builder()
+                .modelPath(model)
+                .modelId("whisper-large-v3-turbo-dev-jni-smoke")
+                .maxConcurrentRequests(1)
+                .maxAudioLengthSeconds(30)
+                .timeout(Duration.ofMinutes(3))
+                .build();
+        WhisperCppAdapter adapter = new WhisperCppAdapter(config, new AudioVideoLibrary.LibraryState());
+        try {
+            byte[] oneSecondSilence = new byte[16_000 * Short.BYTES];
+            AudioData audio = new AudioData(oneSecondSilence, 16_000, 1, 16);
+            TranscriptionOptions options = TranscriptionOptions.builder()
+                    .language(Locale.ENGLISH)
+                    .enableTimestamps(false)
+                    .timeout(Duration.ofMinutes(3))
+                    .build();
+            var result = adapter.transcribe(audio, options);
+
+            assertThat(result).isNotNull();
+            assertThat(result.modelId()).isEqualTo("whisper-large-v3-turbo-dev-jni-smoke");
+            assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+
+            AtomicReference<Throwable> cancelledFailure = new AtomicReference<>();
+            AudioData longSilence = new AudioData(new byte[30 * 16_000 * Short.BYTES], 16_000, 1, 16);
+            Thread inference = new Thread(() -> {
+                try {
+                    adapter.transcribe(longSilence, options);
+                } catch (Throwable failure) {
+                    cancelledFailure.set(failure);
+                }
+            }, "whisper-jni-inference-cancellation-smoke");
+            inference.setDaemon(true);
+            inference.start();
+
+            boolean enteredNativeInference = false;
+            long cancellationHandle = 0L;
+            long nativeEntryDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (inference.isAlive() && System.nanoTime() < nativeEntryDeadline) {
+                if (cancellationHandle == 0L) cancellationHandle = activeCancellationHandleOrZero(adapter);
+                for (StackTraceElement frame : inference.getStackTrace()) {
+                    if (frame.isNativeMethod() && frame.getMethodName().equals("whisper_full")) {
+                        enteredNativeInference = true;
+                        break;
+                    }
+                }
+                if (enteredNativeInference) break;
+                Thread.sleep(2L);
+            }
+            assertThat(cancellationHandle).as("transcribe registered its native cancellation token").isPositive();
+            if (enteredNativeInference) Thread.sleep(25L);
+            inference.interrupt();
+            inference.join(Duration.ofSeconds(60).toMillis());
+
+            assertThat(enteredNativeInference).as("the cancellation request entered the native inference call").isTrue();
+            assertThat(inference.isAlive()).as("native cancellation releases the inference thread").isFalse();
+            assertThat(cancelledFailure.get()).isInstanceOf(InferenceError.class);
+            InferenceError cancellation = (InferenceError) cancelledFailure.get();
+            assertThat(cancellation.getMessage()).contains("Transcription interrupted");
+            assertThat(cancellation.isRetryable()).isTrue();
+            assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+
+            long staleCancellationHandle = cancellationHandle;
+            Method nativeCancel = nativeMethod(WhisperCppAdapter.class, "whisper_cancel", long.class);
+            assertThatThrownBy(() -> nativeCancel.invoke(null, staleCancellationHandle))
+                    .isInstanceOf(InvocationTargetException.class)
+                    .hasCauseInstanceOf(IllegalArgumentException.class);
+
+            var recovered = adapter.transcribe(audio, options);
+            assertThat(recovered).isNotNull();
+            assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+        } finally {
+            adapter.close();
+        }
+        assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.CLOSED);
+    }
+
+    @Test
+    void installedLargeV3TurboTranscribesLocalSpeechAndChecksFailClosedTiming()
+            throws Exception {
+        Assumptions.assumeTrue(Boolean.getBoolean(SPEECH_FIXTURE_ENABLED_PROPERTY),
+                "Set -D" + SPEECH_FIXTURE_ENABLED_PROPERTY + "=true with MEDIA_LOCAL_SPEECH_FIXTURE set");
+
+        String configuredFixture = System.getenv(SPEECH_FIXTURE_ENV);
+        assertThat(configuredFixture).as(SPEECH_FIXTURE_ENV).isNotBlank();
+        Path fixture = Path.of(configuredFixture).toAbsolutePath().normalize();
+        assertThat(Files.isRegularFile(fixture)).as("local speech fixture WAV").isTrue();
+
+        Path model = localLargeV3TurboPath();
+        assertThat(Files.isRegularFile(model)).as("installed Whisper GGML weights").isTrue();
+        assertThat(sha256(model)).as("the identity/license-only model manifest weight digest")
+                .isEqualTo(LARGE_V3_TURBO_SHA256);
+
+        AudioData audio = readMonoPcm16Wav(fixture);
+        assertThat(audio.duration()).isLessThanOrEqualTo(Duration.ofSeconds(30));
+        SttConfig config = SttConfig.builder()
+                .modelPath(model)
+                .modelId("whisper-large-v3-turbo-dev-speech-fixture")
+                .maxConcurrentRequests(1)
+                .maxAudioLengthSeconds(30)
+                .timeout(Duration.ofMinutes(3))
+                .build();
+        WhisperCppAdapter adapter = new WhisperCppAdapter(config, new AudioVideoLibrary.LibraryState());
+        try {
+            String normalizedTranscript;
+            TranscriptionOptions timestampOptions = TranscriptionOptions.builder()
+                    .language(Locale.ENGLISH)
+                    .enableTimestamps(true)
+                    .timeout(Duration.ofMinutes(3))
+                    .build();
+            try {
+                var timestamped = adapter.transcribe(audio, timestampOptions);
+                assertThat(timestamped.modelId()).isEqualTo("whisper-large-v3-turbo-dev-speech-fixture");
+                List<WordTiming> words = timestamped.words();
+                assertThat(words).isNotEmpty();
+                String normalizedTimedWords = normalizeTranscript(words.stream()
+                        .map(WordTiming::word)
+                        .collect(Collectors.joining(" ")));
+                assertThat(normalizedTimedWords)
+                        .as("timestamped words match the known synthetic utterance")
+                        .isEqualTo(EXPECTED_SPEECH_TEXT);
+                double audioDurationSeconds = audio.duration().toNanos() / 1_000_000_000.0;
+                double previousStartSeconds = -1.0;
+                for (var word : words) {
+                    assertThat(word.startSec()).isGreaterThanOrEqualTo(0.0);
+                    assertThat(word.startSec()).isGreaterThanOrEqualTo(previousStartSeconds);
+                    assertThat(word.endSec()).isGreaterThan(word.startSec());
+                    assertThat(word.endSec()).isLessThanOrEqualTo(audioDurationSeconds);
+                    previousStartSeconds = word.startSec();
+                }
+                normalizedTranscript = normalizeTranscript(timestamped.text());
+            } catch (InferenceError timingFailure) {
+                assertThat(timingFailure.isRetryable()).isFalse();
+                assertThat(NON_RETRYABLE_TIMESTAMP_ERRORS).contains(timingFailure.getMessage());
+                assertThat(Boolean.getBoolean(REQUIRE_POSITIVE_WORD_TIMINGS_PROPERTY))
+                        .as("strict positive word timing mode cannot accept fail-closed error: %s",
+                                timingFailure.getMessage())
+                        .isFalse();
+                TranscriptionOptions textOnlyOptions = TranscriptionOptions.builder()
+                        .language(Locale.ENGLISH)
+                        .enableTimestamps(false)
+                        .timeout(Duration.ofMinutes(3))
+                        .build();
+                var textOnly = adapter.transcribe(audio, textOnlyOptions);
+                normalizedTranscript = normalizeTranscript(textOnly.text());
+                assertThat(textOnly.modelId()).isEqualTo("whisper-large-v3-turbo-dev-speech-fixture");
+            }
+            assertThat(normalizedTranscript)
+                    .as("JNI inference matches the known synthetic utterance")
+                    .isEqualTo(EXPECTED_SPEECH_TEXT);
+            assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.READY);
+        } finally {
+            adapter.close();
+        }
+        assertThat(adapter.getStatus().state()).isEqualTo(EngineStatus.State.CLOSED);
+    }
 
     @Test
     void bridgeHandlesInvalidModelAndContextAndCancellationWithoutInference(@TempDir Path tempDir)
@@ -118,5 +318,70 @@ class WhisperJniRuntimeSmokeTest {
         Method method = adapter.getDeclaredMethod(name, parameters);
         method.setAccessible(true);
         return method;
+    }
+
+    private static long activeCancellationHandleOrZero(WhisperCppAdapter adapter) throws Exception {
+        Field activeField = WhisperCppAdapter.class.getDeclaredField("activeCancellations");
+        activeField.setAccessible(true);
+        Set<?> active = (Set<?>) activeField.get(adapter);
+        if (active.isEmpty()) return 0L;
+        assertThat(active).hasSize(1);
+        Object cancellation = active.iterator().next();
+        Field handleField = cancellation.getClass().getDeclaredField("handle");
+        handleField.setAccessible(true);
+        long handle = handleField.getLong(cancellation);
+        assertThat(handle).isPositive();
+        return handle;
+    }
+
+    private static Path localLargeV3TurboPath() {
+        String configuredRoot = System.getenv("MEDIA_LOCAL_MODEL_ROOT");
+        Path root = configuredRoot == null || configuredRoot.isBlank()
+                ? Path.of(System.getProperty("user.home"), ".local", "share", "ghatana-media")
+                : Path.of(configuredRoot);
+        return root.resolve("models/whisper-large-v3-turbo/ggml-large-v3-turbo.bin");
+    }
+
+    private static AudioData readMonoPcm16Wav(Path path) throws Exception {
+        assertThat(AudioSystem.getAudioFileFormat(path.toFile()).getType())
+                .isEqualTo(AudioFileFormat.Type.WAVE);
+        try (var input = AudioSystem.getAudioInputStream(path.toFile())) {
+            AudioFormat format = input.getFormat();
+            assertThat(format.getEncoding()).isEqualTo(AudioFormat.Encoding.PCM_SIGNED);
+            int sampleRate = Math.round(format.getSampleRate());
+            assertThat(sampleRate).isIn(16_000, 24_000);
+            assertThat(format.getSampleRate()).isEqualTo((float) sampleRate);
+            assertThat(format.getSampleSizeInBits()).isEqualTo(16);
+            assertThat(format.getChannels()).isEqualTo(1);
+            assertThat(format.getFrameSize()).isEqualTo(Short.BYTES);
+            assertThat(format.getFrameRate()).isEqualTo((float) sampleRate);
+            assertThat(format.isBigEndian()).isFalse();
+
+            int frameSize = format.getFrameSize();
+            int maximumPcmBytes = 30 * sampleRate * frameSize;
+            byte[] pcm = input.readNBytes(maximumPcmBytes + frameSize);
+            assertThat(pcm).isNotEmpty();
+            assertThat(pcm.length).isLessThanOrEqualTo(maximumPcmBytes);
+            assertThat(pcm.length % frameSize).isZero();
+            return new AudioData(pcm, sampleRate, 1, 16);
+        }
+    }
+
+    private static String normalizeTranscript(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", " ")
+                .trim()
+                .replaceAll("\\s+", " ");
+    }
+
+    private static String sha256(Path path) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (var input = Files.newInputStream(path)) {
+            byte[] buffer = new byte[1024 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read);
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 }

@@ -3,6 +3,7 @@ package com.ghatana.media.integration;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import org.flywaydb.core.Flyway;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -165,6 +167,10 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
     public int membershipResolveCount() { return tlsProxy.membershipResolveCount(); }
 
+    public int membershipResolutionCount(String requestedScope, String decision, String revision) {
+        return tlsProxy.membershipResolutionCount(requestedScope, decision, revision);
+    }
+
     public HttpResponse<String> resolveMembership(String token, String tenant, String workspace, String scope)
             throws Exception {
         return tlsProxy.resolveMembership(token, tenant, workspace, scope);
@@ -220,6 +226,7 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
         private final HttpClient client;
         private final HttpsServer server;
         private final AtomicInteger membershipResolves = new AtomicInteger();
+        private final Map<MembershipResolutionKey, AtomicInteger> membershipResolutions = new ConcurrentHashMap<>();
 
         private TlsProxy(Path directory, int backendPort) throws Exception {
             Files.createDirectories(directory);
@@ -267,6 +274,11 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
         private int membershipResolveCount() { return membershipResolves.get(); }
 
+        private int membershipResolutionCount(String requestedScope, String decision, String revision) {
+            AtomicInteger count = membershipResolutions.get(new MembershipResolutionKey(requestedScope, decision, revision));
+            return count == null ? 0 : count.get();
+        }
+
         private HttpResponse<String> resolveMembership(String token, String tenant, String workspace, String scope)
                 throws Exception {
             String body = JSON.writeValueAsString(Map.of("workspaceId", workspace, "requestedScopes", List.of(scope)));
@@ -280,9 +292,6 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
         private void forward(com.sun.net.httpserver.HttpExchange exchange) throws IOException {
             try {
-                if ("/api/v1/auth/membership/resolve".equals(exchange.getRequestURI().getPath())) {
-                    membershipResolves.incrementAndGet();
-                }
                 URI target = URI.create(backend + exchange.getRequestURI());
                 HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(10));
                 exchange.getRequestHeaders().forEach((name, values) -> {
@@ -292,10 +301,32 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                     }
                 });
                 byte[] body = exchange.getRequestBody().readAllBytes();
+                final List<String> requestedScopes = new java.util.ArrayList<>();
+                if ("/api/v1/auth/membership/resolve".equals(exchange.getRequestURI().getPath())) {
+                    membershipResolves.incrementAndGet();
+                    try {
+                        JsonNode scopes = JSON.readTree(body).path("requestedScopes");
+                        if (scopes.isArray()) {
+                            scopes.forEach(scope -> { if (scope.isTextual()) requestedScopes.add(scope.asString()); });
+                        }
+                    } catch (RuntimeException ignored) { }
+                }
                 request.method(exchange.getRequestMethod(), body.length == 0
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
                 HttpResponse<byte[]> response = backendClient.send(
                         request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (!requestedScopes.isEmpty()) {
+                    try {
+                        JsonNode membership = JSON.readTree(response.body());
+                        if (membership != null) {
+                            String decision = membership.path("decision").asString();
+                            String revision = membership.path("membershipRevision").asString();
+                            requestedScopes.forEach(scope -> membershipResolutions.computeIfAbsent(
+                                    new MembershipResolutionKey(scope, decision, revision),
+                                    ignored -> new AtomicInteger()).incrementAndGet());
+                        }
+                    } catch (RuntimeException ignored) { }
+                }
                 response.headers().map().forEach((name, values) -> {
                     if (!Set.of("connection", "content-length", "transfer-encoding")
                             .contains(name.toLowerCase(java.util.Locale.ROOT))) {
@@ -329,6 +360,8 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                 throw new AssertionError("keytool failed: " + new String(output, java.nio.charset.StandardCharsets.UTF_8));
             }
         }
+
+        private record MembershipResolutionKey(String requestedScope, String decision, String revision) { }
 
         @Override public void close() {
             server.stop(0);

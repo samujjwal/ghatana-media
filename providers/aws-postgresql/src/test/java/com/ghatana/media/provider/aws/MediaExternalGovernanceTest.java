@@ -83,6 +83,15 @@ class MediaExternalGovernanceTest {
                 artifact(), new Cancellation(), verifiedConsent(Set.of("us"), true, false))))
                 .isInstanceOf(SecurityException.class)
                 .hasMessageContaining("Biometric");
+
+        for (String alias : Set.of("biometricProcessing", "voiceprint")) {
+            assertThatThrownBy(() -> provider.process(new ProcessingContext(
+                    request(governance(true, Set.of("us"), true), Map.of(alias, true)),
+                    artifact(), new Cancellation(), verifiedConsent(Set.of("us"), true, false))))
+                    .as("provider alias %s must require biometric consent", alias)
+                    .isInstanceOf(SecurityException.class)
+                    .hasMessageContaining("Biometric");
+        }
     }
 
     @Test

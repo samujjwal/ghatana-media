@@ -737,11 +737,13 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
 
         private void validateCursor(
                 CursorClaims claims, Scope scope, Operation operation, int limit, FeedHead head) {
+            // identityEpoch remains in the signed token format, but access-token iat may rotate for the same
+            // verified workload principal. Tenant, principal, workspace, operation, and current membership revision
+            // are the authority bindings for reuse.
             if (!"C".equals(claims.kind()) || !scope.tenantId().equals(claims.tenant())
                     || !scope.principalId().equals(claims.principal())
                     || !scope.workspaceId().equals(claims.workspace())
                     || !operation.membershipScope().equals(claims.operationScope())
-                    || !Objects.equals(scope.identityEpoch(), claims.identityEpoch())
                     || !FAMILY.equals(claims.family())
                     || claims.limit() != limit || !REVISION.equals(claims.revision())
                     || claims.after() < 0 || claims.snapshot() < claims.after()) throw invalid("cursor binding is invalid");
@@ -754,13 +756,14 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         }
 
         private void validateReceipt(ReceiptClaims receipt, Scope scope) {
+            // As with cursors, retain the signed identityEpoch claim for format compatibility without pinning native
+            // progress to one access-token issue time; the current membership revision remains mandatory below.
             if (!"R".equals(receipt.kind()) || !scope.tenantId().equals(receipt.tenant())
                     || !scope.principalId().equals(receipt.principal())
                     || !scope.workspaceId().equals(receipt.workspace())
                     || !Operation.FEED_READ.membershipScope().equals(receipt.issuedOperationScope())
                     || !Operation.CHECKPOINT_ACK.membershipScope().equals(receipt.operationScope())
                     || !scope.operationScope().equals(receipt.operationScope())
-                    || !Objects.equals(scope.identityEpoch(), receipt.identityEpoch())
                     || !FAMILY.equals(receipt.family())
                     || !REVISION.equals(receipt.revision())
                     || receipt.from() < 1 || receipt.to() < receipt.from()) throw invalid("delivery receipt binding is invalid");

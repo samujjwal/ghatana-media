@@ -360,15 +360,22 @@ class MediaRuntimeJobGovernanceTest {
                 List.of(provider), consentAuthority(allowedConsent()));
         try {
             var artifact = artifact(runtime);
-            var request = new ProcessingJobRequest(
-                    "request-biometric-denied", "tenant-a", "principal-a", "correlation-biometric",
-                    artifact.artifactId(), JobType.VISION, "external-test",
-                    Map.of("faceRecognition", true), governance());
+            for (String parameter : List.of("biometric", "biometricProcessing", "faceDetection",
+                    "faceRecognition", "speakerIdentification", "speakerEmbedding", "voicePrint",
+                    "voiceprint", "voiceClone", "voiceCloning")) {
+                var request = new ProcessingJobRequest(
+                        "request-biometric-denied-" + parameter, "tenant-a", "principal-a",
+                        "correlation-biometric-" + parameter, artifact.artifactId(), JobType.VISION,
+                        "external-test", Map.of(parameter, true), governance());
 
-            assertThatThrownBy(() -> submitAsTestIdentity(runtime, request))
-                    .isInstanceOf(com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class);
-            assertThat(runtime.jobs("tenant-a", "principal-a", 100)).isEmpty();
-            assertThat(providerCalls).hasValue(0);
+                assertThatThrownBy(() -> submitAsTestIdentity(runtime, request))
+                        .as("biometric alias %s must be denied before submission", parameter)
+                        .isInstanceOf(com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class);
+                assertThat(runtime.jobs("tenant-a", "principal-a", 100))
+                        .as("biometric alias %s must not persist a job", parameter).isEmpty();
+                assertThat(providerCalls).as("biometric alias %s must not reach the external provider", parameter)
+                        .hasValue(0);
+            }
         } finally {
             runtime.close();
         }

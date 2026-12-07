@@ -92,9 +92,33 @@ class MediaHttpStreamIdentityTest {
             assertThat(unsupportedOpenQuery.status()).as(unsupportedOpenQuery.body()).isEqualTo(400);
             assertThat(unsupportedOpenQuery.body()).contains("INVALID_REQUEST");
             assertThat(streamStore.sessionCount()).as("query rejection must precede stream-session creation").isZero();
+            assertThat(membershipGateway.lookups()).as("query rejection must precede membership lookup").isEmpty();
 
-            Response opened = send(client, base, "POST", "/api/v1/streams", "application/json",
-                    "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
+            Response missingOpenContentType = send(client, base, "POST", "/api/v1/streams",
+                    null, "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
+            assertThat(missingOpenContentType.status()).as(missingOpenContentType.body()).isEqualTo(400);
+            assertThat(missingOpenContentType.body()).contains("INVALID_REQUEST");
+            assertThat(streamStore.sessionCount())
+                    .as("missing Content-Type must precede stream-session creation")
+                    .isZero();
+            assertThat(membershipGateway.lookups())
+                    .as("missing Content-Type must precede membership lookup")
+                    .isEmpty();
+
+            Response nonJsonOpenContentType = send(client, base, "POST", "/api/v1/streams",
+                    "text/plain", "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
+            assertThat(nonJsonOpenContentType.status()).as(nonJsonOpenContentType.body()).isEqualTo(400);
+            assertThat(nonJsonOpenContentType.body()).contains("INVALID_REQUEST");
+            assertThat(streamStore.sessionCount())
+                    .as("non-JSON Content-Type must precede stream-session creation")
+                    .isZero();
+            assertThat(membershipGateway.lookups())
+                    .as("non-JSON Content-Type must precede membership lookup")
+                    .isEmpty();
+
+            Response opened = send(client, base, "POST", "/api/v1/streams",
+                    "application/json; charset=utf-8", "subject-A", false, null,
+                    openBody.getBytes(StandardCharsets.UTF_8));
             assertThat(opened.status()).as(opened.body()).isEqualTo(201);
             JsonNode registration = JSON.readTree(opened.body());
             String sessionId = registration.path("session").path("sessionId").asString();

@@ -466,6 +466,90 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void captionVersionRegistrationRequiresJsonContentTypeBeforeRuntimeOrStoreEffects() throws Exception {
+        var root = Files.createTempDirectory("media-http-caption-registration-content-type-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        MediaCaptionStore captionStore = mock(MediaCaptionStore.class);
+        MediaSourceRightsAdministration rightsAdministration = mock(MediaSourceRightsAdministration.class);
+        when(captionStore.ready()).thenReturn(true);
+        when(rightsAdministration.ready()).thenReturn(true);
+        var registered = new com.ghatana.media.runtime.MediaCaptionContracts.Registered(
+                "caption-content-type", "a".repeat(64), "caption-version-content-type", "receipt-content-type",
+                "source-a", "source-version-a",
+                com.ghatana.media.runtime.MediaCaptionContracts.ParentVersionKind.TRANSCRIPT_VERSION,
+                "transcript-a", com.ghatana.media.runtime.MediaCaptionContracts.LanguageDisposition.UNCERTAIN,
+                "source-clock-a", CLOCK.instant().toEpochMilli());
+        when(captionStore.register(
+                org.mockito.ArgumentMatchers.eq(TENANT),
+                org.mockito.ArgumentMatchers.eq(PRINCIPAL),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(registered);
+        MediaCaptionRuntime captions = new MediaCaptionRuntime(captionStore, rightsAdministration, null, CLOCK);
+        String body = """
+                {
+                  "requestId": "caption-content-type",
+                  "sourceArtifactId": "source-a",
+                  "sourceArtifactVersionId": "source-version-a",
+                  "parentVersionKind": "TRANSCRIPT_VERSION",
+                  "parentVersionId": "transcript-a",
+                  "sourceClockId": "source-clock-a",
+                  "ticksPerSecond": 1000,
+                  "sourceDurationTicks": 1000,
+                  "languageDisposition": "UNCERTAIN",
+                  "captionSegments": [
+                    {"segmentId": "segment-1", "text": "caption", "startTick": 0,
+                     "endTick": 500, "origin": "USER_EDITED"}
+                  ]
+                }
+                """;
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime, null, captions);
+            ExchangeResult missing = request(handler, "POST", "/api/v1/caption-versions", true, null,
+                    body, Map.of("Idempotency-Key", "caption-content-type-missing"));
+            ExchangeResult nonJson = request(handler, "POST", "/api/v1/caption-versions", true, null,
+                    body, Map.of("Content-Type", "text/plain",
+                            "Idempotency-Key", "caption-content-type-non-json"));
+            ExchangeResult duplicateContentType = request(handler, "POST", "/api/v1/caption-versions", true, null,
+                    body, Map.of("Content-Type", List.of("application/json", "application/json"),
+                            "Idempotency-Key", "caption-content-type-duplicate"));
+
+            assertThat(missing.status()).as(missing.body()).isEqualTo(400);
+            assertThat(missing.body()).contains("INVALID_REQUEST");
+            assertThat(nonJson.status()).as(nonJson.body()).isEqualTo(400);
+            assertThat(nonJson.body()).contains("INVALID_REQUEST");
+            assertThat(duplicateContentType.status()).as(duplicateContentType.body()).isEqualTo(400);
+            assertThat(duplicateContentType.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(rightsAdministration, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never())
+                    .register(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                            org.mockito.ArgumentMatchers.any());
+
+            ExchangeResult json = request(handler, "POST", "/api/v1/caption-versions", true, null,
+                    body, Map.of("Content-Type", "application/json; charset=utf-8",
+                            "Idempotency-Key", "caption-content-type-valid"));
+            assertThat(json.status()).as(json.body()).isEqualTo(201);
+            assertThat(json.body()).contains("caption-content-type", "caption-version-content-type");
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.times(1))
+                    .register(org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.eq(PRINCIPAL),
+                            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                            org.mockito.ArgumentMatchers.any());
+        } finally {
+            captions.close();
+            runtime.close();
+        }
+    }
+
+    @Test
     void artifactReadParsesBoundedOpaqueIdentityBeforeTenantScopedLookup() throws Exception {
         var root = Files.createTempDirectory("media-http-artifact-opaque-id-");
         var artifactStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));

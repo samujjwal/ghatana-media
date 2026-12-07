@@ -5,6 +5,13 @@ import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import org.junit.jupiter.api.Test;
@@ -18,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +34,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -163,6 +172,66 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
             assertThat(response.get("outcome")).isEqualTo("REJECTED");
             assertThat(((Map<?, ?>) response.get("error")).get("code")).isEqualTo("NOT_ADMITTED");
             assertThat(ReadyAuthority.resolveCount).hasValue(0);
+        }
+    }
+
+    @Test
+    void succeededReconciliationReceiptWithoutManifestEvidenceCannotReturnSuccess(@TempDir Path directory) {
+        String fingerprint = "a".repeat(64);
+        Instant now = Clock.systemUTC().instant();
+        var source = new MediaArtifactVersionReference("source-1", "source-v1");
+        var inputs = new MediaTranscodeSubmissionSnapshot.Inputs("accepted-media-artifact", source, null,
+                "profile-1", "1", "destination-1", "delivery-profile-1", List.of(source.canonicalRef()));
+        var snapshot = new MediaTranscodeSubmissionSnapshot(
+                MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, "tenant-a", "principal-a", "job-a", "submit-a",
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.CAPABILITY_REF,
+                "profile-1", "1", "profile-version-1", "delivery", "delivery-purpose-1", "sha256:" + fingerprint,
+                inputs);
+        var job = new ProcessingJob("job-a", "submit-a", "tenant-a", "principal-a", source.artifactId(),
+                JobType.TRANSCODE, "provider-1", JobStatus.OUTCOME_UNKNOWN, now, now, null, Map.of(), "", 7,
+                "sha256:" + fingerprint, "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        var attempt = new ProcessingAttempt("tenant-a", "job-a", "submit-a", 1, 1, fingerprint,
+                "provider-1", "provider-operation-1", "provider-receipt-1", AttemptFinality.UNKNOWN,
+                "", "", now, AttemptExecutionKind.PROVIDER, "");
+        var incompleteReceipt = new TranscodeReconciliationReceipt(
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", "reconcile-a", "sha256:" + fingerprint,
+                "reconciliation-receipt-1", "accepted-snapshot-1", "sha256:" + fingerprint,
+                "attempt-1", 8, new MediaArtifactVersionReference("output-1", "output-v1").canonicalRef(),
+                "media-transcode-package-registration:v1:upload-1",
+                "", "", "", "", "");
+        String manifestDigest = "sha256:" + "b".repeat(64);
+        var malformedOutputReferenceReceipt = new TranscodeReconciliationReceipt(
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", "reconcile-a", "sha256:" + fingerprint,
+                "reconciliation-receipt-2", "accepted-snapshot-1", "sha256:" + fingerprint,
+                "attempt-1", 8, "not-a-canonical-artifact-reference", "media-transcode-package-registration:v1:upload-1",
+                "media-transcode-output-manifest:v1:" + "b".repeat(64), manifestDigest,
+                "media-job/T05:fence-1", "media-job-revision:v1:job-a:8",
+                "media-job-terminal-readback:v1:" + "c".repeat(64));
+
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = mock(MediaJobStore.class);
+        when(jobStore.durable()).thenReturn(true);
+        when(jobStore.find("tenant-a", "job-a")).thenReturn(Optional.of(job));
+        when(jobStore.findTranscodeSubmissionSnapshot("tenant-a", "job-a")).thenReturn(Optional.of(snapshot));
+        when(jobStore.findProcessingAttempt("tenant-a", "job-a", 1)).thenReturn(Optional.of(attempt));
+        when(jobStore.findCurrentTranscodeReconciliation(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(
+                        Optional.of(incompleteReceipt), Optional.of(malformedOutputReferenceReceipt));
+
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore)) {
+            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", now, MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+            for (int attemptNumber = 0; attemptNumber < 2; attemptNumber++) {
+                assertThatThrownBy(() -> runtime.reconcileCanonicalTranscodeJob(
+                        new MediaCanonicalJobReconcileRequest("job-a", "reconcile-a", 7), authenticated))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("recovered output could not be safely finalized")
+                        .hasRootCauseMessage("Durable reconciliation receipt is incomplete");
+            }
+            verifyNoInteractions(artifactStore);
         }
     }
 

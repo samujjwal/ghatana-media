@@ -19,6 +19,7 @@ import com.ghatana.messaging.SimpleEventId;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
@@ -83,8 +84,8 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
 
     /**
      * Executes one page only when the caller supplies three independently resolved, fresh Shared scopes.
-     * The scopes are neither retained nor renewed here; absent an authorized workload/delegation source,
-     * no background polling is started.
+     * The scopes are neither retained nor renewed here; the opt-in workload worker resolves them from its
+     * rotated OIDC credential and current Shared membership before each cycle.
      */
     CycleResult consumeOnce(
             Scope feedReadScope,
@@ -92,26 +93,58 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
             Scope checkpointAckScope,
             int limit,
             String cursor) {
-        if (feed == null || consumer == null || projectionResources == null) {
-            throw unavailable("native lifecycle subscriber is unavailable");
-        }
-        requireSameWorkspace(feedReadScope, projectionEffectScope, checkpointAckScope);
+        Objects.requireNonNull(feedReadScope, "feedReadScope");
+        Objects.requireNonNull(projectionEffectScope, "projectionEffectScope");
+        Objects.requireNonNull(checkpointAckScope, "checkpointAckScope");
+        requireSameWorkspace(feedReadScope, projectionEffectScope);
+        requireSameWorkspace(feedReadScope, checkpointAckScope);
+        requireSameMembershipRevision(feedReadScope, projectionEffectScope);
         requireCurrent(feedReadScope, Operation.FEED_READ);
         requireCurrent(projectionEffectScope, Operation.PROJECTION_APPLY);
         requireCurrent(checkpointAckScope, Operation.CHECKPOINT_ACK);
+        return consumeOnce(operation -> switch (operation) {
+            case FEED_READ -> feedReadScope;
+            case PROJECTION_APPLY -> projectionEffectScope;
+            case CHECKPOINT_ACK -> checkpointAckScope;
+            default -> throw new IllegalArgumentException("operation is outside the subscriber cycle");
+        }, limit, cursor);
+    }
+
+    /** Resolves fresh operation-specific membership immediately before every native subscriber boundary. */
+    CycleResult consumeOnce(ScopeResolver scopeResolver, int limit, String cursor) {
+        Objects.requireNonNull(scopeResolver, "scopeResolver");
+        if (feed == null || consumer == null || projectionResources == null) {
+            throw unavailable("native lifecycle subscriber is unavailable");
+        }
+        Scope feedReadScope = resolveScope(scopeResolver, Operation.FEED_READ);
+        requireCurrent(feedReadScope, Operation.FEED_READ);
 
         FeedPage page = feed.pull(feedReadScope, limit, cursor).value();
         if (page.records().isEmpty()) return new CycleResult(List.of(), Optional.empty());
 
-        List<Observation> observations = page.records().stream()
-                .map(record -> consumer.consume(projectionEffectScope, SUBSCRIPTION_ID,
-                        envelope(record.record(), feedReadScope.tenantId())))
-                .toList();
+        List<Observation> observations = new java.util.ArrayList<>(page.records().size());
+        for (var feedRecord : page.records()) {
+            Scope projectionEffectScope = resolveScope(scopeResolver, Operation.PROJECTION_APPLY);
+            requireSameWorkspace(feedReadScope, projectionEffectScope);
+            requireSameMembershipRevision(feedReadScope, projectionEffectScope);
+            requireCurrent(projectionEffectScope, Operation.PROJECTION_APPLY);
+            observations.add(consumer.consume(projectionEffectScope, SUBSCRIPTION_ID,
+                    envelope(feedRecord.record(), feedReadScope.tenantId())));
+        }
 
         // Every durable projection must commit before this independently authorized ACK can advance.
+        Scope checkpointAckScope = resolveScope(scopeResolver, Operation.CHECKPOINT_ACK);
+        requireSameWorkspace(feedReadScope, checkpointAckScope);
+        requireCurrent(checkpointAckScope, Operation.CHECKPOINT_ACK);
         Checkpoint acknowledged = feed.acknowledge(checkpointAckScope,
                 new CheckpointAck(page.checkpointVersion(), page.deliveryReceipt())).value();
         return new CycleResult(observations, Optional.of(acknowledged));
+    }
+
+    private static Scope resolveScope(ScopeResolver scopeResolver, Operation operation) {
+        Scope scope = scopeResolver.resolve(operation);
+        if (scope == null) throw unavailable("fresh operation-specific lifecycle subscriber membership is required");
+        return scope;
     }
 
     private void requireCurrent(Scope scope, Operation operation) {
@@ -121,10 +154,17 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         }
     }
 
-    private static void requireSameWorkspace(Scope feedRead, Scope projection, Scope ack) {
-        if (!sameIdentity(feedRead, projection) || !sameIdentity(feedRead, ack)) {
+    private static void requireSameWorkspace(Scope left, Scope right) {
+        if (!sameIdentity(left, right)) {
             throw new FeedException(Failure.FORBIDDEN,
-                    "feed, projection and acknowledgement scopes must identify the same workspace subscription");
+                    "feed, projection and acknowledgement scopes must identify the same trusted workspace");
+        }
+    }
+
+    private static void requireSameMembershipRevision(Scope pageScope, Scope effectScope) {
+        if (!pageScope.membershipRevision().equals(effectScope.membershipRevision())) {
+            throw new FeedException(Failure.RESET_REQUIRED,
+                    "workspace membership revision changed before lifecycle projection");
         }
     }
 
@@ -132,9 +172,12 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         return left != null && right != null
                 && left.principalId().equals(right.principalId())
                 && left.tenantId().equals(right.tenantId())
-                && java.util.Objects.equals(left.identityEpoch(), right.identityEpoch())
-                && left.workspaceId().equals(right.workspaceId())
-                && left.membershipRevision().equals(right.membershipRevision());
+                && left.workspaceId().equals(right.workspaceId());
+    }
+
+    @FunctionalInterface
+    interface ScopeResolver {
+        Scope resolve(Operation operation);
     }
 
     private static EventEnvelope<?> envelope(MediaNativeLifecycleFeedRecord record, String tenantId) {
