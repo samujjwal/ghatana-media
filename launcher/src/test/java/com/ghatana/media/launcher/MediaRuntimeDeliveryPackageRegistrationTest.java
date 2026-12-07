@@ -15,6 +15,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.JobAttemptStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -61,19 +63,26 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         private final Instant receiptExpiry;
         private final String reportedDigest;
         private final boolean reconcileSuccess;
+        private final JobType jobType;
         private int copyCalls;
         private int reconciliationCalls;
 
         private FixtureProvider(Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess) {
+            this(receiptExpiry, reportedDigest, reconcileSuccess, JobType.TRANSCODE);
+        }
+
+        private FixtureProvider(
+                Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess, JobType jobType) {
             this.receiptExpiry = receiptExpiry;
             this.reportedDigest = reportedDigest;
             this.reconcileSuccess = reconcileSuccess;
+            this.jobType = jobType;
         }
 
         @Override public String providerId() { return "fixture-transcode-package"; }
         @Override public String providerVersion() { return "fixture-transcode-v1"; }
         @Override public String modelVersion(JobType modality) { return "fixture-encoder-v1"; }
-        @Override public Set<JobType> capabilities() { return Set.of(JobType.TRANSCODE); }
+        @Override public Set<JobType> capabilities() { return Set.of(jobType); }
         @Override public boolean ready() { return true; }
         @Override public boolean productionEligible() { return false; }
         @Override public int priority() { return 1; }
@@ -191,8 +200,52 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         }
     }
 
-    private static MediaRuntime runtime(Path root, FixtureProvider provider,
-            LocalMediaRuntimeSupport.JobStore jobStore) {
+    @Test
+    void startupKeepsSourceRightsVisionSuccessUnknownWithoutFreshIngressEvidence(@TempDir Path root)
+            throws Exception {
+        Instant createdAt = Instant.now().minusSeconds(120).truncatedTo(
+                java.time.temporal.ChronoUnit.MILLIS);
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), true, JobType.VISION);
+        ProcessingJob job = new ProcessingJob("job-restart-vision", "req-restart-vision", TENANT, PRINCIPAL,
+                "source-restart-vision", JobType.VISION, provider.providerId(), JobStatus.RUNNING,
+                createdAt, createdAt, null, Map.of(), "", 2, "sha256:" + "b".repeat(64), FINGERPRINT);
+        ProcessingAttempt attempt = new ProcessingAttempt(TENANT, job.jobId(), job.requestId(), 1, 1,
+                FINGERPRINT, provider.providerId(), "vision-operation", "vision-receipt",
+                AttemptFinality.UNKNOWN, "", "", null);
+        MediaJobStore jobStore = org.mockito.Mockito.mock(MediaJobStore.class);
+        AtomicReference<ProcessingJob> reconciled = new AtomicReference<>();
+        org.mockito.Mockito.doReturn(List.of(job)).when(jobStore).recoverableAfter(
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.isNull());
+        org.mockito.Mockito.doReturn(List.of()).when(jobStore).recoverableAfter(
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.notNull());
+        org.mockito.Mockito.doReturn(Optional.of(attempt)).when(jobStore)
+                .findProcessingAttempt(TENANT, job.jobId(), 1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            ProcessingJob terminal = invocation.getArgument(1);
+            reconciled.set(terminal);
+            return terminal;
+        }).when(jobStore).reconcileExpired(
+                org.mockito.ArgumentMatchers.eq(job), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+
+        try (MediaRuntime ignored = runtime(root, provider, jobStore)) {
+            assertThat(reconciled).hasValueSatisfying(terminal -> {
+                assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+                assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+                assertThat(terminal.result()).containsEntry("providerOutcome", "UNKNOWN")
+                        .doesNotContainKey("labels");
+            });
+            assertThat(provider.reconciliationCalls).isEqualTo(1);
+            assertThat(provider.copyCalls).isZero();
+            org.mockito.Mockito.verify(jobStore, org.mockito.Mockito.never()).resolveExpiredAttempt(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any());
+        }
+    }
+
+    private static MediaRuntime runtime(Path root, FixtureProvider provider, MediaJobStore jobStore) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_048_576, 262_144, 1_048_576,
                         Duration.ofMinutes(5), 8, "", "", false, false, root),

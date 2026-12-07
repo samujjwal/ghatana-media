@@ -8,10 +8,14 @@ import com.ghatana.governance.PolicyEvaluationContext;
 import com.ghatana.governance.PolicyEvaluationRequest;
 import com.ghatana.governance.PolicyReasonCode;
 import com.ghatana.governance.VerifiedPolicyContext;
+import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
+import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationDecision;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationStatus;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedRecord;
+import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.security.identity.PrincipalIdentity;
 import org.junit.jupiter.api.Test;
@@ -116,6 +120,35 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     }
 
     @Test
+    void projectionEffectUsesItsOwnCurrentScopeAndReversiblePolicyTarget() {
+        AtomicReference<PolicyEvaluationRequest> observed = new AtomicReference<>();
+        FakePolicyEngine engine = new FakePolicyEngine(request -> {
+            observed.set(request);
+            return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null);
+        });
+        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(
+                engine, "media-lifecycle-policy-v1", true);
+        var redactor = new HmacMediaLifecycleIdentifierRedactor(new byte[32]);
+        MediaPublicLifecycleEvent event = MediaNativeLifecycleFeedRecord.fromInternal(new MediaLifecycleEvent(
+                "event-projection-1", "media.job.accepted", TENANT, PRINCIPAL, "correlation-1", "",
+                "processing-job", "job-1", 1, "INTERNAL", Instant.now(),
+                Map.of("jobId", "job-1", "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED")), redactor).event();
+
+        assertThat(policy.mayApplyProjection(
+                trustedScope(Operation.PROJECTION_APPLY), "media.lifecycle.v1", event)).isTrue();
+        PolicyEvaluationRequest request = observed.get();
+        assertThat(request).isNotNull();
+        assertThat(request.actionClass()).isEqualTo("WRITE_REVERSIBLE");
+        assertThat(request.targetType()).isEqualTo("MEDIA_LIFECYCLE_PROJECTION");
+        assertThat(request.targetId()).isEqualTo(event.eventRef());
+        assertThat(request.attributes()).containsEntry("operationScope", Operation.PROJECTION_APPLY.membershipScope())
+                .containsEntry("operation", Operation.PROJECTION_APPLY.operationId())
+                .containsEntry("subscriptionId", "media.lifecycle.v1")
+                .containsEntry("eventRef", event.eventRef());
+    }
+
+    @Test
     void staleOrCrossOperationMembershipFailsBeforePolicyEvaluation() {
         AtomicInteger evaluations = new AtomicInteger();
         FakePolicyEngine engine = new FakePolicyEngine(request -> {
@@ -217,7 +250,8 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
         return PolicyEvaluationRequest.builder()
                 .principalId(PRINCIPAL)
                 .tenantId(TENANT)
-                .actionClass(operation == Operation.CHECKPOINT_ACK ? "WRITE_REVERSIBLE" : "READ")
+                .actionClass(operation == Operation.CHECKPOINT_ACK || operation == Operation.PROJECTION_APPLY
+                        ? "WRITE_REVERSIBLE" : "READ")
                 .targetType(targetType(operation))
                 .targetId(target)
                 .criticality("HIGH")
@@ -299,6 +333,7 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
             case FEED_READ -> "MEDIA_LIFECYCLE_FEED";
             case CHECKPOINT_READ, CHECKPOINT_ACK -> "MEDIA_LIFECYCLE_CHECKPOINT";
             case TERMINAL_JOB_READBACK -> "MEDIA_JOB";
+            case PROJECTION_APPLY -> "MEDIA_LIFECYCLE_PROJECTION";
         };
     }
 

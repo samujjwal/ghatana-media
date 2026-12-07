@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 
@@ -44,6 +45,8 @@ final class MediaSharedWorkspaceMembership {
     static final String CAPTION_VERSION_WRITE_SCOPE = "media.operation.caption-version-write.v1";
     static final String VISION_ANALYSIS_SCOPE = "media.operation.vision-analysis.v1";
     static final String MULTIMODAL_ANALYSIS_SCOPE = "media.operation.multimodal-analysis.v1";
+    static final String LIFECYCLE_PROJECTION_APPLY_SCOPE =
+            MediaNativeLifecycleFeedContracts.LIFECYCLE_PROJECTION_APPLY_SCOPE;
     private static final Duration MAX_CHECK_AGE = Duration.ofSeconds(30);
     private static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
     private static final Duration MIN_CONTINUATION_LIFETIME = Duration.ofSeconds(30);
@@ -238,6 +241,7 @@ final class MediaSharedWorkspaceMembership {
                 || CAPTION_VERSION_WRITE_SCOPE.equals(operationScope)
                 || VISION_ANALYSIS_SCOPE.equals(operationScope)
                 || MULTIMODAL_ANALYSIS_SCOPE.equals(operationScope)
+                || LIFECYCLE_PROJECTION_APPLY_SCOPE.equals(operationScope)
                 || java.util.Arrays.stream(Operation.values())
                         .anyMatch(operation -> operation.membershipScope().equals(operationScope));
     }

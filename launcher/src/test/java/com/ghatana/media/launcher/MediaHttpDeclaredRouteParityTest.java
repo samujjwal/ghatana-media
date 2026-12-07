@@ -103,7 +103,7 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void pxd291TranscodeCandidateIsRejectedBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
+    void pxd291TranscodeCandidateIsRejectedByRenderRouteBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
         var root = Files.createTempDirectory("media-pxd291-submit-guard-");
         var jobs = new LocalMediaRuntimeSupport.JobStore();
         AtomicInteger jobWriteEffects = new AtomicInteger();
@@ -139,8 +139,8 @@ class MediaHttpDeclaredRouteParityTest {
             ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
                     null, candidate, Map.of("Content-Type", "application/json"));
 
-            assertThat(response.status()).as(response.body()).isEqualTo(422);
-            assertThat(response.body()).contains("DURABLE_STORE_UNAVAILABLE").doesNotContain("INTERNAL_ERROR");
+            assertThat(response.status()).as(response.body()).isEqualTo(400);
+            assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("DURABLE_STORE_UNAVAILABLE", "INTERNAL_ERROR");
             assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(jobWriteEffects).hasValue(0);
             assertThat(providerEffects).hasValue(0);

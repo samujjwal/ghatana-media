@@ -31,6 +31,7 @@ import java.util.regex.Pattern;
 final class MediaDevRigRoutes {
     static final String STATUS = "/dev/v1/rigs/status";
     static final String RENDERS = "/dev/v1/rigs/renders";
+    private static final Pattern CANCEL = Pattern.compile("^/dev/v1/rigs/renders/([^/]+)/cancel$");
     private static final Pattern RENDER = Pattern.compile("^/dev/v1/rigs/renders/([^/]+)$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
@@ -86,6 +87,10 @@ final class MediaDevRigRoutes {
         } catch (MediaDevRigRuntime.RigRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevRigRuntime.RigCancelledException failure) {
+            out.error(exchange, 409, "RIG_RENDER_CANCELLED",
+                    "The render was cancelled before artifact registration; retry the same requestId to render again",
+                    Map.of("outcome", "CANCELLED"));
         } catch (MediaDevRigRuntime.RigOutcomeUnknownException failure) {
             out.error(exchange, 503, "RIG_OUTCOME_UNKNOWN",
                     "The render process did not finish; its outcome is UNKNOWN and nothing was registered. "
@@ -112,6 +117,33 @@ final class MediaDevRigRoutes {
         if (STATUS.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, rig.status());
+            return;
+        }
+        Matcher cancel = CANCEL.matcher(path);
+        if (cancel.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, MediaDevOnlyRoutePermissions.JOB_CANCEL)) {
+                runtime.recordDeniedRequest();
+                out.error(exchange, 403, "JOB_CANCEL_PERMISSION_REQUIRED",
+                        "DEV_ONLY job cancellation permission is required", Map.of());
+                return;
+            }
+            String requestId = MediaDevDubSupport.boundedId(pathSegment(cancel.group(1)), "requestId");
+            var context = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId);
+            MediaDevRenderCancellation.CancelResult result = rig.cancel(context, requestId);
+            if (result == null) {
+                out.error(exchange, 404, "RIG_RENDER_NOT_IN_FLIGHT",
+                        "No cancellable rig render with this requestId is running for this workspace and principal",
+                        Map.of());
+                return;
+            }
+            if (result == MediaDevRenderCancellation.CancelResult.COMMITTING) {
+                out.error(exchange, 409, "RIG_RENDER_COMMITTING",
+                        "Artifact registration has started; cancellation is too late and the render must be read back",
+                        Map.of("outcome", "COMMITTING"));
+                return;
+            }
+            out.json(exchange, 200, Map.of("requestId", requestId, "cancelRequested", true, "scope", "DEV_ONLY"));
             return;
         }
         if (RENDERS.equals(path)) {

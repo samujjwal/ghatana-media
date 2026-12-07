@@ -30,6 +30,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import org.w3c.dom.Node;
 
 /** Deterministic, bounded raster renderer for a resolved 2D animation scene. */
@@ -359,8 +361,16 @@ public final class AnimationRenderer {
 
     /** Validate the envelope, resolve a caller-provided typed 2D graph, and render real PNG frames. */
     public RenderedAnimation render(AnimationSpecCompiler.AnimationSpec spec, Scene scene, Profile profile) {
+        return render(spec, scene, profile, () -> false);
+    }
+
+    /** Render PNG frames while checking cancellation between bounded frame operations. */
+    public RenderedAnimation render(AnimationSpecCompiler.AnimationSpec spec, Scene scene, Profile profile,
+            BooleanSupplier cancelled) {
         Objects.requireNonNull(scene, "scene");
         Objects.requireNonNull(profile, "profile");
+        Objects.requireNonNull(cancelled, "cancelled");
+        requireNotCancelled(cancelled);
         AnimationSpecCompiler.ReferencePlan plan = new AnimationSpecCompiler().compile(spec).plan();
         long pixels = (long) scene.width() * scene.height() * profile.frameCount();
         if (pixels > MAX_ANIMATION_PIXELS) {
@@ -376,6 +386,7 @@ public final class AnimationRenderer {
             ArrayList<Frame> frames = new ArrayList<>(profile.frameCount());
             long encodedBytes = 0;
             for (int index = 0; index < profile.frameCount(); index++) {
+                requireNotCancelled(cancelled);
                 byte[] png = renderPng(scene, assetsById, index);
                 if (png.length > MAX_ENCODED_FRAME_BYTES) {
                     throw new RenderException("encoded animation frame exceeds byte ceiling");
@@ -386,10 +397,15 @@ public final class AnimationRenderer {
                 }
                 frames.add(frame(index, profile, spec.tStoryRef(), png));
             }
+            requireNotCancelled(cancelled);
             return new RenderedAnimation(plan, frames);
         } finally {
             assetsById.values().forEach(BufferedImage::flush);
         }
+    }
+
+    private static void requireNotCancelled(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) throw new CancellationException("animation render cancelled");
     }
 
     /**

@@ -98,13 +98,15 @@ entrypoint is [libs/audio-video-ui/README.md](../../../libs/audio-video-ui/READM
   `If-Match`, token in the Authorization header only) after their SHA-256, size
   and content type are verified; the older unverified `readSimulationDocument`
   is only a fallback, and a port with neither says the series is not displayed.
-  Repaired WAV gets an `<audio controls>` preview and a verified Download; GLB
-  gets a verified Download only (attachment, no preview). requestId is stable per unchanged
+  The exact source WAV (A) and repaired candidate WAV (B) each get an `<audio controls>`
+  preview and verified Download after exact-version SHA-256 checks; source and candidate
+  remain separate. GLB gets a verified Download only (attachment, no preview). requestId is stable per unchanged
   payload, `200` is shown as replayed vs `201` created, `409` discards the
   identity, `502`/`503`/unknown offer "Retry with the same request identity",
   and typed `422` (nothing-to-repair, unrepairable run, validator
   REJECTED/ABSTAIN findings, spatial refusals), `403` and `404` are text
-  alerts with no output. Not covered: playback, GLB viewing, download, approval.
+  alerts with no output. Not covered: synchronized A/B playback, automated quality scoring,
+  GLB viewing, approval.
 - `DevVerifiedContent` (with `devArtifactContent.ts`: `readVerifiedContent`,
   `DevContentError`, `describeContentFailure`) is the shared preview/download
   control. A registered GIF is shown as `<img>`, an MP4 as `<video controls>`

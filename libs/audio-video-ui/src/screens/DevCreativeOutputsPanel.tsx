@@ -33,6 +33,7 @@ const KIND_NAME: Readonly<Record<CreativeKind, string>> = {
   AUDIO_REPAIR_CANDIDATE: "audio repair candidate", SIMULATED_OUTPUT_NOT_MEASUREMENT: "simulated output (not a measurement)", SPATIAL_GLB_EXPORT: "spatial GLB export",
 };
 const IDLE: LaneState = { message: "Nothing requested.", outcome: null };
+const AUDIO_WAV_TYPES = new Set(["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]);
 const toneHeading = (tone: CreativeOutcome["tone"]): string =>
   tone === "unknown" ? "Outcome unknown" : tone === "denied" ? "Denied" : tone === "unavailable" ? "Unavailable" : "Not registered";
 
@@ -184,6 +185,14 @@ export function DevCreativeOutputsPanel({ outputs, locked = false, newRequestId 
 
   const simSpecs: readonly SimFieldSpec[] = [...SIM_MODEL_FIELDS[sim.model], ...SIM_COMMON_FIELDS];
   const view = shown?.view ?? null;
+  const sourceAudioType = view?.audio?.source.contentType?.split(";")[0]?.trim().toLowerCase();
+  const sourceAudioArtifact = view?.audio?.source.sha256 && sourceAudioType && AUDIO_WAV_TYPES.has(sourceAudioType) ? {
+    artifactId: view.audio.source.artifactId,
+    artifactVersionId: view.audio.source.artifactVersionId,
+    contentType: view.audio.source.contentType!,
+    sizeBytes: null,
+    sha256: view.audio.source.sha256,
+  } : null;
 
   return <section id="dev-creative-outputs" aria-labelledby="creative-title" data-outputs="DEV_ONLY">
     <h2 id="creative-title">Creative outputs · DEV_ONLY</h2>
@@ -286,11 +295,27 @@ export function DevCreativeOutputsPanel({ outputs, locked = false, newRequestId 
         <div><dt>Request identity</dt><dd><code>{view.requestId ?? "not reported"}</code></dd></div>
         <div><dt>Scope</dt><dd>DEV_ONLY</dd></div>
       </dl>
-      {(view.kind === "AUDIO_REPAIR_CANDIDATE" || view.kind === "SPATIAL_GLB_EXPORT") && <>
-        <h4>{view.kind === "AUDIO_REPAIR_CANDIDATE" ? "Repaired audio" : "GLB file"}</h4>
+      {view.kind === "SPATIAL_GLB_EXPORT" && <>
+        <h4>GLB file</h4>
         <DevVerifiedContent key={JSON.stringify([view.artifact.artifactId, view.artifact.artifactVersionId, view.artifact.sha256])} reader={contentReader} artifact={view.artifact}
-          kind={(view.kind === "AUDIO_REPAIR_CANDIDATE" ? "wav" : "glb") as DevContentKind} previewable={view.kind === "AUDIO_REPAIR_CANDIDATE"} locked={locked} />
+          kind="glb" locked={locked} />
       </>}
+      {view.audio && <section aria-label="Audio A/B comparison">
+        <h4>Audio A/B comparison</h4>
+        <p>Preview each exact WAV version after its registered SHA-256 is checked. Listening here is not a quality assessment.</p>
+        <section aria-label="Source audio A">
+          <h5>Source audio · A</h5>
+          {sourceAudioArtifact
+            ? <DevVerifiedContent key={JSON.stringify([sourceAudioArtifact.artifactId, sourceAudioArtifact.artifactVersionId, sourceAudioArtifact.sha256])}
+              reader={contentReader} artifact={sourceAudioArtifact} kind="wav" displayName="Source audio (A)" locked={locked} />
+            : <p role="note">The host did not return a supported WAV content type and SHA-256 for the source, so it cannot be previewed or downloaded.</p>}
+        </section>
+        <section aria-label="Repair candidate B">
+          <h5>Repair candidate · B</h5>
+          <DevVerifiedContent key={JSON.stringify([view.artifact.artifactId, view.artifact.artifactVersionId, view.artifact.sha256])}
+            reader={contentReader} artifact={view.artifact} kind="wav" displayName="Repair candidate (B)" locked={locked} />
+        </section>
+      </section>}
       {view.audio && <>
         <h4>Lineage · exact source version</h4>
         <dl aria-label="Audio repair lineage">

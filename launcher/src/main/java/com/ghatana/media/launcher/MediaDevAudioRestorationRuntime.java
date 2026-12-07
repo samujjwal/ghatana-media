@@ -950,6 +950,10 @@ public final class MediaDevAudioRestorationRuntime {
         MediaArtifact restored = exactVersion(tenantId, principalId, request.restored().artifactId(), request.restored().artifactVersionId());
         MediaArtifact reference = request.reference() == null ? null
                 : exactVersion(tenantId, principalId, request.reference().artifactId(), request.reference().artifactVersionId());
+        if (reference != null && (sameVersion(reference, source) || sameVersion(reference, restored))) {
+            throw new AudioRefusedException(422, "INDEPENDENT_REFERENCE_REQUIRED",
+                    "the clean reference must be a distinct immutable artifact version from both compared branches", Map.of());
+        }
         requireArtifactWorkspace(context, source, LANE_COMPARE);
         requireArtifactWorkspace(context, restored, LANE_COMPARE);
         if (reference != null) requireArtifactWorkspace(context, reference, LANE_COMPARE);
@@ -1344,6 +1348,10 @@ public final class MediaDevAudioRestorationRuntime {
             throw new IllegalStateException("artifact content could not be read", failure);
         }
         return staged.toByteArray();
+    }
+
+    private static boolean sameVersion(MediaArtifact left, MediaArtifact right) {
+        return left.artifactId().equals(right.artifactId()) && left.versionId().equals(right.versionId());
     }
 
     private static void requireSameShape(MediaDevAudioWav.Pcm a, MediaDevAudioWav.Pcm b, String what) {

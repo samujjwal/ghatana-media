@@ -8,6 +8,9 @@ import java.util.Objects;
 /** Runtime ports and immutable values for tenant/principal-scoped native lifecycle delivery. */
 public final class MediaNativeLifecycleFeedContracts {
     private static final int MAX_OPAQUE_TOKEN_LENGTH = 16_384;
+    /** Shared membership scope reserved for the installed lifecycle projection consumer effect. */
+    public static final String LIFECYCLE_PROJECTION_APPLY_SCOPE =
+            "media.operation.lifecycle-events.projection.apply.v1";
 
     private MediaNativeLifecycleFeedContracts() { }
 
@@ -18,7 +21,8 @@ public final class MediaNativeLifecycleFeedContracts {
         CHECKPOINT_ACK("media.http.acknowledgeMediaLifecycleEvents",
                 "media.operation.lifecycle-events.checkpoint.ack.v1"),
         TERMINAL_JOB_READBACK("media.http.getMediaJobByLifecycleRef",
-                "media.operation.job.lifecycle-ref.read.v1");
+                "media.operation.job.lifecycle-ref.read.v1"),
+        PROJECTION_APPLY("media.lifecycle.applyProjection", LIFECYCLE_PROJECTION_APPLY_SCOPE);
 
         private final String operationId;
         private final String membershipScope;

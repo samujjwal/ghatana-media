@@ -156,9 +156,14 @@ public final class PcmStemMixer {
                                       double oversampledFirPeakLinear, String methodId,
                                       String methodVersion, String edgePolicy) { }
 
-    /** Exact validated input binding used for this local render. */
+    /** Exact validated input binding and byte digest used for this local render. */
     public record StemInputProvenance(String stemVersionRef, Provenance provenance,
-                                      float gain, float pan) { }
+                                      float gain, float pan, String pcmSha256) {
+        /** Preserve source compatibility for callers constructing provenance values outside a render. */
+        public StemInputProvenance(String stemVersionRef, Provenance provenance, float gain, float pan) {
+            this(stemVersionRef, provenance, gain, pan, null);
+        }
+    }
 
     public static final class MixResult {
         private final byte[] pcmS16Le;
@@ -213,7 +218,7 @@ public final class PcmStemMixer {
         public double samplePeakAfterCeiling() { return samplePeakAfterCeiling; }
         /** Unweighted stereo sample RMS in dBFS; this is not an ITU-R BS.1770 LUFS measurement. */
         public double rmsDbfsAfterCeiling() { return rmsDbfsAfterCeiling; }
-        /** Validated input bindings in the order they contributed to this local render. */
+        /** Validated input bindings in request order; zero-gain entries were validated but contributed no samples. */
         public List<StemInputProvenance> inputStems() { return inputStems; }
     }
 
@@ -321,7 +326,7 @@ public final class PcmStemMixer {
         }
         List<StemInputProvenance> inputStems = acceptedStems.stream()
                 .map(stem -> new StemInputProvenance(stem.versionRef(), stem.provenance(),
-                        stem.gain(), stem.pan()))
+                        stem.gain(), stem.pan(), sha256(stem.pcmS16Le)))
                 .toList();
         return new MixResult(pcm, encodeWav(pcm, spec.sampleRate()), spec.sampleRate(),
                 spec.frameCount(), (float) limiterGain, peakBefore, peakAfter, samplePeak,

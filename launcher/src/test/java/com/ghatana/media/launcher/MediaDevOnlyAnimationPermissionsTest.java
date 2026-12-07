@@ -13,6 +13,8 @@ class MediaDevOnlyAnimationPermissionsTest {
                 .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_WRITE);
         assertThat(MediaDevOnlyRoutePermissions.requiredPermission("GET", "/dev/v1/animations/renders/abc"))
                 .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission("POST", "/dev/v1/animations/renders/req-1/cancel"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.JOB_CANCEL);
         assertThat(MediaDevOnlyRoutePermissions.requiredPermission("GET", "/dev/v1/animations/status"))
                 .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
     }
@@ -22,6 +24,7 @@ class MediaDevOnlyAnimationPermissionsTest {
         for (String[] route : new String[][] {
                 {"GET", "/dev/v1/animations/renders"}, {"PUT", "/dev/v1/animations/renders"},
                 {"DELETE", "/dev/v1/animations/renders/abc"}, {"POST", "/dev/v1/animations/renders/abc"},
+                {"GET", "/dev/v1/animations/renders/req-1/cancel"}, {"PUT", "/dev/v1/animations/renders/req-1/cancel"},
                 {"POST", "/dev/v1/animations/renders/"}, {"GET", "/dev/v1/animations/renders/a/b"},
                 {"POST", "/dev/v1/animations/status"}, {"GET", "/dev/v1/animations"},
                 {"GET", "/dev/v1/animations/"}, {"POST", "/dev/v1/animations/rendersx"}}) {

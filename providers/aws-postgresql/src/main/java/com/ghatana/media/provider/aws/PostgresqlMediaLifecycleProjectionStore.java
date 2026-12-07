@@ -1,6 +1,7 @@
 package com.ghatana.media.provider.aws;
 
 import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleEventConsumer;
+import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleProjectionStoreFactory;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 
 import java.sql.Connection;
@@ -15,13 +16,25 @@ import java.util.regex.Pattern;
 
 /** Durable, workspace/subscription-scoped replay receipt and aggregate-version fence for lifecycle observations. */
 public final class PostgresqlMediaLifecycleProjectionStore
-        implements MediaLifecycleEventConsumer.ProjectionStore, AutoCloseable {
+        implements MediaLifecycleProjectionStoreFactory.Store {
     private static final Set<String> AGGREGATE_TYPES = Set.of("upload", "artifact", "job", "stream");
     private static final Pattern REDACTED_REF = Pattern.compile("r1_[0-9a-f]{64}");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     private final MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    @Override
+    public boolean ready() {
+        try { return !closed.get() && state.ready(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    @Override
+    public com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor identifierRedactor() {
+        ensureOpen();
+        return state.lifecycleIdentifierRedactor();
+    }
 
     @Override
     public MediaLifecycleEventConsumer.ProjectionDisposition apply(

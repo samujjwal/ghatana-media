@@ -88,9 +88,17 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
     private static final String PROJECT_LIST_SCOPE = "media.operation-slice.list-projects.v1";
     private static final Set<String> SHARED_WORKSPACE_SCOPES = Set.of(
+            "media.operation-slice.create-project.v1",
+            "media.operation-slice.begin-upload.v1",
+            "media.operation-slice.append-upload-chunk.v1",
+            "media.operation-slice.complete-upload.v1",
+            "media.operation-slice.submit-job.v1",
+            "media.operation.job.submit.v1",
+            "media.operation.artifact.derive.v1",
             Operation.FEED_READ.membershipScope(),
             Operation.CHECKPOINT_READ.membershipScope(),
             Operation.CHECKPOINT_ACK.membershipScope(),
+            Operation.PROJECTION_APPLY.membershipScope(),
             Operation.TERMINAL_JOB_READBACK.membershipScope(),
             PROJECT_LIST_SCOPE);
     private static final SecureRandom FIXTURE_SECRET_RANDOM = new SecureRandom();
@@ -228,7 +236,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             assertUndisclosedDenial(audienceDenied, 401, TENANT, principalId, run);
             HttpResponse<String> tenantDenied = mediaRequest(mediaPort, OTHER_TENANT, wrongTenantToken,
                     "GET", "/api/v1/lifecycle-events", null);
-            assertUndisclosedDenial(tenantDenied, 503, OTHER_TENANT, wrongTenantPrincipalId, run);
+            assertUndisclosedDenial(tenantDenied, 403, OTHER_TENANT, wrongTenantPrincipalId, run);
             assertThat(tenantDenied.body()).doesNotContain(TENANT, principalId);
             assertUndisclosedGatewayDenial(authGatewayFixture.resolveMembership(
                     wrongIssuerToken, TENANT, workspaceId, Operation.FEED_READ.membershipScope()),
@@ -569,13 +577,15 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         List<Map<String, Object>> rules = new ArrayList<>();
         int index = 0;
         for (Operation operation : List.of(Operation.FEED_READ, Operation.CHECKPOINT_READ,
-                Operation.CHECKPOINT_ACK, Operation.TERMINAL_JOB_READBACK)) {
+                Operation.CHECKPOINT_ACK, Operation.PROJECTION_APPLY, Operation.TERMINAL_JOB_READBACK)) {
             String targetType = switch (operation) {
                 case FEED_READ -> "MEDIA_LIFECYCLE_FEED";
                 case CHECKPOINT_READ, CHECKPOINT_ACK -> "MEDIA_LIFECYCLE_CHECKPOINT";
+                case PROJECTION_APPLY -> "MEDIA_LIFECYCLE_PROJECTION";
                 case TERMINAL_JOB_READBACK -> "MEDIA_JOB";
             };
-            String action = operation == Operation.CHECKPOINT_ACK ? "WRITE_REVERSIBLE" : "READ";
+            String action = operation == Operation.CHECKPOINT_ACK || operation == Operation.PROJECTION_APPLY
+                    ? "WRITE_REVERSIBLE" : "READ";
             String policyTargetId = operation == Operation.TERMINAL_JOB_READBACK
                     ? terminalAggregateRef : "media.lifecycle.v1";
             rules.add(Map.of(

@@ -179,7 +179,7 @@ public final class AudioRepairComparison {
                 stereoCorrelationDelta);
     }
 
-    /** Zero-lag channel correlation is an explicit stereo phase/polarity proxy, not a perceptual score. */
+    /** Mean-centered zero-lag stereo correlation is a phase/polarity proxy, not a perceptual score. */
     private static Double stereoCorrelation(byte[] bytes, AudioData format) {
         // This proxy compares exactly the left and right channels. For a
         // multichannel layout, treating channel 0/1 as stereo would mislabel
@@ -187,18 +187,28 @@ public final class AudioRepairComparison {
         if (format.channels() != 2) return null;
         int sampleBytes = format.bitsPerSample() / 8;
         int frameBytes = sampleBytes * format.channels();
-        double leftRight = 0.0;
+        int frames = bytes.length / frameBytes;
+        if (frames < 2) return null;
+        double leftMean = 0.0;
+        double rightMean = 0.0;
+        double covariance = 0.0;
         double leftEnergy = 0.0;
         double rightEnergy = 0.0;
+        int seenFrames = 0;
         for (int offset = 0; offset < bytes.length; offset += frameBytes) {
-            long left = readSigned(bytes, offset, sampleBytes);
-            long right = readSigned(bytes, offset + sampleBytes, sampleBytes);
-            leftRight += (double) left * right;
-            leftEnergy += (double) left * left;
-            rightEnergy += (double) right * right;
+            double left = readSigned(bytes, offset, sampleBytes);
+            double right = readSigned(bytes, offset + sampleBytes, sampleBytes);
+            seenFrames++;
+            double leftDelta = left - leftMean;
+            double rightDelta = right - rightMean;
+            leftMean += leftDelta / seenFrames;
+            rightMean += rightDelta / seenFrames;
+            covariance += leftDelta * (right - rightMean);
+            leftEnergy += leftDelta * (left - leftMean);
+            rightEnergy += rightDelta * (right - rightMean);
         }
         if (leftEnergy == 0.0 || rightEnergy == 0.0) return null;
-        return Math.max(-1.0, Math.min(1.0, leftRight / Math.sqrt(leftEnergy * rightEnergy)));
+        return Math.max(-1.0, Math.min(1.0, covariance / Math.sqrt(leftEnergy * rightEnergy)));
     }
 
     private static long readSigned(byte[] data, int offset, int bytes) {

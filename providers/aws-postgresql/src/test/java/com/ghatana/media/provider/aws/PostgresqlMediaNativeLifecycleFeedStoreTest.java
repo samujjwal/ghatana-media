@@ -702,7 +702,8 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                                             && scope.tenantId().equals(effectScope.tenantId())
                                             && scope.workspaceId().equals(effectScope.workspaceId())
                                             && "media.lifecycle.v1".equals(subscriptionId)
-                                            && "test-subscriber-projection-effect-v1".equals(effectScope.operationScope())
+                                            && MediaNativeLifecycleFeedContracts.LIFECYCLE_PROJECTION_APPLY_SCOPE
+                                                    .equals(effectScope.operationScope())
                                             && expectedPrincipalRef.equals(event.principalRef());
                                 }
 
@@ -1420,7 +1421,8 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
             MediaNativeLifecycleFeedContracts.Scope source) {
         Instant now = Instant.now();
         return new MediaNativeLifecycleFeedContracts.Scope(source.principal(), source.identityEpoch(),
-                source.workspaceId(), "test-subscriber-projection-effect-v1", source.membershipRevision(),
+                source.workspaceId(), MediaNativeLifecycleFeedContracts.LIFECYCLE_PROJECTION_APPLY_SCOPE,
+                source.membershipRevision(),
                 now, source.membershipExpiresAt());
     }
 

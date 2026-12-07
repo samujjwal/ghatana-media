@@ -49,6 +49,8 @@ function App(): React.ReactElement {
   const [draft, setDraft] = React.useState("");
   const [selected, setSelected] = React.useState<DevProjectRead | null>(null);
   const [revision, setRevision] = React.useState<DevProjectRevision | null>(null);
+  const selectedProjectRef = React.useRef<DevProject | null>(null);
+  selectedProjectRef.current = selected?.project ?? null;
   const [uploadCapability, setUploadCapability] = React.useState<ArtifactUploadCapability | undefined>();
   const [uploadPolicy, setUploadPolicy] = React.useState<number | null>(null);
   const [classification, setClassification] = React.useState<"PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | "">("");
@@ -223,6 +225,19 @@ function App(): React.ReactElement {
       : row));
   }, [context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
 
+  const onProjectAccessDenied = React.useCallback((deniedProject: DevProject) => {
+    const currentProject = selectedProjectRef.current;
+    if (!currentProject || currentProject.projectId !== deniedProject.projectId
+      || currentProject.tenantId !== deniedProject.tenantId
+      || currentProject.workspaceId !== deniedProject.workspaceId
+      || currentProject.ownerPrincipalId !== deniedProject.ownerPrincipalId) return;
+    clearExactVersionRead();
+    setAccess("denied"); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null);
+    setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage("");
+    setClassification(""); setRetention("");
+    setProjectMessage("Current project access was denied. Project data is hidden.");
+  }, [clearExactVersionRead]);
+
   function updateWorkspaceCandidate(value: string) {
     clearExactVersionRead();
     setWorkspaceCandidate(value); setSelectedWorkspaceId(null); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setAccess("unknown"); setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
@@ -245,7 +260,8 @@ function App(): React.ReactElement {
       {projectMessage && <p role="status">{projectMessage}</p>}
       {selected && revision && client && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
         && <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
-          principalId={context?.principalId ?? null} project={selected.project} revision={revision} onRevisionObserved={onRevisionObserved} />}
+          principalId={context?.principalId ?? null} project={selected.project} revision={revision}
+          onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />}
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
       <ArtifactIntakeScreen data={intakeWorkflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
         landmark="section" landmarkLabel="Artifact intake"

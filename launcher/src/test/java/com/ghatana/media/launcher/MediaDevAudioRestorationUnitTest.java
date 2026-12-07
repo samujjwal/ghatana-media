@@ -147,6 +147,45 @@ class MediaDevAudioRestorationUnitTest {
     }
 
     @Test
+    void comparisonRejectsReferenceAliasedToEitherComparedBranchBeforeRightsOrContentRead() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        MediaArtifact source = artifact("source", "a", Map.of());
+        MediaArtifact restored = artifact("restored", "c", Map.of(
+                "restorationSchema", MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION,
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                        "sha256", source.sha256())));
+        when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", restored.artifactId())).thenReturn(Optional.of(restored));
+
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                    MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null,
+                    Duration.ofSeconds(2));
+            for (MediaArtifact alias : List.of(source, restored)) {
+                String requestId = "compare-ref-alias-" + alias.artifactId();
+                var request = new CompareRequest(requestId,
+                        new VersionRef(source.artifactId(), source.versionId()),
+                        new VersionRef(restored.artifactId(), restored.versionId()),
+                        new VersionRef(alias.artifactId(), alias.versionId()), null);
+
+                assertThatThrownBy(() -> audio.compare(registrationContext(requestId), "tenant", "owner", request))
+                        .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                            assertThat(refused.status()).isEqualTo(422);
+                            assertThat(refused.code()).isEqualTo("INDEPENDENT_REFERENCE_REQUIRED");
+                        });
+            }
+        } finally {
+            metrics.close();
+        }
+        verifyNoInteractions(rights, registrar);
+        verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+    }
+
+    @Test
     void reopenedComparisonMustBindTheExactStoredReportAndMeasuredInputs() throws Exception {
         MediaRuntime runtime = mock(MediaRuntime.class);
         var audio = new MediaDevAudioRestorationRuntime(runtime,
@@ -615,6 +654,17 @@ class MediaDevAudioRestorationUnitTest {
         assertThat(humFloor.spectralFlatness()).isLessThan(0.05);
         assertThat(MediaDevAudioMetrics.noiseFloor(white(30, 64_000, 3)).rmsDbfs()).isLessThan(whiteFloor.rmsDbfs() - 15);
         assertThat(MediaDevAudioMetrics.noiseFloor(tone(50, 400, 500))).isNull();
+    }
+
+    @Test
+    void digitalSilenceDoesNotReportFiniteDbfsOrWhiteNoiseFlatness() {
+        MediaDevAudioWav.Pcm silence = new MediaDevAudioWav.Pcm(RATE, 1, new short[64_000]);
+
+        assertThat(MediaDevAudioMetrics.rmsDbfs(silence)).isEqualTo(Double.NEGATIVE_INFINITY);
+        var floor = MediaDevAudioMetrics.noiseFloor(silence);
+        assertThat(floor).isNotNull();
+        assertThat(floor.rmsDbfs()).isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(floor.spectralFlatness()).isNaN();
     }
 
     @Test

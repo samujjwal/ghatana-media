@@ -47,10 +47,45 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     @Test
+    void restartFinalityRequiresTheExactAcceptedTranscodeOutputManifest() {
+        var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+        Map<String, Object> accepted = Map.of(
+                "container", candidate.container(), "sampleRateHz", candidate.sampleRateHz(),
+                "channels", candidate.channels(), "codec", candidate.codec(),
+                "outputContentType", candidate.outputContentType());
+        assertThat(MediaRuntime.transcodeOutputManifestMatches(accepted, candidate)).isTrue();
+
+        for (Map<String, Object> malformed : List.of(
+                Map.<String, Object>of("sampleRateHz", 8_000, "channels", 1,
+                        "codec", "flac", "outputContentType", "audio/flac"),
+                Map.<String, Object>of("container", "wav", "sampleRateHz", 8_000, "channels", 1,
+                        "codec", "flac", "outputContentType", "audio/flac"),
+                Map.<String, Object>of("container", "flac", "sampleRateHz", 16_000, "channels", 1,
+                        "codec", "flac", "outputContentType", "audio/flac"),
+                Map.<String, Object>of("container", "flac", "sampleRateHz", 8_000, "channels", 2,
+                        "codec", "flac", "outputContentType", "audio/flac"),
+                Map.<String, Object>of("container", "flac", "sampleRateHz", 8_000, "channels", 1,
+                        "codec", "pcm_s16le", "outputContentType", "audio/flac"),
+                Map.<String, Object>of("container", "flac", "sampleRateHz", 8_000, "channels", 1,
+                        "codec", "flac", "outputContentType", "audio/wav"),
+                Map.<String, Object>of("container", "flac", "sampleRateHz", "8000", "channels", 1,
+                        "codec", "flac", "outputContentType", "audio/flac"))) {
+            assertThat(MediaRuntime.transcodeOutputManifestMatches(malformed, candidate)).isFalse();
+        }
+    }
+
+    @Test
     void missingAuthorityLeavesOnlyTheTranscodeCapabilityUnavailable(@TempDir Path directory) throws Exception {
         try (var loader = serviceLoader(directory)) {
             assertThat(withLoader(loader, MediaRuntime::loadOptionalTranscodeProfileAuthority)).isNull();
         }
+    }
+
+    @Test
+    void postgresOwnerRecordReaderIsRegisteredWithTheExistingRuntimeComposition() {
+        assertThat(java.util.ServiceLoader.load(MediaTranscodeProfileAuthority.class).stream()
+                .map(provider -> provider.type().getName()))
+                .contains("com.ghatana.media.provider.aws.PostgresqlMediaTranscodeProfileAuthority");
     }
 
     @Test

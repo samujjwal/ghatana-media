@@ -1,5 +1,7 @@
 package com.ghatana.media.provider.aws;
 
+import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleEventConsumer;
+import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.governance.PolicyDecisionOutcome;
 import com.ghatana.governance.PolicyDecisionRecord;
 import com.ghatana.governance.PolicyEngine;
@@ -24,7 +26,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Exact-request Media lifecycle policy adapter. Missing Shared policy installation fails closed. */
 public final class PostgresqlMediaNativeLifecyclePolicy
-        implements MediaNativeLifecycleFeedContracts.Policy, MediaPolicyEngineAware {
+        implements MediaNativeLifecycleFeedContracts.Policy, MediaPolicyEngineAware,
+        MediaLifecycleEventConsumer.Authorization {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private final AtomicReference<PolicyBinding> policyBinding = new AtomicReference<>();
 
@@ -100,6 +103,77 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                 MediaNativeLifecycleFeedContracts.AuthorizationStatus.ALLOW, decision.decisionId());
     }
 
+    @Override
+    public boolean mayApplyProjection(
+            MediaNativeLifecycleFeedContracts.Scope scope,
+            String subscriptionId,
+            MediaPublicLifecycleEvent event) {
+        if (scope == null || !scope.hasCurrentMembership(
+                MediaNativeLifecycleFeedContracts.Operation.PROJECTION_APPLY, Instant.now())
+                || event == null || subscriptionId == null || subscriptionId.isBlank()) {
+            return false;
+        }
+        PolicyBinding binding = policyBinding.get();
+        if (!workspaceAuthorizationReady(binding)) return false;
+        PolicyEvaluationRequest request;
+        try {
+            request = projectionRequest(scope, subscriptionId, event, binding.policyVersion());
+        } catch (RuntimeException invalidContext) {
+            return false;
+        }
+        if (!hasWorkspaceScope(request)) return false;
+        PolicyDecisionRecord decision = evaluate(binding.engine(), request);
+        return decision != null && authoritativeAllow(decision, scope.principal(), request);
+    }
+
+    /** Projection effects have no contextless observation authority. */
+    @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return false; }
+
+    /** Terminal truth remains a separately authorized readback and is not part of the feed subscriber. */
+    @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return false; }
+
+    private static PolicyEvaluationRequest projectionRequest(
+            MediaNativeLifecycleFeedContracts.Scope scope,
+            String subscriptionId,
+            MediaPublicLifecycleEvent event,
+            String policyVersion) {
+        AuthenticatedPrincipal authenticated = scope.principal();
+        String operation = MediaNativeLifecycleFeedContracts.Operation.PROJECTION_APPLY.operationId();
+        String targetType = "MEDIA_LIFECYCLE_PROJECTION";
+        String correlationId = UUID.randomUUID().toString();
+        PrincipalIdentity principal = new PrincipalIdentity(authenticated.tenantId(), authenticated.principalId(),
+                null, Set.of(), authenticated.authenticatedAt());
+        PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
+                .principalId(authenticated.principalId())
+                .tenantId(authenticated.tenantId())
+                .actionClass("WRITE_REVERSIBLE")
+                .targetType(targetType)
+                .targetId(event.eventRef())
+                .criticality("HIGH")
+                .reversibility("REVERSIBLE")
+                .attributes(Map.ofEntries(
+                        Map.entry("actorPrincipalId", authenticated.principalId()),
+                        Map.entry("identityEpoch", Long.toString(scope.identityEpoch())),
+                        Map.entry("workspaceId", scope.workspaceId()),
+                        Map.entry("operationScope", scope.operationScope()),
+                        Map.entry("membershipRevision", scope.membershipRevision()),
+                        Map.entry("checkedAt", scope.checkedAt().toString()),
+                        Map.entry("membershipExpiresAt", scope.membershipExpiresAt().toString()),
+                        Map.entry("operation", operation),
+                        Map.entry("policyTargetType", targetType),
+                        Map.entry("policyTargetId", event.eventRef()),
+                        Map.entry("targetScope", subscriptionId),
+                        Map.entry("subscriptionId", subscriptionId),
+                        Map.entry("eventRef", event.eventRef()),
+                        Map.entry("aggregateType", event.aggregateType()),
+                        Map.entry("aggregateRef", event.aggregateRef()),
+                        Map.entry("aggregateVersion", Long.toString(event.aggregateVersion()))))
+                .correlationId(correlationId)
+                .verifiedContext(VerifiedPolicyContext.from(principal, correlationId));
+        if (policyVersion != null) builder.policyVersion(policyVersion);
+        return builder.build();
+    }
+
     private PolicyEvaluationRequest request(
             MediaNativeLifecycleFeedContracts.Operation operation,
             AuthenticatedPrincipal authenticated,
@@ -110,11 +184,13 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         PrincipalIdentity principal = new PrincipalIdentity(
                 authenticated.tenantId(), authenticated.principalId(), null, Set.of(), authenticated.authenticatedAt());
         String actionClass = operation == MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK
+                || operation == MediaNativeLifecycleFeedContracts.Operation.PROJECTION_APPLY
                 ? "WRITE_REVERSIBLE" : "READ";
         String targetType = switch (operation) {
             case FEED_READ -> "MEDIA_LIFECYCLE_FEED";
             case CHECKPOINT_READ, CHECKPOINT_ACK -> "MEDIA_LIFECYCLE_CHECKPOINT";
             case TERMINAL_JOB_READBACK -> "MEDIA_JOB";
+            case PROJECTION_APPLY -> "MEDIA_LIFECYCLE_PROJECTION";
         };
         PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
                 .principalId(authenticated.principalId())

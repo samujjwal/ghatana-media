@@ -15,6 +15,8 @@ import java.util.AbstractList;
 import java.util.List;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -45,6 +47,16 @@ class AnimationRendererTest {
                         20, 10, 5, 5, 0, 0xff00ff00, List.of()),
                 new AnimationRenderer.Shape("guide", AnimationRenderer.Primitive.LINE,
                         1, 20, 10, 0, 1, 0xff0000ff, List.of())));
+    }
+
+    @Test
+    void checksCancellationBetweenFramesAndDoesNotReturnPartialOutput() {
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> new AnimationRenderer().render(spec(), scene(),
+                new AnimationRenderer.Profile(10, 1, 3), () -> checks.incrementAndGet() >= 3))
+                .isInstanceOf(CancellationException.class)
+                .hasMessage("animation render cancelled");
+        assertThat(checks).hasValue(3);
     }
 
     @Test
@@ -97,7 +109,10 @@ class AnimationRendererTest {
     }
 
     @Test
-    void samplesEaseOutAndEaseInOutAtTheirDefinedGoldenCurvePoints() {
+    void samplesEasingCurvesAtTheirDefinedGoldenCurvePoints() {
+        var easeIn = List.of(
+                new AnimationRenderer.Keyframe(0, 0, 0, 1, 1, 0, 0.2, AnimationRenderer.Easing.EASE_IN),
+                new AnimationRenderer.Keyframe(8, 8, 16, 5, 9, 360, 1, AnimationRenderer.Easing.LINEAR));
         var easeOut = List.of(
                 new AnimationRenderer.Keyframe(0, 0, 0, 1, 1, 0, 1, AnimationRenderer.Easing.EASE_OUT),
                 new AnimationRenderer.Keyframe(8, 8, 0, 1, 1, 0, 1, AnimationRenderer.Easing.LINEAR));
@@ -105,6 +120,13 @@ class AnimationRendererTest {
                 new AnimationRenderer.Keyframe(0, 0, 0, 1, 1, 0, 1, AnimationRenderer.Easing.EASE_IN_OUT),
                 new AnimationRenderer.Keyframe(8, 8, 0, 1, 1, 0, 1, AnimationRenderer.Easing.LINEAR));
 
+        var easeInQuarter = AnimationRenderer.sample(easeIn, 2);
+        assertThat(easeInQuarter.x()).isEqualTo(0.5);
+        assertThat(easeInQuarter.y()).isEqualTo(1.0);
+        assertThat(easeInQuarter.scaleX()).isEqualTo(1.25);
+        assertThat(easeInQuarter.scaleY()).isEqualTo(1.5);
+        assertThat(easeInQuarter.rotationDegrees()).isEqualTo(22.5);
+        assertThat(easeInQuarter.opacity()).isEqualTo(0.25);
         assertThat(AnimationRenderer.sample(easeOut, 2).x()).isEqualTo(3.5);
         assertThat(AnimationRenderer.sample(easeInOut, 2).x()).isEqualTo(1.0);
         assertThat(AnimationRenderer.sample(easeInOut, 6).x()).isEqualTo(7.0);

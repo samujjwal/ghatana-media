@@ -43,6 +43,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
 
 /**
@@ -118,6 +121,12 @@ final class MediaDevAnimationRuntime {
         }
     }
 
+    static final class AnimationCancelledException extends RuntimeException {
+        AnimationCancelledException() {
+            super("the animation render was cancelled before artifact registration", null, false, false);
+        }
+    }
+
     static final class AnimationRequestReusedException extends IllegalStateException {
         AnimationRequestReusedException() { super("animation requestId was already used for a different request"); }
     }
@@ -161,6 +170,7 @@ final class MediaDevAnimationRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final ConcurrentMap<String, MediaDevRenderCancellation> inFlight = new ConcurrentHashMap<>();
     private volatile String ffmpegVersion;
 
     MediaDevAnimationRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
@@ -334,25 +344,34 @@ final class MediaDevAnimationRuntime {
         if (!context.requestId().equals(request.requestId())) {
             throw new SecurityException("animation request does not match its server-resolved registration context");
         }
-        return render(context, context.tenantId(), context.principalId(), request);
+        String key = requestKey(context.tenantId(), context.principalId(), context.workspaceId(), request.requestId());
+        MediaDevRenderCancellation cancellation = inFlight.computeIfAbsent(key, ignored -> new MediaDevRenderCancellation());
+        try {
+            return render(context, context.tenantId(), context.principalId(), request, cancellation);
+        } finally {
+            inFlight.remove(key, cancellation);
+        }
     }
 
     private Render render(MediaDevProjectRenderRuntime.RegistrationContext context,
-                          String tenantId, String principalId, RenderRequest request) {
+                          String tenantId, String principalId, RenderRequest request,
+                          MediaDevRenderCancellation cancellation) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(request, "request");
         // Parse and budget first: an invalid or over-budget spec costs no permit, no lookup and no rights call.
         MediaDevAnimationSpec.Parsed parsed = MediaDevAnimationSpec.parse(request.spec());
+        requireNotCancelled(cancellation);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "animation_render", tenantId,
-                () -> renderAdmitted(context, tenantId, principalId, request, parsed));
+                () -> renderAdmitted(context, tenantId, principalId, request, parsed, cancellation));
     }
 
     private Render renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                   String tenantId, String principalId, RenderRequest request,
-                                  MediaDevAnimationSpec.Parsed parsed) {
+                                  MediaDevAnimationSpec.Parsed parsed, MediaDevRenderCancellation cancellation) {
+        requireNotCancelled(cancellation);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
-        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed);
+        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed, cancellation);
         String specJson = canonicalJson(parsed.canonical());
         String specSha = MediaDevProjectRenderRuntime.sha256Hex(specJson);
         StringBuilder assetDigests = new StringBuilder();
@@ -367,11 +386,28 @@ final class MediaDevAnimationRuntime {
                         assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, request.requestId(), specSha, outputs),
-                () -> produce(context, tenantId, principalId, request, parsed, specSha, assets),
+                () -> produce(context, tenantId, principalId, request, parsed, specSha, assets, cancellation),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId())),
                 AnimationRequestReusedException::new);
+    }
+
+    /** Cancels only this principal's render and only before immutable output registration begins. */
+    MediaDevRenderCancellation.CancelResult cancel(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                   String requestId) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaDevRenderCancellation cancellation = inFlight.get(requestKey(context.tenantId(), context.principalId(),
+                context.workspaceId(), requestId));
+        return cancellation == null ? null : cancellation.cancel();
+    }
+
+    private static String requestKey(String tenantId, String principalId, String workspaceId, String requestId) {
+        return tenantId + "\u0000" + principalId + "\u0000" + workspaceId + "\u0000" + requestId;
+    }
+
+    private static void requireNotCancelled(MediaDevRenderCancellation cancellation) {
+        if (cancellation.isCancelled()) throw new AnimationCancelledException();
     }
 
     private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -422,9 +458,11 @@ final class MediaDevAnimationRuntime {
     /** Exact visible version, image type and size, then the PROCESSING admission: no content is read before all pass. */
     private List<ResolvedAsset> resolveAssets(MediaDevProjectRenderRuntime.RegistrationContext context,
                                               String tenantId, String principalId,
-                                              MediaDevAnimationSpec.Parsed parsed) {
+                                              MediaDevAnimationSpec.Parsed parsed,
+                                              MediaDevRenderCancellation cancellation) {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevAnimationSpec.AssetRef ref : parsed.assets()) {
+            requireNotCancelled(cancellation);
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
@@ -439,6 +477,7 @@ final class MediaDevAnimationRuntime {
             }
             resolved.add(new ResolvedAsset(ref, artifact, admit(tenantId, artifact, ref.path())));
         }
+        requireNotCancelled(cancellation);
         return resolved;
     }
 
@@ -480,16 +519,24 @@ final class MediaDevAnimationRuntime {
 
     private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                            String tenantId, String principalId, RenderRequest request,
-                           MediaDevAnimationSpec.Parsed parsed, String specSha, List<ResolvedAsset> assets) {
+                           MediaDevAnimationSpec.Parsed parsed, String specSha, List<ResolvedAsset> assets,
+                           MediaDevRenderCancellation cancellation) {
         List<RasterAsset> raster = new ArrayList<>();
-        for (ResolvedAsset asset : assets) raster.add(decodeAsset(tenantId, principalId, asset));
+        for (ResolvedAsset asset : assets) {
+            requireNotCancelled(cancellation);
+            raster.add(decodeAsset(tenantId, principalId, asset));
+        }
         AnimationRenderer.Scene scene;
         AnimationRenderer.RenderedAnimation rendered;
         try {
+            requireNotCancelled(cancellation);
             scene = new AnimationRenderer.Scene(parsed.width(), parsed.height(), parsed.backgroundArgb(), parsed.shapes(),
                     parsed.particleFields(), raster);
             rendered = new AnimationRenderer().render(animationSpec(parsed, specSha), scene,
-                    new AnimationRenderer.Profile(parsed.fpsNumerator(), parsed.fpsDenominator(), parsed.frameCount()));
+                    new AnimationRenderer.Profile(parsed.fpsNumerator(), parsed.fpsDenominator(), parsed.frameCount()),
+                    cancellation::isCancelled);
+        } catch (CancellationException cancelled) {
+            throw new AnimationCancelledException();
         } catch (AnimationRenderer.RenderException failure) {
             throw new AnimationRefusedException(500, "ANIMATION_RENDER_FAILED", "the renderer failed; nothing was registered",
                     Map.of());
@@ -502,6 +549,7 @@ final class MediaDevAnimationRuntime {
         try {
             Path framesDir = Files.createDirectory(dir.resolve("frames"));
             for (AnimationRenderer.Frame frame : rendered.frames()) {
+                requireNotCancelled(cancellation);
                 byte[] png = frame.png();
                 Files.write(framesDir.resolve(String.format(Locale.ROOT, "f%05d.png", frame.index())), png);
                 String pngSha = MediaDevProjectRenderRuntime.sha256Hex(png);
@@ -534,18 +582,19 @@ final class MediaDevAnimationRuntime {
                     "-video_track_timescale", Long.toString(timescale), "-fps_mode", "passthrough", "-an", "-y",
                     out.toString()));
             BoundedProcessRunner.Result result = BoundedProcessRunner.run(command, dir, Map.of(), ENCODE_TIMEOUT, 1024,
-                    8192, BoundedProcessRunner.CancellationToken.NEVER, out, MAX_OUTPUT_BYTES);
+                    8192, cancellation, out, MAX_OUTPUT_BYTES);
             if (result.end() == BoundedProcessRunner.End.WATCHED_FILE_TOO_LARGE) {
                 throw MediaDevAnimationSpec.budget("$", "encoded video bytes", MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES + 1);
             }
-            classify(result, "encode", "ANIMATION_ENCODE_FAILED");
-            Map<String, Object> verification = verify(out, dir, parsed, timescale, ticksPerFrame);
+            classify(result, "encode", "ANIMATION_ENCODE_FAILED", cancellation);
+            Map<String, Object> verification = verify(out, dir, parsed, timescale, ticksPerFrame, cancellation);
+            requireNotCancelled(cancellation);
             for (Map<String, Object> entry : frames) {
                 entry.put("ptsTicks", (long) (int) entry.get("index") * ticksPerFrame);
             }
             byte[] mp4 = Files.readAllBytes(out);
             return register(context, tenantId, principalId, request, parsed, specSha, frameSetSha, frames, verification, timescale,
-                    assets, mp4);
+                    assets, mp4, cancellation);
         } catch (IOException failure) {
             throw new AnimationRefusedException(503, "ANIMATION_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered", Map.of());
@@ -618,13 +667,13 @@ final class MediaDevAnimationRuntime {
 
     /** Re-probes the MP4 and requires the exact count, rational frame rate, time base and per-frame PTS ticks. */
     private Map<String, Object> verify(Path file, Path dir, MediaDevAnimationSpec.Parsed parsed, long timescale,
-                                       long ticksPerFrame) throws IOException {
+                                       long ticksPerFrame, MediaDevRenderCancellation cancellation) throws IOException {
         BoundedProcessRunner.Result probe = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
                 "-select_streams", "v:0", "-show_entries",
                 "stream=codec_name,profile,pix_fmt,width,height,avg_frame_rate,r_frame_rate,time_base,start_pts,color_space:frame=pts",
                 "-of", "json", file.toString()), dir, Map.of(), PROBE_TIMEOUT, 4 * 1024 * 1024, 8192,
-                BoundedProcessRunner.CancellationToken.NEVER, null, 0);
-        classify(probe, "probe", "ANIMATION_VERIFICATION_FAILED");
+                cancellation, null, 0);
+        classify(probe, "probe", "ANIMATION_VERIFICATION_FAILED", cancellation);
         try {
             JsonNode root = JSON.readTree(new String(probe.stdout(), StandardCharsets.UTF_8));
             JsonNode stream = root.path("streams").path(0);
@@ -679,8 +728,12 @@ final class MediaDevAnimationRuntime {
     }
 
     /** Throws unless FFmpeg exited 0. A signal exit or a timeout is UNKNOWN; any other exit is a typed failure. */
-    private static void classify(BoundedProcessRunner.Result result, String phase, String failureCode) {
+    private static void classify(BoundedProcessRunner.Result result, String phase, String failureCode,
+                                 MediaDevRenderCancellation cancellation) {
         if (result.succeeded()) return;
+        if (result.end() == BoundedProcessRunner.End.CANCELLED && cancellation.isCancelled()) {
+            throw new AnimationCancelledException();
+        }
         boolean signalled = result.end() == BoundedProcessRunner.End.EXITED && (result.exitCode() >= 128 || result.exitCode() < 0);
         if (result.end() == BoundedProcessRunner.End.TIMED_OUT || result.end() == BoundedProcessRunner.End.CANCELLED || signalled) {
             throw new AnimationOutcomeUnknownException(phase);
@@ -710,7 +763,8 @@ final class MediaDevAnimationRuntime {
                             String tenantId, String principalId, RenderRequest request,
                             MediaDevAnimationSpec.Parsed parsed, String specSha, String frameSetSha,
                             List<Map<String, Object>> frames, Map<String, Object> verification, long timescale,
-                            List<ResolvedAsset> assets, byte[] mp4) {
+                            List<ResolvedAsset> assets, byte[] mp4, MediaDevRenderCancellation cancellation) {
+        if (!cancellation.beginCommit()) throw new AnimationCancelledException();
         String mp4Sha = MediaDevProjectRenderRuntime.sha256Hex(mp4);
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();

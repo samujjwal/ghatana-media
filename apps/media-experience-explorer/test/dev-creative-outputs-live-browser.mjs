@@ -516,12 +516,12 @@ try {
   const ddOf = async (scope, term) => (await scope.locator("dt", { hasText: term }).first().locator("xpath=following-sibling::dd").textContent()).trim();
 
   // Verified preview (when previewable) and Download of one registered output; the saved file is hashed independently.
-  async function assertVerifiedContent(outputId, kind, expectedSha, label) {
+  async function assertVerifiedContent(outputId, kind, expectedSha, label, displayName = kind.toUpperCase()) {
     const noun = kind.toUpperCase();
-    const section = result.getByRole("region", { name: `${noun} content` });
+    const section = result.getByRole("region", { name: `${displayName} content` });
     if (kind === "wav") {
-      await section.getByRole("button", { name: /^Preview WAV/u }).click();
-      await section.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+      await section.getByRole("button", { name: `Preview ${displayName} (verify bytes first)` }).click();
+      await section.getByText(/bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
       const audio = section.locator("audio[data-verified-preview='wav']");
       await audio.waitFor({ timeout: 10_000 });
       assert.match(await audio.getAttribute("src"), /^blob:/u, `${label}: preview must be a blob URL`);
@@ -538,7 +538,7 @@ try {
       assert.equal(await section.getByRole("button", { name: /^Preview/u }).count(), 0, `${label}: ${noun} is download-only`);
     }
     const downloading = page.waitForEvent("download");
-    await section.getByRole("button", { name: new RegExp(`^Download ${noun}`, "u") }).click();
+    await section.getByRole("button", { name: `Download ${displayName}` }).click();
     const download = await downloading;
     assert.equal(download.suggestedFilename(), `${outputId}.${kind}`);
     const saved = sha256Of(await readFile(await download.path()));
@@ -591,7 +591,8 @@ try {
   const statistics = page.getByLabel("Engine sample statistics");
   const changed = Number(await ddOf(statistics, "changedSampleCount"));
   assert.ok(Number.isFinite(changed) && changed > 0, `a hard-clipped sine must change samples, got ${changed}`);
-  await assertVerifiedContent(audioId, "wav", audioSha, "audio output");
+  await assertVerifiedContent(wavId, "wav", wavSha256, "source audio", "Source audio (A)");
+  await assertVerifiedContent(audioId, "wav", audioSha, "repaired audio", "Repair candidate (B)");
   // Same request identity again: replay, not a second registration.
   await page.getByRole("button", { name: "Repair exact source version" }).click();
   await page.locator("#audio-status", { hasText: "Replayed (HTTP 200)" }).waitFor({ timeout: 60_000 });

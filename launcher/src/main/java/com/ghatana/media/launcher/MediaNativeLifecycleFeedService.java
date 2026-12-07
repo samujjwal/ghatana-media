@@ -14,6 +14,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Policy;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
+import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleEventConsumer;
 import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.governance.PolicyEngine;
 
@@ -29,6 +30,8 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     private final Policy policy;
     private final Clock clock;
     private volatile boolean workspaceAuthorizationConfigured;
+    private volatile MediaNativeLifecycleSubscriberService subscriber =
+            MediaNativeLifecycleSubscriberService.unavailable();
 
     MediaNativeLifecycleFeedService(Store store, Policy policy) {
         this(store, policy, Clock.systemUTC());
@@ -95,6 +98,7 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
                 return unavailable();
             }
             MediaNativeLifecycleFeedService service = new MediaNativeLifecycleFeedService(store, policy);
+            service.configureSubscriber(MediaNativeLifecycleSubscriberService.compose(environment, service));
             policyOwnershipTransferred = true;
             return service;
         } catch (RuntimeException | ServiceConfigurationError unavailable) {
@@ -220,6 +224,17 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         catch (RuntimeException unavailable) { return false; }
     }
 
+    MediaLifecycleEventConsumer.Authorization subscriberAuthorization() {
+        return policy instanceof MediaLifecycleEventConsumer.Authorization authorization
+                ? authorization : null;
+    }
+
+    MediaNativeLifecycleSubscriberService subscriber() { return subscriber; }
+
+    private void configureSubscriber(MediaNativeLifecycleSubscriberService configured) {
+        subscriber = java.util.Objects.requireNonNull(configured, "configured");
+    }
+
     /** Installed by the HTTP host only when OIDC, the retained selection store, and Shared membership are wired. */
     void configureWorkspaceAuthorization(boolean available) {
         workspaceAuthorizationConfigured = available;
@@ -227,9 +242,14 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
 
     @Override public void close() {
         RuntimeException failure = null;
+        try { subscriber.close(); }
+        catch (RuntimeException closeFailure) { failure = closeFailure; }
         if (store != null) {
             try { store.close(); }
-            catch (RuntimeException closeFailure) { failure = closeFailure; }
+            catch (RuntimeException closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
         }
         failure = closePolicyCandidate(policy, failure);
         if (failure != null) throw failure;

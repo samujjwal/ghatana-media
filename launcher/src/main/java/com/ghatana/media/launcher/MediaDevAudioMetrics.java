@@ -143,6 +143,11 @@ final class MediaDevAudioMetrics {
             for (int bin = 0; bin < power.length; bin++) power[bin] += re[bin] * re[bin] + im[bin] * im[bin];
             rmsEnergy += energies.get(order[k]) / FLOOR_FRAME;
         }
+        if (rmsEnergy == 0.0) {
+            // Exact digital silence has no finite dBFS level or defined spectral
+            // flatness. Callers map these non-finite diagnostics to JSON null.
+            return new NoiseFloor(Double.NEGATIVE_INFINITY, Double.NaN, quiet);
+        }
         double logSum = 0;
         double sum = 0;
         int bins = 0;
@@ -169,7 +174,7 @@ final class MediaDevAudioMetrics {
     }
 
     private static double toDb(double linear) {
-        return 20 * Math.log10(Math.max(linear, 1e-9));
+        return 20 * Math.log10(linear);
     }
 
     /** In-place iterative radix-2 FFT; the length must be a power of two. */

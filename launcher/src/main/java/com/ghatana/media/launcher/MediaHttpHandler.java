@@ -1833,32 +1833,6 @@ public final class MediaHttpHandler implements HttpHandler {
         rejectQuery(exchange);
         byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
-        MediaCanonicalJobSubmitRequest.TranscodeRequest transcode = null;
-        try {
-            transcode = MediaCanonicalJobSubmitRequest.parseTranscode(body);
-        } catch (IOException | IllegalArgumentException notTranscodeRequest) {
-            // Preserve the existing render parser and route. A valid transcode request is handled below;
-            // every other body must still satisfy the exact submit-render envelope.
-        }
-        if (transcode != null) {
-            MediaArtifact source = runtime.artifact(tenantId, principal.principalId(), transcode.inputs().source())
-                    .orElseThrow(() -> new IllegalArgumentException("The exact authenticated source version is unavailable"));
-            String sourceWorkspace = runtime.artifactWorkspaceId(
-                            tenantId, principal.principalId(), source.artifactId(), source.versionId())
-                    .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
-            String workspaceId = requireCurrentWorkspaceProducerAuthority(
-                    exchange, sourceWorkspace, MediaSharedWorkspaceMembership.CANONICAL_JOB_SUBMIT_SCOPE);
-            Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
-                    transcode, principal, workspaceId);
-            int status = switch (response.get("outcome") instanceof String outcome ? outcome : "") {
-                case "REQUEST_ACKNOWLEDGED" -> 202;
-                case "UNKNOWN_OUTCOME" -> 503;
-                case "REJECTED" -> 422;
-                default -> throw new IllegalStateException("Canonical transcode submit returned no outcome");
-            };
-            json(exchange, status, response);
-            return;
-        }
         MediaCanonicalJobSubmitRequest request;
         try {
             request = MediaCanonicalJobSubmitRequest.parse(body, mapper, tenantId);

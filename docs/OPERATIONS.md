@@ -170,6 +170,53 @@ not needed by the upload/intake example above. These clip references remain
 verification, overlap semantics, rendering, Shared membership, or production
 authority. The canonical production routes and CLI admission remain unchanged.
 
+### Private development authorization provisioning
+
+Use one isolated development installation for Media, Shared membership, policy,
+and private PostgreSQL/S3. The deployment operator must install the root-managed
+exact target allowlist at `MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE`, wire
+the local issuer and durable providers, and supply the owner-authored policy
+snapshot through `MEDIA_POLICY_SNAPSHOT_PATH` plus its pinned
+`MEDIA_POLICY_SNAPSHOT_SHA256`. The target file uses
+`media.dev.source-rights-target-allowlist.v1` and binds one exact PostgreSQL/S3
+development target; the path is root-owned, non-group/world-writable, and
+symlink-free. The policy file uses `media.policy-snapshot.v1`. Full-product
+readiness also requires one healthy durable policy-audit sink and current Shared
+workspace authorization. Use the private Shared membership procedure at
+`ghatana-shared/shared-services/auth-gateway/OPERATIONS.md` and grant the
+operator only the exact operation scopes needed.
+
+For the supported generated nonhuman WAV case, build the separate
+`media-dev-source-rights` entry point with `:services:media:launcher:installDist`.
+The source owner runs `plan` first, then `apply` with the same exact report
+version, operation, purpose, region, provider-retention, expiry, and correlation
+ID. Set `MEDIA_RUNTIME_ENVIRONMENT=dev`, `MEDIA_OIDC_REQUIRED=true`, the source
+owner's OIDC verifier configuration, and the root-managed exact target allowlist
+path. Supply the short-lived OIDC access token from a protected file on stdin;
+the verified principal must own the exact report and have
+`media:source-rights:dev:provision`.
+
+    launcher/build/install/launcher/bin/media-dev-source-rights plan \
+      --report-artifact-id "$MEDIA_SOURCE_REPORT_ARTIFACT_ID" \
+      --report-version-id "$MEDIA_SOURCE_REPORT_VERSION_ID" \
+      --operation "$OWNER_APPROVED_OPERATION" \
+      --purpose "$OWNER_APPROVED_PURPOSE" \
+      --region "$OWNER_APPROVED_REGION" \
+      --provider-retention "$OWNER_APPROVED_PROVIDER_RETENTION" \
+      --expires-at "$OWNER_APPROVED_EXPIRY" \
+      --correlation-id "$MEDIA_SOURCE_RIGHTS_CORRELATION_ID" \
+      < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
+
+Review `PLAN_VALID` (or `ALREADY_REGISTERED_EXACT` on an exact replay) and the
+source/report references before repeating the command with `apply`. This command
+accepts only Media-generated `DEV_ONLY` master reports that verify to a
+source-holder-owned nonhuman WAV; it writes an `ORIGINAL_NONHUMAN` record with
+human consent explicitly not applicable. Provisioning any other source asset
+requires the actual owner-controlled rights and consent record plus an exact
+current policy rule. Shared membership and a development identity do not create
+those records, and the development record does not assert legal clearance or
+production approval.
+
 ## Health, readiness, and routes
 
 Operational routes are public:

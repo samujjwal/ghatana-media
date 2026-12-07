@@ -2,6 +2,7 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import type { DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
 import { MediaStudioProjectWorkspace } from "../src/project-workspace";
@@ -36,7 +37,7 @@ describe("Media Studio selected project workspace", () => {
     };
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
-      project={project} revision={revision} onRevisionObserved={vi.fn()} />);
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
 
     expect(screen.queryAllByRole("main")).toHaveLength(0);
     expect(screen.getByRole("region", { name: "Selected project workspace" })).toBeTruthy();
@@ -66,7 +67,7 @@ describe("Media Studio selected project workspace", () => {
     const onRevisionObserved = vi.fn();
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
-      project={project} revision={revision} onRevisionObserved={onRevisionObserved} />);
+      project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
     const refresh = within(workspace).getByRole("button", { name: "Refresh project head" });
@@ -97,7 +98,7 @@ describe("Media Studio selected project workspace", () => {
     const onRevisionObserved = vi.fn();
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
-      project={project} revision={revision} onRevisionObserved={onRevisionObserved} />);
+      project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
     onRevisionObserved.mockClear();
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
     fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head" }));
@@ -107,5 +108,31 @@ describe("Media Studio selected project workspace", () => {
       .closest('[role="status"]')).not.toBeNull());
     expect(onRevisionObserved).not.toHaveBeenCalled();
     expect(client.getRevision).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403])("hides cached project data after HTTP %i during head refresh", async (status) => {
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(async () => { throw new MediaDevProjectTimelineError("ACCESS_DENIED", status, "denied"); }),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const onAccessDenied = vi.fn();
+
+    render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={onAccessDenied} />);
+
+    const workspace = screen.getByRole("region", { name: "Selected project workspace" });
+    fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head" }));
+
+    await waitFor(() => expect(onAccessDenied).toHaveBeenCalledOnce());
+    expect(onAccessDenied).toHaveBeenCalledWith(project);
+    expect(within(workspace).getByRole("status").textContent)
+      .toBe("Current project access was denied. Cached project data is hidden.");
+    expect(within(workspace).queryByText("Current head: revision-1")).toBeNull();
+    expect(within(workspace).queryByText("Read back exact revision: revision-1")).toBeNull();
+    expect(within(workspace).queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
   });
 });

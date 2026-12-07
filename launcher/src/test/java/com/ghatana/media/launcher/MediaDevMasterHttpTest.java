@@ -360,11 +360,27 @@ class MediaDevMasterHttpTest {
             assertThat(lineageStems).hasSize(4);
             assertThat(object(lineageStems.get(1))).containsEntry("artifactId", kick.get("artifactId")).containsEntry("startFrame", 14_400)
                     .containsEntry("origin", "ORIGINAL_PROCEDURAL_SYNTHESIS");
+            List<MediaDevAudioWav.Pcm> placedInputs = List.of(chordWav, kickWav, stepWav, kickWav);
+            for (int index = 0; index < placedInputs.size(); index++) {
+                Map<String, Object> input = object(lineageStems.get(index));
+                assertThat(input).containsEntry("index", index)
+                        .containsEntry("sampleRateHz", 48_000)
+                        .containsEntry("sampleFormat", "PCM_S16LE")
+                        .containsEntry("pcmSha256", sha256Pcm(placedInputs.get(index).raw()));
+            }
             assertThat(object(report.get("rightsDecision"))).containsEntry("originalProceduralStems", 3).containsEntry("uploadedStems", 0)
                     .containsEntry("legalClearanceClaimed", false).containsEntry("productionGrant", false);
+            List<String> expectedPcmDigests = lineageStems.stream()
+                    .map(stem -> (String) object(stem).get("pcmSha256")).toList();
             MediaArtifact wavArtifact = runtime.artifact(TENANT, OWNER, wavId).orElseThrow();
             assertThat((List<?>) wavArtifact.metadata().get("sources")).hasSize(3);
+            assertThat(pcmDigests(wavArtifact.metadata().get("stems"))).containsExactlyElementsOf(expectedPcmDigests);
             assertThat(object(wavArtifact.metadata().get("parent"))).containsKey("artifactId");
+            for (Map<String, Object> output : List.of(object(view.get("wav")), object(view.get("flac")),
+                    object(view.get("reportArtifact")))) {
+                MediaArtifact artifact = runtime.artifact(TENANT, OWNER, (String) output.get("artifactId")).orElseThrow();
+                assertThat(pcmDigests(artifact.metadata().get("stems"))).containsExactlyElementsOf(expectedPcmDigests);
+            }
 
             // ---- replay, changed body, reopen, other principal ----
             int count = artifactCount(runtime);
@@ -922,6 +938,16 @@ class MediaDevMasterHttpTest {
         var out = new java.io.ByteArrayOutputStream();
         runtime.copyArtifactContent(TENANT, OWNER, artifactId, artifact.version(), out, 64L << 20).orElseThrow();
         return out.toByteArray();
+    }
+
+    private static String sha256Pcm(short[] samples) throws Exception {
+        ByteBuffer pcm = ByteBuffer.allocate(samples.length * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        for (short sample : samples) pcm.putShort(sample);
+        return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(pcm.array()));
+    }
+
+    private static List<String> pcmDigests(Object stems) {
+        return ((List<?>) stems).stream().map(stem -> (String) object(stem).get("pcmSha256")).toList();
     }
 
     private static byte[] contentAs(MediaRuntime runtime, String principal, String artifactId) throws Exception {

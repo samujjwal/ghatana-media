@@ -1,4 +1,5 @@
 import React from "react";
+import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import { DevProjectTimelineWorkspaceScreen, type DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
 import type {
   DevProject,
@@ -14,12 +15,18 @@ export interface MediaStudioProjectWorkspaceProps {
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
   readonly onRevisionObserved: (project: DevProject, revision: DevProjectRevision) => void;
+  readonly onAccessDenied: (project: DevProject) => void;
 }
 
 /** Composes the authenticated host's exact project readback with the existing DEV_ONLY timeline editor. */
-export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, principalId, project, revision, onRevisionObserved }: MediaStudioProjectWorkspaceProps): React.ReactElement {
+export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, principalId, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
+  const [accessDenied, setAccessDenied] = React.useState(false);
+  React.useEffect(() => {
+    setAccessDenied(false);
+    setRefreshMessage("");
+  }, [project.projectId]);
   const outputs = React.useMemo(
     () => createMediaStudioDevProjectOutputsPort(accessToken, tenantId, principalId, fetch),
     [accessToken, tenantId, principalId],
@@ -48,7 +55,12 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
       }
       onRevisionObserved(observed.project, exact.revision);
       setRefreshMessage(`Current project head refreshed at revision ${exact.revision.revisionId}.`);
-    } catch {
+    } catch (error) {
+      if (error instanceof MediaDevProjectTimelineError && (error.status === 401 || error.status === 403)) {
+        setAccessDenied(true);
+        onAccessDenied(project);
+        return;
+      }
       setRefreshMessage("The current project head is unknown. Refresh before making further changes.");
     } finally {
       setRefreshing(false);
@@ -56,16 +68,20 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
   };
 
   return <section aria-label="Selected project workspace">
-    <header className="media-studio-project-workspace-header">
-      <h2>{project.title}</h2>
-      <button className="media-studio-project-head-refresh" type="button" onClick={() => void refreshProjectHead()} disabled={refreshing} aria-busy={refreshing}>
-        {refreshing ? "Refreshing project head…" : "Refresh project head"}
-      </button>
-    </header>
-    <p>Current head: {project.headRevisionId}</p>
-    <p>Read back exact revision: {revision.revisionId}</p>
-    {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
-    <DevProjectTimelineWorkspaceScreen client={client} outputs={outputs} project={project} revision={revision}
-      onRevisionObserved={onRevisionObserved} />
+    {accessDenied
+      ? <p role="status" aria-live="polite">Current project access was denied. Cached project data is hidden.</p>
+      : <>
+        <header className="media-studio-project-workspace-header">
+          <h2>{project.title}</h2>
+          <button className="media-studio-project-head-refresh" type="button" onClick={() => void refreshProjectHead()} disabled={refreshing} aria-busy={refreshing}>
+            {refreshing ? "Refreshing project head…" : "Refresh project head"}
+          </button>
+        </header>
+        <p>Current head: {project.headRevisionId}</p>
+        <p>Read back exact revision: {revision.revisionId}</p>
+        {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
+        <DevProjectTimelineWorkspaceScreen client={client} outputs={outputs} project={project} revision={revision}
+          onRevisionObserved={onRevisionObserved} />
+      </>}
   </section>;
 }

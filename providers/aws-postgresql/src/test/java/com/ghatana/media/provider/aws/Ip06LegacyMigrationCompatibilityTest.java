@@ -258,7 +258,7 @@ class Ip06LegacyMigrationCompatibilityTest {
         assertSnapshotBaselineRows(schema);
 
         // The snapshot carries a manifest-backed history projection, not Flyway's runtime
-        // history table. Baseline at V016, then exercise all current common and PostgreSQL migrations through V075.
+        // history table. Baseline at V016, then exercise all current common and PostgreSQL migrations through V079.
         var forward = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
@@ -268,7 +268,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 .baselineVersion("16")
                 .validateMigrationNaming(true)
                 .load();
-        assertThat(forward.migrate().migrationsExecuted).isEqualTo(57);
+        assertThat(forward.migrate().migrationsExecuted).isEqualTo(61);
         assertSnapshotBaselineRows(schema);
         assertForwardSnapshotSchema(schema);
         assertThat(forward.migrate().migrationsExecuted).isZero();
@@ -351,7 +351,7 @@ class Ip06LegacyMigrationCompatibilityTest {
             int[] expectedVersions = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                     31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
                     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-                    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75};
+                    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79};
             int count = 0;
             while (rows.next()) {
                 assertThat(count).isLessThan(expectedVersions.length);
@@ -359,7 +359,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 assertThat(rows.getBoolean("success")).isTrue();
                 count++;
             }
-            // Flyway records a baseline at V016, then the current additive chain through V075.
+            // Flyway records a baseline at V016, then the current additive chain through V079.
             assertThat(count).isEqualTo(expectedVersions.length);
         }
     }
@@ -381,6 +381,7 @@ class Ip06LegacyMigrationCompatibilityTest {
             assertThat(hasTable(connection, schema, "media_review_idempotency")).isTrue();
             assertThat(hasTable(connection, schema, "media_rights_attestations")).isTrue();
             assertThat(hasTable(connection, schema, "media_rights_attestation_events")).isTrue();
+            assertThat(hasTable(connection, schema, "media_transcode_profile_approvals")).isTrue();
             assertThat(hasTable(connection, schema, "media_dev_request_ledger")).isTrue();
             assertThat(hasColumn(connection, schema, "media_artifacts", "version_id")).isTrue();
             assertThat(hasColumn(connection, schema, "media_processing_jobs", "workspace_id")).isTrue();

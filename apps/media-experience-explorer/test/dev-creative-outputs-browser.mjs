@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const token = "bounded-dev-only-browser-fixture-token";
 const SRC = `sha256:${"a".repeat(64)}`;
+const AUDIO_SOURCE_VERSION = "av1-src-1-fixture";
 // Registered bytes: each artifact's sha256/size is computed from the bytes the fixture content route serves.
 const wavBytes = Buffer.concat([Buffer.from("RIFF"), Buffer.from([40, 0, 0, 0]), Buffer.from("WAVEfmt "), Buffer.from([16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0]), Buffer.from("data"), Buffer.from([4, 0, 0, 0, 0, 0, 255, 127])]);
 const simDocumentBytes = Buffer.from(JSON.stringify({
@@ -20,7 +21,7 @@ const simDocumentBytes = Buffer.from(JSON.stringify({
   observations: [{ time: 0, position: 0, velocity: 0, acceleration: 3, totalEnergy: 0 }, { time: 2, position: 6, velocity: 6, acceleration: 3, totalEnergy: 36 }],
 }));
 const glbBytes = Buffer.concat([Buffer.from("glTF"), Buffer.from([2, 0, 0, 0, 12, 0, 0, 0])]);
-const contentByArtifact = { "out-audio-1": [wavBytes, "audio/wav"], "out-sim-1": [simDocumentBytes, "application/json"], "out-glb-1": [glbBytes, "model/gltf-binary"] };
+const contentByArtifact = { "src-1": [wavBytes, "audio/wav"], "out-audio-1": [wavBytes, "audio/wav"], "out-sim-1": [simDocumentBytes, "application/json"], "out-glb-1": [glbBytes, "model/gltf-binary"] };
 const shaOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const versionIdOf = (id) => `av1-${id}-fixture`;
 const fixture = { contentRequests: [], requests: [], audioBodies: [], audioPosts: 0, simBodies: [], spatialBodies: [] };
@@ -31,7 +32,7 @@ const artifact = (id, contentType) => {
 const audioView = (replayed) => ({
   schema: "x", outputId: "out-audio-1", replayed, scope: "DEV_ONLY", artifact: artifact("out-audio-1", "audio/wav"),
   lineage: { kind: "AUDIO_REPAIR_CANDIDATE", engine: "declipper-1", comparisonEngine: "compare-1", requestId: "fixture",
-    source: { artifactId: "src-1", artifactVersionId: SRC, sha256: "a".repeat(64) }, profile: { threshold: 0.94, maxRunFrames: 64 },
+    source: { artifactId: "src-1", artifactVersionId: AUDIO_SOURCE_VERSION, sha256: shaOf(wavBytes), contentType: "audio/wav" }, profile: { threshold: 0.94, maxRunFrames: 64 },
     metrics: { changedSampleCount: 17, hasIndependentReference: false, snrDbVsReference: null } },
 });
 const simView = () => ({
@@ -39,10 +40,11 @@ const simView = () => ({
   lineage: { kind: "SIMULATED_OUTPUT_NOT_MEASUREMENT", engine: "sim-1", requestId: "fixture", evidenceClass: "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
     validation: { disposition: "VALID", findings: [] }, inputReferences: [{ role: "PHYSICAL_MODEL", identity: "request.scenario.model" }], solverStats: { acceptedSteps: 8 } },
 });
-const spatialView = () => ({
+const spatialView = (request) => ({
   schema: "x", outputId: "out-glb-1", replayed: false, scope: "DEV_ONLY", artifact: artifact("out-glb-1", "model/gltf-binary"),
-  lineage: { kind: "SPATIAL_GLB_EXPORT", engine: "spatial-1", requestId: "fixture", rigId: "rig-1",
-    sources: [{ artifactId: "src-1", artifactVersionId: SRC }], coordinateFrame: { frameRef: "urn:media:frame:glb", handedness: "RIGHT_HANDED", axisDirections: ["POS_X", "POS_Y", "POS_Z"] },
+  lineage: { kind: "SPATIAL_GLB_EXPORT", engine: "spatial-1", requestId: request.requestId, rigId: request.rig.id,
+    sourceProjectRevisionRef: request.rig.sourceProjectRevisionRef ?? null,
+    sources: request.rig.sourceVersions, coordinateFrame: { frameRef: "urn:media:frame:glb", handedness: "RIGHT_HANDED", axisDirections: ["POS_X", "POS_Y", "POS_Z"] },
     timeEncoding: "FLOAT32_SECONDS", lossDisposition: "FLOAT32_APPROXIMATION", float32LossFields: ["animation.inputTimeSeconds"],
     rightsDecision: { authority: "DEV_ONLY_OWNER_SCOPE_VISIBILITY", outcome: "ELIGIBLE", productionGrant: false } },
 });
@@ -74,8 +76,9 @@ const apiServer = createServer(async (request, response) => {
     return respond(response, 201, simView());
   }
   if (request.method === "POST" && path === "/dev/v1/creative-outputs/spatial-glb") {
-    fixture.spatialBodies.push(JSON.parse(body));
-    return respond(response, 201, spatialView());
+    const requestBody = JSON.parse(body);
+    fixture.spatialBodies.push(requestBody);
+    return respond(response, 201, spatialView(requestBody));
   }
   const contentMatch = path.match(/^\/dev\/v1\/artifacts\/([^/]+)\/content$/u);
   if (request.method === "GET" && contentMatch) {
@@ -142,7 +145,7 @@ try {
 
   // Audio: explicit profile, 502 then retry with the SAME request identity, then a duplicate shown as replayed.
   await page.getByLabel("Source artifact ID").fill("src-1");
-  await page.getByLabel("Exact source artifact version").fill(SRC);
+  await page.getByLabel("Exact source artifact version").fill(AUDIO_SOURCE_VERSION);
   await page.getByLabel(/Clipping threshold/u).fill("0.94");
   await page.getByLabel(/Maximum clipped run/u).fill("64");
   await page.getByRole("button", { name: "Repair exact source version" }).click();
@@ -156,12 +159,20 @@ try {
   await result.getByText("out-audio-1").first().waitFor();
   assert.match(await result.textContent(), /changedSampleCount/u);
   assert.match(await result.textContent(), /not a quality assessment/u);
-  // Verified WAV preview and download.
-  await page.getByRole("button", { name: /Preview WAV/u }).click();
-  await page.locator("audio[data-verified-preview='wav'][controls]").waitFor();
-  assert.match(await result.textContent(), /Bytes verified against the registered version/u);
+  // Both exact versions are read and digest-verified before preview or download.
+  const sourceA = result.getByRole("region", { name: "Source audio (A) content" });
+  await sourceA.getByRole("button", { name: "Preview Source audio (A) (verify bytes first)" }).click();
+  await sourceA.locator("audio[data-verified-preview='wav'][controls]").waitFor();
+  assert.match(await sourceA.textContent(), /bytes verified against the registered version/u);
+  const sourceDownload = page.waitForEvent("download");
+  await sourceA.getByRole("button", { name: "Download Source audio (A)" }).click();
+  assert.equal((await sourceDownload).suggestedFilename(), "src-1.wav");
+  const candidateB = result.getByRole("region", { name: "Repair candidate (B) content" });
+  await candidateB.getByRole("button", { name: "Preview Repair candidate (B) (verify bytes first)" }).click();
+  await candidateB.locator("audio[data-verified-preview='wav'][controls]").waitFor();
+  assert.match(await candidateB.textContent(), /bytes verified against the registered version/u);
   const wavDownload = page.waitForEvent("download");
-  await page.getByRole("button", { name: /Download WAV/u }).click();
+  await candidateB.getByRole("button", { name: "Download Repair candidate (B)" }).click();
   assert.equal((await wavDownload).suggestedFilename(), "out-audio-1.wav");
   await page.getByRole("button", { name: "Repair exact source version" }).click();
   await page.locator("#audio-status", { hasText: "Replayed (HTTP 200)" }).waitFor();
@@ -192,7 +203,9 @@ try {
   template.sourceVersions = [{ artifactId: "src-1", artifactVersionId: SRC }];
   await page.getByLabel("Rig JSON").fill(JSON.stringify(template));
   await page.getByRole("button", { name: "Export GLB" }).click();
-  await page.locator("#spatial-status", { hasText: "Created (HTTP 201)" }).waitFor();
+  const spatialStatus = page.locator("#spatial-status");
+  try { await spatialStatus.getByText("Created (HTTP 201)").waitFor({ timeout: 30_000 }); }
+  catch (error) { throw new Error(`Spatial output was not created: ${await spatialStatus.textContent()}\n${JSON.stringify({ requests: fixture.requests, spatialBodies: fixture.spatialBodies, pageErrors, consoleErrors })}\n${error}`); }
   assert.match(await page.locator("#creative-result").textContent(), /productionGrant=false/u);
   assert.match(await page.locator("#creative-result").textContent(), /float32LossFields/u);
   assert.equal(await page.getByRole("button", { name: /Preview GLB/u }).count(), 0, "GLB is download only");
@@ -201,7 +214,7 @@ try {
   assert.equal((await glbDownload).suggestedFilename(), "out-glb-1.glb");
   for (const entry of fixture.contentRequests) {
     const url = new URL(entry.url, "http://127.0.0.1");
-    assert.ok(/^\/dev\/v1\/artifacts\/out-(audio|sim|glb)-1\/content$/u.test(url.pathname), `exact artifact content path: ${entry.url}`);
+    assert.ok(/^\/dev\/v1\/artifacts\/(src-1|out-(audio|sim|glb)-1)\/content$/u.test(url.pathname), `exact artifact content path: ${entry.url}`);
     const artifactId = url.pathname.match(/^\/dev\/v1\/artifacts\/([^/]+)\/content$/u)?.[1];
     assert.deepEqual([...url.searchParams.entries()], [["versionId", versionIdOf(artifactId)]],
       `one exact opaque version ID must be sent in the query: ${entry.url}`);

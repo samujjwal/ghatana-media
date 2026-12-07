@@ -85,7 +85,7 @@ export interface CreativeArtifact {
 }
 export interface Scalar { readonly name: string; readonly value: string }
 export interface AudioDetails {
-  readonly source: { readonly artifactId: string; readonly artifactVersionId: string; readonly sha256: string | null };
+  readonly source: { readonly artifactId: string; readonly artifactVersionId: string; readonly sha256: string | null; readonly contentType: string | null };
   readonly profile: { readonly threshold: number | null; readonly maxRunFrames: number | null };
   readonly comparisonEngine: string | null;
   /** Engine-reported values exactly as the host returned them, in host order. */
@@ -163,7 +163,7 @@ export function parseCreativeView(raw: unknown, expected: { readonly kind?: Crea
       throw new Error("Audio repair lineage does not name the exact source version that was requested.");
     }
     return { ...view, simulation: null, spatial: null, audio: {
-      source: { artifactId: sourceId, artifactVersionId: sourceVersion, sha256: str(source.sha256) },
+      source: { artifactId: sourceId, artifactVersionId: sourceVersion, sha256: str(source.sha256), contentType: str(source.contentType) },
       profile: { threshold: finite(profile.threshold), maxRunFrames: finite(profile.maxRunFrames) },
       comparisonEngine: str(lineage.comparisonEngine), metrics: scalars(lineage.metrics),
     } };

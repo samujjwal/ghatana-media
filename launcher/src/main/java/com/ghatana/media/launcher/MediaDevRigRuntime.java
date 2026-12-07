@@ -53,6 +53,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
 
 /**
@@ -128,6 +130,12 @@ final class MediaDevRigRuntime {
         }
     }
 
+    static final class RigCancelledException extends RuntimeException {
+        RigCancelledException() {
+            super("the rig render was cancelled before artifact registration", null, false, false);
+        }
+    }
+
     static final class RigRequestReusedException extends IllegalStateException {
         RigRequestReusedException() { super("rig requestId was already used for a different request"); }
     }
@@ -162,6 +170,7 @@ final class MediaDevRigRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final ConcurrentMap<String, MediaDevRenderCancellation> inFlight = new ConcurrentHashMap<>();
     private volatile String ffmpegVersion;
 
     MediaDevRigRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
@@ -359,23 +368,32 @@ final class MediaDevRigRuntime {
         if (!context.requestId().equals(request.requestId())) {
             throw new SecurityException("rig request does not match its server-resolved registration context");
         }
-        return render(context, context.tenantId(), context.principalId(), request);
+        String key = requestKey(context.tenantId(), context.principalId(), context.workspaceId(), request.requestId());
+        MediaDevRenderCancellation cancellation = inFlight.computeIfAbsent(key, ignored -> new MediaDevRenderCancellation());
+        try {
+            return render(context, context.tenantId(), context.principalId(), request, cancellation);
+        } finally {
+            inFlight.remove(key, cancellation);
+        }
     }
 
     private Render render(MediaDevProjectRenderRuntime.RegistrationContext context,
-                          String tenantId, String principalId, RenderRequest request) {
+                          String tenantId, String principalId, RenderRequest request,
+                          MediaDevRenderCancellation cancellation) {
         Objects.requireNonNull(request, "request");
         // Parse, joint limits and budgets first: an invalid spec costs no permit, no lookup and no rights call.
         MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(tenantId, request.spec());
+        requireNotCancelled(cancellation);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "rig_render", tenantId,
-                () -> renderAdmitted(context, tenantId, principalId, request, parsed));
+                () -> renderAdmitted(context, tenantId, principalId, request, parsed, cancellation));
     }
 
     private Render renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                   String tenantId, String principalId, RenderRequest request,
-                                  MediaDevRigSpec.Parsed parsed) {
-        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed);
+                                  MediaDevRigSpec.Parsed parsed, MediaDevRenderCancellation cancellation) {
+        requireNotCancelled(cancellation);
+        List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed, cancellation);
         StringBuilder assetDigests = new StringBuilder();
         for (ResolvedAsset asset : assets) {
             assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
@@ -385,12 +403,29 @@ final class MediaDevRigRuntime {
                 request.crf(), assetDigests.toString());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, request.requestId(), parsed.specSha256(), outputs),
-                () -> produce(context, tenantId, principalId, request, parsed, assets),
+                () -> produce(context, tenantId, principalId, request, parsed, assets, cancellation),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId()),
                         new OutputRef("glb", render.glb().artifactId(), render.glb().versionId())),
                 RigRequestReusedException::new);
+    }
+
+    /** Cancels only this principal's workspace-bound render before immutable output registration begins. */
+    MediaDevRenderCancellation.CancelResult cancel(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                    String requestId) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaDevRenderCancellation cancellation = inFlight.get(requestKey(context.tenantId(), context.principalId(),
+                context.workspaceId(), requestId));
+        return cancellation == null ? null : cancellation.cancel();
+    }
+
+    private static String requestKey(String tenantId, String principalId, String workspaceId, String requestId) {
+        return tenantId + "\u0000" + principalId + "\u0000" + workspaceId + "\u0000" + requestId;
+    }
+
+    private static void requireNotCancelled(MediaDevRenderCancellation cancellation) {
+        if (cancellation.isCancelled()) throw new RigCancelledException();
     }
 
     private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -439,9 +474,11 @@ final class MediaDevRigRuntime {
     }
 
     private List<ResolvedAsset> resolveAssets(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                              String tenantId, String principalId, MediaDevRigSpec.Parsed parsed) {
+                                              String tenantId, String principalId, MediaDevRigSpec.Parsed parsed,
+                                              MediaDevRenderCancellation cancellation) {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevRigSpec.AssetRef ref : parsed.assets()) {
+            requireNotCancelled(cancellation);
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
@@ -456,6 +493,7 @@ final class MediaDevRigRuntime {
             }
             resolved.add(new ResolvedAsset(ref, artifact, admit(tenantId, artifact, ref.path())));
         }
+        requireNotCancelled(cancellation);
         return resolved;
     }
 
@@ -499,10 +537,11 @@ final class MediaDevRigRuntime {
 
     private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                            String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
-                           List<ResolvedAsset> assets) {
+                           List<ResolvedAsset> assets, MediaDevRenderCancellation cancellation) {
         MediaDevRigRaster.Texture texture = null;
         for (ResolvedAsset asset : assets) {
-            MediaDevRigRaster.Texture decoded = decodeAsset(tenantId, principalId, asset);
+            requireNotCancelled(cancellation);
+            MediaDevRigRaster.Texture decoded = decodeAsset(tenantId, principalId, asset, cancellation);
             if (parsed.floor() != null && asset.ref().id().equals(parsed.floor().textureAssetId())) texture = decoded;
         }
         SpatialRigEngine engine = new SpatialRigEngine();
@@ -513,7 +552,7 @@ final class MediaDevRigRuntime {
             List<Map<String, Object>> frames = new ArrayList<>();
             String frameSetSha;
             try (OutputStream sink = new BufferedOutputStream(Files.newOutputStream(raw), 1 << 20)) {
-                frameSetSha = rasterize(engine, rig, parsed, texture, sink, frames);
+                frameSetSha = rasterize(engine, rig, parsed, texture, sink, frames, cancellation);
             }
             long timescale = MediaDevAnimationRuntime.timescale(parsed.fpsNumerator());
             long ticksPerFrame = timescale / parsed.fpsNumerator() * parsed.fpsDenominator();
@@ -531,13 +570,14 @@ final class MediaDevRigRuntime {
                     "-video_track_timescale", Long.toString(timescale), "-fps_mode", "passthrough", "-an", "-y",
                     out.toString()));
             BoundedProcessRunner.Result result = BoundedProcessRunner.run(encode, dir, Map.of(), ENCODE_TIMEOUT, 1024,
-                    8192, BoundedProcessRunner.CancellationToken.NEVER, out, MAX_OUTPUT_BYTES);
+                    8192, cancellation, out, MAX_OUTPUT_BYTES);
             if (result.end() == BoundedProcessRunner.End.WATCHED_FILE_TOO_LARGE) {
                 throw MediaDevRigSpec.budget("$", "encoded video bytes", MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES + 1);
             }
-            classify(result, "encode", "RIG_ENCODE_FAILED");
-            Map<String, Object> verification = verify(out, dir, parsed, timescale, ticksPerFrame);
-            Map<String, Object> quality = measureQuality(out, raw, dir, parsed, frames);
+            classify(result, "encode", "RIG_ENCODE_FAILED", cancellation);
+            Map<String, Object> verification = verify(out, dir, parsed, timescale, ticksPerFrame, cancellation);
+            Map<String, Object> quality = measureQuality(out, raw, dir, parsed, frames, cancellation);
+            requireNotCancelled(cancellation);
             for (Map<String, Object> entry : frames) entry.put("ptsTicks", (long) (int) entry.get("index") * ticksPerFrame);
             byte[] mp4 = Files.readAllBytes(out);
 
@@ -549,7 +589,7 @@ final class MediaDevRigRuntime {
             GlbArtifact glb = exportGlb(engine, rig, eligible);
             verifyGlbDeclaration(glb);
             return register(context, tenantId, principalId, request, parsed, frameSetSha, frames, verification, quality, timescale,
-                    assets, mp4, glb);
+                    assets, mp4, glb, cancellation);
         } catch (IOException failure) {
             throw new RigRefusedException(503, "RIG_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered", Map.of());
@@ -562,6 +602,12 @@ final class MediaDevRigRuntime {
     static String rasterize(SpatialRigEngine engine, SpatialRigEngine.Rig rig, MediaDevRigSpec.Parsed parsed,
                             MediaDevRigRaster.Texture texture, OutputStream sink, List<Map<String, Object>> frames)
             throws IOException {
+        return rasterize(engine, rig, parsed, texture, sink, frames, BoundedProcessRunner.CancellationToken.NEVER);
+    }
+
+    static String rasterize(SpatialRigEngine engine, SpatialRigEngine.Rig rig, MediaDevRigSpec.Parsed parsed,
+                            MediaDevRigRaster.Texture texture, OutputStream sink, List<Map<String, Object>> frames,
+                            BoundedProcessRunner.CancellationToken cancellation) throws IOException {
         MediaDevRigSpec.CameraSpec cam = parsed.camera();
         Quaternion orientation = MediaDevRigSpec.lookAt(cam.position(), cam.lookAt());
         double fov = StrictMath.toRadians(cam.fovDegrees());
@@ -578,6 +624,7 @@ final class MediaDevRigRuntime {
         {
             OutputStream out = sink;
             for (int index = 0; index < parsed.frameCount(); index++) {
+                if (cancellation.isCancelled()) throw new RigCancelledException();
                 PoseResult pose = engine.evaluate(rig, parsed.time(index), source -> true);
                 List<MediaDevRigRaster.Capsule> capsules = new ArrayList<>();
                 Map<String, Object> bonesView = new LinkedHashMap<>();
@@ -703,13 +750,13 @@ final class MediaDevRigRuntime {
     // ------------------------------------------------------------------ video verification
 
     private Map<String, Object> verify(Path file, Path dir, MediaDevRigSpec.Parsed parsed, long timescale,
-                                       long ticksPerFrame) throws IOException {
+                                       long ticksPerFrame, MediaDevRenderCancellation cancellation) throws IOException {
         BoundedProcessRunner.Result probe = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
                 "-select_streams", "v:0", "-show_entries",
                 "stream=codec_name,profile,pix_fmt,width,height,avg_frame_rate,r_frame_rate,time_base,start_pts,color_space:frame=pts",
                 "-of", "json", file.toString()), dir, Map.of(), PROBE_TIMEOUT, 4 * 1024 * 1024, 8192,
-                BoundedProcessRunner.CancellationToken.NEVER, null, 0);
-        classify(probe, "probe", "RIG_VERIFICATION_FAILED");
+                cancellation, null, 0);
+        classify(probe, "probe", "RIG_VERIFICATION_FAILED", cancellation);
         try {
             JsonNode root = JSON.readTree(new String(probe.stdout(), StandardCharsets.UTF_8));
             JsonNode stream = root.path("streams").path(0);
@@ -754,14 +801,15 @@ final class MediaDevRigRuntime {
 
     /** Decodes the MP4 completely and compares every frame with its pre-encode RGB frame (PSNR over all channels). */
     private Map<String, Object> measureQuality(Path mp4, Path raw, Path dir, MediaDevRigSpec.Parsed parsed,
-                                               List<Map<String, Object>> frames) throws IOException {
+                                               List<Map<String, Object>> frames,
+                                               MediaDevRenderCancellation cancellation) throws IOException {
         Path decoded = dir.resolve("decoded.rgb");
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(ffmpeg.toString(), "-nostdin", "-hide_banner",
                 "-v", "error", "-xerror", "-i", mp4.toString(), "-vf",
                 "scale=in_color_matrix=" + COLOR_MATRIX + ":in_range=tv:out_range=pc:flags=accurate_rnd+bitexact,format=rgb24",
                 "-f", "rawvideo", "-fps_mode", "passthrough", "-y", decoded.toString()), dir, Map.of(), ENCODE_TIMEOUT, 1024,
-                8192, BoundedProcessRunner.CancellationToken.NEVER, decoded, MAX_OUTPUT_BYTES * 2);
-        classify(result, "decode", "RIG_VERIFICATION_FAILED");
+                8192, cancellation, decoded, MAX_OUTPUT_BYTES * 2);
+        classify(result, "decode", "RIG_VERIFICATION_FAILED", cancellation);
         int frameBytes = parsed.width() * parsed.height() * 3;
         if (Files.size(decoded) != (long) frameBytes * parsed.frameCount()) {
             throw new RigRefusedException(500, "RIG_VERIFICATION_FAILED",
@@ -775,6 +823,7 @@ final class MediaDevRigRuntime {
         try (InputStream a = new java.io.BufferedInputStream(Files.newInputStream(raw), 1 << 20);
              InputStream b = new java.io.BufferedInputStream(Files.newInputStream(decoded), 1 << 20)) {
             for (int index = 0; index < parsed.frameCount(); index++) {
+                requireNotCancelled(cancellation);
                 a.readNBytes(original, 0, frameBytes);
                 b.readNBytes(actual, 0, frameBytes);
                 double squares = 0;
@@ -815,8 +864,12 @@ final class MediaDevRigRuntime {
     }
 
     /** Throws unless FFmpeg exited 0. A signal exit or a timeout is UNKNOWN; any other exit is a typed failure. */
-    private static void classify(BoundedProcessRunner.Result result, String phase, String failureCode) {
+    private static void classify(BoundedProcessRunner.Result result, String phase, String failureCode,
+                                 MediaDevRenderCancellation cancellation) {
         if (result.succeeded()) return;
+        if (result.end() == BoundedProcessRunner.End.CANCELLED && cancellation.isCancelled()) {
+            throw new RigCancelledException();
+        }
         boolean signalled = result.end() == BoundedProcessRunner.End.EXITED && (result.exitCode() >= 128 || result.exitCode() < 0);
         if (result.end() == BoundedProcessRunner.End.TIMED_OUT || result.end() == BoundedProcessRunner.End.CANCELLED || signalled) {
             throw new RigOutcomeUnknownException(phase);
@@ -841,7 +894,9 @@ final class MediaDevRigRuntime {
 
     // ------------------------------------------------------------------ assets
 
-    private MediaDevRigRaster.Texture decodeAsset(String tenantId, String principalId, ResolvedAsset asset) {
+    private MediaDevRigRaster.Texture decodeAsset(String tenantId, String principalId, ResolvedAsset asset,
+                                                 MediaDevRenderCancellation cancellation) {
+        requireNotCancelled(cancellation);
         ByteArrayOutputStream content = new ByteArrayOutputStream((int) Math.max(1, asset.artifact().sizeBytes()));
         try {
             runtime.copyArtifactContent(tenantId, principalId, asset.artifact().artifactId(), asset.artifact().version(),
@@ -850,6 +905,7 @@ final class MediaDevRigRuntime {
             throw new RigRefusedException(503, "RIG_TOOLS_UNAVAILABLE",
                     "an asset could not be read; nothing was registered", Map.of("path", asset.ref().path()));
         }
+        requireNotCancelled(cancellation);
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(content.toByteArray()))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) throw unsupported(asset);
@@ -886,7 +942,8 @@ final class MediaDevRigRuntime {
                             String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
                             String frameSetSha, List<Map<String, Object>> frames, Map<String, Object> verification,
                             Map<String, Object> quality, long timescale, List<ResolvedAsset> assets, byte[] mp4,
-                            GlbArtifact glb) {
+                            GlbArtifact glb, MediaDevRenderCancellation cancellation) {
+        if (!cancellation.beginCommit()) throw new RigCancelledException();
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
         for (ResolvedAsset asset : assets) {

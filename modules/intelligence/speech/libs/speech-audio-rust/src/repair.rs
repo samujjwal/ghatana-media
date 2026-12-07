@@ -607,24 +607,37 @@ pub fn compare_audio(
     })
 }
 
-/// First-two-channel zero-lag correlation exposes polarity/phase-relation changes
-/// without presenting correlation as a perceptual quality score.
+/// Mean-centered first-two-channel zero-lag correlation exposes polarity/phase-relation
+/// changes without presenting correlation as a perceptual quality score. One-frame and
+/// zero-variance signals have no defined correlation and are omitted.
 fn stereo_correlation(buffer: &AudioBuffer) -> Option<f64> {
     let channels = buffer.config.channels as usize;
-    let mut cross = 0.0f64;
+    let frames = buffer.frame_count();
+    if frames < 2 {
+        return None;
+    }
+    let mut left_mean = 0.0f64;
+    let mut right_mean = 0.0f64;
+    let mut covariance = 0.0f64;
     let mut left_energy = 0.0f64;
     let mut right_energy = 0.0f64;
+    let mut seen_frames = 0usize;
     for frame in buffer.samples.chunks_exact(channels) {
         let left = frame[0] as f64;
         let right = frame[1] as f64;
-        cross += left * right;
-        left_energy += left * left;
-        right_energy += right * right;
+        seen_frames += 1;
+        let left_delta = left - left_mean;
+        let right_delta = right - right_mean;
+        left_mean += left_delta / seen_frames as f64;
+        right_mean += right_delta / seen_frames as f64;
+        covariance += left_delta * (right - right_mean);
+        left_energy += left_delta * (left - left_mean);
+        right_energy += right_delta * (right - right_mean);
     }
     if left_energy == 0.0 || right_energy == 0.0 {
         None
     } else {
-        Some((cross / (left_energy * right_energy).sqrt()).clamp(-1.0, 1.0))
+        Some((covariance / (left_energy * right_energy).sqrt()).clamp(-1.0, 1.0))
     }
 }
 
@@ -1178,6 +1191,34 @@ mod tests {
         assert_eq!(result.metrics.source_near_clip_sample_count, 4);
         assert_eq!(result.metrics.clipped_sample_count, 0);
         assert!((result.metrics.stereo_correlation_delta.unwrap() - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn stereo_phase_proxy_removes_dc_bias_and_omits_zero_variance_signals() {
+        let stereo = |samples: Vec<f32>| {
+            AudioBuffer::new(
+                samples,
+                crate::AudioConfig {
+                    sample_rate: 8_000,
+                    channels: 2,
+                    sample_format: SampleFormat::F32,
+                },
+            )
+        };
+        let inverted_around_dc = stereo(vec![0.5, 0.5, 0.6, 0.4, 0.4, 0.6, 0.5, 0.5]);
+        let aligned_around_dc = stereo(vec![0.5, 0.5, 0.6, 0.6, 0.4, 0.4, 0.5, 0.5]);
+        let constant = stereo(vec![0.5, 0.6, 0.5, 0.6]);
+        let one_frame = stereo(vec![0.5, -0.5]);
+
+        let comparison = compare_audio(&inverted_around_dc, &aligned_around_dc, None).unwrap();
+        let constant_comparison = compare_audio(&constant, &constant, None).unwrap();
+        let one_frame_comparison = compare_audio(&one_frame, &one_frame, None).unwrap();
+
+        assert!((stereo_correlation(&inverted_around_dc).unwrap() + 1.0).abs() < 1e-12);
+        assert!((stereo_correlation(&aligned_around_dc).unwrap() - 1.0).abs() < 1e-12);
+        assert!((comparison.metrics.stereo_correlation_delta.unwrap() - 2.0).abs() < 1e-12);
+        assert_eq!(constant_comparison.metrics.stereo_correlation_delta, None);
+        assert_eq!(one_frame_comparison.metrics.stereo_correlation_delta, None);
     }
 
     #[test]

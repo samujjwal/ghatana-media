@@ -12,6 +12,8 @@ export interface DevVerifiedContentProps {
   readonly reader: DevArtifactContentReader | undefined;
   readonly artifact: RegisteredArtifact;
   readonly kind: DevContentKind;
+  /** Optional human-facing identity for multiple versions shown together, such as source A and candidate B. */
+  readonly displayName?: string;
   /** GLB, JSON and WebVTT are download-only (a browser cannot preview it here). */
   readonly previewable?: boolean;
   readonly locked?: boolean;
@@ -26,7 +28,7 @@ type Phase = "idle" | "loading" | "verified" | "failed";
  * Preview and Download for one registered artifact version. The content is read with the bearer token in a header,
  * and is shown or saved only after its SHA-256 equals the registered one. Mount it keyed by artifact version.
  */
-export function DevVerifiedContent({ reader, artifact, kind, previewable = kind !== "glb" && kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
+export function DevVerifiedContent({ reader, artifact, kind, displayName, previewable = kind !== "glb" && kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [message, setMessage] = React.useState("Content not loaded.");
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -43,7 +45,7 @@ export function DevVerifiedContent({ reader, artifact, kind, previewable = kind 
     if (verified.current) return verified.current;
     if (!reader) return null;
     setPhase("loading"); setFailure(null);
-    setMessage(`Reading ${artifact.artifactVersionId} and verifying its SHA-256…`);
+    setMessage(`Reading ${displayName ?? LABEL[kind]} ${artifact.artifactVersionId} and verifying its SHA-256…`);
     try {
       const content = await readVerifiedContent(reader, artifact, { ...(maxBytes === undefined ? {} : { maxBytes }), ...(digest ? { digest } : {}) });
       verified.current = content;
@@ -65,7 +67,7 @@ export function DevVerifiedContent({ reader, artifact, kind, previewable = kind 
       setUrl(urlRef.current);
     }
     setPhase("verified");
-    setMessage(`Bytes verified against the registered version: SHA-256 ${content.sha256} (${content.bytes.byteLength} bytes).`);
+    setMessage(`${displayName ?? LABEL[kind]} bytes verified against the registered version: SHA-256 ${content.sha256} (${content.bytes.byteLength} bytes).`);
   };
 
   const download = async (): Promise<void> => {
@@ -82,20 +84,21 @@ export function DevVerifiedContent({ reader, artifact, kind, previewable = kind 
     anchor.remove();
     if (!urlRef.current) setTimeout(() => URL.revokeObjectURL(saveUrl), 0);
     setPhase("verified");
-    setMessage(`Bytes verified against the registered version: SHA-256 ${content.sha256}. Saved ${artifact.artifactId}.${EXTENSION[kind]} (${content.bytes.byteLength} bytes).`);
+    setMessage(`${displayName ?? LABEL[kind]} bytes verified against the registered version: SHA-256 ${content.sha256}. Saved ${artifact.artifactId}.${EXTENSION[kind]} (${content.bytes.byteLength} bytes).`);
   };
 
   const noun = LABEL[kind];
-  return <section aria-label={`${noun} content`} data-content-kind={kind} data-content-state={phase}>
-    {!reader && <p role="note">This host exposes no DEV_ONLY content route to this page, so the {noun} bytes cannot be previewed or saved here.</p>}
+  const contentName = displayName ?? noun;
+  return <section aria-label={`${contentName} content`} data-content-kind={kind} data-content-state={phase}>
+    {!reader && <p role="note">This host exposes no DEV_ONLY content route to this page, so the {contentName} bytes cannot be previewed or saved here.</p>}
     {reader && <p>
-      {previewable && <button type="button" onClick={() => void loadPreview()} disabled={locked || phase === "loading"}>Preview {noun} (verify bytes first)</button>}
-      <button type="button" onClick={() => void download()} disabled={locked || phase === "loading"}>Download {noun}</button>
+      {previewable && <button type="button" onClick={() => void loadPreview()} disabled={locked || phase === "loading"}>Preview {contentName} (verify bytes first)</button>}
+      <button type="button" onClick={() => void download()} disabled={locked || phase === "loading"}>Download {contentName}</button>
     </p>}
     {reader && <p role={phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={phase === "loading"}
       data-state={phase} data-failure={failure ?? undefined} className="dev-content-status">{message}</p>}
     {phase === "verified" && url && kind === "gif" && <img src={url} alt={`Preview of registered GIF ${artifact.artifactId}`} data-verified-preview="gif" />}
     {phase === "verified" && url && kind === "mp4" && <video src={url} controls preload="metadata" aria-label={`Preview of registered MP4 ${artifact.artifactId}`} data-verified-preview="mp4" />}
-    {phase === "verified" && url && kind === "wav" && <audio src={url} controls preload="metadata" aria-label={`Preview of registered WAV ${artifact.artifactId}`} data-verified-preview="wav" />}
+    {phase === "verified" && url && kind === "wav" && <audio src={url} controls preload="metadata" aria-label={`Preview of ${contentName} ${artifact.artifactId}`} data-verified-preview="wav" />}
   </section>;
 }

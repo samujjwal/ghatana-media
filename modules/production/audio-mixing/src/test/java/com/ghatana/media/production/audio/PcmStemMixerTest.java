@@ -64,9 +64,25 @@ class PcmStemMixerTest {
         MixResult result = mix(List.of(generated, licensedAsset), 1, 0.98f);
 
         assertThat(result.inputStems()).containsExactly(
-                new StemInputProvenance(generated.versionRef(), generated.provenance(), 0.5f, -0.25f),
-                new StemInputProvenance(licensedAsset.versionRef(), licensedAsset.provenance(), 1.0f, 0.0f));
+                new StemInputProvenance(generated.versionRef(), generated.provenance(), 0.5f, -0.25f,
+                        sha256Hex(generated.pcmS16Le())),
+                new StemInputProvenance(licensedAsset.versionRef(), licensedAsset.provenance(), 1.0f, 0.0f,
+                        sha256Hex(licensedAsset.pcmS16Le())));
         assertThatThrownBy(() -> result.inputStems().clear()).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void inputPcmDigestsBindExactBytesEvenWhenAStemVersionRefIsReused() {
+        Stem firstBytes = synthetic("same-source-version:v1", pcm(new short[] {1_000, 500}), 1, 1.0f, 0.0f);
+        Stem changedBytes = synthetic("same-source-version:v1", pcm(new short[] {1_000, 400}), 1, 1.0f, 0.0f);
+
+        StemInputProvenance first = mix(List.of(firstBytes), 1, 0.98f).inputStems().get(0);
+        StemInputProvenance changed = mix(List.of(changedBytes), 1, 0.98f).inputStems().get(0);
+
+        assertThat(first.stemVersionRef()).isEqualTo(changed.stemVersionRef());
+        assertThat(first.pcmSha256()).isEqualTo(sha256Hex(firstBytes.pcmS16Le()));
+        assertThat(changed.pcmSha256()).isEqualTo(sha256Hex(changedBytes.pcmS16Le()));
+        assertThat(first.pcmSha256()).isNotEqualTo(changed.pcmSha256());
     }
 
     @Test
@@ -541,6 +557,14 @@ class PcmStemMixerTest {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
             return new SyntheticProvenance("test-tone", "1", "sha256:" + HexFormat.of().formatHex(digest));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("JDK SHA-256 is unavailable", impossible);
+        }
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("JDK SHA-256 is unavailable", impossible);
         }

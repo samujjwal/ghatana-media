@@ -19,7 +19,7 @@ const audioBody = (over: { replayed?: boolean; sourceVersion?: string; id?: stri
   schema: "x", outputId: over.id ?? "out-audio-1", replayed: over.replayed ?? false, scope: "DEV_ONLY", note: "DEV_ONLY engine output",
   artifact: artifact(over.id ?? "out-audio-1", "audio/wav"),
   lineage: { kind: "AUDIO_REPAIR_CANDIDATE", engine: "declipper-1", comparisonEngine: "compare-1", requestId: "req-1",
-    source: { artifactId: "src-1", artifactVersionId: over.sourceVersion ?? SRC_VERSION, sha256: "a".repeat(64) },
+    source: { artifactId: "src-1", artifactVersionId: over.sourceVersion ?? SRC_VERSION, sha256: "a".repeat(64), contentType: "audio/wav" },
     profile: { threshold: 0.94, maxRunFrames: 64 },
     metrics: { changedSampleCount: 17, sourcePeak: 32767, repairedPeak: 30800, hasIndependentReference: false, snrDbVsReference: null } },
 });
@@ -328,8 +328,9 @@ describe("verified content (readArtifactContent)", () => {
   const GLB = new Uint8Array([103, 108, 84, 70, 2, 0, 0, 0]);
   const withArtifact = async (body: unknown, data: Uint8Array, over: { sha?: string } = {}): Promise<unknown> => {
     const sha = over.sha ?? await sha256Hex(data);
-    const b = body as { artifact: Record<string, unknown> };
+    const b = body as { artifact: Record<string, unknown>; lineage?: { source?: Record<string, unknown> } };
     b.artifact = { ...b.artifact, sha256: sha, artifactVersionId: CREATIVE_VERSION, sizeBytes: data.byteLength };
+    if (b.lineage?.source) b.lineage.source.sha256 = await sha256Hex(data);
     return b;
   };
   beforeEach(() => {
@@ -369,17 +370,25 @@ describe("verified content (readArtifactContent)", () => {
     }
   });
 
-  it("previews and downloads the repaired WAV, and offers GLB as download only", async () => {
+  it("previews exact source A and repaired candidate B after digest verification, and offers GLB as download only", async () => {
     const wavBody = await withArtifact(audioBody(), WAV);
+    const sourceSha = await sha256Hex(WAV);
+    const readArtifactContent = vi.fn(async (request: { artifactId: string }) => request.artifactId === "out-glb-1"
+      ? { status: 200, contentType: "model/gltf-binary", bytes: GLB }
+      : { status: 200, contentType: "audio/wav", bytes: WAV });
     const port = fakePort({ repairAudio: vi.fn(() => ok(201, wavBody)), exportSpatialGlb: vi.fn(async (request: DevSpatialGlbRequest) => ok(201, await withArtifact(spatialBody({ requestId: request.requestId }), GLB))),
-      readArtifactContent: vi.fn(async (request: { artifactId: string }) => request.artifactId === "out-glb-1"
-        ? { status: 200, contentType: "model/gltf-binary", bytes: GLB } : { status: 200, contentType: "audio/wav", bytes: WAV }) } as never);
+      readArtifactContent } as never);
     mount(port); fillAudio(); click("Repair exact source version");
-    await waitFor(() => screen.getByRole("button", { name: /Preview WAV/u }));
-    expect(screen.getByRole("button", { name: /Download WAV/u })).toBeTruthy();
-    click(/Preview WAV/u);
-    await waitFor(() => expect(document.querySelector("audio[controls]")).not.toBeNull());
-    expect(document.getElementById("creative-result")!.textContent).toContain("Bytes verified against the registered version");
+    await waitFor(() => screen.getByRole("button", { name: /Preview Source audio \(A\)/u }));
+    expect(screen.getByRole("button", { name: /Download Repair candidate \(B\)/u })).toBeTruthy();
+    click(/Preview Source audio \(A\)/u);
+    await waitFor(() => expect(document.querySelector("audio[aria-label^='Preview of Source audio']")).not.toBeNull());
+    expect(readArtifactContent).toHaveBeenCalledWith({
+      artifactId: "src-1", artifactVersionId: SRC_VERSION, sha256: sourceSha, maxBytes: expect.any(Number),
+    });
+    click(/Preview Repair candidate \(B\)/u);
+    await waitFor(() => expect(document.querySelectorAll("audio[controls]")).toHaveLength(2));
+    expect(document.getElementById("creative-result")!.textContent).toContain("bytes verified against the registered version");
 
     fireEvent.change(screen.getByLabelText("Rig JSON"), { target: { value: SPATIAL_RIG_TEMPLATE } });
     const rig = JSON.parse(SPATIAL_RIG_TEMPLATE) as { sourceVersions: unknown };

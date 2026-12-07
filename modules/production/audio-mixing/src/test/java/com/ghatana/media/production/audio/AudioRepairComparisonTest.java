@@ -127,6 +127,33 @@ class AudioRepairComparisonTest {
     }
 
     @Test
+    void stereoPhaseProxyRemovesDcBiasAndOmitsZeroVarianceSignals() {
+        AudioData invertedAroundDc = stereo(
+                10_000, 10_000,
+                11_000, 9_000,
+                9_000, 11_000,
+                10_000, 10_000);
+        AudioData alignedAroundDc = stereo(
+                10_000, 10_000,
+                11_000, 11_000,
+                9_000, 9_000,
+                10_000, 10_000);
+
+        AudioRepairComparison comparison = AudioRepairComparison.compare(invertedAroundDc, alignedAroundDc);
+        AudioRepairComparison constantChannels = AudioRepairComparison.compare(
+                stereo(10_000, 20_000, 10_000, 20_000),
+                stereo(10_000, 20_000, 10_000, 20_000));
+        AudioRepairComparison oneFrame = AudioRepairComparison.compare(
+                stereo(10_000, -10_000), stereo(5_000, -5_000));
+
+        assertThat(comparison.metrics().sourceStereoCorrelation()).isEqualTo(-1.0);
+        assertThat(comparison.metrics().repairedStereoCorrelation()).isEqualTo(1.0);
+        assertThat(comparison.metrics().stereoCorrelationDelta()).isEqualTo(2.0);
+        assertThat(constantChannels.metrics().stereoCorrelationDelta()).isNull();
+        assertThat(oneFrame.metrics().stereoCorrelationDelta()).isNull();
+    }
+
+    @Test
     void omitsSnrWithoutIndependentReferenceAndRejectsCorruptOrDriftingComparisons() {
         AudioRepairComparison comparison = AudioRepairComparison.compare(pcm(1, 2), pcm(1, 3));
         assertThat(comparison.metrics().hasIndependentReference()).isFalse();

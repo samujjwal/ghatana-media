@@ -6,6 +6,7 @@ import com.ghatana.messaging.EventBusPort;
 import com.ghatana.messaging.EventEnvelope;
 import com.ghatana.messaging.EventSubscription;
 import com.ghatana.messaging.outbox.ClaimedOutboxPublisher;
+import com.ghatana.messaging.outbox.OutboxPublicationException;
 import com.ghatana.messaging.outbox.OutboxPublisherDiagnostics;
 import com.ghatana.messaging.util.AsyncOperations;
 import org.junit.jupiter.api.Test;
@@ -406,6 +407,53 @@ class PostgresqlMediaOutboxPublicationSourceTest {
     }
 
     @Test
+    void partitionFailureIsDurablyRecordedAndRetryKeepsStableEventIdentity() throws Exception {
+        Fixture fixture = new Fixture("media_outbox_partition_retry");
+        try (fixture; PostgresqlMediaOutboxPublicationSource source = new PostgresqlMediaOutboxPublicationSource()) {
+            UUID eventId = fixture.append("tenant-partition", "job-partition", "MEDIA_TEST_EVENT",
+                    "{\"state\":\"ACCEPTED\"}", 1_000L);
+            FakeEventBus broker = new FakeEventBus();
+            broker.failNextPublish = true;
+            ClaimedOutboxPublisher publisher = fixture.publisher(source, broker, "publisher-partition");
+            String failedAttemptFingerprint;
+            try (publisher) {
+                assertThatThrownBy(() -> AsyncOperations.toFuture(publisher.runOnce()).join())
+                        .hasCauseInstanceOf(OutboxPublicationException.class)
+                        .cause()
+                        .extracting(error -> ((OutboxPublicationException) error).failureCode())
+                        .isEqualTo("OUTBOX_BROKER_PUBLICATION_FAILED");
+
+                assertThat(fixture.attempts(eventId)).singleElement().satisfies(attempt -> {
+                    assertThat(attempt.status).isEqualTo("FAILED");
+                    assertThat(attempt.failureCode).isEqualTo("OUTBOX_BROKER_PUBLICATION_FAILED");
+                });
+                failedAttemptFingerprint = fixture.attempts(eventId).getFirst().fingerprint;
+                assertThat(fixture.failureSummary(eventId).get(1))
+                        .isEqualTo("OUTBOX_BROKER_PUBLICATION_FAILED");
+                assertThat(fixture.publishedAt(eventId)).isNull();
+                assertThat(broker.attemptedEnvelopes).extracting(EventEnvelope::id)
+                        .containsExactly(eventId.toString());
+                assertThat(broker.envelopes).isEmpty();
+
+                var replay = AsyncOperations.toFuture(publisher.runOnce()).join();
+                assertThat(replay.claimedEvents()).isEqualTo(1);
+                assertThat(replay.publishedEvents()).isEqualTo(1);
+            }
+
+            assertThat(broker.attemptedEnvelopes).extracting(EventEnvelope::id)
+                    .containsExactly(eventId.toString(), eventId.toString());
+            assertThat(broker.envelopes).extracting(EventEnvelope::id).containsExactly(eventId.toString());
+            assertThat(fixture.attempts(eventId)).extracting(attempt -> attempt.status)
+                    .containsExactly("FAILED", "PUBLISHED");
+            assertThat(fixture.attempts(eventId)).extracting(attempt -> attempt.fingerprint)
+                    .containsExactly(failedAttemptFingerprint, failedAttemptFingerprint);
+            assertThat(fixture.failureSummary(eventId)).containsExactly(null, null);
+            assertThat(fixture.publishedAt(eventId)).isNotNull();
+            assertThat(fixture.hasConsumerReceiptApi()).isFalse();
+        }
+    }
+
+    @Test
     void successfulRetryClearsLatestFailureSummaryAndRetainsAttemptHistory() throws Exception {
         Fixture fixture = new Fixture("media_outbox_retry");
         try (fixture; PostgresqlMediaOutboxPublicationSource source = new PostgresqlMediaOutboxPublicationSource()) {
@@ -439,8 +487,15 @@ class PostgresqlMediaOutboxPublicationSourceTest {
 
     private static final class FakeEventBus implements EventBusPort {
         private final List<EventEnvelope<?>> envelopes = new ArrayList<>();
+        private final List<EventEnvelope<?>> attemptedEnvelopes = new ArrayList<>();
+        private boolean failNextPublish;
 
         @Override public <T> AsyncOperation<Void> publish(String topic, EventEnvelope<T> envelope) {
+            attemptedEnvelopes.add(envelope);
+            if (failNextPublish) {
+                failNextPublish = false;
+                return AsyncOperation.failure(new IllegalStateException("simulated broker partition"));
+            }
             envelopes.add(envelope);
             return AsyncOperation.success(null);
         }

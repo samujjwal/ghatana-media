@@ -3,6 +3,8 @@ package com.ghatana.audio.video.infrastructure.messaging;
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.messaging.EventEnvelope;
 
@@ -22,6 +24,8 @@ import java.util.TreeMap;
 public final class MediaLifecycleEventConsumer {
     public static final String TOPIC = "media-lifecycle";
     public static final String SCHEMA_URI = MediaPublicLifecycleEvent.SCHEMA_URI;
+    public static final String PROJECTION_EFFECT_SCOPE =
+            MediaNativeLifecycleFeedContracts.LIFECYCLE_PROJECTION_APPLY_SCOPE;
 
     private final MediaLifecycleIdentifierRedactor redactor;
     private final Authorization authorization;
@@ -226,9 +230,11 @@ public final class MediaLifecycleEventConsumer {
             throw new LifecycleEventException(Failure.FORBIDDEN,
                     "Trusted workspace and subscription evidence is required");
         }
-        if (scope.checkedAt().isAfter(now.plusSeconds(5))
-                || scope.checkedAt().isBefore(now.minusSeconds(30))
-                || !scope.membershipExpiresAt().isAfter(now)) {
+        if (!PROJECTION_EFFECT_SCOPE.equals(scope.operationScope())) {
+            throw new LifecycleEventException(Failure.FORBIDDEN,
+                    "Exact lifecycle projection-effect membership is required");
+        }
+        if (!scope.hasCurrentMembership(Operation.PROJECTION_APPLY, now)) {
             throw new LifecycleEventException(Failure.UNAVAILABLE,
                     "Workspace subscriber-effect evidence is stale");
         }

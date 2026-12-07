@@ -58,7 +58,7 @@ class MediaLifecycleEventConsumerTest {
                 authorityChecks[0]++;
                 return scope.workspaceId().equals("workspace-a")
                         && subscriptionId.equals("media.lifecycle.v1")
-                        && scope.operationScope().equals("subscriber-effect-test")
+                        && scope.operationScope().equals(MediaLifecycleEventConsumer.PROJECTION_EFFECT_SCOPE)
                         && candidate.eventRef().equals(event.eventRef())
                         && authorityChecks[0] == 1;
             }
@@ -69,7 +69,7 @@ class MediaLifecycleEventConsumerTest {
 
         assertThatThrownBy(() -> consumer.consume(projectionScope(
                 "consumer-a", "tenant-private", "workspace-a",
-                "subscriber-effect-test", Instant.now().minusSeconds(31)), "media.lifecycle.v1", message))
+                MediaLifecycleEventConsumer.PROJECTION_EFFECT_SCOPE, Instant.now().minusSeconds(31)), "media.lifecycle.v1", message))
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.UNAVAILABLE);
@@ -79,7 +79,7 @@ class MediaLifecycleEventConsumerTest {
         // revalidation returns without authorizing the caller to ACK the delivery.
         assertThatThrownBy(() -> consumer.consume(projectionScope(
                 "consumer-a", "tenant-private", "workspace-a",
-                "subscriber-effect-test", Instant.now()), "media.lifecycle.v1", message))
+                MediaLifecycleEventConsumer.PROJECTION_EFFECT_SCOPE, Instant.now()), "media.lifecycle.v1", message))
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.FORBIDDEN);
@@ -103,6 +103,35 @@ class MediaLifecycleEventConsumerTest {
                 .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
                 .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
                 .isEqualTo(MediaLifecycleEventConsumer.Failure.UNAVAILABLE);
+    }
+
+    @Test
+    void feedReadOrAckScopeCannotAuthorizeProjectionEffect() {
+        var event = event("media.job.accepted", 1);
+        var store = new MemoryProjection();
+        int[] authorizationCalls = {0};
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, new MediaLifecycleEventConsumer.Authorization() {
+            @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return false; }
+            @Override public boolean mayApplyProjection(
+                    Scope scope, String subscriptionId, MediaPublicLifecycleEvent candidate) {
+                authorizationCalls[0]++;
+                return true;
+            }
+            @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return false; }
+        }, store, (principal, tenant, jobRef) -> Optional.empty());
+
+        for (String scopeName : List.of(
+                com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation.FEED_READ.membershipScope(),
+                com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK.membershipScope())) {
+            assertThatThrownBy(() -> consumer.consume(projectionScope(
+                    "consumer-a", "tenant-private", "workspace-a", scopeName, Instant.now()),
+                    "media.lifecycle.v1", envelope(event)))
+                    .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                    .extracting(error -> ((MediaLifecycleEventConsumer.LifecycleEventException) error).failure())
+                    .isEqualTo(MediaLifecycleEventConsumer.Failure.FORBIDDEN);
+        }
+        assertThat(authorizationCalls[0]).isZero();
+        assertThat(store.scopedApplied).isEmpty();
     }
 
     @Test
@@ -615,7 +644,7 @@ class MediaLifecycleEventConsumerTest {
     private static MediaLifecycleEventConsumer.Observation consumeScoped(
             MediaLifecycleEventConsumer consumer, String principal, EventEnvelope<?> envelope) {
         return consumer.consume(projectionScope(principal, envelope.tenantId(), "workspace-a",
-                "subscriber-effect-test", Instant.now()), "media.lifecycle.v1", envelope);
+                MediaLifecycleEventConsumer.PROJECTION_EFFECT_SCOPE, Instant.now()), "media.lifecycle.v1", envelope);
     }
 
     private static Scope projectionScope(

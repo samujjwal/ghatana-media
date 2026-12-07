@@ -2182,7 +2182,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (observation == null || !observation.query().equals(attempt.query())
                     || !observation.providerReceiptId().equals(attempt.providerReceiptId())
                     || observation.finality() != AttemptFinality.SUCCEEDED
-                    || !source.sha256().equals(observation.result().get("sourceSha256"))) {
+                    || !source.sha256().equals(observation.result().get("sourceSha256"))
+                    || !transcodeOutputManifestMatches(observation.result(), candidate)) {
                 throw new IllegalStateException("provider finality is not verified");
             }
             long maximumOutputBytes = Math.min(config.maximumArtifactBytes(), reservation.maximumOutputBytes());
@@ -2296,6 +2297,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         if (finalObservation == null || !finalObservation.query().equals(attempt.query())
                                 || finalObservation.finality() != AttemptFinality.SUCCEEDED
                                 || !finalObservation.providerReceiptId().equals(attempt.providerReceiptId())
+                                || !finalObservation.result().equals(observation.result())
+                                || !transcodeOutputManifestMatches(finalObservation.result(), candidate)
                                 || !Objects.equals(finalObservation.result().get("outputSha256"), staged.sha256())
                                 || !exactPackageByteCount(finalObservation.result().get("outputBytes"), staged.sizeBytes())) {
                             throw new SecurityException("provider finality changed before T05");
@@ -2377,6 +2380,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } catch (NumberFormatException | ArithmeticException invalid) {
             return false;
         }
+    }
+
+    /** The restart receipt must still describe the exact target profile before it can become a terminal success. */
+    static boolean transcodeOutputManifestMatches(
+            Map<String, Object> result, MediaDevTranscodeProfileCatalog.Candidate candidate) {
+        return result != null && candidate != null
+                && Objects.equals(result.get("container"), candidate.container())
+                && exactPackageByteCount(result.get("sampleRateHz"), candidate.sampleRateHz())
+                && exactPackageByteCount(result.get("channels"), candidate.channels())
+                && Objects.equals(result.get("codec"), candidate.codec())
+                && Objects.equals(result.get("outputContentType"), candidate.outputContentType());
     }
 
     private record CanonicalTranscodeExecution(
@@ -7134,6 +7148,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     MediaNativeLifecycleFeedService nativeLifecycleFeed() { return nativeLifecycleFeed; }
 
+    MediaNativeLifecycleSubscriberService nativeLifecycleSubscriber() {
+        return nativeLifecycleFeed.subscriber();
+    }
+
     boolean recorderSourcePolicyReady() {
         return !closed.get() && !config.productionLike() && sourceAuthorizationAuthority != null
                 && safeReady(sourceAuthorizationAuthority::ready);
@@ -9773,12 +9791,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             if (observation == null || !observation.query().equals(attempt.query())
                     || !observation.providerReceiptId().equals(attempt.providerReceiptId())) return false;
-            if (job.jobType() == JobType.TRANSCODE
-                    && observation.finality() == AttemptFinality.SUCCEEDED) {
-                // Current source authorization requires ingress-minted identity and full Evidence.
-                // Startup has neither, so it cannot register or expose a delivery package safely.
-                audit.warn("MEDIA_TRANSCODE_PACKAGE_RECOVERY_AUTHORITY_UNAVAILABLE tenantId={} jobId={}",
-                        job.tenantId(), job.jobId());
+            if (observation.finality() == AttemptFinality.SUCCEEDED
+                    && requiresCurrentSourceRightsForRecovery(job, provider)) {
+                // Receipt reconciliation is not authorization to disclose source-derived output.
+                // Startup has no ingress identity or current source-rights evidence, so these jobs
+                // remain UNKNOWN until an authenticated path can revalidate the exact source use.
+                audit.warn("MEDIA_JOB_SOURCE_RIGHTS_RECOVERY_AUTHORITY_UNAVAILABLE tenantId={} jobId={} jobType={}",
+                        job.tenantId(), job.jobId(), job.jobType());
                 return false;
             }
             Map<String, Object> result = new LinkedHashMap<>();
@@ -9816,6 +9835,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             // Keep the row eligible for the normal path, which records OUTCOME_UNKNOWN.
             return false;
         }
+    }
+
+    private boolean requiresCurrentSourceRightsForRecovery(
+            ProcessingJob job, MediaProcessingProvider provider) {
+        return job.jobType() == JobType.TRANSCODE
+                || WAVE2_SOURCE_RIGHTS_JOB_TYPES.contains(job.jobType())
+                || provider.processingBoundary() == ProcessingBoundary.EXTERNAL
+                || config.productionLike() && PRODUCTION_SOURCE_RIGHTS_JOB_TYPES.contains(job.jobType());
     }
 
     /** Performs a bounded exact provider status read for STT without replaying work. */

@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
 /**
  * DEV_ONLY deterministic 2D animation routes (outside the canonical manifest/OpenAPI):
  * {@code GET /dev/v1/animations/status}, {@code POST /dev/v1/animations/renders} and
- * {@code GET /dev/v1/animations/renders/{renderId}} (the render id is the manifest artifact id). Permissions are
+ * {@code GET /dev/v1/animations/renders/{renderId}} (the render id is the manifest artifact id), and
+ * {@code POST /dev/v1/animations/renders/{requestId}/cancel}. Permissions are
  * {@code media:project:dev:write|read} plus {@code media:artifact:read} (and {@code media:artifact:create} for the
  * POST). The acting principal is the authenticated caller; no body field names one. The MP4 is read back through the
  * existing exact-version {@code GET /dev/v1/artifacts/{id}/content} route (Range supported).
@@ -31,6 +32,7 @@ import java.util.regex.Pattern;
 final class MediaDevAnimationRoutes {
     static final String STATUS = "/dev/v1/animations/status";
     static final String RENDERS = "/dev/v1/animations/renders";
+    private static final Pattern CANCEL = Pattern.compile("^/dev/v1/animations/renders/([^/]+)/cancel$");
     private static final Pattern RENDER = Pattern.compile("^/dev/v1/animations/renders/([^/]+)$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
@@ -82,6 +84,10 @@ final class MediaDevAnimationRoutes {
         } catch (MediaDevAnimationRuntime.AnimationRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevAnimationRuntime.AnimationCancelledException failure) {
+            out.error(exchange, 409, "ANIMATION_RENDER_CANCELLED",
+                    "The render was cancelled before artifact registration; retry the same requestId to render again",
+                    Map.of("outcome", "CANCELLED"));
         } catch (MediaDevAnimationRuntime.AnimationOutcomeUnknownException failure) {
             out.error(exchange, 503, "ANIMATION_OUTCOME_UNKNOWN",
                     "The render process did not finish; its outcome is UNKNOWN and nothing was registered. "
@@ -108,6 +114,33 @@ final class MediaDevAnimationRoutes {
         if (STATUS.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, animation.status());
+            return;
+        }
+        Matcher cancel = CANCEL.matcher(path);
+        if (cancel.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, MediaDevOnlyRoutePermissions.JOB_CANCEL)) {
+                runtime.recordDeniedRequest();
+                out.error(exchange, 403, "JOB_CANCEL_PERMISSION_REQUIRED",
+                        "DEV_ONLY job cancellation permission is required", Map.of());
+                return;
+            }
+            String requestId = MediaDevDubSupport.boundedId(pathSegment(cancel.group(1)), "requestId");
+            var context = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId);
+            MediaDevRenderCancellation.CancelResult result = animation.cancel(context, requestId);
+            if (result == null) {
+                out.error(exchange, 404, "ANIMATION_RENDER_NOT_IN_FLIGHT",
+                        "No cancellable animation render with this requestId is running for this workspace and principal",
+                        Map.of());
+                return;
+            }
+            if (result == MediaDevRenderCancellation.CancelResult.COMMITTING) {
+                out.error(exchange, 409, "ANIMATION_RENDER_COMMITTING",
+                        "Artifact registration has started; cancellation is too late and the render must be read back",
+                        Map.of("outcome", "COMMITTING"));
+                return;
+            }
+            out.json(exchange, 200, Map.of("requestId", requestId, "cancelRequested", true, "scope", "DEV_ONLY"));
             return;
         }
         if (RENDERS.equals(path)) {

@@ -138,7 +138,7 @@ final class MediaDevMasterRuntime {
     private record Resolved(MediaArtifact artifact, boolean generated, MediaDevMasterSpec.Stem generator,
                             Resolution resolution, String firstPath) { }
 
-    private record Loaded(Resolved resolved, MediaDevAudioWav.Pcm pcm) { }
+    private record Loaded(Resolved resolved, MediaDevAudioWav.Pcm pcm, String pcmSha256) { }
 
     private final MediaRuntime runtime;
     private final Path ffmpeg;
@@ -475,7 +475,7 @@ final class MediaDevMasterRuntime {
             throw MediaDevMasterSpec.budget(resolved.firstPath() + ".artifactId", "stem frames",
                     MediaDevMasterSpec.MAX_MASTER_FRAMES, pcm.frames());
         }
-        return new Loaded(resolved, pcm);
+        return new Loaded(resolved, pcm, sha256Pcm16Le(pcm.raw()));
     }
 
     private MasterResult produceMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -512,6 +512,9 @@ final class MediaDevMasterRuntime {
                 entry.put("rights", admission);
             }
             entry.put("channels", pcm.channels());
+            entry.put("sampleRateHz", pcm.sampleRate());
+            entry.put("sampleFormat", "PCM_S16LE");
+            entry.put("pcmSha256", stem.pcmSha256());
             entry.put("channelHandling", pcm.channels() == 1 ? "MONO_PANNED_TO_STEREO" : "STEREO_BALANCED");
             entry.put("frames", pcm.frames());
             entry.put("gainDb", p.gainDb());
@@ -596,6 +599,9 @@ final class MediaDevMasterRuntime {
         shared.put("scope", "DEV_ONLY");
         shared.put("specSha256", specSha);
         shared.put("format", format);
+        // Keep the exact mixer inputs and their request placement order on every output artifact.
+        // The source artifact digest binds the WAV container; pcmSha256 binds the decoded sample bytes sent to DSP.
+        shared.put("stems", List.copyOf(stemLineage));
         shared.put("sources", sources);
         shared.put("parent", parent);
         shared.put("target", target);
@@ -938,6 +944,27 @@ final class MediaDevMasterRuntime {
             return JSON.writeValueAsBytes(value);
         } catch (RuntimeException failure) {
             throw new MasterRegistrationFailedException(failure);
+        }
+    }
+
+    /** Hash the exact interleaved signed PCM16 sample codes passed to the master DSP. */
+    private static String sha256Pcm16Le(short[] samples) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] chunk = new byte[8192];
+            int used = 0;
+            for (short sample : samples) {
+                chunk[used++] = (byte) sample;
+                chunk[used++] = (byte) (sample >>> 8);
+                if (used == chunk.length) {
+                    digest.update(chunk, 0, used);
+                    used = 0;
+                }
+            }
+            if (used > 0) digest.update(chunk, 0, used);
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("JDK SHA-256 is unavailable", impossible);
         }
     }
 

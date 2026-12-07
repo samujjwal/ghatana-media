@@ -24,7 +24,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -47,6 +49,8 @@ class MediaDevAnimationHttpTest {
     private static final String OTHER = "test-principal-other";
     private static final Set<String> PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
             "media:project:dev:write", "media:artifact:read", "media:artifact:create");
+    private static final Set<String> CANCEL_PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
+            "media:project:dev:write", "media:artifact:read", "media:artifact:create", "media:job:cancel");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final String RENDERS = "/dev/v1/animations/renders";
 
@@ -257,6 +261,47 @@ class MediaDevAnimationHttpTest {
     }
 
     @Test
+    void cancellationIsWorkspaceAndPrincipalScopedStopsEncodingAndCanRetryBeforeRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        Path started = root.resolve("animation-cancel-started");
+        Path slowFfmpeg = slowFirstInvocationFfmpeg("animation-cancel-ffmpeg.sh", started);
+        MediaDevAnimationRuntime animation = new MediaDevAnimationRuntime(runtime, slowFfmpeg, ffprobe, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
+        HttpServer server = server(runtime, animation);
+        try {
+            String base = base(server);
+            String requestBody = body("anim-cancel-1", baseSpec(), 14);
+            int before = artifactCount(runtime);
+            CompletableFuture<HttpResponse<String>> pending = CompletableFuture.supplyAsync(() -> {
+                try { return send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS); }
+                catch (Exception failure) { throw new IllegalStateException(failure); }
+            });
+            awaitFile(started);
+
+            assertThat(send(base, "POST", RENDERS + "/anim-cancel-1/cancel", "{}", OTHER, CANCEL_PERMISSIONS)
+                    .statusCode()).as("another principal cannot cancel the render").isEqualTo(404);
+            HttpResponse<String> cancel = send(base, "POST", RENDERS + "/anim-cancel-1/cancel", "{}", OWNER,
+                    CANCEL_PERMISSIONS);
+            assertThat(cancel.statusCode()).as(cancel.body()).isEqualTo(200);
+            HttpResponse<String> cancelled = pending.get(20, TimeUnit.SECONDS);
+            assertThat(cancelled.statusCode()).as(cancelled.body()).isEqualTo(409);
+            assertThat(cancelled.body()).contains("ANIMATION_RENDER_CANCELLED", "CANCELLED");
+            assertThat(artifactCount(runtime)).as("cancelled output registered nothing").isEqualTo(before);
+            assertThat(send(base, "POST", RENDERS + "/anim-cancel-1/cancel", "{}", OWNER, CANCEL_PERMISSIONS)
+                    .statusCode()).isEqualTo(404);
+
+            HttpResponse<String> retry = send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+            assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);
+            // The local store persists one content file and one manifest file per immutable artifact.
+            assertThat(artifactCount(runtime)).isEqualTo(before + 4);
+            assertThat(send(base, "POST", RENDERS, requestBody, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
+            assertThat(artifactCount(runtime)).isEqualTo(before + 4);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void imageAssetNeedsAdmittedProcessingRightsOnEveryCallAndIsOwnerScoped() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);
@@ -451,6 +496,33 @@ class MediaDevAnimationHttpTest {
         var out = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(image, "png", out);
         return out.toByteArray();
+    }
+
+    private Path slowFirstInvocationFfmpeg(String fileName, Path started) throws Exception {
+        Path first = root.resolve(fileName + ".first");
+        Path script = root.resolve(fileName);
+        String executable = shellQuote(ffmpeg);
+        String scriptText = "#!/bin/sh\n"
+                + "if [ \"${1-}\" = \"-version\" ]; then exec " + executable + " \"$@\"; fi\n"
+                + "if [ ! -e " + shellQuote(first) + " ]; then\n"
+                + "  : > " + shellQuote(first) + "\n"
+                + "  : > " + shellQuote(started) + "\n"
+                + "  sleep 30\n"
+                + "fi\n"
+                + "exec " + executable + " \"$@\"\n";
+        Files.writeString(script, scriptText);
+        Files.setPosixFilePermissions(script, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return script;
+    }
+
+    private static String shellQuote(Path path) {
+        return "'" + path.toString().replace("'", "'\"'\"'") + "'";
+    }
+
+    private static void awaitFile(Path marker) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (!Files.exists(marker) && System.nanoTime() < deadline) Thread.sleep(20);
+        assertThat(Files.exists(marker)).as("the render encoder started").isTrue();
     }
 
     // ---- host builders ----
