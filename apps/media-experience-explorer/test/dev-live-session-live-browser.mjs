@@ -213,6 +213,9 @@ try {
   assert.equal(stored.state, "COMPLETED");
   await page.locator("#live-result:not([hidden])").waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => /^yes/u.test(document.querySelector("[data-verified]")?.textContent ?? ""), null, { timeout: 30_000 });
+  assert.match(await page.locator("[data-verified]").textContent(),
+    /^yes \(\d+ full-frame samples\); \d+ trailing samples omitted \(fixed 960-sample frame limit\)$/u,
+    "the browser reports exactly how many captured tail samples were omitted");
   for (const output of [stored.outputs.wav, stored.outputs.ptsIndex]) {
     const request = apiRequests.find(({ method, path }) => method === "GET" && path === output.contentPath);
     assert.equal(request?.version, output.artifactVersionId);

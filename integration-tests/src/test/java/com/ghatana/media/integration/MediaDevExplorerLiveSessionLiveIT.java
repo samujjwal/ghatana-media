@@ -72,6 +72,7 @@ class MediaDevExplorerLiveSessionLiveIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));

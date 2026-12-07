@@ -3,9 +3,31 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { artifactProxyGuard, isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
+import { appendCapturedSamples, FRAME_SAMPLES, trailingSamplesOmittedMessage } from "../src/dev-live-frameizer.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
+
+test("live frameizer emits only complete frames and reports the exact omitted tail", () => {
+  const pending = new Int16Array(FRAME_SAMPLES);
+  const first = appendCapturedSamples(pending, 0, new Float32Array(500).fill(0.25));
+  assert.equal(first.frames.length, 0);
+  assert.equal(first.pendingFill, 500);
+
+  const second = appendCapturedSamples(pending, first.pendingFill, new Float32Array(1433).fill(-0.5));
+  assert.equal(second.frames.length, 2);
+  assert.deepEqual(second.frames.map((frame) => frame.length), [FRAME_SAMPLES * 2, FRAME_SAMPLES * 2]);
+  const firstSamples = new DataView(second.frames[0].buffer, second.frames[0].byteOffset, second.frames[0].byteLength);
+  const secondSamples = new DataView(second.frames[1].buffer, second.frames[1].byteOffset, second.frames[1].byteLength);
+  assert.equal(firstSamples.getInt16(0, true), 8192);
+  assert.equal(firstSamples.getInt16(499 * 2, true), 8192);
+  assert.equal(firstSamples.getInt16(500 * 2, true), -16383);
+  assert.equal(firstSamples.getInt16(959 * 2, true), -16383);
+  assert.equal(secondSamples.getInt16(0, true), -16383);
+  assert.equal(secondSamples.getInt16(959 * 2, true), -16383);
+  assert.equal(second.pendingFill, 13);
+  assert.equal(trailingSamplesOmittedMessage(second.pendingFill), "13 trailing samples omitted (fixed 960-sample frame limit)");
+});
 
 test("live session routes are allow-listed with exact methods and canonical spellings", () => {
   const allowed = [

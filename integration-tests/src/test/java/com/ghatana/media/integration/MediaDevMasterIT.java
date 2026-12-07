@@ -1,5 +1,10 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -10,6 +15,7 @@ import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -21,14 +27,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +69,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevMasterIT {
     private static final String STEMS = "/dev/v1/masters/stems";
     private static final String MASTERS = "/dev/v1/masters";
+    private static final String SOURCE_RIGHTS_OPERATOR = "media:source-rights:dev:provision";
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -73,15 +84,19 @@ class MediaDevMasterIT {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-master-" + run;
         String otherTenant = "tenant-dev-master-other-" + run;
-        String principal = "media-dev-master-" + run;
+        String subject = "media-dev-master-" + run;
+        String principal = null;
         String bucket = "media-dev-master-" + run.substring(0, 16);
         String schema = "media_dev_master_" + run;
+        String authSchema = "media_auth_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-master-services-");
         Path work = Files.createTempDirectory("media-dev-master-work-");
         Path log = Files.createTempFile("media-dev-master-process-", ".log");
         Process launcher = null;
+        com.sun.net.httpserver.HttpServer idp = null;
+        MediaSharedAuthGatewayFixture sharedAuth = null;
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
@@ -98,14 +113,54 @@ class MediaDevMasterIT {
                     + "exec '" + ffmpeg() + "' \"$@\"\n");
             Files.setPosixFilePermissions(wrapper, PosixFilePermissions.fromString("rwxr-xr-x"));
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", MediaDevVoiceJourneySupport.ffprobe());
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-master-" + run).generate();
+            idp = MediaDevProjectTimelineRestartIT.oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+            environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
+            environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
+            createAuthSchema(authSchema);
+            String authJdbcUrl = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Set<String> membershipScopes = masterMembershipScopes();
+            Instant membershipIssuedAt = Instant.now().minusSeconds(1);
+            insertMembership(authJdbcUrl, tenant, principal, workspaceId, run, membershipIssuedAt, membershipScopes);
+            String secondSubject = subject + "-second";
+            String secondPrincipal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, secondSubject);
+            String secondWorkspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, secondPrincipal);
+            insertMembership(authJdbcUrl, tenant, secondPrincipal, secondWorkspace, run + "-second",
+                    membershipIssuedAt, membershipScopes);
+            String otherWorkspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(otherTenant, principal);
+            insertMembership(authJdbcUrl, otherTenant, principal, otherWorkspace, run + "-other",
+                    membershipIssuedAt, membershipScopes);
+            sharedAuth = MediaSharedAuthGatewayFixture.start(services.resolve("shared-auth"), authJdbcUrl,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), MediaDevProjectTimelineRestartIT.freePort(),
+                    issuer, jwksUri, "ghatana-media", "workspace-membership");
+            environment.put("AUTH_GATEWAY_URL", sharedAuth.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", sharedAuth.javaToolOptions());
+            String token = issueMasterOidcToken(signingKey, issuer, tenant, subject, true);
+            HttpResponse<String> sharedMembership = sharedAuth.resolveMembership(
+                    token, tenant, workspaceId, "media.operation.project-timeline.write.v1");
+            assertThat(sharedMembership.statusCode()).as("test Shared timeline-write membership: %s",
+                    sharedMembership.body()).isEqualTo(200);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            String token = issueDevToken(tenant, principal);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspaceId);
 
             JsonNode status = get(port, tenant, token, MASTERS + "/status", 200);
             assertThat(status.path("stemReady").asBoolean()).isTrue();
@@ -222,6 +277,24 @@ class MediaDevMasterIT {
                 assertThat(report.path("stems").path(i).path("origin").asString()).isEqualTo("ORIGINAL_PROCEDURAL_SYNTHESIS");
                 assertThat(report.path("stems").path(i).path("generatorSpec").path("kind").asString()).isNotBlank();
             }
+            List<JsonNode> placedSourceStems = List.of(chord, kick, step, whoosh, kick, tone);
+            for (int i = 0; i < placedSourceStems.size(); i++) {
+                JsonNode expectedStem = placedSourceStems.get(i);
+                JsonNode reportedStem = report.path("stems").get(i);
+                String sourceId = id(expectedStem);
+                String sourceVersion = expectedStem.path("artifact").path("artifactVersionId").asString();
+                StoredArtifact sourceArtifact = storedArtifact(POSTGRES, tenant, principal, sourceId);
+                byte[] sourceWav = s3Bytes(LOCALSTACK, bucket, sourceArtifact);
+                int pcmBytes = ByteBuffer.wrap(sourceWav).order(ByteOrder.LITTLE_ENDIAN).getInt(40);
+                String pcmSha256 = sha256(Arrays.copyOfRange(sourceWav, 44, 44 + pcmBytes));
+
+                assertThat(sourceArtifact.versionId()).isEqualTo(sourceVersion);
+                assertThat(sourceArtifact.sha256()).isEqualTo(sha(expectedStem));
+                assertThat(reportedStem.path("artifactId").asString()).isEqualTo(sourceId);
+                assertThat(reportedStem.path("artifactVersionId").asString()).isEqualTo(sourceVersion);
+                assertThat(reportedStem.path("sha256").asString()).isEqualTo(sourceArtifact.sha256());
+                assertThat(reportedStem.path("pcmSha256").asString()).isEqualTo(pcmSha256);
+            }
             assertThat(report.path("stems").path(1).path("startFrame").asInt()).isEqualTo(14_400);
             assertThat(report.path("rightsDecision").path("originalProceduralStems").asInt()).isEqualTo(5);
             assertThat(report.path("rightsDecision").path("legalClearanceClaimed").asBoolean()).isFalse();
@@ -231,7 +304,7 @@ class MediaDevMasterIT {
             JsonNode reopened = get(port, tenant, token, MASTERS + "/" + master.path("masterId").asString(), 200);
             assertThat(reopened.path("report").path("measurement").path("integratedLufs").asDouble()).isEqualTo(hostLufs);
 
-            // ---- bind the exact master WAV to a project timeline, then undo by restoring its prior revision ----
+            // ---- prepare the exact single-source owner-provisioned master used by timeline attach/undo ----
             Map<String, byte[]> sourceBytesBeforeRestart = new LinkedHashMap<>();
             for (JsonNode sourceStem : List.of(tone, kick, step, whoosh, chord)) {
                 String sourceId = id(sourceStem);
@@ -246,8 +319,31 @@ class MediaDevMasterIT {
             long masterFrames = report.path("format").path("frames").asLong();
             assertThat(masterFrames).isPositive();
 
-            String workspaceId = get(port, tenant, token, "/dev/v1/context", 200)
+            JsonNode timelineMaster = generateSingleSourceAttachMaster(
+                    classpath, environment, token, run);
+            JsonNode timelineMasterReport = timelineMaster.path("report");
+            assertThat(timelineMaster.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(timelineMasterReport.path("sources")).hasSize(1);
+            assertThat(timelineMasterReport.path("stems")).hasSize(1);
+            assertThat(timelineMasterReport.path("sourceClockEvidence").path("generators")).hasSize(1);
+            String timelineMasterWavId = timelineMaster.path("wav").path("artifactId").asString();
+            String timelineMasterWavVersion = timelineMaster.path("wav").path("artifactVersionId").asString();
+            String timelineMasterWavSha256 = timelineMaster.path("wav").path("sha256").asString();
+            String timelineMasterReportId = timelineMaster.path("reportArtifact").path("artifactId").asString();
+            String timelineMasterReportVersion = timelineMaster.path("reportArtifact")
+                    .path("artifactVersionId").asString();
+            long timelineMasterFrames = timelineMasterReport.path("format").path("frames").asLong();
+            assertThat(timelineMasterWavVersion)
+                    .isEqualTo(storedArtifact(POSTGRES, tenant, principal, timelineMasterWavId).versionId());
+            byte[] timelineMasterWav = s3Bytes(LOCALSTACK, bucket,
+                    storedArtifact(POSTGRES, tenant, principal, timelineMasterWavId));
+            assertThat(sha256(timelineMasterWav)).isEqualTo(timelineMasterWavSha256);
+            assertThat(timelineMasterFrames).isPositive();
+            sourceBytesBeforeRestart.put(timelineMasterWavId, timelineMasterWav);
+
+            String selectedWorkspaceId = get(port, tenant, token, "/dev/v1/context", 200)
                     .path("selectedAuthorizedWorkspaceId").asString();
+            assertThat(selectedWorkspaceId).isEqualTo(workspaceId);
             JsonNode project = post(port, tenant, token, "/dev/v1/projects", Map.of(
                     "selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-17 master timeline " + run,
@@ -271,24 +367,46 @@ class MediaDevMasterIT {
                     "/dev/v1/projects/" + projectId + "/revisions/" + baselineRevisionId, 200);
             assertThat(baselineHistory.path("revision").path("timelines").get(0).path("graph").path("clips")).isEmpty();
 
+            // The supported owner provisioner accepts one original procedural input. Provision the dedicated
+            // single-source master, then pin policy to this exact immutable source and project/timeline context.
+            provisionExactAttachRights(classpath, environment, token, tenant, principal,
+                    workspaceId, timelineMasterWavId, timelineMasterWavVersion, timelineMasterWavSha256,
+                    timelineMasterReportId, timelineMasterReportVersion, run);
+            String timelineSemanticVersionId = baselineHistory.path("revision").path("timelines").get(0)
+                    .path("semanticVersionId").asString();
+            assertThat(timelineSemanticVersionId).isNotBlank();
+            Path attachPolicy = work.resolve("media-dev-master-exact-source-attach-policy.json");
+            writeExactAttachPolicy(attachPolicy, environment, run, tenant, principal, workspaceId,
+                    timelineMasterWavId, timelineMasterWavVersion, timelineMasterWavSha256,
+                    timelineMasterReportId, timelineMasterReportVersion,
+                    projectId, baselineRevisionId, "timeline-main", timelineSemanticVersionId);
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueMasterOidcToken(signingKey, issuer, tenant, subject, true);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspaceId);
+
             JsonNode attached = post(port, tenant, token, editsPath, Map.of(
                     "expectedHeadRevisionId", baselineRevisionId,
                     "requestId", "attach-master-" + run,
                     "edits", List.of(Map.of("type", "putClip", "clip", Map.of(
                             "clipId", "clip-master", "sceneId", "scene-main", "trackId", "audio-main",
-                            "source", Map.of("artifactId", masterWavId, "artifactVersionId", masterWavVersion),
+                            "source", Map.of("artifactId", timelineMasterWavId,
+                                    "artifactVersionId", timelineMasterWavVersion),
                             "sourceIn", audioTime(0, "SOURCE_PRESENTATION"),
-                            "sourceOut", audioTime(masterFrames, "SOURCE_PRESENTATION"),
+                            "sourceOut", audioTime(timelineMasterFrames, "SOURCE_PRESENTATION"),
                             "storyStart", audioTime(0, "STORY"),
-                            "storyDuration", audioTime(masterFrames, "STORY"))))), 201);
+                            "storyDuration", audioTime(timelineMasterFrames, "STORY"))))), 201);
+            assertAttachPolicyAudit(tenant, principal, "j17-exact-attach-" + run);
             String masterRevisionId = attached.path("revision").path("revisionId").asString();
             JsonNode currentWithMaster = get(port, tenant, token, "/dev/v1/projects/" + projectId, 200);
             assertThat(currentWithMaster.path("currentRevision").path("revisionId").asString()).isEqualTo(masterRevisionId);
             JsonNode masterClip = currentWithMaster.path("currentRevision").path("timelines").get(0)
                     .path("graph").path("clips").get(0);
             assertThat(masterClip.path("clipId").asString()).isEqualTo("clip-master");
-            assertThat(masterClip.path("source").path("artifactId").asString()).isEqualTo(masterWavId);
-            assertThat(masterClip.path("source").path("artifactVersionId").asString()).isEqualTo(masterWavVersion);
+            assertThat(masterClip.path("source").path("artifactId").asString()).isEqualTo(timelineMasterWavId);
+            assertThat(masterClip.path("source").path("artifactVersionId").asString())
+                    .isEqualTo(timelineMasterWavVersion);
 
             JsonNode undone = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/restore", Map.of(
                     "expectedHeadRevisionId", masterRevisionId,
@@ -300,7 +418,7 @@ class MediaDevMasterIT {
             assertThat(currentAfterUndo.path("currentRevision").path("timelines").get(0).path("graph").path("clips")).isEmpty();
             assertThat(get(port, tenant, token, "/dev/v1/projects/" + projectId + "/revisions/" + masterRevisionId, 200)
                     .path("revision").path("timelines").get(0).path("graph").path("clips").get(0)
-                    .path("source").path("artifactVersionId").asString()).isEqualTo(masterWavVersion);
+                    .path("source").path("artifactVersionId").asString()).isEqualTo(timelineMasterWavVersion);
 
             // the limiter is exercised by a hot target: it either reaches -10 LUFS under -1.0 dBTP (limiting measured) or abstains
             HttpResponse<String> hot = send(port, tenant, token, "POST", MASTERS, masterJson("hot-" + run, placements, null, -10.0, -1.0));
@@ -374,6 +492,9 @@ class MediaDevMasterIT {
             byte[] guitar = wavBytes(48_000, 1, tonePcm(48_000, 196, 72_000));
             String guitarId = upload(port, tenant, principal, token, run + "-guitar", "guitar.wav", "audio/wav", guitar);
             String guitarVersion = storedArtifact(POSTGRES, tenant, principal, guitarId).versionId();
+            assertThat(storedArtifactWorkspaceId(tenant, principal, guitarId, guitarVersion))
+                    .as("uploaded guitar keeps the selected workspace on its exact artifact version")
+                    .isEqualTo(workspaceId);
             List<Map<String, Object>> withUpload = List.of(placementRef(guitarId, guitarVersion, -3.0, 0.0, 0, 0, 0), placement(kick, 0, 0.0, 24_000, 0, 0));
             HttpResponse<String> denied = send(port, tenant, token, "POST", MASTERS, masterJson("guitar-" + run, withUpload, null, -16.0, -1.0));
             assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
@@ -396,13 +517,17 @@ class MediaDevMasterIT {
             assertThat(replayRevoked.statusCode()).as("a stored master is not replayed once its rights are revoked").isEqualTo(403);
 
             // ---- fault: wrong tenant ----
-            String otherToken = issueDevToken(otherTenant, principal);
+            String otherToken = issueMasterOidcToken(signingKey, issuer, otherTenant, subject, false);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, otherTenant, otherToken, otherWorkspace);
             HttpResponse<String> foreign = send(port, otherTenant, otherToken, "POST", MASTERS, masterJson("foreign-" + run, placements, null, -16.0, -1.0));
             assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(404);
             assertThat(foreign.body()).contains("SOURCE_VERSION_NOT_FOUND");
             assertThat(send(port, otherTenant, otherToken, "GET", MASTERS + "/" + master.path("masterId").asString(), null).statusCode()).isEqualTo(404);
             assertThat(send(port, otherTenant, otherToken, "GET", STEMS + "/" + id(tone), null).statusCode()).isEqualTo(404);
             assertThat(rows(otherTenant, principal, "audio/flac")).isZero();
+            // The same subject selected the other tenant's workspace for the isolation check; restore the
+            // original exact workspace before exercising this tenant's request-ledger replay path.
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspaceId);
 
             // ---- fault: ledger replay and conflict ----
             int flacRows = rows(tenant, principal, "audio/flac");
@@ -473,7 +598,8 @@ class MediaDevMasterIT {
             Files.writeString(modeFile, "ok");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = issueMasterOidcToken(signingKey, issuer, tenant, subject, true);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspaceId);
             HttpResponse<String> afterCrash = send(port, tenant, token, "POST", MASTERS, crashBody);
             assertThat(afterCrash.statusCode()).as(afterCrash.body()).isEqualTo(201);
             assertThat(send(port, tenant, token, "POST", MASTERS, crashBody).statusCode()).isEqualTo(200);
@@ -518,13 +644,19 @@ class MediaDevMasterIT {
                     "/dev/v1/projects/" + projectId + "/revisions/" + masterRevisionId, 200);
             JsonNode historicalMasterClip = historicalMaster.path("revision").path("timelines").get(0)
                     .path("graph").path("clips").get(0);
-            assertThat(historicalMasterClip.path("source").path("artifactId").asString()).isEqualTo(masterWavId);
-            assertThat(historicalMasterClip.path("source").path("artifactVersionId").asString()).isEqualTo(masterWavVersion);
+            assertThat(historicalMasterClip.path("source").path("artifactId").asString())
+                    .isEqualTo(timelineMasterWavId);
+            assertThat(historicalMasterClip.path("source").path("artifactVersionId").asString())
+                    .isEqualTo(timelineMasterWavVersion);
             assertThat(get(port, tenant, token, "/dev/v1/projects/" + projectId + "/revisions/" + baselineRevisionId, 200)
                     .path("revision").path("timelines").get(0).path("graph").path("clips")).isEmpty();
             assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, masterWavId)))
-                    .as("the timeline reference and undo do not mutate the registered master")
+                    .as("the six-stem master remains unchanged through timeline reference and undo")
                     .isEqualTo(wav);
+            assertThat(s3Bytes(LOCALSTACK, bucket,
+                    storedArtifact(POSTGRES, tenant, principal, timelineMasterWavId)))
+                    .as("the exact single-source timeline master remains unchanged through undo")
+                    .isEqualTo(timelineMasterWav);
             for (Map.Entry<String, byte[]> source : sourceBytesBeforeRestart.entrySet()) {
                 assertThat(s3Bytes(LOCALSTACK, bucket,
                         storedArtifact(POSTGRES, tenant, principal, source.getKey())))
@@ -537,8 +669,8 @@ class MediaDevMasterIT {
             assertThat(again.path("wav").path("sha256").asString()).isEqualTo(master.path("wav").path("sha256").asString());
             assertThat(again.path("flac").path("sha256").asString()).isEqualTo(master.path("flac").path("sha256").asString());
             // another principal of the same tenant builds the same stem and master: its own artifacts, the same samples
-            String secondPrincipal = principal + "-second";
-            String secondToken = issueDevToken(tenant, secondPrincipal);
+            String secondToken = issueMasterOidcToken(signingKey, issuer, tenant, secondSubject, false);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, secondToken, secondWorkspace);
             JsonNode secondTone = stem(port, tenant, secondToken, "tone-second-" + run, new LinkedHashMap<>(Map.of("kind", "TONE", "durationMs", 300,
                     "frequencyHz", 440.0, "attackMs", 5, "releaseMs", 20, "amplitudeDb", -6.0)), 201);
             assertThat(id(secondTone)).isNotEqualTo(id(tone));
@@ -552,7 +684,10 @@ class MediaDevMasterIT {
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (sharedAuth != null) sharedAuth.close();
+            if (idp != null) idp.stop(0);
             dropSchema(POSTGRES, schema);
+            dropAuthSchema(authSchema);
             deleteBucket(LOCALSTACK, bucket);
             if (passed) Files.deleteIfExists(log);
             else System.err.println("J-17 master IT failure log retained at " + log);
@@ -562,6 +697,321 @@ class MediaDevMasterIT {
     }
 
     // ---------------------------------------------------------------------------------------------- requests
+
+    private static Set<String> masterMembershipScopes() {
+        return Set.of(
+                "media.operation-slice.list-projects.v1",
+                "media.operation-slice.create-project.v1",
+                "media.operation-slice.begin-upload.v1",
+                "media.operation-slice.append-upload-chunk.v1",
+                "media.operation-slice.complete-upload.v1",
+                "media.operation.artifact.derive.v1",
+                "media.operation.project-timeline.read.v1",
+                "media.operation.project-timeline.write.v1");
+    }
+
+    private static void insertMembership(
+            String authJdbcUrl, String tenant, String principal, String workspace, String referenceSuffix,
+            Instant issuedAt, Set<String> scopes) throws Exception {
+        String membershipRef = UUID.nameUUIDFromBytes(
+                ("j17-master-membership:" + referenceSuffix).getBytes(StandardCharsets.UTF_8)).toString();
+        MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal, workspace,
+                membershipRef, 1, "ACTIVE", issuedAt,
+                issuedAt.plusSeconds(3_600), null, scopes);
+    }
+
+    private static void createAuthSchema(String schema) throws Exception {
+        if (schema == null || !schema.matches("media_auth_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid J17 Auth Gateway schema");
+        }
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA \"" + schema + "\"");
+        }
+    }
+
+    private static String schemaJdbcUrl(String schema) {
+        if (schema == null || !schema.matches("media_auth_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid J17 Auth Gateway schema");
+        }
+        return POSTGRES.getJdbcUrl() + (POSTGRES.getJdbcUrl().contains("?") ? "&" : "?")
+                + "currentSchema=" + schema;
+    }
+
+    private static void dropAuthSchema(String schema) {
+        if (schema == null || !schema.matches("media_auth_[a-f0-9]{32}")) return;
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
+        } catch (Exception ignored) { }
+    }
+
+    private static String issueMasterOidcToken(
+            RSAKey signingKey, String issuer, String tenant, String subject, boolean sourceRightsOperator)
+            throws Exception {
+        List<String> permissions = new ArrayList<>(List.of(
+                "media:project:dev:read", "media:project:dev:write", "media:project:dev:create",
+                "media:artifact:create", "media:artifact:write", "media:artifact:read"));
+        if (sourceRightsOperator) permissions.add(SOURCE_RIGHTS_OPERATOR);
+        return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant, subject, permissions);
+    }
+
+    private static JsonNode generateSingleSourceAttachMaster(
+            String classpath, Map<String, String> environment, String token, String run) throws Exception {
+        ProcessBuilder builder = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", classpath,
+                "com.ghatana.media.launcher.MediaDevSourceRightsProvisioningIntegrationHarness",
+                "master", run).redirectErrorStream(true);
+        builder.environment().putAll(environment);
+        CapturedHarnessProcess harness = runHarness(builder, token);
+        assertThat(harness.exitCode()).as("single-source master harness: %s",
+                sanitizedHarnessResult(harness.output())).isZero();
+        JsonNode generated = finalJsonObjectWithFields(harness.output(), "wav", "reportArtifact", "report");
+        assertThat(generated.path("scope").asString()).isEqualTo("DEV_ONLY");
+        return generated;
+    }
+
+    private static void provisionExactAttachRights(
+            String classpath, Map<String, String> environment, String token,
+            String tenant, String principal, String workspace, String sourceArtifactId, String sourceVersionId,
+            String sourceSha256, String reportArtifactId, String reportVersionId, String run) throws Exception {
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", classpath,
+                "com.ghatana.media.launcher.MediaDevSourceRightsProvisioningIntegrationHarness",
+                "apply",
+                "--report-artifact-id", reportArtifactId,
+                "--report-version-id", reportVersionId,
+                "--operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                "--purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                "--region", "local",
+                "--provider-retention", "NONE",
+                "--expires-at", Instant.now().plusSeconds(3_000).toString(),
+                "--correlation-id", "j17-master-attach-" + run));
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+        builder.environment().putAll(environment);
+        CapturedHarnessProcess provisioner = runHarness(builder, token);
+        assertThat(provisioner.exitCode()).as("source-rights owner provisioner: %s",
+                sanitizedHarnessResult(provisioner.output())).isZero();
+        JsonNode applied = finalJsonObjectWithFields(provisioner.output(), "status", "source", "sourceSha256");
+        assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
+        assertThat(applied.path("source").asString())
+                .isEqualTo(new com.ghatana.media.runtime.MediaArtifactVersionReference(sourceArtifactId, sourceVersionId)
+                        .canonicalRef());
+        assertThat(applied.path("sourceSha256").asString()).isEqualTo(sourceSha256);
+        assertSourceRightsRecord(tenant, principal, workspace, sourceArtifactId, sourceVersionId, sourceSha256,
+                reportArtifactId, reportVersionId);
+    }
+
+    private record CapturedHarnessProcess(int exitCode, String output) { }
+
+    private static CapturedHarnessProcess runHarness(ProcessBuilder builder, String token) throws Exception {
+        Process process = builder.start();
+        CompletableFuture<String> capturedOutput = CompletableFuture.supplyAsync(() -> {
+            try (var input = process.getInputStream()) {
+                return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            } catch (java.io.IOException failure) {
+                throw new IllegalStateException("harness output could not be captured", failure);
+            }
+        });
+        try (OutputStream input = process.getOutputStream()) {
+            input.write((token + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        if (!process.waitFor(45, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            process.waitFor(5, TimeUnit.SECONDS);
+            throw new AssertionError("authenticated source-rights harness timed out");
+        }
+        return new CapturedHarnessProcess(process.exitValue(), capturedOutput.get(5, TimeUnit.SECONDS));
+    }
+
+    private static JsonNode finalJsonObjectWithFields(String output, String... requiredFields) {
+        String[] lines = output.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String candidate = lines[i].strip();
+            if (!candidate.startsWith("{") || !candidate.endsWith("}")) continue;
+            try {
+                JsonNode parsed = JSON.readTree(candidate);
+                boolean complete = parsed != null && parsed.isObject();
+                for (String field : requiredFields) complete &= parsed.hasNonNull(field);
+                if (complete && !parsed.has("loggerName")) return parsed;
+            } catch (RuntimeException ignored) {
+                // Ignore JVM and structured log output; the final harness result is a separate JSON line.
+            }
+        }
+        throw new AssertionError("harness result JSON was absent; last output line: "
+                + sanitizedHarnessResult(output));
+    }
+
+    private static String sanitizedHarnessResult(String output) {
+        String[] lines = output.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String candidate = lines[i].strip();
+            if (candidate.isEmpty() || candidate.startsWith("Picked up JAVA_TOOL_OPTIONS")
+                    || candidate.contains("trustStorePassword") || candidate.contains("loggerName")) {
+                continue;
+            }
+            if (candidate.matches("[A-Z][A-Z0-9_]{1,127}")) return candidate;
+            if (candidate.startsWith("{") && candidate.endsWith("}")) {
+                try {
+                    JsonNode parsed = JSON.readTree(candidate);
+                    if (parsed != null && parsed.isObject()
+                            && (parsed.has("status") || parsed.has("source") || parsed.has("error"))) {
+                        return candidate.length() <= 2_048 ? candidate : candidate.substring(0, 2_048);
+                    }
+                } catch (RuntimeException ignored) {
+                    // Do not surface malformed or credential-bearing process output.
+                }
+            }
+        }
+        return "no sanitized harness result available";
+    }
+
+    private static void assertSourceRightsRecord(
+            String tenant, String principal, String workspace, String sourceArtifactId, String sourceVersionId,
+            String sourceSha256, String reportArtifactId, String reportVersionId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT source_sha256, principal_id, source_owner_id, source_workspace_id,
+                            source_kind, human_consent_disposition, allowed_operations_csv,
+                            allowed_purposes_csv, allowed_regions_csv, allowed_provider_retentions_csv,
+                            provenance_ref, revocation_epoch, revoked_at
+                     FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, sourceArtifactId);
+            query.setString(3, sourceVersionId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).as("exact source-owner rights record is durable").isTrue();
+                assertThat(row.getString("source_sha256")).isEqualTo(sourceSha256);
+                assertThat(row.getString("principal_id")).isEqualTo(principal);
+                assertThat(row.getString("source_owner_id")).isEqualTo(principal);
+                assertThat(row.getString("source_workspace_id")).isEqualTo(workspace);
+                assertThat(row.getString("source_kind")).isEqualTo("ORIGINAL_NONHUMAN");
+                assertThat(row.getString("human_consent_disposition"))
+                        .isEqualTo("NOT_APPLICABLE_HUMAN_CONSENT");
+                assertThat(row.getString("allowed_operations_csv"))
+                        .isEqualTo(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+                assertThat(row.getString("allowed_purposes_csv"))
+                        .isEqualTo(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+                assertThat(row.getString("allowed_regions_csv")).isEqualTo("local");
+                assertThat(row.getString("allowed_provider_retentions_csv")).isEqualTo("NONE");
+                assertThat(row.getString("provenance_ref"))
+                        .isEqualTo(new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                                reportArtifactId, reportVersionId).canonicalRef());
+                assertThat(row.getLong("revocation_epoch")).isZero();
+                assertThat(row.getTimestamp("revoked_at")).isNull();
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    private static void writeExactAttachPolicy(
+            Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
+            String workspace, String sourceArtifactId, String sourceVersionId, String sourceSha256,
+            String reportArtifactId, String reportVersionId, String projectId, String baselineRevisionId,
+            String timelineId, String timelineSemanticVersionId) throws Exception {
+        Map<String, Object> sourceConditions = attachPolicyConditions(
+                "MEDIA_SOURCE_ARTIFACT", sourceArtifactId, workspace, principal, sourceVersionId, sourceSha256,
+                reportArtifactId, reportVersionId, projectId, baselineRevisionId, timelineId,
+                timelineSemanticVersionId);
+        Map<String, Object> projectConditions = attachPolicyConditions(
+                "MEDIA_PROJECT", projectId, workspace, principal, sourceVersionId, sourceSha256,
+                reportArtifactId, reportVersionId, projectId, baselineRevisionId, timelineId,
+                timelineSemanticVersionId);
+        List<Map<String, Object>> rules = List.of(
+                policyRule("j17-source-read-" + run, "READ", tenant, sourceConditions),
+                policyRule("j17-project-write-" + run, "WRITE_REVERSIBLE", tenant, projectConditions));
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:j17-exact-source-attach",
+                "version", "j17-exact-attach-" + run,
+                "rules", rules));
+        Files.write(snapshotPath, snapshot);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
+    }
+
+    private static Map<String, Object> attachPolicyConditions(
+            String targetType, String targetId, String workspace, String principal, String sourceVersionId,
+            String sourceSha256, String reportArtifactId, String reportVersionId, String projectId,
+            String baselineRevisionId, String timelineId, String timelineSemanticVersionId) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("sourceVersion", sourceVersionId);
+        conditions.put("sourceSha256", sourceSha256);
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", "NONE");
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("provenanceRef", new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                reportArtifactId, reportVersionId).canonicalRef());
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("workspaceId", workspace);
+        conditions.put("sourceWorkspaceId", workspace);
+        conditions.put("projectWorkspaceId", workspace);
+        conditions.put("projectId", projectId);
+        conditions.put("expectedHeadRevisionId", baselineRevisionId);
+        conditions.put("projectRevisionId", baselineRevisionId);
+        conditions.put("timelineId", timelineId);
+        conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
+        conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+        conditions.put("revocationEpoch", "0");
+        return conditions;
+    }
+
+    private static Map<String, Object> policyRule(
+            String id, String actionClass, String tenant, Map<String, Object> conditions) {
+        return Map.of(
+                "id", id,
+                "name", "J17 exact source attach " + actionClass,
+                "priority", 1,
+                "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenant),
+                "decision", "ALLOW",
+                "conditions", conditions,
+                "enabled", true);
+    }
+
+    private static void assertAttachPolicyAudit(String tenant, String principal, String policyVersion)
+            throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT action_class, target_type, outcome, policy_version
+                     FROM media_policy_decision_audit
+                     WHERE tenant_id=? AND principal_id=? AND policy_version=? AND outcome='ALLOW'
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, principal);
+            query.setString(3, policyVersion);
+            boolean sawSourceRead = false;
+            boolean sawProjectWrite = false;
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    if ("READ".equals(rows.getString("action_class"))
+                            && "MEDIA_SOURCE_ARTIFACT".equals(rows.getString("target_type"))) {
+                        sawSourceRead = true;
+                    }
+                    if ("WRITE_REVERSIBLE".equals(rows.getString("action_class"))
+                            && "MEDIA_PROJECT".equals(rows.getString("target_type"))) {
+                        sawProjectWrite = true;
+                    }
+                }
+            }
+            assertThat(sawSourceRead).as("durable source READ policy decision was audited").isTrue();
+            assertThat(sawProjectWrite).as("durable project WRITE policy decision was audited").isTrue();
+        }
+    }
 
     private static String assertPublishedArtifact(int port, String tenant, String token, JsonNode artifact,
                                                byte[] expected, String contentType) throws Exception {
@@ -620,6 +1070,27 @@ class MediaDevMasterIT {
                 "basis", "TEST: " + label + " is a synthetic stem generated inside an automated test; a statement by a "
                         + "synthetic test principal, not a legal determination"), 201);
         return attested.path("attestationId").asString();
+    }
+
+    private static String storedArtifactWorkspaceId(String tenant, String principal, String artifactId,
+            String versionId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement(
+                        "SELECT workspace_id FROM media_artifacts "
+                                + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, versionId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("workspace attribution row for " + artifactId + "@" + versionId).isTrue();
+                String persistedWorkspaceId = row.getString("workspace_id");
+                assertThat(row.next()).as("exactly one workspace attribution row for " + artifactId + "@" + versionId)
+                        .isFalse();
+                return persistedWorkspaceId;
+            }
+        }
     }
 
     private static Map<String, Object> placement(JsonNode stem, double gainDb, double pan, int start, int fadeIn, int fadeOut) {

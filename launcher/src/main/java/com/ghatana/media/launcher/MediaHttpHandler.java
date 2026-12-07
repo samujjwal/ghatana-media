@@ -2389,6 +2389,7 @@ public final class MediaHttpHandler implements HttpHandler {
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         json(exchange, 200, streamSessionView(runtime.connectStream(
                 tenantId, principalId, sessionId, requiredStreamToken(exchange))));
     }
@@ -2399,6 +2400,7 @@ public final class MediaHttpHandler implements HttpHandler {
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         boolean end = booleanHeader(exchange, "X-End-Of-Stream", false);
         byte[] payload = boundedBody(exchange, runtime.config().maximumChunkBytes(), end);
         var acknowledgement = runtime.acceptFrame(new StreamFrame(
@@ -2414,8 +2416,25 @@ public final class MediaHttpHandler implements HttpHandler {
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         json(exchange, 200, streamSessionView(runtime.closeStream(
                 tenantId, principalId, sessionId, requiredStreamToken(exchange))));
+    }
+
+    /** Re-resolves current Shared membership against the exact workspace retained with this owner-scoped stream. */
+    private void requireStreamWorkspaceMembership(
+            HttpExchange exchange, String tenantId, String principalId, String sessionId) {
+        final String workspaceId;
+        try {
+            workspaceId = runtime.streamWorkspaceId(tenantId, principalId, sessionId)
+                    .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+        } catch (WorkspaceProducerAuthorityUnavailableException unavailable) {
+            throw unavailable;
+        } catch (RuntimeException unavailable) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        requireCurrentWorkspaceProducerAuthority(
+                exchange, workspaceId, MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
     }
 
     private void stream(HttpExchange exchange, String tenantId, String principalId, String sessionId) throws IOException {

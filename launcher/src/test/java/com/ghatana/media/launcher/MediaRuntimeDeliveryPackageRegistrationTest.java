@@ -3,12 +3,23 @@ package com.ghatana.media.launcher;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import org.mockito.ArgumentCaptor;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobAttemptStatus;
@@ -21,6 +32,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadBeginResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptQuery;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderOutputDescriptor;
@@ -40,6 +53,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,19 +79,32 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         private final String reportedDigest;
         private final boolean reconcileSuccess;
         private final JobType jobType;
+        private final Runnable afterCopy;
         private int copyCalls;
         private int reconciliationCalls;
 
         private FixtureProvider(Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess) {
-            this(receiptExpiry, reportedDigest, reconcileSuccess, JobType.TRANSCODE);
+            this(receiptExpiry, reportedDigest, reconcileSuccess, JobType.TRANSCODE, () -> { });
+        }
+
+        private FixtureProvider(
+                Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess, Runnable afterCopy) {
+            this(receiptExpiry, reportedDigest, reconcileSuccess, JobType.TRANSCODE, afterCopy);
         }
 
         private FixtureProvider(
                 Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess, JobType jobType) {
+            this(receiptExpiry, reportedDigest, reconcileSuccess, jobType, () -> { });
+        }
+
+        private FixtureProvider(
+                Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess,
+                JobType jobType, Runnable afterCopy) {
             this.receiptExpiry = receiptExpiry;
             this.reportedDigest = reportedDigest;
             this.reconcileSuccess = reconcileSuccess;
             this.jobType = jobType;
+            this.afterCopy = afterCopy;
         }
 
         @Override public String providerId() { return "fixture-transcode-package"; }
@@ -102,6 +130,7 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
             copyCalls++;
             if (OUTPUT.length > maxBytes) return Optional.empty();
             target.write(OUTPUT);
+            afterCopy.run();
             return Optional.of(new ProviderOutputDescriptor(ProviderOutputKind.DELIVERY_PACKAGE,
                     "audio/flac", OUTPUT.length, reportedDigest, receiptExpiry));
         }
@@ -177,6 +206,329 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
     }
 
     @Test
+    void revocationDuringProviderCopyPreventsCanonicalUploadRegistration(@TempDir Path root) throws Exception {
+        AtomicBoolean revoked = new AtomicBoolean();
+        AtomicInteger revalidations = new AtomicInteger();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false, () -> revoked.set(true));
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        MediaSourceAuthorizationContracts.Authority authority = sourceAuthority(revoked, revalidations);
+        try (MediaRuntime runtime = runtime(root, provider, jobStore, artifactStore, authority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = request(source, provider);
+            ProcessingJob job = job(source, request, provider, Instant.now().minusSeconds(60));
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, job.createdAt());
+            MediaSourceAuthorizationContracts.Evidence evidence = evidence(source, request, provider);
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), evidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now())))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class);
+
+            assertThat(provider.copyCalls).isEqualTo(1);
+            assertThat(revalidations.get()).isEqualTo(2);
+            verify(artifactStore, times(1)).beginWithDisposition(
+                    any(UploadRequest.class), anyString(), isNull());
+            verify(artifactStore, times(1)).completeWithDisposition(eq(TENANT), eq(PRINCIPAL), anyString());
+            verify(artifactStore, never()).beginDeliveryPackage(
+                    any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+        }
+    }
+
+    @Test
+    void revocationDuringUploadStagingPreventsArtifactPublication(@TempDir Path root) throws Exception {
+        AtomicBoolean revoked = new AtomicBoolean();
+        AtomicBoolean revokeAfterOutputAppend = new AtomicBoolean();
+        AtomicInteger revalidations = new AtomicInteger();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false,
+                () -> revokeAfterOutputAppend.set(true));
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        MediaSourceAuthorizationContracts.Authority authority = sourceAuthority(revoked, revalidations);
+        doAnswer(invocation -> {
+            Object appended = invocation.callRealMethod();
+            if (revokeAfterOutputAppend.get()) revoked.set(true);
+            return appended;
+        }).when(artifactStore).append(
+                anyString(), anyString(), anyString(), anyInt(), any(byte[].class), anyLong());
+
+        try (MediaRuntime runtime = runtime(root, provider, jobStore, artifactStore, authority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = request(source, provider);
+            ProcessingJob job = job(source, request, provider, Instant.now().minusSeconds(60));
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, job.createdAt());
+            MediaSourceAuthorizationContracts.Evidence evidence = evidence(source, request, provider);
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), evidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now())))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class);
+
+            assertThat(provider.copyCalls).isEqualTo(1);
+            assertThat(revalidations.get()).isEqualTo(3);
+            verify(artifactStore, times(1)).completeWithDisposition(eq(TENANT), eq(PRINCIPAL), anyString());
+            String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+                    TENANT, job.jobId(), attempt.attemptNumber());
+            ArgumentCaptor<String> abortedUploadId = ArgumentCaptor.forClass(String.class);
+            verify(artifactStore, times(1)).abortDeliveryPackage(
+                    eq(TENANT), eq(PRINCIPAL), abortedUploadId.capture(), eq(attemptId));
+            assertThatThrownBy(() -> artifactStore.append(
+                    TENANT, PRINCIPAL, abortedUploadId.getValue(), 0, OUTPUT,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("not open");
+        }
+    }
+
+    @Test
+    void sameRequestReplayDispositionDoesNotAcquireAbortOwnership(@TempDir Path root) throws Exception {
+        AtomicBoolean revoked = new AtomicBoolean();
+        AtomicBoolean revokeAfterOutputAppend = new AtomicBoolean();
+        AtomicInteger revalidations = new AtomicInteger();
+        AtomicReference<UploadSession> replayedOutput = new AtomicReference<>();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false,
+                () -> revokeAfterOutputAppend.set(true));
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        MediaSourceAuthorizationContracts.Authority authority = sourceAuthority(revoked, revalidations);
+        doAnswer(invocation -> {
+            UploadBeginResult created = (UploadBeginResult) invocation.callRealMethod();
+            assertThat(created.created()).isTrue();
+            UploadBeginResult replay = (UploadBeginResult) invocation.callRealMethod();
+            assertThat(replay.created()).isFalse();
+            replayedOutput.set(replay.session());
+            return replay;
+        }).when(artifactStore).beginDeliveryPackage(
+                any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+        doAnswer(invocation -> {
+            Object appended = invocation.callRealMethod();
+            if (revokeAfterOutputAppend.get()) revoked.set(true);
+            return appended;
+        }).when(artifactStore).append(
+                anyString(), anyString(), anyString(), anyInt(), any(byte[].class), anyLong());
+
+        try (MediaRuntime runtime = runtime(root, provider, jobStore, artifactStore, authority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = request(source, provider);
+            ProcessingJob job = job(source, request, provider, Instant.now().minusSeconds(60));
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, job.createdAt());
+            MediaSourceAuthorizationContracts.Evidence evidence = evidence(source, request, provider);
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), evidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now())))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class);
+
+            assertThat(replayedOutput.get()).isNotNull();
+            assertThat(artifactStore.upload(TENANT, replayedOutput.get().uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+            verify(artifactStore, never()).abortDeliveryPackage(anyString(), anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void reapprovedProfileDecisionMatchingRightsRefCannotReplaceAcceptedProfileSlot(@TempDir Path root)
+            throws Exception {
+        AtomicBoolean sourceRevoked = new AtomicBoolean();
+        AtomicBoolean profileRevoked = new AtomicBoolean();
+        AtomicInteger sourceRevalidations = new AtomicInteger();
+        AtomicInteger profileRevalidations = new AtomicInteger();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false);
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        MediaSourceAuthorizationContracts.Authority sourceAuthority =
+                sourceAuthority(sourceRevoked, sourceRevalidations);
+        MediaTranscodeProfileAuthority profileAuthority = profileAuthority(profileRevoked, profileRevalidations);
+        try (MediaRuntime runtime = runtime(
+                root, provider, jobStore, artifactStore, sourceAuthority, profileAuthority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = typedRequest(source, provider);
+            Instant createdAt = Instant.now().minusSeconds(60).truncatedTo(
+                    java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob job = typedJob(source, request, provider, createdAt);
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, createdAt);
+
+            MediaTranscodeProfileAuthority.Decision profileDecision = profileDecision("rights-transcode-1");
+            MediaTranscodeSubmissionSnapshot snapshot = snapshot(source, request, job, profileDecision);
+            MediaSourceAuthorizationContracts.Evidence rightsEvidence = evidence(source, request, provider);
+            var facts = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    profileDecision.configurationDigest(), profileDecision.maximumInputBytes(),
+                    profileDecision.maximumOutputBytes(), profileDecision.maximumAttempts(),
+                    profileDecision.maximumCostUnits(),
+                    List.of("old-profile-decision", rightsEvidence.rightsDecisionId(),
+                            rightsEvidence.policyDecisionId()));
+            assertThat(facts.acceptanceAuthorityDecisionRefs()).containsExactly(
+                    "old-profile-decision", "rights-transcode-1", "policy-transcode-1");
+            assertThat(facts.profileDecisionRef()).isEqualTo("old-profile-decision");
+            doReturn(Optional.of(snapshot)).when(jobStore)
+                    .findTranscodeSubmissionSnapshot(job.tenantId(), job.jobId());
+            doReturn(Optional.of(facts)).when(jobStore)
+                    .findTranscodeReservationFacts(job.tenantId(), job.jobId());
+            var execution = new MediaRuntime.CanonicalTranscodeExecution(
+                    snapshot, facts, profileDecision, rightsEvidence,
+                    Duration.ofMillis(profileDecision.maximumDurationMs()));
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), rightsEvidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now()), execution))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class);
+
+            assertThat(provider.copyCalls).isZero();
+            assertThat(profileRevalidations).hasValue(1);
+            assertThat(sourceRevalidations).hasValue(0);
+            verify(artifactStore, never()).beginDeliveryPackage(
+                    any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+        }
+    }
+
+    @Test
+    void reservationFactsRejectMissingOrBlankProfileDecisionRefs() {
+        String profileDigest = "sha256:" + "b".repeat(64);
+        assertThatThrownBy(() -> new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                profileDigest, 1, 1, 1, 0, List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                profileDigest, 1, 1, 1, 0, List.of(" ")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void typedProfileRevocationDuringProviderCopyPreventsCanonicalUploadRegistration(@TempDir Path root)
+            throws Exception {
+        AtomicBoolean sourceRevoked = new AtomicBoolean();
+        AtomicBoolean profileRevoked = new AtomicBoolean();
+        AtomicInteger sourceRevalidations = new AtomicInteger();
+        AtomicInteger profileRevalidations = new AtomicInteger();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false, () -> profileRevoked.set(true));
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        MediaSourceAuthorizationContracts.Authority sourceAuthority =
+                sourceAuthority(sourceRevoked, sourceRevalidations);
+        MediaTranscodeProfileAuthority profileAuthority =
+                profileAuthority(profileRevoked, profileRevalidations);
+        try (MediaRuntime runtime = runtime(
+                root, provider, jobStore, artifactStore, sourceAuthority, profileAuthority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = typedRequest(source, provider);
+            Instant createdAt = Instant.now().minusSeconds(60).truncatedTo(
+                    java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob job = typedJob(source, request, provider, createdAt);
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, createdAt);
+
+            MediaTranscodeProfileAuthority.Decision profileDecision = profileDecision();
+            MediaTranscodeSubmissionSnapshot snapshot = snapshot(source, request, job, profileDecision);
+            MediaTranscodeSubmissionSnapshot.ReservationFacts facts = reservationFacts(profileDecision);
+            doReturn(Optional.of(snapshot)).when(jobStore)
+                    .findTranscodeSubmissionSnapshot(job.tenantId(), job.jobId());
+            doReturn(Optional.of(facts)).when(jobStore)
+                    .findTranscodeReservationFacts(job.tenantId(), job.jobId());
+            MediaSourceAuthorizationContracts.Evidence rightsEvidence = evidence(source, request, provider);
+            var execution = new MediaRuntime.CanonicalTranscodeExecution(
+                    snapshot, facts, profileDecision, rightsEvidence, Duration.ofMillis(profileDecision.maximumDurationMs()));
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), rightsEvidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now()), execution))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class);
+
+            assertThat(provider.copyCalls).isEqualTo(1);
+            assertThat(profileRevalidations.get()).isEqualTo(2);
+            assertThat(sourceRevalidations.get()).isEqualTo(2);
+            verify(artifactStore, times(1)).completeWithDisposition(eq(TENANT), eq(PRINCIPAL), anyString());
+            verify(artifactStore, never()).beginDeliveryPackage(
+                    any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+        }
+    }
+
+    @Test
+    void typedProfileRevocationDuringUploadStagingPreventsArtifactPublication(@TempDir Path root)
+            throws Exception {
+        AtomicBoolean sourceRevoked = new AtomicBoolean();
+        AtomicBoolean profileRevoked = new AtomicBoolean();
+        AtomicBoolean revokeAfterOutputAppend = new AtomicBoolean();
+        AtomicInteger sourceRevalidations = new AtomicInteger();
+        AtomicInteger profileRevalidations = new AtomicInteger();
+        FixtureProvider provider = new FixtureProvider(
+                Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false,
+                () -> revokeAfterOutputAppend.set(true));
+        LocalMediaRuntimeSupport.JobStore jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        LocalMediaRuntimeSupport.FileArtifactStore artifactStore = spy(
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        doAnswer(invocation -> {
+            Object appended = invocation.callRealMethod();
+            if (revokeAfterOutputAppend.get()) profileRevoked.set(true);
+            return appended;
+        }).when(artifactStore).append(
+                anyString(), anyString(), anyString(), anyInt(), any(byte[].class), anyLong());
+        MediaSourceAuthorizationContracts.Authority sourceAuthority =
+                sourceAuthority(sourceRevoked, sourceRevalidations);
+        MediaTranscodeProfileAuthority profileAuthority = profileAuthority(profileRevoked, profileRevalidations);
+        try (MediaRuntime runtime = runtime(
+                root, provider, jobStore, artifactStore, sourceAuthority, profileAuthority)) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = typedRequest(source, provider);
+            Instant createdAt = Instant.now().minusSeconds(60).truncatedTo(
+                    java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob job = typedJob(source, request, provider, createdAt);
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, createdAt);
+
+            MediaTranscodeProfileAuthority.Decision profileDecision = profileDecision();
+            MediaTranscodeSubmissionSnapshot snapshot = snapshot(source, request, job, profileDecision);
+            MediaTranscodeSubmissionSnapshot.ReservationFacts facts = reservationFacts(profileDecision);
+            doReturn(Optional.of(snapshot)).when(jobStore)
+                    .findTranscodeSubmissionSnapshot(job.tenantId(), job.jobId());
+            doReturn(Optional.of(facts)).when(jobStore)
+                    .findTranscodeReservationFacts(job.tenantId(), job.jobId());
+            MediaSourceAuthorizationContracts.Evidence rightsEvidence = evidence(source, request, provider);
+            var execution = new MediaRuntime.CanonicalTranscodeExecution(
+                    snapshot, facts, profileDecision, rightsEvidence,
+                    Duration.ofMillis(profileDecision.maximumDurationMs()));
+
+            assertThatThrownBy(() -> runtime.registerDeliveryPackage(
+                    request, source, job, attempt, provider, Map.of(), rightsEvidence,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, Instant.now()), execution))
+                    .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class);
+
+            assertThat(profileRevoked).isTrue();
+            assertThat(provider.copyCalls).isEqualTo(1);
+            assertThat(profileRevalidations).hasValue(3);
+            assertThat(sourceRevalidations).hasValue(3);
+            verify(artifactStore, times(1)).beginDeliveryPackage(
+                    any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+            // The source upload completed; the staged output remains private and is never published.
+            verify(artifactStore, times(1)).completeWithDisposition(eq(TENANT), eq(PRINCIPAL), anyString());
+        }
+    }
+
+    @Test
     void restartCannotFinalizePackageWithoutIngressMintedAuthorization(@TempDir Path root) throws Exception {
         Instant expiry = Instant.now().plus(Duration.ofDays(2)).truncatedTo(
                 java.time.temporal.ChronoUnit.MILLIS);
@@ -246,14 +598,147 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
     }
 
     private static MediaRuntime runtime(Path root, FixtureProvider provider, MediaJobStore jobStore) {
+        return runtime(root, provider, jobStore,
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), null);
+    }
+
+    private static MediaRuntime runtime(
+            Path root, FixtureProvider provider, MediaJobStore jobStore,
+            LocalMediaRuntimeSupport.FileArtifactStore artifactStore,
+            MediaSourceAuthorizationContracts.Authority sourceAuthority) {
+        return runtime(root, provider, jobStore, artifactStore, sourceAuthority, null);
+    }
+
+    private static MediaRuntime runtime(
+            Path root, FixtureProvider provider, MediaJobStore jobStore,
+            LocalMediaRuntimeSupport.FileArtifactStore artifactStore,
+            MediaSourceAuthorizationContracts.Authority sourceAuthority,
+            MediaTranscodeProfileAuthority profileAuthority) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_048_576, 262_144, 1_048_576,
                         Duration.ofMinutes(5), 8, "", "", false, false, root),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                artifactStore, jobStore,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(10)), MediaLifecyclePublisher.disabled(),
                 List.of(provider), List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
-                null, null, Clock.systemUTC());
+                sourceAuthority, null, Clock.systemUTC(), null,
+                MediaNativeLifecycleFeedService.unavailable(), null, profileAuthority);
+    }
+
+    private static MediaSourceAuthorizationContracts.Authority sourceAuthority(
+            AtomicBoolean revoked, AtomicInteger revalidations) {
+        return new MediaSourceAuthorizationContracts.Authority() {
+            @Override public String authorityId() { return "fixture-transcode-rights"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                throw new UnsupportedOperationException("registration test uses ingress-minted evidence");
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.Evidence expected,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                revalidations.incrementAndGet();
+                return revoked.get()
+                        ? new MediaSourceAuthorizationContracts.Decision(
+                                MediaSourceAuthorizationContracts.Status.REVOKED, null)
+                        : new MediaSourceAuthorizationContracts.Decision(
+                                MediaSourceAuthorizationContracts.Status.ALLOWED, expected);
+            }
+        };
+    }
+
+    private static MediaSourceAuthorizationContracts.Evidence evidence(
+            MediaArtifact source, ProcessingJobRequest request, FixtureProvider provider) {
+        Instant now = Instant.now();
+        String operation = request.jobType().name();
+        return new MediaSourceAuthorizationContracts.Evidence(
+                "fixture-transcode-rights", "decision-transcode-output", TENANT, PRINCIPAL,
+                "fixture-source-owner", source.artifactId(), source.version(), source.sha256(), operation,
+                request.governanceContext().purpose(), provider.providerId(), provider.providerVersion(),
+                provider.processingBoundary(), provider.processingRegion(), provider.providerDataRetention(),
+                Set.of(operation.toLowerCase(java.util.Locale.ROOT)), Set.of(provider.processingRegion()),
+                Set.of(provider.providerDataRetention()), "rights-transcode-1", "policy-transcode-1", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "fixture-source-clock", 0, now.minusSeconds(1), now.plus(Duration.ofMinutes(5)),
+                source.versionId());
+    }
+
+    private static MediaTranscodeProfileAuthority profileAuthority(
+            AtomicBoolean revoked, AtomicInteger revalidations) {
+        return new MediaTranscodeProfileAuthority() {
+            @Override public boolean ready() { return true; }
+            @Override public Decision resolve(
+                    MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                throw new UnsupportedOperationException("output registration uses accepted profile evidence");
+            }
+            @Override public Decision revalidate(
+                    Decision expected, MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                revalidations.incrementAndGet();
+                return revoked.get() ? null : expected;
+            }
+        };
+    }
+
+    private static MediaTranscodeProfileAuthority.Decision profileDecision() {
+        return profileDecision("profile-decision-1");
+    }
+
+    private static MediaTranscodeProfileAuthority.Decision profileDecision(String decisionRef) {
+        var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+        return new MediaTranscodeProfileAuthority.Decision(
+                candidate.profileId(), candidate.profileVersion(), "codec@v1", "v1", "codec@v1",
+                "sha256:" + "b".repeat(64), "sha256:" + "c".repeat(64), candidate.destinationRef(),
+                candidate.destinationClassification(), decisionRef, Instant.now().plus(Duration.ofMinutes(5)),
+                1_048_576, 1_048_576, 1, 1, 120_000);
+    }
+
+    private static MediaTranscodeSubmissionSnapshot snapshot(
+            MediaArtifact source, ProcessingJobRequest request, ProcessingJob job,
+            MediaTranscodeProfileAuthority.Decision decision) {
+        var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+        MediaArtifactVersionReference sourceRef = new MediaArtifactVersionReference(
+                source.artifactId(), source.versionId());
+        var inputs = new MediaTranscodeSubmissionSnapshot.Inputs(
+                candidate.sourceKind(), sourceRef, sourceRef.canonicalRef(), candidate.profileId(),
+                candidate.profileVersion(), candidate.destinationRef(), candidate.deliveryProfileRef(),
+                List.of(sourceRef.canonicalRef()));
+        return new MediaTranscodeSubmissionSnapshot(
+                MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, TENANT, PRINCIPAL, job.jobId(),
+                request.requestId(), MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION, decision.targetSchemaDigest(),
+                MediaTranscodeSubmissionSnapshot.CAPABILITY_REF, decision.providerProfileRef(),
+                decision.providerProfileVersion(), decision.profileVersionRef(),
+                request.governanceContext().purpose(), "delivery-purpose@v1", job.requestFingerprint(), inputs);
+    }
+
+    private static MediaTranscodeSubmissionSnapshot.ReservationFacts reservationFacts(
+            MediaTranscodeProfileAuthority.Decision decision) {
+        return new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                decision.configurationDigest(), decision.maximumInputBytes(), decision.maximumOutputBytes(),
+                decision.maximumAttempts(), decision.maximumCostUnits(),
+                List.of(decision.decisionRef(), "rights-transcode-1", "policy-transcode-1"));
+    }
+
+    private static ProcessingJobRequest typedRequest(MediaArtifact source, FixtureProvider provider) {
+        return new ProcessingJobRequest("req-transcode-package", TENANT, PRINCIPAL, "corr-transcode-package",
+                source.artifactId(), source.version().value(), JobType.TRANSCODE, provider.providerId(),
+                Map.of("container", "flac"),
+                com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext.compatibilityDefault(),
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+    }
+
+    private static ProcessingJob typedJob(
+            MediaArtifact source, ProcessingJobRequest request, FixtureProvider provider, Instant createdAt) {
+        return new ProcessingJob("job-transcode-package", request.requestId(), TENANT, PRINCIPAL,
+                source.artifactId(), JobType.TRANSCODE, provider.providerId(), JobStatus.RUNNING,
+                createdAt, createdAt, null, Map.of(), "", 2, source.version().value(), "sha256:" + FINGERPRINT,
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
     }
 
     private static MediaArtifact uploadSource(MediaRuntime runtime) {

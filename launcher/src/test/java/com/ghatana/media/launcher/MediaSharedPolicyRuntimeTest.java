@@ -60,10 +60,15 @@ class MediaSharedPolicyRuntimeTest {
                 .replace("CALL_EXTERNAL", "READ")
                 .replace("SPEECH_TO_TEXT", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION)
                 .replace("development-transcription", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        String sourceWrongAction = sourceReadMissingContext.replace("\"READ\"", "\"CALL_EXTERNAL\"");
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, sourceWrongAction), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, sourceReadMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+                .hasMessageContaining("Media ALLOW policy must bind");
 
         String projectWriteMissingContext = """
                 {
@@ -92,7 +97,57 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, projectWriteMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Media ALLOW policy must bind");
+        String projectWrongAction = projectWriteMissingContext.replace(
+                "\"WRITE_REVERSIBLE\"", "\"WRITE_IRREVERSIBLE\"");
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, projectWrongAction), List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+
+        String exactProjectWrite = """
+                {
+                  "schemaVersion": "media.policy-snapshot.v1",
+                  "source": "owner-provisioned-media-development",
+                  "version": "%s",
+                  "rules": [{
+                    "id": "exact-project-source-reference",
+                    "name": "Exact project source reference",
+                    "priority": 1,
+                    "applicableActionClasses": ["WRITE_REVERSIBLE"],
+                    "applicableCriticalities": ["HIGH"],
+                    "tenantScopes": ["tenant-a"],
+                    "decision": "ALLOW",
+                    "conditions": {
+                      "actorPrincipalId": "actor-a",
+                      "workspaceId": "workspace-a",
+                      "operation": "%s",
+                      "policyTargetType": "MEDIA_PROJECT",
+                      "policyTargetId": "project-a",
+                      "effectMode": "LOCAL_METADATA_REFERENCE",
+                      "sourceWorkspaceId": "workspace-a",
+                      "projectWorkspaceId": "workspace-a",
+                      "projectId": "project-a",
+                      "expectedHeadRevisionId": "revision-a",
+                      "projectRevisionId": "revision-a",
+                      "timelineId": "timeline-a",
+                      "timelineSemanticVersionId": "timeline-version-a",
+                      "sourceVersion": "source-version-a",
+                      "sourceSha256": "%s",
+                      "purpose": "%s",
+                      "processingRegion": "local",
+                      "providerRetention": "NONE",
+                      "consentDisposition": "NOT_APPLICABLE_HUMAN_CONSENT"
+                    },
+                    "enabled": true
+                  }]
+                }
+                """.formatted(VERSION, MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                "a".repeat(64), MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        try (MediaSharedPolicyRuntime runtime = MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, exactProjectWrite), List.of(new RecordingAuditSink())).orElseThrow()) {
+            assertThat(runtime.ready()).isTrue();
+        }
     }
 
     @Test
@@ -102,7 +157,7 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, sourceRuleMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+                .hasMessageContaining("Media ALLOW policy must bind");
 
         String projectRuleMissingContext = """
                 {
@@ -131,7 +186,7 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, projectRuleMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Media project-bound ALLOW policy must bind its exact target and effect action");
+                .hasMessageContaining("Media ALLOW policy must bind");
     }
 
     @Test

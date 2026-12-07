@@ -138,6 +138,21 @@ describe("Media Studio DEV project outputs adapter", () => {
     expect(headers.has("X-Principal-Id")).toBe(false);
   });
 
+  it("rejects digest-shaped artifact versions before fetching content", async () => {
+    let calls = 0;
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", null, async () => {
+      calls += 1;
+      return binaryResponse(new Uint8Array([1, 2, 3]));
+    });
+
+    for (const artifactVersionId of [DIGEST, `sha256:${DIGEST}`]) {
+      await expect(outputs.readArtifactContent!({
+        artifactId: "render-artifact-1", artifactVersionId, sha256: DIGEST, maxBytes: 3,
+      })).rejects.toMatchObject({ name: "DevContentError", code: "INVALID_REQUEST", status: 400 });
+    }
+    expect(calls).toBe(0);
+  });
+
   it("keeps denied and interrupted output requests typed and rejects oversized content before exposing bytes", async () => {
     const deniedPort = createMediaStudioDevProjectOutputsPort("token", "tenant-3", null, async () => fetchResponse(403, {
       error: { code: "ARTIFACT_PERMISSION_REQUIRED", message: "Denied" },

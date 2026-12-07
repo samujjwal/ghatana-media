@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
@@ -24,6 +24,16 @@ const revision: DevProjectRevision = {
 };
 
 afterEach(cleanup);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 describe("Media Studio selected project workspace", () => {
   it("connects the host's exact project revision to the existing timeline editor", () => {
@@ -82,6 +92,80 @@ describe("Media Studio selected project workspace", () => {
     expect(client.getRevision).toHaveBeenCalledWith(project.projectId, nextRevision.revisionId);
     expect(within(workspace).getByText("Current project head refreshed at revision revision-2.", { exact: true })
       .closest('[role="status"]')).not.toBeNull();
+  });
+
+  it("ignores a late access denial after the selected project and workspace change", async () => {
+    const pendingProject = deferred<{ scope: "DEV_ONLY"; project: DevProject; currentRevision: DevProjectRevision }>();
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(() => pendingProject.promise),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const onAccessDenied = vi.fn();
+    const onRevisionObserved = vi.fn();
+    const nextProject: DevProject = {
+      ...project,
+      projectId: "project-b",
+      workspaceId: "workspace-b",
+      title: "Second cut",
+      headRevisionId: "revision-b",
+    };
+    const nextRevision: DevProjectRevision = {
+      ...revision,
+      projectId: nextProject.projectId,
+      tenantId: nextProject.tenantId,
+      revisionId: nextProject.headRevisionId,
+    };
+    const { rerender } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} project={project} revision={revision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
+    rerender(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} project={nextProject} revision={nextRevision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+    await act(async () => {
+      pendingProject.reject(new MediaDevProjectTimelineError("ACCESS_DENIED", 403, "denied"));
+      await pendingProject.promise.catch(() => undefined);
+    });
+
+    expect(onAccessDenied).not.toHaveBeenCalled();
+    expect(onRevisionObserved).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Second cut" })).toBeTruthy();
+    expect(screen.getByText("Current head: revision-b")).toBeTruthy();
+    expect(screen.queryByText("Current project access was denied. Cached project data is hidden.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh project head" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("does not publish a pending refresh after the project workspace unmounts", async () => {
+    const pendingProject = deferred<{ scope: "DEV_ONLY"; project: DevProject; currentRevision: DevProjectRevision }>();
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(() => pendingProject.promise),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const onRevisionObserved = vi.fn();
+    const onAccessDenied = vi.fn();
+    const { unmount } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} project={project} revision={revision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
+    unmount();
+    await act(async () => {
+      pendingProject.resolve({ scope: "DEV_ONLY", project, currentRevision: revision });
+      await pendingProject.promise;
+    });
+
+    expect(client.getRevision).not.toHaveBeenCalled();
+    expect(onRevisionObserved).not.toHaveBeenCalled();
+    expect(onAccessDenied).not.toHaveBeenCalled();
   });
 
   it("keeps a mismatched head unknown and does not report it to the host", async () => {

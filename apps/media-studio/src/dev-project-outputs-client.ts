@@ -95,7 +95,7 @@ export function createMediaStudioDevProjectOutputsPort(
     })();
     if (!OPAQUE_ID.test(content.artifactId)
       || !OPAQUE_ARTIFACT_VERSION.test(content.artifactVersionId)
-      || /^[0-9a-f]{64}$/u.test(content.artifactVersionId)
+      || /^(?:[0-9a-f]{64}|sha256:[0-9a-f]{64})$/u.test(content.artifactVersionId)
       || !SHA256.test(content.sha256)
       || !Number.isSafeInteger(content.maxBytes) || content.maxBytes < 1) {
       throw new DevContentError("INVALID_REQUEST", 400, "Content reads require one exact opaque version, SHA-256 and positive byte limit.");

@@ -65,10 +65,10 @@ class AnimationJ12LocalPreviewSliceTest {
         // rendered PNG has exact rational PTS and story-clock provenance.
         assertThat(AnimationRenderer.sample(authoredScene().shapes().getFirst().keyframes(), 1).x())
                 .isEqualTo(10.0);
-        assertThat(first.frames().get(1).ptsNumerator()).isEqualTo("1");
-        assertThat(first.frames().get(1).ptsDenominator()).isEqualTo("24");
-        assertThat(first.frames().get(1).storyTicksNumerator()).isEqualTo("101");
-        assertThat(first.frames().get(1).storyTicksDenominator()).isEqualTo("1");
+        assertThat(first.frames()).extracting(frame -> frame.ptsNumerator() + "/" + frame.ptsDenominator())
+                .containsExactly("0/1", "1/24", "1/12");
+        assertThat(first.frames()).extracting(frame -> frame.storyTicksNumerator() + "/" + frame.storyTicksDenominator())
+                .containsExactly("100/1", "101/1", "102/1");
     }
 
     @Test

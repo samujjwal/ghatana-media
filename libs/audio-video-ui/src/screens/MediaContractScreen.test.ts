@@ -102,6 +102,10 @@ describe("Media contract screen composition", () => {
     }
   });
 
+  it("projects the project source-version selector on the composition screen", () => {
+    expect(MEDIA_SCREEN_COMPONENTS["media.view.compose-media"].actions).toContain("media.action.select-project-source-version");
+  });
+
   it("routes a source-defined screen through MediaProductRenderer and renders denied context without leaking ready actions", () => {
     const props: MediaContractScreenProps = {
       screenId: "media.view.authenticate-and-select-context",

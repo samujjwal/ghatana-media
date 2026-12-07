@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import com.ghatana.media.common.AudioData;
 import com.ghatana.media.common.AudioFormat;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 class AudioRepairComparisonTest {
@@ -19,6 +22,8 @@ class AudioRepairComparisonTest {
         AudioRepairComparison comparison = AudioRepairComparison.compare(source, repaired, reference);
         byte[] returnedSource = comparison.source().data();
         returnedSource[0] = 99;
+        byte[] returnedCandidate = comparison.repaired().data();
+        returnedCandidate[0] = 99;
         byte[] undone = comparison.undo().data();
         undone[1] = 99;
 
@@ -26,7 +31,7 @@ class AudioRepairComparisonTest {
         assertThat(comparison.undo().data()).containsExactly(sourceBefore);
         assertThat(comparison.repaired().data()).containsExactly(repaired.data());
         assertThat(comparison.sourceSha256()).isEqualTo("4fb6e962586de84574b87b29ee9eee37aef624c1d1f9a28b7793ef784bfc604a");
-        assertThat(comparison.repairedSha256()).hasSize(64).isNotEqualTo(comparison.sourceSha256());
+        assertThat(comparison.repairedSha256()).isEqualTo("4f33e14ca20cdbdd92f89b4781a654c4706d2d0dde570916207bf2ad9512d439");
         assertThat(comparison.metrics().changedSampleCount()).isEqualTo(3);
         assertThat(comparison.metrics().sourceNearClipSampleCount()).isZero();
         assertThat(comparison.metrics().repairedNearClipSampleCount()).isZero();
@@ -52,6 +57,63 @@ class AudioRepairComparisonTest {
         assertThat(comparison.metrics().snrDbVsReference()).isFinite();
         assertThat(comparison.metrics().sourceNearClipSampleCount()).isEqualTo(2);
         assertThat(comparison.metrics().repairedNearClipSampleCount()).isZero();
+    }
+
+    @Test
+    void declipAbSliceMatchesIndependentReferenceClipPhaseChecksumDriftSilenceAndUndoChecks() {
+        AudioData source = stereo(1_000, 3_000, 32_767, 1_000, 32_767, 2_000,
+                4_000, 4_000, -32_768, 5_000, -1_000, 7_000);
+        AudioData reference = stereo(1_000, 3_000, 1_800, 1_000, 3_200, 2_000,
+                4_000, 4_000, 1_200, 5_000, -1_000, 7_000);
+        AudioData expectedCandidate = stereo(1_000, 3_000, 2_000, 1_000, 3_000, 2_000,
+                4_000, 4_000, 1_500, 5_000, -1_000, 7_000);
+        byte[] sourceBytes = source.data();
+
+        AudioRepairComparison comparison = AudioRepairComparison.repairClippedSource(source, 0.9, 2, reference);
+        AudioData candidate = comparison.repaired();
+        int[] sourceSamples = samples(sourceBytes);
+        int[] candidateSamples = samples(candidate.data());
+        int[] referenceSamples = samples(reference.data());
+
+        assertThat(candidate.data()).containsExactly(expectedCandidate.data());
+        assertThat(comparison.metrics().hasIndependentReference()).isTrue();
+        assertThat(comparison.metrics().snrDbVsReference())
+                .isCloseTo(independentSnrDb(referenceSamples, candidateSamples),
+                        org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(comparison.metrics().snrDbVsReference())
+                .isGreaterThan(independentSnrDb(referenceSamples, sourceSamples));
+        assertThat(comparison.metrics().sourceNearClipSampleCount()).isEqualTo(independentNearClipCount(sourceSamples));
+        assertThat(comparison.metrics().repairedNearClipSampleCount()).isEqualTo(independentNearClipCount(candidateSamples));
+        assertThat(comparison.metrics().changedSampleCount()).isEqualTo(independentChangedSampleCount(sourceSamples, candidateSamples));
+        assertThat(comparison.metrics().sourceStereoCorrelation())
+                .isCloseTo(independentStereoCorrelation(sourceSamples), org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(comparison.metrics().repairedStereoCorrelation())
+                .isCloseTo(independentStereoCorrelation(candidateSamples), org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(comparison.metrics().stereoCorrelationDelta()).isCloseTo(
+                Math.abs(independentStereoCorrelation(sourceSamples) - independentStereoCorrelation(candidateSamples)),
+                org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(comparison.sourceSha256()).isEqualTo(sha256(sourceBytes));
+        assertThat(comparison.repairedSha256()).isEqualTo(sha256(expectedCandidate.data()));
+        byte[] undone = comparison.undo().data();
+        assertThat(undone).containsExactly(sourceBytes);
+        undone[0] ^= 1;
+        assertThat(comparison.undo().data()).containsExactly(sourceBytes);
+
+        AudioData driftedCandidate = new AudioData(expectedCandidate.data(), 8_000, 2, 16,
+                expectedCandidate.duration().plusNanos(1), AudioFormat.PCM);
+        assertThatIllegalArgumentException().isThrownBy(() -> AudioRepairComparison.compare(source, driftedCandidate, reference));
+
+        AudioData silence = stereo(0, 0, 0, 0, 0, 0);
+        AudioRepairComparison silentComparison = AudioRepairComparison.repairClippedSource(
+                silence, 0.9, 2, stereo(0, 0, 0, 0, 0, 0));
+        assertThat(silentComparison.repaired().data()).containsExactly(silence.data());
+        assertThat(silentComparison.metrics().sourceRms()).isZero();
+        assertThat(silentComparison.metrics().repairedRms()).isZero();
+        assertThat(silentComparison.metrics().snrDbVsReference()).isNaN();
+        assertThat(silentComparison.metrics().sourceNearClipSampleCount()).isZero();
+        assertThat(silentComparison.metrics().repairedNearClipSampleCount()).isZero();
+        assertThat(silentComparison.metrics().stereoCorrelationDelta()).isNull();
+        assertThat(silentComparison.undo().data()).containsExactly(silence.data());
     }
 
     @Test
@@ -364,6 +426,62 @@ class AudioRepairComparisonTest {
             result[index] = (short) ((bytes[index * 2] & 0xff) | (bytes[index * 2 + 1] << 8));
         }
         return result;
+    }
+
+    private static double independentSnrDb(int[] reference, int[] candidate) {
+        double signalEnergy = 0.0;
+        double errorEnergy = 0.0;
+        for (int index = 0; index < reference.length; index++) {
+            signalEnergy += (double) reference[index] * reference[index];
+            double error = (double) reference[index] - candidate[index];
+            errorEnergy += error * error;
+        }
+        if (signalEnergy == 0.0) return Double.NaN;
+        return errorEnergy == 0.0 ? Double.POSITIVE_INFINITY : 10.0 * Math.log10(signalEnergy / errorEnergy);
+    }
+
+    private static long independentNearClipCount(int[] interleavedSamples) {
+        long count = 0;
+        int threshold = (int) Math.ceil(32_767 * 0.999);
+        for (int sample : interleavedSamples) if (Math.abs(sample) >= threshold) count++;
+        return count;
+    }
+
+    private static long independentChangedSampleCount(int[] left, int[] right) {
+        long changed = 0;
+        for (int index = 0; index < left.length; index++) if (left[index] != right[index]) changed++;
+        return changed;
+    }
+
+    private static double independentStereoCorrelation(int[] interleavedSamples) {
+        int frames = interleavedSamples.length / 2;
+        double leftMean = 0.0;
+        double rightMean = 0.0;
+        for (int frame = 0; frame < frames; frame++) {
+            leftMean += interleavedSamples[frame * 2];
+            rightMean += interleavedSamples[frame * 2 + 1];
+        }
+        leftMean /= frames;
+        rightMean /= frames;
+        double covariance = 0.0;
+        double leftEnergy = 0.0;
+        double rightEnergy = 0.0;
+        for (int frame = 0; frame < frames; frame++) {
+            double left = interleavedSamples[frame * 2] - leftMean;
+            double right = interleavedSamples[frame * 2 + 1] - rightMean;
+            covariance += left * right;
+            leftEnergy += left * left;
+            rightEnergy += right * right;
+        }
+        return covariance / Math.sqrt(leftEnergy * rightEnergy);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("JDK SHA-256 is unavailable", impossible);
+        }
     }
 
     private static AudioData stereo(int... samples) {

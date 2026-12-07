@@ -61,6 +61,149 @@ class MediaDevSourceRightsProvisioningTest {
     }
 
     @Test
+    void sourceCommandParserAcceptsOnlyTheCompleteSourceOptionSet() {
+        var parsed = MediaDevSourceRightsProvisioningCommand.parse(new String[] {
+                "plan", "--operation", "vision.inspect.v1", "--purpose", "dev.vision-inspection",
+                "--region", "local-dev", "--provider-retention", "NONE",
+                "--expires-at", "2099-01-01T01:00:00Z", "--correlation-id", "source-parse-1",
+                "--source-artifact-id", "owner-artifact", "--source-version-id", "av1_sourceversion1",
+                "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition",
+                "NOT_APPLICABLE_HUMAN_CONSENT", "--consent-decision-id", "",
+                "--source-clock-evidence-ref", "owner-clock-1", "--provenance-ref", "owner-provenance-1"});
+
+        assertThat(parsed.mode()).isEqualTo(MediaDevSourceRightsProvisioning.Mode.PLAN);
+        assertThat(parsed.sourceInputs().sourceArtifactId()).isEqualTo("owner-artifact");
+        assertThat(parsed.sourceInputs().humanConsentDisposition()).isEqualTo(
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT);
+        assertThatThrownBy(() -> MediaDevSourceRightsProvisioningCommand.parse(new String[] {
+                "plan", "--operation", "vision.inspect.v1", "--purpose", "dev.vision-inspection",
+                "--region", "local-dev", "--provider-retention", "NONE",
+                "--expires-at", "2099-01-01T01:00:00Z", "--correlation-id", "source-parse-1",
+                "--source-artifact-id", "owner-artifact", "--source-version-id", "av1_sourceversion1",
+                "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition",
+                "NOT_APPLICABLE_HUMAN_CONSENT", "--consent-decision-id", ""}))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void sourceModePlansAndRegistersAnExactOwnerImageVersionWithExplicitConsentAndWorkspace() {
+        Fixture fixture = new Fixture();
+        byte[] imageBytes = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3};
+        MediaArtifact image = fixture.addArtifact("owner-image", "image/png", imageBytes, Map.of("kind", "IMAGE"));
+        String workspaceId = "owner-source-workspace";
+        when(fixture.artifacts.lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                image.artifactId(), image.versionId())).thenReturn(Optional.of(workspaceId));
+        var inputs = sourceInputs(image, MediaSourceAuthorizationContracts.SourceKind.THIRD_PARTY,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED,
+                "current-consent-row-17", "owner-clock-evidence-17", "owner-provenance-17");
+
+        MediaDevSourceRightsProvisioning.SourceResult plan = fixture.service().executeSource(
+                MediaDevSourceRightsProvisioning.Mode.PLAN, inputs, fixture.identity);
+
+        assertThat(plan.applied()).isFalse();
+        assertThat(plan.record()).isNull();
+        assertThat(plan.source()).isEqualTo(image);
+        assertThat(plan.sourceClockEvidenceRef()).isEqualTo("owner-clock-evidence-17");
+        assertThat(plan.provenanceRef()).isEqualTo("owner-provenance-17");
+        verify(fixture.rights, never()).register(any(), any());
+
+        MediaDevSourceRightsProvisioning.SourceResult applied = fixture.service().executeSource(
+                MediaDevSourceRightsProvisioning.Mode.APPLY, inputs, fixture.identity);
+
+        assertThat(applied.record()).isNotNull();
+        assertThat(applied.record().tenantId()).isEqualTo(TENANT);
+        assertThat(applied.record().principalId()).isEqualTo(fixture.identity.principalId());
+        assertThat(applied.record().sourceOwnerId()).isEqualTo(fixture.identity.principalId());
+        assertThat(applied.record().artifactId()).isEqualTo(image.artifactId());
+        assertThat(applied.record().sourceVersion()).isEqualTo(image.versionId());
+        assertThat(applied.record().sourceSha256()).isEqualTo(image.sha256());
+        assertThat(applied.record().sourceWorkspaceId()).isEqualTo(workspaceId);
+        assertThat(applied.record().sourceKind()).isEqualTo(MediaSourceAuthorizationContracts.SourceKind.THIRD_PARTY);
+        assertThat(applied.record().humanConsentDisposition())
+                .isEqualTo(MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED);
+        assertThat(applied.record().consentDecisionId()).isEqualTo("current-consent-row-17");
+        assertThat(applied.record().sourceClockEvidenceRef()).isEqualTo("owner-clock-evidence-17");
+        assertThat(applied.record().provenanceRef()).isEqualTo("owner-provenance-17");
+        var request = org.mockito.ArgumentCaptor.forClass(RegisterRequest.class);
+        verify(fixture.rights).register(request.capture(), any());
+        assertThat(request.getValue().sourceVersion()).isEqualTo(image.versionId());
+        assertThat(request.getValue().sourceSha256()).isEqualTo(image.sha256());
+        assertThat(request.getValue().consentDecisionId()).isEqualTo("current-consent-row-17");
+    }
+
+    @Test
+    void sourceModeRequiresExplicitHumanConsentAndRejectsUnknownKindOrTamperedBytes() {
+        Fixture fixture = new Fixture();
+        byte[] imageBytes = new byte[] {1, 2, 3, 4};
+        MediaArtifact image = fixture.addArtifact("owner-image", "image/webp", imageBytes, Map.of());
+        assertThatThrownBy(() -> new MediaDevSourceRightsProvisioning.SourceInputs(
+                image.artifactId(), image.versionId(), MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED, "", "owner-clock-18",
+                "owner-provenance-18", "media.operation.vision-analysis.v1", "dev.vision-analysis",
+                "local-dev", ProviderDataRetention.NONE, CLOCK.instant().plusSeconds(60), "owner-source-18"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires an exact consent decision");
+        assertThatThrownBy(() -> new MediaDevSourceRightsProvisioning.SourceInputs(
+                image.artifactId(), image.versionId(), MediaSourceAuthorizationContracts.SourceKind.UNKNOWN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.UNRESOLVED, "", "owner-clock-18",
+                "owner-provenance-18", "media.operation.vision-analysis.v1", "dev.vision-analysis",
+                "local-dev", ProviderDataRetention.NONE, CLOCK.instant().plusSeconds(60), "owner-source-18"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        String workspaceId = "owner-source-workspace";
+        when(fixture.artifacts.lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                image.artifactId(), image.versionId())).thenReturn(Optional.of(workspaceId));
+        var inputs = sourceInputs(image, MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "owner-clock-18", "owner-provenance-18");
+        fixture.content.put(image.artifactId(), new byte[] {9, 9, 9, 9});
+        assertThatThrownBy(() -> fixture.service().executeSource(
+                MediaDevSourceRightsProvisioning.Mode.APPLY, inputs, fixture.identity))
+                .isInstanceOfSatisfying(MediaDevSourceRightsProvisioning.ProvisioningException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("EXACT_SOURCE_CONTENT_INVALID"));
+        verify(fixture.rights, never()).register(any(), any());
+    }
+
+    @Test
+    void sourceModeRequiresExactWorkspaceAndAcceptsOwnerSuppliedWav() {
+        Fixture fixture = new Fixture();
+        MediaArtifact image = fixture.addArtifact("owner-image", "image/png", new byte[] {1, 2, 3}, Map.of());
+        var inputs = sourceInputs(image, MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "owner-clock-19", "owner-provenance-19");
+        assertThatThrownBy(() -> fixture.service().executeSource(
+                MediaDevSourceRightsProvisioning.Mode.APPLY, inputs, fixture.identity))
+                .isInstanceOfSatisfying(MediaDevSourceRightsProvisioning.ProvisioningException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("SOURCE_WORKSPACE_READ_UNAVAILABLE"));
+        verify(fixture.rights, never()).register(any(), any());
+
+        MediaArtifact ownerWav = fixture.addArtifact("owner-wav", "audio/wav",
+                fixture.content.get(fixture.wav.artifactId()), Map.of("kind", "OWNER_SOURCE"));
+        when(fixture.artifacts.lifecycleWorkspaceId(TENANT, fixture.identity.principalId(),
+                ownerWav.artifactId(), ownerWav.versionId())).thenReturn(Optional.of("owner-wav-workspace"));
+        MediaDevSourceRightsProvisioning.SourceInputs wavInputs = sourceInputs(ownerWav,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "owner-clock-19", "owner-provenance-19");
+        var wavResult = fixture.service().executeSource(
+                MediaDevSourceRightsProvisioning.Mode.APPLY, wavInputs, fixture.identity);
+        assertThat(wavResult.record().artifactId()).isEqualTo(ownerWav.artifactId());
+        assertThat(wavResult.record().sourceVersion()).isEqualTo(ownerWav.versionId());
+        assertThat(wavResult.record().sourceWorkspaceId()).isEqualTo("owner-wav-workspace");
+        assertThat(wavResult.record().provenanceRef()).isEqualTo("owner-provenance-19");
+    }
+
+    private static MediaDevSourceRightsProvisioning.SourceInputs sourceInputs(MediaArtifact source,
+            MediaSourceAuthorizationContracts.SourceKind kind,
+            MediaSourceAuthorizationContracts.HumanConsentDisposition disposition,
+            String consentId, String clockRef, String provenanceRef) {
+        return new MediaDevSourceRightsProvisioning.SourceInputs(source.artifactId(), source.versionId(), kind,
+                disposition, consentId, clockRef, provenanceRef, "media.operation.vision-analysis.v1",
+                "dev.vision-analysis", "local-dev", ProviderDataRetention.NONE,
+                CLOCK.instant().plusSeconds(3600), "owner-source-correlation");
+    }
+
+    @Test
     void planIsWriteFreeAndApplyPersistsExactOwnerBoundRecord() throws Exception {
         Fixture fixture = new Fixture();
 
@@ -513,6 +656,10 @@ class MediaDevSourceRightsProvisioningTest {
             artifactRows.put(artifactId, artifact);
             content.put(artifactId, bytes);
             return artifact;
+        }
+
+        MediaArtifact addArtifact(String role, String contentType, byte[] bytes, Map<String, Object> metadata) {
+            return artifact(role, contentType, bytes, metadata);
         }
     }
 

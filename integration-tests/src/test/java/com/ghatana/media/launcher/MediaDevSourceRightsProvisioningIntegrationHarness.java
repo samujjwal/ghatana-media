@@ -6,7 +6,6 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
-import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -15,14 +14,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,10 +46,15 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                 throw new IllegalArgumentException("VERIFIED_SOURCE_OWNER_OPERATOR_REQUIRED");
             }
             if (args.length > 0 && "master".equals(args[0])) {
-                runMaster(args, verified, token);
+                runMaster(args, verified);
                 return;
             }
-            Parsed parsed = parse(args);
+            if (args.length > 0 && "image-upload".equals(args[0])) {
+                runSourceImageUpload(args, verified);
+                return;
+            }
+            MediaDevSourceRightsProvisioningCommand.Parsed parsed =
+                    MediaDevSourceRightsProvisioningCommand.parse(args);
 
             // Test-only ephemeral target: the integration test owns the Postgres/LocalStack containers. Production
             // command target admission remains separately gated by the root-managed exact target allowlist.
@@ -68,17 +68,32 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
             MediaArtifactStore artifacts = stores.getFirst();
             MediaSourceRightsAdministration rights = rightsStores.getFirst();
             try (artifacts; rights) {
-                MediaDevSourceRightsProvisioning.Result result = new MediaDevSourceRightsProvisioning(
-                        artifacts, rights, Clock.systemUTC()).execute(parsed.mode(), parsed.inputs(), verified.identity());
                 Map<String, Object> output = new HashMap<>();
-                output.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
-                        ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
-                        : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
-                output.put("source", MediaArtifactVersionReference.from(result.wav()).canonicalRef());
-                output.put("sourceSha256", result.wav().sha256());
-                output.put("provenance", MediaArtifactVersionReference.from(result.report()).canonicalRef());
-                output.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
-                output.put("rightsRecordPersisted", result.record() != null);
+                MediaDevSourceRightsProvisioning provisioning = new MediaDevSourceRightsProvisioning(
+                        artifacts, rights, Clock.systemUTC());
+                if (parsed.sourceInputs() != null) {
+                    var result = provisioning.executeSource(parsed.mode(), parsed.sourceInputs(), verified.identity());
+                    output.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
+                            ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
+                            : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
+                    output.put("source", MediaArtifactVersionReference.from(result.source()).canonicalRef());
+                    output.put("sourceSha256", result.source().sha256());
+                    output.put("provenance", result.provenanceRef());
+                    output.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
+                    output.put("sourceKind", parsed.sourceInputs().sourceKind().name());
+                    output.put("consentDecisionId", parsed.sourceInputs().consentDecisionId());
+                    output.put("rightsRecordPersisted", result.record() != null);
+                } else {
+                    var result = provisioning.execute(parsed.mode(), parsed.inputs(), verified.identity());
+                    output.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
+                            ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
+                            : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
+                    output.put("source", MediaArtifactVersionReference.from(result.wav()).canonicalRef());
+                    output.put("sourceSha256", result.wav().sha256());
+                    output.put("provenance", MediaArtifactVersionReference.from(result.report()).canonicalRef());
+                    output.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
+                    output.put("rightsRecordPersisted", result.record() != null);
+                }
                 System.out.println(JSON.writeValueAsString(output));
             }
         } catch (MediaDevSourceRightsProvisioning.ProvisioningException failure) {
@@ -90,12 +105,60 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         }
     }
 
+    /** Uploads a synthetic owner image version through the selected durable artifact-store contract. */
+    private static void runSourceImageUpload(String[] args, OidcAccessTokenVerifier.Result verified) throws Exception {
+        var identity = verified.identity();
+        if (args.length != 2 || !args[1].matches("[a-f0-9]{32}") || !verified.verified()
+                || !identity.idpVerified() || !verified.permissions().contains("media:artifact:create")) {
+            throw new IllegalArgumentException("VERIFIED_SOURCE_IMAGE_OWNER_REQUIRED");
+        }
+        String run = args[1];
+        String workspaceId = requiredEnvironment("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID");
+        byte[] png = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+                0, 0, 0, 0};
+        String sha256 = sha256Hex(png);
+        UploadRequest request = new UploadRequest(identity.tenantId(), identity.principalId(),
+                "owner-source-" + run + ".png", "image/png", png.length, sha256,
+                "INTERNAL", Duration.ofDays(30), Map.of("scope", "DEV_ONLY", "fixture", "synthetic-owner-image"));
+        MediaArtifactStore artifacts = exactlyOneReady(ServiceLoader.load(MediaArtifactStore.class).stream()
+                .map(ServiceLoader.Provider::get).toList(), MediaArtifactStore::ready, "ARTIFACT_STORE");
+        if (!artifacts.durable() || artifacts.productionEligible() || !"s3-postgresql".equals(artifacts.storeId())) {
+            closeAll(List.of(artifacts));
+            throw new IllegalStateException("EPHEMERAL_POSTGRES_S3_ARTIFACT_STORE_REQUIRED");
+        }
+        try (artifacts) {
+            String uploadKey = "source-rights-owner-image-" + run;
+            var upload = artifacts.begin(request, uploadKey, workspaceId);
+            artifacts.append(identity.tenantId(), identity.principalId(), upload.uploadId(), 0, png);
+            MediaArtifact created = artifacts.complete(identity.tenantId(), identity.principalId(), upload.uploadId());
+            MediaArtifact exact = artifacts.artifact(identity.tenantId(),
+                            new MediaArtifactVersionReference(created.artifactId(), created.versionId()))
+                    .orElseThrow(() -> new IllegalStateException("SOURCE_IMAGE_EXACT_READBACK_MISSING"));
+            String persistedWorkspace = artifacts.lifecycleWorkspaceId(identity.tenantId(), identity.principalId(),
+                    exact.artifactId(), exact.versionId())
+                    .orElseThrow(() -> new IllegalStateException("SOURCE_IMAGE_WORKSPACE_READBACK_MISSING"));
+            if (!created.artifactId().equals(exact.artifactId())
+                    || !created.versionId().equals(exact.versionId())
+                    || !identity.tenantId().equals(exact.tenantId())
+                    || !identity.principalId().equals(exact.principalId())
+                    || !workspaceId.equals(persistedWorkspace)
+                    || !sha256.equals(exact.sha256()) || exact.sizeBytes() != png.length
+                    || !"image/png".equals(exact.contentType())) {
+                throw new IllegalStateException("SOURCE_IMAGE_EXACT_READBACK_MISMATCH");
+            }
+            System.out.println(JSON.writeValueAsString(Map.of(
+                    "artifactId", exact.artifactId(), "artifactVersionId", exact.versionId(),
+                    "canonicalRef", MediaArtifactVersionReference.from(exact).canonicalRef(),
+                    "sha256", exact.sha256(), "contentType", exact.contentType(),
+                    "workspaceId", persistedWorkspace)));
+        }
+    }
+
     /**
      * Generates the fixture's DEV master through the checked-in runtime against ephemeral Postgres/S3 stores.
      * This intentionally bypasses MediaRuntime.compose/readiness; its native policy/feed remains unavailable.
      */
-    private static void runMaster(String[] args, OidcAccessTokenVerifier.Result verified, String ownerBearer)
-            throws Exception {
+    private static void runMaster(String[] args, OidcAccessTokenVerifier.Result verified) throws Exception {
         if (args.length != 2 || !args[1].matches("[a-f0-9]{32}")) {
             throw new IllegalArgumentException("MASTER_FIXTURE_RUN_ID_REQUIRED");
         }
@@ -107,7 +170,6 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         String tenant = identity.tenantId();
         String principal = identity.principalId();
         String expectedWorkspace = requiredEnvironment("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID");
-        String baseUrl = "http://127.0.0.1:" + requiredEnvironment("MEDIA_HTTP_PORT");
         Map<String, String> environment = new HashMap<>(System.getenv());
         MediaRuntimeConfig config = MediaRuntimeConfig.fromEnvironment(environment);
         if (!config.runtimeEnabled() || !"dev".equals(config.profile()) || config.productionLike()) {
@@ -141,18 +203,20 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
             String configuredFfmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
             Path ffmpeg = configuredFfmpeg == null || configuredFfmpeg.isBlank()
                     ? null : Path.of(configuredFfmpeg);
-            // The in-process producer context is a local DEV test fixture only. Every actual output still crosses
-            // the authenticated upload API below, which rechecks the current workspace authority from the OIDC token.
+            // This test harness validates persistence through its exact durable store. The real authenticated
+            // upload route is exercised by MediaDevMasterIT; no HTTP server is started by this core-provisioner IT.
             MediaDevProjectRenderRuntime.OutputRegistrar registrar = new MediaDevProjectRenderRuntime.OutputRegistrar() {
                 @Override
                 public MediaDevProjectRenderRuntime.Registered register(
                         MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
                         String idempotencyKey, byte[] bytes) {
-                    if (!expectedWorkspace.equals(context.workspaceId())) {
-                        throw new SecurityException("source-rights fixture workspace context mismatch");
+                    if (!expectedWorkspace.equals(context.workspaceId())
+                            || !identity.tenantId().equals(context.tenantId())
+                            || !identity.principalId().equals(context.principalId())) {
+                        throw new SecurityException("source-rights fixture identity/workspace context mismatch");
                     }
-                    return registerThroughAuthenticatedHttp(runtime, artifacts, baseUrl, ownerBearer,
-                            expectedWorkspace, context.tenantId(), context.principalId(), request, idempotencyKey, bytes);
+                    return registerInDurableStore(runtime, artifacts, expectedWorkspace,
+                            context.tenantId(), context.principalId(), request, idempotencyKey, bytes);
                 }
             };
             MediaDevMasterRuntime master = new MediaDevMasterRuntime(runtime, ffmpeg,
@@ -200,111 +264,48 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         });
     }
 
-    /**
-     * Registers DEV master outputs through the same authenticated, workspace-bound upload routes used by clients.
-     * The completion response intentionally omits the immutable version ID, so the harness reads that exact owner
-     * artifact back from the runtime store and checks its persisted workspace attribution before returning it.
-     */
-    private static MediaDevProjectRenderRuntime.Registered registerThroughAuthenticatedHttp(
-            MediaRuntime runtime, MediaArtifactStore artifacts, String baseUrl, String ownerBearer,
-            String expectedWorkspace, String tenant, String principal, UploadRequest request,
-            String idempotencyKey, byte[] bytes) {
+    /** Persists one exact synthetic DEV output through the fixture's durable Postgres/S3 store. */
+    private static MediaDevProjectRenderRuntime.Registered registerInDurableStore(
+            MediaRuntime runtime, MediaArtifactStore artifacts, String expectedWorkspace,
+            String tenant, String principal, UploadRequest request, String idempotencyKey, byte[] bytes) {
         if (!tenant.equals(request.tenantId()) || !principal.equals(request.principalId())
-                || request.expectedSizeBytes() != bytes.length) {
+                || request.expectedSizeBytes() != bytes.length
+                || !request.expectedSha256().equals(sha256Hex(bytes))) {
             throw new IllegalArgumentException("MASTER_UPLOAD_IDENTITY_OR_SIZE_MISMATCH");
         }
-        try {
-            HttpClient client = HttpClient.newBuilder().build();
-            Map<String, Object> body = Map.of(
-                    "tenantId", request.tenantId(),
-                    "principalId", request.principalId(),
-                    "fileName", request.fileName(),
-                    "contentType", request.contentType(),
-                    "expectedSizeBytes", request.expectedSizeBytes(),
-                    "expectedSha256", request.expectedSha256(),
-                    "classification", request.classification(),
-                    "retention", request.retention().toString(),
-                    "metadata", request.metadata());
-            HttpResponse<String> begun = client.send(HttpRequest.newBuilder(URI.create(baseUrl
-                            + "/api/v1/artifacts/uploads"))
-                    .header("X-Tenant-Id", tenant)
-                    .header("Authorization", "Bearer " + ownerBearer)
-                    .header("Content-Type", "application/json")
-                    .header("Idempotency-Key", idempotencyKey)
-                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
-                    HttpResponse.BodyHandlers.ofString());
-            requireStatus(begun, 201, "MASTER_UPLOAD_BEGIN_FAILED");
-            var beginBody = JSON.readTree(begun.body());
-            String uploadId = beginBody.path("uploadId").asString();
-            if (uploadId.isBlank()) throw new IllegalStateException("MASTER_UPLOAD_ID_MISSING");
-            boolean replayed = UploadStatus.COMPLETED.name().equals(beginBody.path("status").asString());
-
-            if (UploadStatus.OPEN.name().equals(beginBody.path("status").asString())) {
-                int chunkBytes = Math.max(1, runtime.config().maximumChunkBytes());
-                int chunkIndex = 0;
-                for (int offset = 0; offset < bytes.length; offset += chunkBytes, chunkIndex++) {
-                    byte[] part = java.util.Arrays.copyOfRange(bytes, offset,
-                            Math.min(bytes.length, offset + chunkBytes));
-                    HttpResponse<String> appended = client.send(HttpRequest.newBuilder(URI.create(baseUrl
-                                    + "/api/v1/artifacts/uploads/" + uploadId + "/chunks/" + chunkIndex))
-                            .header("X-Tenant-Id", tenant)
-                            .header("Authorization", "Bearer " + ownerBearer)
-                            .header("Content-Type", "application/octet-stream")
-                            .header("X-Chunk-SHA256", sha256Hex(part))
-                            .PUT(HttpRequest.BodyPublishers.ofByteArray(part)).build(),
-                            HttpResponse.BodyHandlers.ofString());
-                    requireStatus(appended, 200, "MASTER_UPLOAD_CHUNK_FAILED");
-                }
-            } else if (!replayed) {
-                throw new IllegalStateException("MASTER_UPLOAD_STATUS_UNSUPPORTED");
+        var begun = artifacts.begin(request, idempotencyKey, expectedWorkspace);
+        boolean replayed = begun.status() == UploadStatus.COMPLETED;
+        if (begun.status() == UploadStatus.OPEN) {
+            int chunkBytes = Math.max(1, runtime.config().maximumChunkBytes());
+            int chunkIndex = 0;
+            for (int offset = 0; offset < bytes.length; offset += chunkBytes, chunkIndex++) {
+                byte[] part = java.util.Arrays.copyOfRange(bytes, offset,
+                        Math.min(bytes.length, offset + chunkBytes));
+                artifacts.append(tenant, principal, begun.uploadId(), chunkIndex, part);
             }
-
-            HttpResponse<String> completed = client.send(HttpRequest.newBuilder(URI.create(baseUrl
-                            + "/api/v1/artifacts/uploads/" + uploadId + "/complete"))
-                    .header("X-Tenant-Id", tenant)
-                    .header("Authorization", "Bearer " + ownerBearer)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.noBody()).build(),
-                    HttpResponse.BodyHandlers.ofString());
-            requireStatus(completed, 201, "MASTER_UPLOAD_COMPLETE_FAILED");
-            var completionBody = JSON.readTree(completed.body());
-            String artifactId = completionBody.path("artifactId").asString();
-            if (artifactId.isBlank()) throw new IllegalStateException("MASTER_ARTIFACT_ID_MISSING");
-            var receipt = artifacts.findUploadReceipt(tenant, principal, idempotencyKey)
-                    .orElseThrow(() -> new IllegalStateException("MASTER_UPLOAD_RECEIPT_READBACK_UNAVAILABLE"));
-            if (receipt.session().status() != UploadStatus.COMPLETED || !artifactId.equals(receipt.artifactId())) {
-                throw new IllegalStateException("MASTER_UPLOAD_RECEIPT_IDENTITY_MISMATCH");
-            }
-            MediaArtifact artifact = receipt.artifact()
-                    .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_OWNER_READBACK_UNAVAILABLE"));
-            if (!artifact.fileName().equals(request.fileName())
-                    || !artifact.contentType().equals(request.contentType())
-                    || artifact.sizeBytes() != bytes.length
-                    || !artifact.sha256().equals(request.expectedSha256())
-                    || !artifactId.equals(completionBody.path("artifactId").asString())
-                    || !artifact.sha256().equals(completionBody.path("sha256").asString())) {
-                throw new IllegalStateException("MASTER_ARTIFACT_EXACT_READBACK_MISMATCH");
-            }
-            String persistedWorkspace = runtime.artifactWorkspaceId(
-                    tenant, principal, artifact.artifactId(), artifact.versionId())
-                    .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_WORKSPACE_READBACK_UNAVAILABLE"));
-            if (!expectedWorkspace.equals(persistedWorkspace)) {
-                throw new IllegalStateException("MASTER_ARTIFACT_WORKSPACE_READBACK_MISMATCH");
-            }
-            return new MediaDevProjectRenderRuntime.Registered(artifact, replayed);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("MASTER_AUTHENTICATED_UPLOAD_INTERRUPTED", interrupted);
-        } catch (Exception failure) {
-            if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
-            throw new IllegalStateException("MASTER_AUTHENTICATED_UPLOAD_FAILED", failure);
+            artifacts.complete(tenant, principal, begun.uploadId());
+        } else if (!replayed) {
+            throw new IllegalStateException("MASTER_UPLOAD_STATUS_UNSUPPORTED");
         }
-    }
-
-    private static void requireStatus(HttpResponse<String> response, int expected, String errorCode) {
-        if (response.statusCode() != expected) {
-            throw new IllegalStateException(errorCode + ":HTTP_" + response.statusCode());
+        var receipt = artifacts.findUploadReceipt(tenant, principal, idempotencyKey)
+                .filter(value -> value.session().status() == UploadStatus.COMPLETED)
+                .orElseThrow(() -> new IllegalStateException("MASTER_UPLOAD_RECEIPT_READBACK_UNAVAILABLE"));
+        MediaArtifact created = receipt.artifact()
+                .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_OWNER_READBACK_UNAVAILABLE"));
+        MediaArtifact exact = artifacts.artifact(tenant,
+                        new MediaArtifactVersionReference(created.artifactId(), created.versionId()))
+                .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_EXACT_READBACK_MISSING"));
+        String persistedWorkspace = artifacts.lifecycleWorkspaceId(tenant, principal,
+                        exact.artifactId(), exact.versionId())
+                .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_WORKSPACE_READBACK_UNAVAILABLE"));
+        if (!expectedWorkspace.equals(persistedWorkspace)
+                || !tenant.equals(exact.tenantId()) || !principal.equals(exact.principalId())
+                || !request.fileName().equals(exact.fileName())
+                || !request.contentType().equals(exact.contentType())
+                || exact.sizeBytes() != bytes.length || !exact.sha256().equals(request.expectedSha256())) {
+            throw new IllegalStateException("MASTER_ARTIFACT_EXACT_READBACK_MISMATCH");
         }
+        return new MediaDevProjectRenderRuntime.Registered(exact, replayed);
     }
 
     private static String requiredEnvironment(String name) {
@@ -315,8 +316,13 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         return value;
     }
 
-    private static String sha256Hex(byte[] value) throws Exception {
-        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value));
+    private static String sha256Hex(byte[] value) {
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
     }
 
     private static <T> T exactlyOneReady(List<T> candidates, java.util.function.Predicate<T> ready, String name) {
@@ -347,31 +353,4 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         if (failure != null) throw failure;
     }
 
-    private static Parsed parse(String[] args) {
-        if (args == null || args.length != 17) throw new IllegalArgumentException("EXACT_INPUTS_REQUIRED");
-        MediaDevSourceRightsProvisioning.Mode mode = switch (args[0]) {
-            case "plan" -> MediaDevSourceRightsProvisioning.Mode.PLAN;
-            case "apply" -> MediaDevSourceRightsProvisioning.Mode.APPLY;
-            default -> throw new IllegalArgumentException("MODE_REQUIRED");
-        };
-        Map<String, String> values = new HashMap<>();
-        for (int index = 1; index < args.length; index += 2) {
-            String key = args[index];
-            if (values.putIfAbsent(key, args[index + 1]) != null) throw new IllegalArgumentException("DUPLICATE_INPUT");
-        }
-        List<String> required = List.of("--report-artifact-id", "--report-version-id", "--operation", "--purpose",
-                "--region", "--provider-retention", "--expires-at", "--correlation-id");
-        if (values.size() != required.size() || !values.keySet().containsAll(required)) {
-            throw new IllegalArgumentException("EXACT_INPUTS_REQUIRED");
-        }
-        ProviderDataRetention retention = ProviderDataRetention.valueOf(values.get("--provider-retention"));
-        Instant expiresAt = Instant.parse(values.get("--expires-at"));
-        return new Parsed(mode, new MediaDevSourceRightsProvisioning.Inputs(
-                values.get("--report-artifact-id"), values.get("--report-version-id"),
-                values.get("--operation"), values.get("--purpose"), values.get("--region"),
-                retention, expiresAt, values.get("--correlation-id")));
-    }
-
-    private record Parsed(MediaDevSourceRightsProvisioning.Mode mode,
-            MediaDevSourceRightsProvisioning.Inputs inputs) { }
 }

@@ -77,6 +77,25 @@ class MediaNativeLifecycleSubscriberServiceTest {
     }
 
     @Test
+    void feedReadAndAckScopesCannotSubstituteForProjectionEffectScope() {
+        for (Scope substitutedEffectScope : List.of(readScope(), ackScope())) {
+            List<String> operations = new ArrayList<>();
+            FeedStore feedStore = new FeedStore(record(), operations);
+            var projection = new MemoryProjection(operations, false);
+            var subscriber = subscriber(feedStore, projection, true, operations);
+
+            assertThatThrownBy(() -> subscriber.consumeOnce(
+                            readScope(), substitutedEffectScope, ackScope(), 10, ""))
+                    .isInstanceOf(FeedException.class)
+                    .extracting(error -> ((FeedException) error).failure())
+                    .isEqualTo(Failure.UNAVAILABLE);
+            assertThat(operations).isEmpty();
+            assertThat(projection.receipts()).isEmpty();
+            assertThat(feedStore.acknowledgements).isZero();
+        }
+    }
+
+    @Test
     void deniedProjectionAuthorityDoesNotEffectOrAcknowledge() {
         List<String> operations = new ArrayList<>();
         FeedStore feedStore = new FeedStore(record(), operations);

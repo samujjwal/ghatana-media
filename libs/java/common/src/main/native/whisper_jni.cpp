@@ -11,6 +11,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifndef MEDIA_WHISPER_CPP_VERSION
@@ -22,6 +23,13 @@ namespace {
 struct NativeContext {
     explicit NativeContext(whisper_context *value) : context(value) {}
 
+    ~NativeContext() {
+        if (context != nullptr) whisper_free(context);
+    }
+
+    NativeContext(const NativeContext &) = delete;
+    NativeContext &operator=(const NativeContext &) = delete;
+
     whisper_context *context;
     std::mutex inferenceMutex;
 };
@@ -29,6 +37,66 @@ struct NativeContext {
 struct CancellationState {
     std::atomic<bool> cancelled{false};
 };
+
+enum class NativeHandleKind {
+    Context,
+    Cancellation
+};
+
+// Java handles are opaque, process-local IDs rather than native pointers.
+// Lookups retain shared ownership so release cannot destroy a context or
+// cancellation token while an already-started JNI call is using it.
+class NativeHandleRegistry {
+public:
+    template <typename T>
+    jlong insert(NativeHandleKind kind, std::shared_ptr<T> value) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (nextHandle_ == 0) return 0;
+
+        const jlong handle = nextHandle_;
+        entries_.emplace(handle, Entry{kind, std::move(value)});
+        nextHandle_ = handle == std::numeric_limits<jlong>::max() ? 0 : handle + 1;
+        return handle;
+    }
+
+    template <typename T>
+    std::shared_ptr<T> acquire(jlong handle, NativeHandleKind kind) {
+        if (handle == 0) return {};
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto entry = entries_.find(handle);
+        if (entry == entries_.end() || entry->second.kind != kind) return {};
+        return std::static_pointer_cast<T>(entry->second.value);
+    }
+
+    void release(jlong handle, NativeHandleKind kind) {
+        std::shared_ptr<void> retired;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto entry = entries_.find(handle);
+            if (entry == entries_.end() || entry->second.kind != kind) return;
+            retired = std::move(entry->second.value);
+            entries_.erase(entry);
+        }
+        // In-flight calls retain their own reference; dispose outside the
+        // registry lock when this was the final reference.
+        retired.reset();
+    }
+
+private:
+    struct Entry {
+        NativeHandleKind kind;
+        std::shared_ptr<void> value;
+    };
+
+    std::mutex mutex_;
+    std::unordered_map<jlong, Entry> entries_;
+    jlong nextHandle_ = 1;
+};
+
+NativeHandleRegistry &nativeHandles() {
+    static NativeHandleRegistry registry;
+    return registry;
+}
 
 class UtfChars {
 public:
@@ -64,14 +132,6 @@ void throwIllegalState(JNIEnv *env, const char *message) {
 
 void throwOutOfMemory(JNIEnv *env) {
     throwJava(env, "java/lang/OutOfMemoryError", "native Whisper allocation failed");
-}
-
-NativeContext *nativeContext(jlong handle) {
-    return reinterpret_cast<NativeContext *>(static_cast<intptr_t>(handle));
-}
-
-CancellationState *cancellationState(jlong handle) {
-    return reinterpret_cast<CancellationState *>(static_cast<intptr_t>(handle));
 }
 
 bool abortIfCancelled(void *userData) {
@@ -284,13 +344,15 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ini
         whisper_context *context = whisper_init_from_file_with_params(
                 pathChars.get(), whisper_context_default_params());
         if (context == nullptr) return 0;
-        NativeContext *holder = new (std::nothrow) NativeContext(context);
-        if (holder == nullptr) {
-            whisper_free(context);
-            throwOutOfMemory(env);
+        std::unique_ptr<whisper_context, void (*)(whisper_context *)> contextOwner(context, whisper_free);
+        auto holder = std::make_shared<NativeContext>(context);
+        contextOwner.release();
+        const jlong handle = nativeHandles().insert(NativeHandleKind::Context, std::move(holder));
+        if (handle == 0) {
+            throwIllegalState(env, "native Whisper handle space is exhausted");
             return 0;
         }
-        return static_cast<jlong>(reinterpret_cast<intptr_t>(holder));
+        return handle;
     } catch (const std::bad_alloc &) {
         throwOutOfMemory(env);
         return 0;
@@ -303,28 +365,29 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ini
 JNIEXPORT void JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1free(
         JNIEnv *, jclass, jlong handle) {
-    NativeContext *holder = nativeContext(handle);
-    if (holder == nullptr) return;
-    whisper_free(holder->context);
-    delete holder;
+    nativeHandles().release(handle, NativeHandleKind::Context);
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1new_1cancellation(
         JNIEnv *env, jclass) {
-    auto *state = new (std::nothrow) CancellationState();
-    if (state == nullptr) {
+    try {
+        auto state = std::make_shared<CancellationState>();
+        const jlong handle = nativeHandles().insert(NativeHandleKind::Cancellation, std::move(state));
+        if (handle != 0) return handle;
+        throwIllegalState(env, "native Whisper handle space is exhausted");
+        return 0;
+    } catch (const std::bad_alloc &) {
         throwOutOfMemory(env);
         return 0;
     }
-    return static_cast<jlong>(reinterpret_cast<intptr_t>(state));
 }
 
 JNIEXPORT void JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1cancel(
         JNIEnv *env, jclass, jlong handle) {
-    CancellationState *state = cancellationState(handle);
-    if (state == nullptr) {
+    const auto state = nativeHandles().acquire<CancellationState>(handle, NativeHandleKind::Cancellation);
+    if (!state) {
         throwJava(env, "java/lang/IllegalArgumentException", "native cancellation handle is required");
         return;
     }
@@ -334,20 +397,21 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1can
 JNIEXPORT void JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1free_1cancellation(
         JNIEnv *, jclass, jlong handle) {
-    delete cancellationState(handle);
+    nativeHandles().release(handle, NativeHandleKind::Cancellation);
 }
 
 JNIEXPORT jobject JNICALL
 Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1full(
         JNIEnv *env, jclass, jlong handle, jfloatArray samples, jstring language,
         jlong cancellationHandle, jboolean tokenTimestamps) {
-    NativeContext *holder = nativeContext(handle);
-    if (holder == nullptr) {
+    const auto holder = nativeHandles().acquire<NativeContext>(handle, NativeHandleKind::Context);
+    if (!holder) {
         throwIllegalState(env, "Whisper model context is not initialized");
         return nullptr;
     }
-    CancellationState *cancellation = cancellationState(cancellationHandle);
-    if (samples == nullptr || language == nullptr || cancellation == nullptr) {
+    const auto cancellation = nativeHandles().acquire<CancellationState>(
+            cancellationHandle, NativeHandleKind::Cancellation);
+    if (samples == nullptr || language == nullptr || !cancellation) {
         throwJava(env, "java/lang/IllegalArgumentException", "samples, language, and cancellation are required");
         return nullptr;
     }
@@ -378,7 +442,7 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ful
         params.no_timestamps = tokenTimestamps == JNI_FALSE;
         params.token_timestamps = tokenTimestamps == JNI_TRUE;
         params.abort_callback = abortIfCancelled;
-        params.abort_callback_user_data = cancellation;
+        params.abort_callback_user_data = cancellation.get();
         const int result = whisper_full(holder->context, params, pcm.data(), sampleCount);
         if (result != 0) {
             throwIllegalState(env, "whisper.cpp transcription failed");

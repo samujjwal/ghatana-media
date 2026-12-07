@@ -78,7 +78,8 @@ class MediaDevSpatialInteractiveIT {
 
     @Test
     void exportsGenuineEquirectangularVideoWithExactSpatialMetadataAndRefusesEverythingElse() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, Map.of())) {
+        try (Host host = Host.start(POSTGRES, LOCALSTACK,
+                Map.of("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"))) {
             Path gen = Files.createDirectories(host.work.resolve("gen"));
             Path equirect = gen.resolve("equirect.mp4");
             generateEquirect(equirect);
@@ -94,7 +95,8 @@ class MediaDevSpatialInteractiveIT {
             String unattested = host.upload("unattested.mp4", "video/mp4", unattestedBytes);
             String attestation = host.attest(source, equirectBytes);
             host.attest(flatSource, flatBytes);
-            String version = storedArtifact(POSTGRES, host.tenant, host.owner, source).versionId();
+            var storedSource = storedArtifact(POSTGRES, host.tenant, host.owner, source);
+            String version = storedSource.versionId();
             String flatVersion = storedArtifact(POSTGRES, host.tenant, host.owner, flatSource).versionId();
             assertThat(schemaRows(host, "media.dev.spatial-export.v1")).isZero();
 
@@ -149,6 +151,14 @@ class MediaDevSpatialInteractiveIT {
             JsonNode export = JSON.readTree(created.body());
             String exportId = export.path("exportId").asString();
             String exportVersion = export.path("artifact").path("artifactVersionId").asString();
+            var storedExport = storedArtifact(POSTGRES, host.tenant, host.owner, exportId);
+            assertThat(storedExport.versionId()).isEqualTo(exportVersion);
+            assertThat(storedExport.sha256()).isEqualTo(export.path("artifact").path("sha256").asString());
+            String sourceWorkspace = artifactWorkspace(host, source, version);
+            String outputWorkspace = artifactWorkspace(host, exportId, exportVersion);
+            assertThat(sourceWorkspace).as("persisted source workspace for exact version").isNotBlank();
+            assertThat(outputWorkspace).as("persisted export workspace for exact version").isNotBlank()
+                    .isEqualTo(sourceWorkspace);
             byte[] exportBytes = host.artifactBytes(exportId);
             assertThat(sha256(exportBytes)).isEqualTo(export.path("artifact").path("sha256").asString());
             Path exported = host.work.resolve("export.mp4");
@@ -193,7 +203,14 @@ class MediaDevSpatialInteractiveIT {
             run(ffmpeg(), "-v", "error", "-xerror", "-i", exported.toString(), "-f", "null", "-");
             // lineage
             JsonNode lineage = export.path("lineage");
-            assertThat(lineage.path("source").path("artifactId").asString()).isEqualTo(source);
+            JsonNode sourceRef = lineage.path("source");
+            assertThat(sourceRef.path("artifactId").asString()).isEqualTo(source);
+            assertThat(sourceRef.path("artifactVersionId").asString()).isEqualTo(version);
+            assertThat(sourceRef.path("sha256").asString()).isEqualTo(storedSource.sha256());
+            JsonNode parentRef = lineage.path("parent");
+            assertThat(parentRef.path("artifactId").asString()).isEqualTo(source);
+            assertThat(parentRef.path("artifactVersionId").asString()).isEqualTo(version);
+            assertThat(parentRef.path("sha256").asString()).isEqualTo(storedSource.sha256());
             assertThat(lineage.path("rightsDecision").path("verdict").asString()).isEqualTo("ADMITTED");
             assertThat(lineage.path("declaration").path("declaredBy").asString()).isEqualTo(host.owner);
             assertThat(lineage.path("verification").path("sideData").path("yawFixed1616").asInt()).isEqualTo(180 * 65536);
@@ -329,7 +346,8 @@ class MediaDevSpatialInteractiveIT {
 
     @Test
     void exportsASandboxedBranchingDemoAndAChromiumVerifiesItsBehaviourAndRefusals() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, Map.of())) {
+        try (Host host = Host.start(POSTGRES, LOCALSTACK,
+                Map.of("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"))) {
             Path gen = Files.createDirectories(host.work.resolve("gen"));
             Map<String, byte[]> scenes = new LinkedHashMap<>();
             for (String[] scene : new String[][] {{"intro", "red"}, {"left", "green"}, {"right", "blue"}, {"end", "yellow"}, {"spare", "white"}}) {
@@ -792,6 +810,23 @@ class MediaDevSpatialInteractiveIT {
             try (var row = statement.executeQuery()) {
                 row.next();
                 return row.getLong(1);
+            }
+        }
+    }
+
+    private static String artifactWorkspace(Host host, String artifactId, String versionId) throws Exception {
+        try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(), host.postgres.getUsername(), host.postgres.getPassword());
+             var statement = connection.prepareStatement("SELECT workspace_id FROM media_artifacts "
+                     + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, host.tenant);
+            statement.setString(2, host.owner);
+            statement.setString(3, artifactId);
+            statement.setString(4, versionId);
+            try (var row = statement.executeQuery()) {
+                if (!row.next()) return null;
+                String workspaceId = row.getString("workspace_id");
+                if (row.next()) throw new AssertionError("artifact version has ambiguous workspace attribution");
+                return workspaceId;
             }
         }
     }

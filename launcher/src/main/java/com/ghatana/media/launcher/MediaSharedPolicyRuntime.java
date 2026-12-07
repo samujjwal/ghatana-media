@@ -306,7 +306,7 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                 String expectedAction = sourceUseTarget ? "READ"
                         : localReference ? "WRITE_REVERSIBLE" : "WRITE_IRREVERSIBLE";
                 if (!expectedTargetType.equals(targetType)
-                        || !policy.applicableActionClasses().equals(Set.of(expectedAction))) {
+                        || !policy.applicableActionClasses().equals(List.of(expectedAction))) {
                     throw new IllegalArgumentException(
                             "Media project-bound ALLOW policy must bind its exact target and effect action");
                 }

@@ -377,6 +377,35 @@ public final class MediaRuntimeContracts {
         public String purpose() { return metadataPurpose(metadata); }
     }
 
+    /**
+     * Owner-validated parent context for DEV_ONLY live-session output staging and paired publication.
+     * The launcher mints this from its current live-session map entry after checking the exact authenticated
+     * tenant, principal, session, and consent source. Workspace attribution is nullable for isolated synthetic
+     * fixtures and, when present, is resolved from the exact consent artifact version.
+     */
+    public record LiveSessionOutputParent(
+            String tenantId,
+            String principalId,
+            String sessionId,
+            String consentArtifactId,
+            String consentArtifactVersionId,
+            String consentSha256,
+            String consentScope,
+            String workspaceId) {
+        public LiveSessionOutputParent {
+            tenantId = required(tenantId, "tenantId");
+            principalId = required(principalId, "principalId");
+            sessionId = required(sessionId, "sessionId");
+            consentArtifactId = required(consentArtifactId, "consentArtifactId");
+            consentArtifactVersionId = required(consentArtifactVersionId, "consentArtifactVersionId");
+            consentSha256 = requireSha256(consentSha256);
+            consentScope = required(consentScope, "consentScope");
+            if (workspaceId != null && workspaceId.isBlank()) {
+                throw new IllegalArgumentException("workspaceId must be nonblank when supplied");
+            }
+        }
+    }
+
     public record UploadSession(
             String uploadId,
             String tenantId,
@@ -3020,12 +3049,29 @@ public final class MediaRuntimeContracts {
             requireWorkspaceAttributionSupport(workspaceId);
             return beginLiveSessionOutput(request, idempotencyKey, eventClassification, originCorrelationId);
         }
+        /** DEV_ONLY staging using the exact parent capability validated by the live-session owner. */
+        default UploadBeginResult beginLiveSessionOutput(
+                UploadRequest request, String idempotencyKey, String eventClassification,
+                String originCorrelationId, LiveSessionOutputParent parent) {
+            throw new UnsupportedOperationException("Owner-bound live-session output staging is unavailable");
+        }
         /** Registers an attempt-scoped package with its host-derived lifecycle workspace. */
         default UploadBeginResult beginDeliveryPackage(
                 UploadRequest request, String idempotencyKey, String eventClassification,
                 String originCorrelationId, String workspaceId) {
             requireWorkspaceAttributionSupport(workspaceId);
             return beginDeliveryPackage(request, idempotencyKey, eventClassification, originCorrelationId);
+        }
+        /**
+         * Aborts one exact private TRANSCODE delivery upload. The caller may invoke this only when the matching
+         * beginDeliveryPackage disposition reports {@code created=true}; stores must additionally bind the exact
+         * tenant, principal, upload ID, idempotency key and persisted attempt ID, fence append/finalize, and make
+         * retries idempotent. Returns true when that exact upload is ABORTED, including an already-aborted retry;
+         * returns false when the upload is not owned by this attempt or has advanced beyond an abortable state.
+         */
+        default boolean abortDeliveryPackage(
+                String tenantId, String principalId, String uploadId, String attemptId) {
+            throw new UnsupportedOperationException("Attempt-scoped delivery package abort is not supported");
         }
 
         private static void requireWorkspaceAttributionSupport(String workspaceId) {
@@ -3069,6 +3115,12 @@ public final class MediaRuntimeContracts {
                 String principalId, String sessionId, String wavUploadId, String indexUploadId,
                 MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
             throw new UnsupportedOperationException("Atomic consent-bound live output completion is unavailable");
+        }
+        /** DEV_ONLY paired publication bound to the same exact live-session parent used for staging. */
+        default List<MediaArtifact> completeLiveSessionOutputs(
+                LiveSessionOutputParent parent, String wavUploadId, String indexUploadId,
+                MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
+            throw new UnsupportedOperationException("Owner-bound consent-bound live output completion is unavailable");
         }
 
         default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {

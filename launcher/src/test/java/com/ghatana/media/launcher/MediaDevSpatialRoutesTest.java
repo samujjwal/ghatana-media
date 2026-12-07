@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -14,14 +15,21 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class MediaDevSpatialRoutesTest {
     private static final String TENANT = "tenant-spatial-route-test";
@@ -105,6 +113,68 @@ class MediaDevSpatialRoutesTest {
                     .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
                             failure -> assertThat(failure.code()).isEqualTo("SPATIAL_LINEAGE_INVALID"));
         }
+    }
+
+    @Test
+    void spatialExportRequiresDeriveAuthorityBeforeSourceAccessOrRegistration() {
+        for (RuntimeException failure : List.of(
+                new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException(),
+                new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException())) {
+            MediaRuntime runtime = mock(MediaRuntime.class);
+            MediaDevVideoRuntime video = mock(MediaDevVideoRuntime.class);
+            MediaDevSpatialRuntime spatial = new MediaDevSpatialRuntime(runtime, video);
+            List<String> requestedScopes = new ArrayList<>();
+            String requestId = "spatial-authority-" + failure.getClass().getSimpleName();
+            var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.EPOCH), "workspace-spatial", requestId,
+                    operationScope -> {
+                        requestedScopes.add(operationScope);
+                        throw failure;
+                    });
+            var request = new MediaDevSpatialRuntime.ExportRequest(requestId, "source-artifact", "source-version",
+                    new MediaDevSpatialRuntime.Declaration("EQUIRECTANGULAR", "MONO",
+                            new MediaDevMp4Spherical.Pose(0, 0, 0)));
+
+            assertThatThrownBy(() -> spatial.export(context, request)).isSameAs(failure);
+            assertThat(requestedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+            // These are the runtime's source metadata/content and output registration seams. The pre-read authority
+            // failure must stop before either can be observed.
+            verifyNoInteractions(runtime, video);
+        }
+    }
+
+    @Test
+    void spatialExportRequiresPersistedWorkspaceForExactSourceVersion() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        MediaDevVideoRuntime video = mock(MediaDevVideoRuntime.class);
+        MediaDevSpatialRuntime spatial = new MediaDevSpatialRuntime(runtime, video);
+        String requestId = "spatial-missing-source-workspace";
+        List<String> requestedScopes = new ArrayList<>();
+        var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.EPOCH), "workspace-spatial", requestId,
+                operationScope -> {
+                    requestedScopes.add(operationScope);
+                    return new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, PRINCIPAL,
+                            "workspace-spatial", operationScope,
+                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                            null, null, null, null);
+                });
+        var request = new MediaDevSpatialRuntime.ExportRequest(requestId, "source-artifact", "source-version",
+                new MediaDevSpatialRuntime.Declaration("EQUIRECTANGULAR", "MONO",
+                        new MediaDevMp4Spherical.Pose(0, 0, 0)));
+        when(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, "source-artifact", "source-version"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> spatial.export(context, request))
+                .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class, failure -> {
+                    assertThat(failure.status()).isEqualTo(503);
+                    assertThat(failure.code()).isEqualTo("SPATIAL_WORKSPACE_AUTHORITY_UNAVAILABLE");
+                });
+
+        assertThat(requestedScopes).containsExactly(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        verify(runtime).artifactWorkspaceId(TENANT, PRINCIPAL, "source-artifact", "source-version");
+        verifyNoMoreInteractions(runtime);
+        verifyNoInteractions(video);
     }
 
     private static MediaArtifact artifact(String id, String digest, Map<String, Object> metadata) {

@@ -3,7 +3,7 @@ import { DevVerifiedContent } from "./DevVerifiedContent";
 import {
   describeAudioFailure, describeAudioVerdict, isOpaqueArtifactVersionId, parseBoundAudioComparison, parseAudioHostStatus, parseAudioRestorationView, reopenAudioComparison, DevAudioHostError,
   type AudioComparisonReport, type AudioFailure, type AudioHostStatus, type AudioRestorationView, type AudioSideMetrics,
-  type DevAudioOperations, type DevAudioRestorationPort,
+  type DevAudioCompareRequest, type DevAudioOperations, type DevAudioRestorationPort,
 } from "./devAudioRestoration";
 import { describeContentFailure, readVerifiedContent, type DevArtifactContentReader, type DigestFunction, type RegisteredArtifact } from "./devArtifactContent";
 
@@ -18,8 +18,10 @@ export interface DevAudioRestorationPanelProps {
 
 type StatusState = { readonly phase: "loading" } | { readonly phase: "failed"; readonly failure: AudioFailure }
   | { readonly phase: "loaded"; readonly status: AudioHostStatus };
-type Run = { readonly restoration: AudioRestorationView; readonly report: AudioComparisonReport | null; readonly compareFailure: AudioFailure | null;
+type Run = { readonly restoration: AudioRestorationView; readonly report: AudioComparisonReport | null;
   readonly source: { readonly artifactId: string; readonly artifactVersionId: string }; readonly reopened?: boolean };
+type PendingComparison = { readonly restoration: AudioRestorationView; readonly source: { readonly artifactId: string; readonly artifactVersionId: string };
+  readonly request: DevAudioCompareRequest; readonly failure: AudioFailure };
 type Working = "idle" | "restoring" | "measuring" | "reading";
 
 let counter = 0;
@@ -32,6 +34,10 @@ const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const TONE_HEADING: Readonly<Record<AudioFailure["tone"], string>> = {
   denied: "Denied", unknown: "Outcome unknown", unavailable: "Unavailable", invalid: "Not registered", stale: "Stale version",
 };
+
+const isCurrentAuthRejection = (error: unknown): boolean => error instanceof DevAudioHostError
+  && (error.status === 401 || error.status === 403);
+const isCurrentNotFound = (error: unknown): boolean => error instanceof DevAudioHostError && error.status === 404;
 
 const fmt = (value: number | null, digits = 2): string => value === null ? "not measured" : value.toFixed(digits);
 const signed = (value: number | null, digits = 2): string => value === null ? "not measured" : `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
@@ -66,6 +72,7 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
   const [failure, setFailure] = React.useState<AudioFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<readonly string[]>([]);
   const [run, setRun] = React.useState<Run | null>(null);
+  const [pendingComparison, setPendingComparison] = React.useState<PendingComparison | null>(null);
   const [comparisonId, setComparisonId] = React.useState("");
   const restoreAttempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
   const compareAttempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
@@ -129,13 +136,16 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
 
     const restoreFingerprint = JSON.stringify([source, version, operations]);
     if (!restoreAttempt.current || restoreAttempt.current.fingerprint !== restoreFingerprint) restoreAttempt.current = { fingerprint: restoreFingerprint, requestId: newRequestId() };
-    setWorking("restoring"); setFailure(null); setRun(null);
+    setWorking("restoring"); setFailure(null);
     let restoration: AudioRestorationView;
     try {
       const response = await audio.restore({ requestId: restoreAttempt.current.requestId, artifactId: source, artifactVersionId: version, operations });
       restoration = parseAudioRestorationView(response, { artifactId: source, artifactVersionId: version });
     } catch (error) {
-      if (alive.current) { setFailure(describeAudioFailure(error)); setWorking("idle"); }
+      if (alive.current) {
+        if (isCurrentAuthRejection(error)) { setRun(null); setPendingComparison(null); }
+        setFailure(describeAudioFailure(error)); setWorking("idle");
+      }
       return;
     }
     if (!alive.current) return;
@@ -143,19 +153,33 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     const transcript = diffTranscript ? { language: "en", ...(referenceText.trim() ? { referenceText: referenceText.trim() } : {}) } : undefined;
     const compareFingerprint = JSON.stringify([source, version, restoration.artifact.artifactVersionId, refId, refVersion, transcript ?? null]);
     if (!compareAttempt.current || compareAttempt.current.fingerprint !== compareFingerprint) compareAttempt.current = { fingerprint: compareFingerprint, requestId: newRequestId() };
+    const compareRequest: DevAudioCompareRequest = {
+      requestId: compareAttempt.current.requestId,
+      source: { artifactId: source, artifactVersionId: version },
+      restored: { artifactId: restoration.artifact.artifactId, artifactVersionId: restoration.artifact.artifactVersionId },
+      ...(hasReference ? { reference: { artifactId: refId, artifactVersionId: refVersion } } : {}),
+      ...(transcript ? { transcript } : {}),
+    };
     try {
-      const response = await audio.compare({
-        requestId: compareAttempt.current.requestId,
-        source: { artifactId: source, artifactVersionId: version },
-        restored: { artifactId: restoration.artifact.artifactId, artifactVersionId: restoration.artifact.artifactVersionId },
-        ...(hasReference ? { reference: { artifactId: refId, artifactVersionId: refVersion } } : {}),
-        ...(transcript ? { transcript } : {}),
-      });
+      const response = await audio.compare(compareRequest);
       const report = parseBoundAudioComparison(response, { artifactId: source, artifactVersionId: version }, restoration,
         hasReference ? { artifactId: refId, artifactVersionId: refVersion } : undefined);
-      if (alive.current) setRun({ restoration, report, compareFailure: null, source: { artifactId: source, artifactVersionId: version } });
+      if (alive.current) {
+        setRun({ restoration, report, source: { artifactId: source, artifactVersionId: version } });
+        setPendingComparison(null);
+      }
     } catch (error) {
-      if (alive.current) setRun({ restoration, report: null, compareFailure: describeAudioFailure(error), source: { artifactId: source, artifactVersionId: version } });
+      const compareFailure = describeAudioFailure(error);
+      if (alive.current) {
+        if (isCurrentAuthRejection(error)) {
+          setRun(null);
+          setPendingComparison(null);
+          setFailure(compareFailure);
+        } else {
+          setPendingComparison({ restoration, source: { artifactId: source, artifactVersionId: version },
+            request: compareRequest, failure: compareFailure });
+        }
+      }
     } finally {
       if (alive.current) setWorking("idle");
     }
@@ -165,14 +189,45 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     event.preventDefault();
     const id = comparisonId.trim();
     if (locked || busy || !audio.readOutput || !OPAQUE_ID.test(id)) return;
-    setWorking("reading"); setFailure(null); setRun(null);
+    setWorking("reading"); setFailure(null);
     try {
       const reopened = await reopenAudioComparison(id, audio.readOutput);
-      if (alive.current) setRun({ ...reopened, compareFailure: null, reopened: true });
+      if (alive.current) {
+        setRun({ ...reopened, reopened: true });
+        setPendingComparison(null);
+      }
     } catch (error) {
       const code = error instanceof DevAudioHostError ? error.code : "INVALID_RESPONSE";
-      if (alive.current) setFailure({ code, tone: code === "ARTIFACT_PERMISSION_REQUIRED" ? "denied" : "unavailable",
-        text: error instanceof DevAudioHostError ? error.message : "The stored comparison could not be read." });
+      if (alive.current) {
+        if (isCurrentAuthRejection(error) || isCurrentNotFound(error)) { setRun(null); setPendingComparison(null); }
+        setFailure({ code, tone: code === "ARTIFACT_PERMISSION_REQUIRED" ? "denied" : "unavailable",
+          text: error instanceof DevAudioHostError ? error.message : "The stored comparison could not be read." });
+      }
+    } finally {
+      if (alive.current) setWorking("idle");
+    }
+  };
+
+  const retryComparison = async (): Promise<void> => {
+    const pending = pendingComparison;
+    if (locked || busy || !pending) return;
+    setWorking("measuring"); setFailure(null);
+    try {
+      const response = await audio.compare(pending.request);
+      const report = parseBoundAudioComparison(response, pending.source, pending.restoration, pending.request.reference);
+      if (alive.current) {
+        setRun({ restoration: pending.restoration, report, source: pending.source });
+        setPendingComparison(null);
+      }
+    } catch (error) {
+      const compareFailure = describeAudioFailure(error);
+      if (alive.current) {
+        if (isCurrentAuthRejection(error)) {
+          setRun(null);
+          setPendingComparison(null);
+          setFailure(compareFailure);
+        } else setPendingComparison({ ...pending, failure: compareFailure });
+      }
     } finally {
       if (alive.current) setWorking("idle");
     }
@@ -247,11 +302,37 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
       {working === "restoring" && "Restoring with the local engine. The result is shown only after the host registers it."}
       {working === "measuring" && "Restoration registered. Measuring source against restored…"}
       {working === "reading" && "Reading the stored comparison and restoration…"}
-      {working === "idle" && (run?.reopened ? "Saved comparison reopened." : run ? "Restoration registered." : "Nothing restored yet.")}
+      {working === "idle" && (pendingComparison
+        ? `A new restoration is registered and its comparison is pending.${run ? " The previous comparison remains available." : ""}`
+        : failure && !run ? "No source-derived result is shown after the latest failure."
+          : failure ? "The latest attempt failed; the previous restoration and comparison remain available."
+            : run?.reopened ? "Saved comparison reopened." : run ? "Restoration registered." : "Nothing restored yet.")}
     </p>
 
     {failure && <div role="alert" className="audio-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}>
       <h3>{TONE_HEADING[failure.tone]}</h3><p><code>{failure.code}</code> {failure.text}</p></div>}
+
+    {pendingComparison && <section aria-labelledby="audio-comparison-pending-title" data-comparison-pending
+      data-audio-result={!run ? "" : undefined}>
+      <h3 id="audio-comparison-pending-title">Measurement not completed</h3>
+      <p>The newly registered restoration has no completed comparison.{run ? " The last completed comparison remains available below." : ""}</p>
+      <dl>
+        <dt>Restored artifact</dt><dd><code data-pending-restored-id data-restored-id={!run ? "" : undefined}>{pendingComparison.restoration.artifact.artifactId}</code></dd>
+        <dt>Restored version</dt><dd><code data-pending-restored-version data-restored-version={!run ? "" : undefined}>{pendingComparison.restoration.artifact.artifactVersionId}</code></dd>
+        <dt>Derived from</dt><dd><code>{pendingComparison.source.artifactVersionId}</code> (unchanged)</dd>
+        <dt>Filter graph</dt><dd><code>{pendingComparison.restoration.filterGraph}</code></dd>
+      </dl>
+      <AudioAbPlayer key={`pending-${pendingComparison.restoration.artifact.artifactVersionId}`}
+        reader={audio.readArtifactContent ? { readArtifactContent: audio.readArtifactContent } : undefined}
+        source={wavArtifact(pendingComparison.source.artifactId, pendingComparison.source.artifactVersionId,
+          pendingComparison.restoration.sourceSha256)}
+        restored={pendingComparison.restoration.artifact} locked={locked} digest={digest} />
+      <div role="alert" className="audio-failure" data-failure-code={pendingComparison.failure.code} data-failure-tone={pendingComparison.failure.tone}>
+        <h4>{TONE_HEADING[pendingComparison.failure.tone]}</h4>
+        <p><code>{pendingComparison.failure.code}</code> {pendingComparison.failure.text} The restoration above is registered.</p>
+      </div>
+      <p><button type="button" onClick={() => void retryComparison()} disabled={locked || busy}>Retry comparison</button></p>
+    </section>}
 
     {run && <section aria-labelledby="audio-result-title" className="audio-result" data-audio-result>
       <h3 id="audio-result-title" ref={resultHeading} tabIndex={-1}>Restored version</h3>
@@ -263,8 +344,6 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
         <dt>Filter graph</dt><dd><code data-filter-graph>{run.restoration.filterGraph}</code></dd>
         <dt>Outcome</dt><dd>{run.reopened ? "Reopened from the saved comparison." : run.restoration.replayed ? "Replayed: the same request identifier returned the existing restoration." : "Created as a new version."}</dd>
       </dl>
-      {run.compareFailure && <div role="alert" className="audio-failure" data-failure-code={run.compareFailure.code} data-failure-tone={run.compareFailure.tone}>
-        <h4>Measurement not made</h4><p><code>{run.compareFailure.code}</code> {run.compareFailure.text} The restoration above is registered; press Restore and measure again to retry the measurement.</p></div>}
       {run.report && <>
         <p>Comparison artifact ID <code>{run.report.outputId}</code></p>
         <MeasuredComparison report={run.report} />
@@ -320,6 +399,7 @@ function AudioAbPlayer({ reader, source, restored, locked, digest }: {
   readonly reader: DevArtifactContentReader | undefined; readonly source: RegisteredArtifact; readonly restored: RegisteredArtifact;
   readonly locked: boolean; readonly digest: DigestFunction | undefined;
 }): React.ReactElement {
+  const playerId = `audio-ab-${React.useId().replace(/:/gu, "")}`;
   const [clips, setClips] = React.useState<ClipState>({ phase: "idle", message: "The clips are not loaded." });
   const [urls, setUrls] = React.useState<{ readonly a: string; readonly b: string } | null>(null);
   const [which, setWhich] = React.useState<"A" | "B">("A");
@@ -369,16 +449,16 @@ function AudioAbPlayer({ reader, source, restored, locked, digest }: {
   };
 
   const label = which === "A" ? "Source (A)" : "Restored (B)";
-  return <section aria-labelledby="audio-ab-title" data-audio-ab data-ab-state={clips.phase}>
-    <h4 id="audio-ab-title">Listen: source against restored</h4>
+  return <section aria-labelledby={`${playerId}-title`} data-audio-ab data-ab-state={clips.phase}>
+    <h4 id={`${playerId}-title`}>Listen: source against restored</h4>
     {!reader && <p role="note">This host exposes no DEV_ONLY content route to this page, so the clips cannot be played here.</p>}
     {reader && clips.phase !== "ready" && <p><button type="button" onClick={() => void load()} disabled={locked || clips.phase === "loading"}>Load both clips (verify bytes first)</button></p>}
     {reader && <p role={clips.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={clips.phase === "loading"} data-ab-status>{clips.message}</p>}
     {clips.phase === "ready" && urls && <>
       <fieldset className="audio-ab-choice">
         <legend>Which version do you hear?</legend>
-        <label htmlFor="audio-ab-a"><input id="audio-ab-a" type="radio" name="audio-ab" value="A" checked={which === "A"} onChange={() => choose("A")} /> Source (A)</label>
-        <label htmlFor="audio-ab-b"><input id="audio-ab-b" type="radio" name="audio-ab" value="B" checked={which === "B"} onChange={() => choose("B")} /> Restored (B)</label>
+        <label htmlFor={`${playerId}-a`}><input id={`${playerId}-a`} type="radio" name={`${playerId}-choice`} value="A" checked={which === "A"} onChange={() => choose("A")} /> Source (A)</label>
+        <label htmlFor={`${playerId}-b`}><input id={`${playerId}-b`} type="radio" name={`${playerId}-choice`} value="B" checked={which === "B"} onChange={() => choose("B")} /> Restored (B)</label>
       </fieldset>
       <p><button type="button" onClick={() => choose(which === "A" ? "B" : "A")} data-ab-toggle>Switch to {which === "A" ? "restored (B)" : "source (A)"}</button></p>
       <audio ref={element} src={which === "A" ? urls.a : urls.b} controls preload="metadata" onLoadedMetadata={onLoaded}

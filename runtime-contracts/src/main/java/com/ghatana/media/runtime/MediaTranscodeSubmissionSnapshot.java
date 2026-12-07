@@ -82,7 +82,10 @@ public record MediaTranscodeSubmissionSnapshot(
         }
     }
 
-    /** Acceptance facts for a pre-worker reservation. Retained decision references are historical. */
+    /**
+     * Acceptance facts for a pre-worker reservation. Retained decision references are historical and ordered:
+     * profile decision first, source-rights decision second, policy decision third.
+     */
     public record ReservationFacts(String profileConfigurationDigest, long maximumInputBytes, long maximumOutputBytes,
                                    int maximumAttempts, long maximumCostUnits, List<String> acceptanceAuthorityDecisionRefs) {
         public ReservationFacts {
@@ -97,6 +100,11 @@ public record MediaTranscodeSubmissionSnapshot(
                 throw new IllegalArgumentException("Transcode reservation requires acceptance authority evidence");
             }
             acceptanceAuthorityDecisionRefs.forEach(ref -> bounded(ref, 384, "acceptanceAuthorityDecisionRef"));
+        }
+
+        /** Returns the profile-owner decision in the reserved first slot. Later authority refs cannot substitute. */
+        public String profileDecisionRef() {
+            return acceptanceAuthorityDecisionRefs.getFirst();
         }
     }
 

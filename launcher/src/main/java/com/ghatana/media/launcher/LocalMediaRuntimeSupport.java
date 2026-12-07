@@ -22,6 +22,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
@@ -140,8 +141,68 @@ public final class LocalMediaRuntimeSupport {
         @Override
         public UploadBeginResult beginDeliveryPackage(
                 UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
-            // The file store already publishes independently by upload ID.
-            return beginWithDisposition(request, idempotencyKey);
+            return beginDeliveryPackage(request, idempotencyKey, eventClassification, originCorrelationId, null);
+        }
+
+        @Override
+        public UploadBeginResult beginDeliveryPackage(
+                UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId,
+                String workspaceId) {
+            String attemptId = request == null ? null : (String) request.metadata().get("attemptId");
+            String expectedKey = attemptId == null ? "" : "transcode-output:" + sha256(
+                    attemptId.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (request == null || attemptId == null || !attemptId.matches("media-attempt-v1:[a-f0-9]{64}")
+                    || !expectedKey.equals(idempotencyKey) || request.absoluteExpiresAt() == null
+                    || eventClassification == null || !java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED")
+                            .contains(eventClassification)
+                    || originCorrelationId == null || originCorrelationId.isBlank()
+                    || originCorrelationId.length() > 255
+                    || originCorrelationId.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("Exact private delivery package identity and lifecycle are required");
+            }
+            return beginWithDisposition(request, idempotencyKey, workspaceId, true);
+        }
+
+        @Override
+        public boolean abortDeliveryPackage(
+                String tenantId, String principalId, String uploadId, String attemptId) {
+            ensureActive();
+            if (attemptId == null || !attemptId.matches("media-attempt-v1:[a-f0-9]{64}")) return false;
+            String expectedIdempotencyKey = "transcode-output:" + sha256(
+                    attemptId.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String key = key(tenantId, uploadId);
+            synchronized (key.intern()) {
+                UploadSession current = uploads.get(key);
+                LocalUploadManifest manifest = manifests.get(key);
+                if (current == null || manifest == null || !manifest.deliveryPackage()
+                        || !current.principalId().equals(principalId)
+                        || !manifest.idempotencyKey().equals(expectedIdempotencyKey)
+                        || !attemptId.equals(manifest.metadata().get("attemptId"))) {
+                    return false;
+                }
+                if (current.status() == UploadStatus.OPEN) {
+                    UploadSession aborted = copy(current, current.bytesReceived(), current.nextChunkIndex(),
+                            UploadStatus.ABORTED);
+                    LocalUploadManifest abortedManifest = withSession(manifest, aborted);
+                    saveManifest(abortedManifest);
+                    manifests.put(key, abortedManifest);
+                    uploads.put(key, aborted);
+                } else if (current.status() != UploadStatus.ABORTED) {
+                    return false;
+                }
+
+                Path upload = uploadPath(uploadId);
+                if (Files.exists(upload, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    validateUploadFile(upload);
+                    try {
+                        Files.deleteIfExists(upload);
+                    } catch (IOException failure) {
+                        failedClosed.set(true);
+                        throw unavailable("abort staged delivery package", failure);
+                    }
+                }
+                return true;
+            }
         }
 
         @Override
@@ -152,6 +213,11 @@ public final class LocalMediaRuntimeSupport {
         @Override
         public UploadBeginResult beginWithDisposition(
                 UploadRequest request, String idempotencyKey, String workspaceId) {
+            return beginWithDisposition(request, idempotencyKey, workspaceId, false);
+        }
+
+        private UploadBeginResult beginWithDisposition(
+                UploadRequest request, String idempotencyKey, String workspaceId, boolean deliveryPackage) {
             ensureActive();
             java.util.Objects.requireNonNull(request, "request");
             requireIdempotencyKey(idempotencyKey);
@@ -167,9 +233,10 @@ public final class LocalMediaRuntimeSupport {
                     UploadSession session = uploads.get(key(request.tenantId(), existing.uploadId()));
                     if (session == null) throw new IllegalStateException("Media upload idempotency index is inconsistent");
                     LocalUploadManifest existingManifest = manifests.get(key(request.tenantId(), existing.uploadId()));
-                    if (existingManifest == null || !java.util.Objects.equals(existingManifest.workspaceId(), workspaceId)) {
+                    if (existingManifest == null || !java.util.Objects.equals(existingManifest.workspaceId(), workspaceId)
+                            || existingManifest.deliveryPackage() != deliveryPackage) {
                         throw new IllegalArgumentException(
-                                "Idempotency-Key was already used with a different workspace target");
+                                "Idempotency-Key was already used with a different upload target");
                     }
                     if (session.status() == UploadStatus.OPEN) {
                         Path source = uploadPath(session.uploadId());
@@ -199,7 +266,7 @@ public final class LocalMediaRuntimeSupport {
                         request.retention(), now, sessionExpiresAt, 0L, 0, UploadStatus.OPEN, request.metadata());
                 String uploadKey = key(request.tenantId(), uploadId);
                 LocalUploadManifest manifest = manifest(request, idempotencyKey, fingerprint, session,
-                        request.retention(), workspaceId, null, null, null, null);
+                        request.retention(), workspaceId, deliveryPackage, null, null, null, null);
                 saveManifest(manifest);
                 try { Files.createFile(uploadPath(uploadId)); }
                 catch (IOException failure) {
@@ -531,16 +598,18 @@ public final class LocalMediaRuntimeSupport {
 
         private LocalUploadManifest manifest(
                 UploadRequest request, String idempotencyKey, String fingerprint, UploadSession session,
-                Duration requestedRetention, String workspaceId, String artifactId, String artifactVersionId,
+                Duration requestedRetention, String workspaceId, boolean deliveryPackage,
+                String artifactId, String artifactVersionId,
                 Long artifactCreatedAt, Long artifactExpiresAt) {
-            return new LocalUploadManifest(workspaceId == null ? 2 : 3,
+            return new LocalUploadManifest(4,
                     session.tenantId(), session.principalId(), workspaceId, session.uploadId(),
                     request.fileName(), session.fileName(), session.contentType(), session.expectedSizeBytes(),
                     session.expectedSha256(), session.classification(), requestedRetention.getSeconds(),
                     requestedRetention.getNano(), session.createdAt().toEpochMilli(), session.expiresAt().toEpochMilli(),
                     session.bytesReceived(), session.nextChunkIndex(), List.of(), session.status().name(),
                     persistedUploadMetadata(request),
-                    idempotencyKey, fingerprint, artifactId, artifactVersionId, artifactCreatedAt, artifactExpiresAt);
+                    idempotencyKey, fingerprint, deliveryPackage, artifactId, artifactVersionId,
+                    artifactCreatedAt, artifactExpiresAt);
         }
 
         private static Map<String, Object> persistedUploadMetadata(UploadRequest request) {
@@ -586,7 +655,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     session.bytesReceived(), session.nextChunkIndex(), chunkReceipts, session.status().name(), manifest.metadata(),
-                    manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
+                    manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.deliveryPackage(), manifest.artifactId(),
                     manifest.artifactVersionId(), manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
         }
 
@@ -598,7 +667,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.FINALIZING.name(),
-                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), artifactId,
+                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.deliveryPackage(), artifactId,
                     MediaArtifact.issueVersionId(), artifactCreatedAt, artifactExpiresAt);
         }
 
@@ -608,7 +677,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.COMPLETED.name(),
-                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
+                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.deliveryPackage(), manifest.artifactId(),
                     manifest.artifactVersionId(), manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
         }
 
@@ -618,7 +687,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), manifest.status(),
-                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
+                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.deliveryPackage(), manifest.artifactId(),
                     artifactVersionId, manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
         }
 
@@ -680,11 +749,14 @@ public final class LocalMediaRuntimeSupport {
         }
 
         private void validateManifest(LocalUploadManifest manifest, Path path) {
-            if ((manifest.manifestVersion() != 2 && manifest.manifestVersion() != 3)
+            if ((manifest.manifestVersion() != 2 && manifest.manifestVersion() != 3
+                    && manifest.manifestVersion() != 4)
                     || (manifest.manifestVersion() == 2 && manifest.workspaceId() != null)
-                    || (manifest.manifestVersion() == 3 && checkedWorkspaceId(manifest.workspaceId()) == null)) {
+                    || (manifest.manifestVersion() == 3 && checkedWorkspaceId(manifest.workspaceId()) == null)
+                    || (manifest.manifestVersion() < 4 && manifest.deliveryPackage())) {
                 throw new IllegalStateException("Unsupported local Media manifest version or workspace attribution");
             }
+            if (manifest.workspaceId() != null) checkedWorkspaceId(manifest.workspaceId());
             String uploadId = checkedUuid(manifest.uploadId());
             if (!path.equals(manifestPath(uploadId))) throw new IllegalStateException("Local Media manifest identity/path mismatch");
             requireManifestText(manifest.tenantId(), "tenantId");
@@ -885,6 +957,7 @@ public final class LocalMediaRuntimeSupport {
                 long createdAt, long expiresAt, long bytesReceived, int nextChunkIndex,
                 List<ChunkReceipt> chunkReceipts, String status,
                 Map<String, Object> metadata, String idempotencyKey, String requestFingerprint,
+                boolean deliveryPackage,
                 String artifactId, String artifactVersionId, Long artifactCreatedAt, Long artifactExpiresAt) {
             UploadSession session() {
                 return new UploadSession(uploadId, tenantId, principalId, fileName, contentType,
@@ -1263,6 +1336,7 @@ public final class LocalMediaRuntimeSupport {
 
     public static final class StreamStore implements MediaStreamSessionStore {
         private final ConcurrentMap<String, StoredStream> sessions = new ConcurrentHashMap<>();
+        private final ConcurrentMap<String, String> workspaceIds = new ConcurrentHashMap<>();
         @Override public String storeId() { return "local-stream-store"; }
         @Override public boolean supportsSourcePresentationTimeCheckpoint() { return true; }
         int sessionCount() { return sessions.size(); }
@@ -1292,6 +1366,23 @@ public final class LocalMediaRuntimeSupport {
                 throw new IllegalStateException("Media stream session already exists");
             }
             return session;
+        }
+        @Override public StreamSession createWithLifecycleIntent(
+                StreamSession session, String tokenHash, MediaLifecycleEventIntent event, String workspaceId) {
+            if (event != null) {
+                throw new UnsupportedOperationException(
+                        "The local stream store does not atomically persist lifecycle events");
+            }
+            StreamSession created = create(session, tokenHash);
+            if (workspaceId != null && workspaceIds.putIfAbsent(
+                    key(session.tenantId(), session.sessionId()), workspaceId) != null) {
+                sessions.remove(key(session.tenantId(), session.sessionId()));
+                throw new IllegalStateException("Media stream workspace attribution already exists");
+            }
+            return created;
+        }
+        @Override public Optional<String> lifecycleWorkspaceId(String tenantId, String sessionId) {
+            return Optional.ofNullable(workspaceIds.get(key(tenantId, sessionId)));
         }
         @Override public Optional<StreamSession> find(String tenantId, String sessionId) {
             return Optional.ofNullable(sessions.get(key(tenantId, sessionId))).map(StoredStream::session);
@@ -1543,7 +1634,7 @@ public final class LocalMediaRuntimeSupport {
         @Override public boolean durable() { return false; }
         @Override public boolean productionEligible() { return false; }
         @Override public boolean ready() { return true; }
-        @Override public void close() { sessions.clear(); }
+        @Override public void close() { sessions.clear(); workspaceIds.clear(); }
 
         private void requireToken(StreamSession session, String tokenHash) {
             if (!tokenMatches(session.tenantId(), session.sessionId(), tokenHash)) {

@@ -70,17 +70,20 @@ class MediaDevRigHttpTest {
     private final Map<String, RightsBinding> admitted = new ConcurrentHashMap<>();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final AtomicInteger rightsChecks = new AtomicInteger();
+    private final AtomicInteger revokeOnRightsCheck = new AtomicInteger(Integer.MAX_VALUE);
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
-            rightsChecks.incrementAndGet();
+            int check = rightsChecks.incrementAndGet();
             RightsBinding binding = admitted.get(request.artifactId());
             if (binding == null || !binding.versionId().equals(request.artifactVersion())
                     || !binding.sha256().equals(request.contentSha256())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
-            if (revoked.get()) return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            if (revoked.get() || check == revokeOnRightsCheck.get()) {
+                return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            }
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
@@ -331,6 +334,30 @@ class MediaDevRigHttpTest {
             HttpResponse<String> text = send(base, "POST", RENDERS, body("tex-3", textured(notImage), 14), OWNER, PERMISSIONS);
             assertThat(text.statusCode()).as(text.body()).isEqualTo(422);
             assertThat(text.body()).contains("ASSET_NOT_SUPPORTED");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void textureRightsRevokedDuringRenderPreventAnyOutputRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            MediaArtifact texture = upload(runtime, "revoked-during-rig.png", "image/png", png());
+            admit(texture);
+            rightsChecks.set(0);
+            revokeOnRightsCheck.set(2);
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> response = send(base, "POST", RENDERS,
+                    body("revoke-during-rig", textured(texture), 14), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(403);
+            assertThat(object(read(response.body()).get("error"))).containsEntry("code", "RIGHTS_NOT_ADMITTED");
+            assertThat(rightsChecks).as("admission before source read and recheck before publication").hasValue(2);
+            assertThat(artifactCount(runtime)).as("revoked render was not registered").isEqualTo(before);
         } finally {
             server.stop(0);
         }

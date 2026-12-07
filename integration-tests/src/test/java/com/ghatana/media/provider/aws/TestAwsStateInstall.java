@@ -14,6 +14,14 @@ public final class TestAwsStateInstall {
     private TestAwsStateInstall() { }
 
     public static AutoCloseable install(Map<String, String> environment) {
-        return MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+        AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+        MediaAwsPostgresqlRuntimeState lease = MediaAwsPostgresqlRuntimeState.acquire();
+        return () -> {
+            try {
+                lease.release();
+            } finally {
+                installed.close();
+            }
+        };
     }
 }

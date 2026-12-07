@@ -95,6 +95,8 @@ class MediaDevAnimationIT {
             // The launcher gets a wrapper that execs the real FFmpeg unless a mode file asks for a fault on an encode.
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, Path.of(ffmpeg()));
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // This DEV_ONLY journey requires core execution readiness while full-product feed/policy readiness stays false.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
@@ -162,7 +164,19 @@ class MediaDevAnimationIT {
             assertThat(manifest.path("frames")).hasSize(FRAMES);
             assertThat(manifest.path("assets")).hasSize(1);
             assertThat(manifest.path("assets").path(0).path("rights").path("verdict").asString()).isEqualTo("ADMITTED");
-            assertThat(created.path("videoLineage").path("parent").path("artifactId").asString()).isEqualTo(assetA);
+            String assetSha = sha256(stickerA);
+            JsonNode manifestAsset = manifest.path("assets").path(0);
+            assertThat(manifestAsset.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(manifestAsset.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(manifestAsset.path("sha256").asString()).isEqualTo(assetSha);
+            JsonNode sourceLineage = created.path("videoLineage").path("sources").path(0);
+            assertThat(sourceLineage.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(sourceLineage.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(sourceLineage.path("sha256").asString()).isEqualTo(assetSha);
+            JsonNode parentLineage = created.path("videoLineage").path("parent");
+            assertThat(parentLineage.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(parentLineage.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(parentLineage.path("sha256").asString()).isEqualTo(assetSha);
 
             // ---- independent verification of the STORED bytes ----
             byte[] mp4 = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, videoId));
@@ -296,6 +310,43 @@ class MediaDevAnimationIT {
             String attestationB = attest(port, tenant, token, assetB, versionB, "B");
             Map<String, Object> goldenWithB = goldenSpec(assetB, versionB);
 
+            // ---- explicit cancellation before registration; the same requestId can then complete exactly once ----
+            String cancelRequestId = "cancel-animation-" + run;
+            String cancelBody = request(cancelRequestId, goldenWithB, 14);
+            String cancelToken = issueDevToken(tenant, principal, "media:job:cancel");
+            assertThat(rows(tenant, principal, cancelRequestId)).isZero();
+            wrapper.mode("hang");
+            CompletableFuture<HttpResponse<String>> cancellable = sendAsync(port, tenant, token, cancelBody);
+            try {
+                MediaDevFaultInjector.awaitDescendant(launcher, "sleep 3600", Duration.ofSeconds(120));
+                HttpResponse<String> cancelAccepted = send(port, tenant, cancelToken, "POST",
+                        RENDERS + "/" + cancelRequestId + "/cancel", "{}");
+                assertThat(cancelAccepted.statusCode()).as(cancelAccepted.body()).isEqualTo(200);
+                JsonNode cancelView = JSON.readTree(cancelAccepted.body());
+                assertThat(cancelView.path("requestId").asString()).isEqualTo(cancelRequestId);
+                assertThat(cancelView.path("cancelRequested").asBoolean()).isTrue();
+                HttpResponse<String> cancelled = cancellable.get(2, TimeUnit.MINUTES);
+                assertThat(cancelled.statusCode()).as(cancelled.body()).isEqualTo(409);
+                assertThat(cancelled.body()).contains("ANIMATION_RENDER_CANCELLED", "CANCELLED");
+                assertThat(rows(tenant, principal, cancelRequestId)).as("cancelled render registered no outputs").isZero();
+                HttpResponse<String> cancelAgain = send(port, tenant, cancelToken, "POST",
+                        RENDERS + "/" + cancelRequestId + "/cancel", "{}");
+                assertThat(cancelAgain.statusCode()).as("completed cancellation is no longer in flight").isEqualTo(404);
+            } finally {
+                wrapper.mode("ok");
+                if (!cancellable.isDone()) {
+                    for (ProcessHandle child : MediaDevFaultInjector.descendants(launcher)) {
+                        if (child.isAlive()) child.destroyForcibly();
+                    }
+                }
+            }
+            JsonNode cancelRetry = render(port, tenant, token, cancelBody, 201);
+            assertThat(cancelRetry.path("replayed").asBoolean()).isFalse();
+            assertThat(rows(tenant, principal, cancelRequestId)).as("retry registered exactly a video and manifest").isEqualTo(2);
+            JsonNode cancelReplay = render(port, tenant, token, cancelBody, 200);
+            assertThat(cancelReplay.path("renderId").asString()).isEqualTo(cancelRetry.path("renderId").asString());
+            assertThat(rows(tenant, principal, cancelRequestId)).as("replay created no extra artifacts").isEqualTo(2);
+
             // ---- the real encoder killed mid-render: UNKNOWN, nothing registered, then exactly one registration on retry ----
             Map<String, Object> killSpec = goldenSpec(assetB, versionB);
             wrapper.mode("hang");
@@ -340,6 +391,25 @@ class MediaDevAnimationIT {
             assertThat(render(port, tenant, token, crashBody, 200).path("renderId").asString())
                     .isEqualTo(afterCrash.path("renderId").asString());
             assertThat(rows(tenant, principal, "kill-launcher-" + run)).as("exactly one video and one manifest").isEqualTo(2);
+            JsonNode reopenedCrash = get(port, tenant, token, RENDERS + "/" + afterCrash.path("renderId").asString(), 200);
+            assertThat(reopenedCrash.path("manifest").path("frameSetSha256").asString())
+                    .isEqualTo(afterCrash.path("manifest").path("frameSetSha256").asString());
+            assertThat(reopenedCrash.path("video")).isEqualTo(afterCrash.path("video"));
+            assertThat(reopenedCrash.path("manifestArtifact")).isEqualTo(afterCrash.path("manifestArtifact"));
+            assertThat(reopenedCrash.path("videoLineage")).isEqualTo(afterCrash.path("videoLineage"));
+            MediaDevLiveFixtures.StoredArtifact reopenedCrashVideo = storedArtifact(POSTGRES, tenant, principal,
+                    reopenedCrash.path("video").path("artifactId").asString());
+            assertThat(reopenedCrashVideo.versionId()).isEqualTo(reopenedCrash.path("video").path("artifactVersionId").asString());
+            assertThat(reopenedCrashVideo.sha256()).isEqualTo(reopenedCrash.path("video").path("sha256").asString());
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashVideo)))
+                    .isEqualTo(reopenedCrash.path("video").path("sha256").asString());
+            MediaDevLiveFixtures.StoredArtifact reopenedCrashManifest = storedArtifact(POSTGRES, tenant, principal,
+                    reopenedCrash.path("manifestArtifact").path("artifactId").asString());
+            assertThat(reopenedCrashManifest.versionId())
+                    .isEqualTo(reopenedCrash.path("manifestArtifact").path("artifactVersionId").asString());
+            assertThat(reopenedCrashManifest.sha256()).isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashManifest)))
+                    .isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
 
             // ---- restart: replay of the first render and determinism across the restart ----
             JsonNode replayAfterRestart = render(port, tenant, token, request("kill-encoder-" + run, killSpec, 14), 200);

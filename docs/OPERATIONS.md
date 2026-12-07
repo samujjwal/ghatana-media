@@ -208,14 +208,44 @@ the verified principal must own the exact report and have
       < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
 
 Review `PLAN_VALID` (or `ALREADY_REGISTERED_EXACT` on an exact replay) and the
-source/report references before repeating the command with `apply`. This command
-accepts only Media-generated `DEV_ONLY` master reports that verify to a
-source-holder-owned nonhuman WAV; it writes an `ORIGINAL_NONHUMAN` record with
-human consent explicitly not applicable. Provisioning any other source asset
-requires the actual owner-controlled rights and consent record plus an exact
-current policy rule. Shared membership and a development identity do not create
-those records, and the development record does not assert legal clearance or
-production approval.
+source/report references before repeating the command with `apply`. This
+report-backed path remains limited to Media-generated `DEV_ONLY` master reports
+that verify to a source-holder-owned nonhuman WAV; it writes an
+`ORIGINAL_NONHUMAN` record with human consent explicitly not applicable.
+
+For an owner-supplied artifact version, use the same entry point's `source` mode.
+It binds the authenticated source owner to the exact tenant, artifact, opaque
+version, content SHA-256, persisted workspace, and owner-supplied source-clock,
+provenance, operation, purpose, region, retention and expiry values. It streams
+the registered bytes and verifies the length and SHA-256 before `apply` can
+write a source-rights record. Supported content types are read from the exact
+artifact record; this mode handles WAV and non-WAV sources.
+
+    launcher/build/install/launcher/bin/media-dev-source-rights plan \
+      --source-artifact-id "$MEDIA_SOURCE_ARTIFACT_ID" \
+      --source-version-id "$MEDIA_SOURCE_VERSION_ID" \
+      --source-kind "$MEDIA_SOURCE_KIND" \
+      --human-consent-disposition "$MEDIA_HUMAN_CONSENT_DISPOSITION" \
+      --consent-decision-id "$MEDIA_CONSENT_DECISION_ID" \
+      --source-clock-evidence-ref "$MEDIA_SOURCE_CLOCK_EVIDENCE_REF" \
+      --provenance-ref "$MEDIA_SOURCE_PROVENANCE_REF" \
+      --operation "$OWNER_APPROVED_OPERATION" \
+      --purpose "$OWNER_APPROVED_PURPOSE" \
+      --region "$OWNER_APPROVED_REGION" \
+      --provider-retention "$OWNER_APPROVED_PROVIDER_RETENTION" \
+      --expires-at "$OWNER_APPROVED_EXPIRY" \
+      --correlation-id "$MEDIA_SOURCE_RIGHTS_CORRELATION_ID" \
+      < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
+
+Use `ORIGINAL_NONHUMAN` with `NOT_APPLICABLE_HUMAN_CONSENT` and an empty
+`--consent-decision-id` only for an owner-attested nonhuman source. A
+`HUMAN_RECORDING` or `THIRD_PARTY` source requires `REQUIRED` and the actual
+source-owner consent decision ID. The command records the supplied reference;
+it does not issue consent. Processing still fails closed unless the exact
+consent decision is current for the requested purpose and the current policy
+allows the operation. The development source-rights record does not assert
+legal clearance or production approval. Shared membership and a development
+identity do not create source-owner rights or consent.
 
 ## Health, readiness, and routes
 

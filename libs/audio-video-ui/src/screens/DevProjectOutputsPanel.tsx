@@ -178,7 +178,7 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
   const requestRender = async (): Promise<void> => {
     if (!renderEnabled || !timelineId) return;
     const attempt = attemptFor(renderAttempt, fingerprint);
-    const expected = { projectId: project.projectId, revisionId: revision.revisionId, format };
+    const expected = { projectId: project.projectId, revisionId: revision.revisionId, timelineId, format };
     setPending("render"); setRenderOutcome(null);
     setRenderMessage(`Requesting ${format.toUpperCase()} render of exact revision ${revision.revisionId}…`);
     try {

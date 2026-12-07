@@ -121,6 +121,11 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             environment.put("PLATFORM_JWT_ACTIVE_KEY_ID", "key-1");
             environment.put("JWT_AUDIENCE", "shared-services");
             environment.put("JWT_PURPOSE", "service-auth");
+            // These isolated integration journeys exercise many fresh, scope-specific membership checks. Keep the
+            // gateway's real limiter enabled while setting a test-host budget high enough not to throttle the journey
+            // itself; dedicated Auth Gateway tests cover the production default and 429 behavior.
+            environment.put("RATE_LIMIT_REQUESTS_PER_MINUTE", "1000");
+            environment.put("RATE_LIMIT_BURST_SIZE", "1000");
             environment.put("AUTH_CORS_ALLOW_CREDENTIALS", "false");
             environment.put("AUTH_SHUTDOWN_DRAIN_MS", "1000");
             environment.put("TRACING_ENABLED", "false");

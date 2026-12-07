@@ -440,7 +440,7 @@ final class MediaDevMasterRuntime {
         details.put("reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
         throw new MasterRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
-                "an uploaded stem has no current PROCESSING rights and consent admission; nothing was mixed", details);
+                "an uploaded stem has no current PROCESSING rights and consent admission; no output was registered", details);
     }
 
     private Loaded load(String tenantId, String principalId, Resolved resolved) {
@@ -594,6 +594,10 @@ final class MediaDevMasterRuntime {
         String sourceClockId = MediaDevSourceClockEvidence.clockId(sourceClockEvidence);
         String sourceClockEvidenceRef = MediaDevSourceClockEvidence.evidenceRef(sourceClockEvidence);
 
+        // Rights may be revoked while the bounded mix and FLAC encode are running. Recheck the exact
+        // uploaded source versions and admission snapshots before any sibling output is registered.
+        revalidateUploadedStemRights(tenantId, loaded.values());
+
         Map<String, Object> shared = new LinkedHashMap<>();
         shared.put("masterSchema", SCHEMA_MASTER);
         shared.put("scope", "DEV_ONLY");
@@ -655,6 +659,20 @@ final class MediaDevMasterRuntime {
         MediaArtifact report = registerOne(context, tenantId, principalId, keyBase + ":report", json(document),
                 "application/json", "master-report.json", reportLineage);
         return new MasterResult(wavArtifact, flacArtifact, report, document, false);
+    }
+
+    private void revalidateUploadedStemRights(String tenantId, Iterable<Loaded> loaded) {
+        for (Loaded stem : loaded) {
+            if (stem.resolved().generated()) continue;
+            Resolution current = admit(tenantId, stem.resolved().artifact(), stem.resolved().firstPath()
+                    + ".artifactId");
+            if (!current.equals(stem.resolved().resolution())) {
+                throw new MasterRefusedException(409, "RIGHTS_CHANGED",
+                        "an uploaded stem's PROCESSING admission changed before output registration; nothing was registered",
+                        Map.of("path", stem.resolved().firstPath() + ".artifactId",
+                                "artifactId", stem.resolved().artifact().artifactId()));
+            }
+        }
     }
 
     private MasterResult replayMaster(MediaDevProjectRenderRuntime.RegistrationContext context,

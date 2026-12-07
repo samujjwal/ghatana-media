@@ -1,7 +1,5 @@
 package com.ghatana.media.integration;
 
-import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
-import com.ghatana.tts.local.LocalKokoroTtsProvider;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -39,11 +37,11 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 
 /**
  * Real Chromium drives the Explorer "Audio restoration A/B" page against a real launcher process (PostgreSQL + S3)
- * with real Kokoro clean speech, known degradations, real FFmpeg restoration and a real Whisper transcript diff. The
- * browser checks the host's numbers on screen, plays verified source and restored clips through one player that switches
- * at the same position (mouse, then keyboard only), and checks focus, labels and the phone layout. The Java side then
- * re-derives the improvement and restarts the launcher to verify the exact stored artifacts and receipts. The
- * principal and statements are clearly synthetic TEST identities.
+ * with deterministic synthetic WAV fixtures, known degradations and real FFmpeg restoration. The browser checks the
+ * host's numbers on screen, plays verified source and restored clips through one player that switches at the same
+ * position (mouse, then keyboard only), and checks focus, labels and the phone layout. The Java side then re-derives the
+ * improvement and restarts the launcher to verify the exact stored artifacts and receipts. The principal and statements
+ * are clearly synthetic TEST identities; transcript diff is intentionally not requested for these non-speech fixtures.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -55,18 +53,8 @@ class MediaDevExplorerAudioRestorationLiveIT {
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
-    private static final String TEXT = "The quick brown fox jumps over the lazy dog. "
-            + "Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump.";
-
     @Test
     void explorerRestoresMeasuresAndSwitchesAbPlaybackOverVerifiedBytes() throws Exception {
-        Path root = modelRoot();
-        Map<String, String> speech = new HashMap<>(kokoroEnvironment(root));
-        speech.put("MEDIA_WHISPER_CPP_BIN", root.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
-        speech.put("MEDIA_WHISPER_CPP_THREADS", "8");
-        speech.put("MEDIA_KOKORO_WORKER", "true");
-        assumeTrue(LocalKokoroTtsProvider.fromEnvironment(speech).ready() && LocalWhisperCppSttProvider.fromEnvironment(speech).ready(),
-                "the verified local Kokoro-82M and Whisper installs are required");
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-explorer-audio-" + run;
@@ -87,23 +75,26 @@ class MediaDevExplorerAudioRestorationLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
-            environment.putAll(speech);
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
-            // Fixtures prepared through the real routes: Kokoro clean reference, known degradation as the source.
-            JsonNode synthesized = post(port, tenant, token, "/dev/v1/speech/syntheses",
-                    Map.of("requestId", "j07-ui-clean-" + run, "text", TEXT, "voice", "am_michael", "locale", "en"), 201);
-            String cleanId = synthesized.path("artifact").path("artifactId").asString();
-            String cleanVersion = synthesized.path("artifact").path("artifactVersionId").asString();
+            // Deterministic multi-tone TEST reference and seeded degradation, registered through the real upload route.
+            int sampleRate = 24_000;
+            short[] cleanSamples = deterministicReference(sampleRate, 8);
+            byte[] cleanFixtureBytes = wav(sampleRate, cleanSamples);
+            String cleanId = upload(port, tenant, principal, token, "j07-ui-reference-" + run,
+                    "reference.wav", "audio/wav", cleanFixtureBytes);
             var cleanArtifact = storedArtifact(POSTGRES, tenant, principal, cleanId);
-            assertThat(cleanArtifact.versionId()).isEqualTo(cleanVersion);
+            String cleanVersion = cleanArtifact.versionId();
             byte[] cleanBytes = s3Bytes(LOCALSTACK, bucket, cleanArtifact);
             Wav clean = decodeWithFfmpeg(cleanBytes);
+            assertThat(clean.sampleRate()).isEqualTo(sampleRate);
+            assertThat(clean.samples()).containsExactly(cleanSamples);
             byte[] degradedBytes = wav(clean.sampleRate(), degrade(clean.samples(), clean.sampleRate(), 12.0, 330.0, 0.6, 20261114L));
             String sourceId = upload(port, tenant, principal, token, "j07-ui-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
             var sourceArtifact = storedArtifact(POSTGRES, tenant, principal, sourceId);
@@ -113,7 +104,7 @@ class MediaDevExplorerAudioRestorationLiveIT {
                 JsonNode attestation = post(port, tenant, token, "/dev/v1/rights/attestations",
                         Map.of("artifactId", target[0], "artifactVersionId", target[1],
                                 "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                                "basis", "TEST: synthetic Kokoro clip and its test-generated degradation; no real person or rights"), 201);
+                                "basis", "TEST: deterministic synthetic PCM reference and its seeded test degradation; no real person or rights"), 201);
                 attestations.put(target[0], attestation.path("attestationId").asString());
             }
 
@@ -135,7 +126,6 @@ class MediaDevExplorerAudioRestorationLiveIT {
             env.put("MEDIA_DEV_AUDIO_SOURCE_VERSION", sourceVersion);
             env.put("MEDIA_DEV_AUDIO_REFERENCE_ID", cleanId);
             env.put("MEDIA_DEV_AUDIO_REFERENCE_VERSION", cleanVersion);
-            env.put("MEDIA_DEV_AUDIO_REFERENCE_TEXT", TEXT);
             browser = builder.start();
 
             JsonNode event;
@@ -175,7 +165,8 @@ class MediaDevExplorerAudioRestorationLiveIT {
             JsonNode comparison = get(port, tenant, token, comparisonPath, 200);
             JsonNode report = comparison.path("report");
             assertThat(report.path("verdict").path("overall").asString()).isEqualTo("IMPROVED");
-            assertThat(report.path("transcript").path("status").asString()).isEqualTo("MEASURED");
+            assertThat(report.path("transcript").path("status").asString()).isEqualTo("NOT_REQUESTED");
+            assertThat(event.path("comparisonRequest").has("transcript")).isFalse();
 
             // Reopen the browser-produced evidence using the same durable stores and a fresh launcher.
             stopLauncher(launcher);
@@ -242,6 +233,20 @@ class MediaDevExplorerAudioRestorationLiveIT {
             else System.err.println("Explorer audio restoration live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static short[] deterministicReference(int sampleRate, int seconds) {
+        short[] samples = new short[sampleRate * seconds];
+        for (int i = 0; i < samples.length; i++) {
+            double t = i / (double) sampleRate;
+            double envelope = 0.62 + 0.24 * Math.sin(2 * Math.PI * 0.41 * t)
+                    + 0.1 * Math.sin(2 * Math.PI * 0.17 * t);
+            double signal = 7_800 * Math.sin(2 * Math.PI * 223 * t)
+                    + 3_200 * Math.sin(2 * Math.PI * 617 * t)
+                    + 1_400 * Math.sin(2 * Math.PI * 1_319 * t);
+            samples[i] = (short) Math.round(envelope * signal);
+        }
+        return samples;
     }
 
     private static void assertReportArtifact(JsonNode reference, String artifactId, StoredArtifact expected) {

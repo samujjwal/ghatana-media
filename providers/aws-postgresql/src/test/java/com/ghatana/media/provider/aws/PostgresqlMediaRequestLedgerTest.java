@@ -23,6 +23,7 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.State;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.LiveSessionOutputParent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.LiveOutputConsentRefusedException;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
@@ -128,8 +129,10 @@ class PostgresqlMediaRequestLedgerTest {
             byte[] sourceBytes = captureWave();
             sourceBytes[sourceBytes.length - 1] = 1;
             String sourceSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sourceBytes));
-            var sourceUpload = artifacts.begin(new UploadRequest(tenant, principal, "source.wav", "audio/wav",
-                    sourceBytes.length, sourceSha, "INTERNAL", Duration.ofDays(1), Map.of()), "consent-source");
+            String sourceWorkspace = "live-consent-workspace-" + session;
+            var sourceUpload = artifacts.beginWithLifecycleIntent(new UploadRequest(tenant, principal, "source.wav", "audio/wav",
+                    sourceBytes.length, sourceSha, "INTERNAL", Duration.ofDays(1), Map.of()), "consent-source",
+                    "INTERNAL", "consent-source", sourceWorkspace).session();
             artifacts.append(tenant, principal, sourceUpload.uploadId(), 0, sourceBytes);
             var source = artifacts.complete(tenant, principal, sourceUpload.uploadId());
             String attestationId = "consent-1";
@@ -138,20 +141,11 @@ class PostgresqlMediaRequestLedgerTest {
                     "", "", Instant.now().plus(Duration.ofHours(1))));
             var consent = new ResolutionRequest(tenant, source.artifactId(), source.versionId(), source.sha256(), Scope.PROCESSING);
             List<String> attestations = List.of(attestationId);
-            Instant streamNow = Instant.now();
-            var opening = new StreamSession(tenant, session, principal, StreamKind.AUDIO, "local",
-                    StreamState.OPEN, -1, 0, 1024, 0, streamNow.plusSeconds(3600), streamNow, streamNow,
-                    null, Map.of(), 1, "", 0, StreamFinality.NONE, null, "", null, null, null,
-                    null, null, 0);
-            String parentWorkspace = "live-session-workspace-" + session;
-            var opened = new MediaLifecycleEventIntent("media:media.stream.opened:" + session + ":1",
-                    "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION, tenant, principal,
-                    "live-session-correlation-" + session, "", "stream-session", session, 1L,
-                    streamNow, "INTERNAL", Map.of("streamSessionId", session,
-                            "streamKind", "AUDIO", "streamState", "OPEN"));
-            try (var streams = new PostgresqlMediaStreamSessionStore()) {
-                streams.createWithLifecycleIntent(opening, "a".repeat(64), opened, parentWorkspace);
-            }
+            String parentWorkspace = artifacts.lifecycleWorkspaceId(tenant, principal, source.artifactId(), source.versionId())
+                    .orElse(null);
+            assertThat(parentWorkspace).isEqualTo(sourceWorkspace);
+            var parent = new LiveSessionOutputParent(tenant, principal, session, source.artifactId(), source.versionId(),
+                    source.sha256(), "PROCESSING", parentWorkspace);
             byte[] wav = captureWave();
             String wavSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wav));
             byte[] index = "{\"frames\":[]}".getBytes(StandardCharsets.UTF_8);
@@ -160,7 +154,7 @@ class PostgresqlMediaRequestLedgerTest {
             var metadata = Map.<String, Object>of("purpose", "live-session-output", "scope", "DEV_ONLY",
                     "liveSessionSchema", "media.dev.live-session.v1", "sessionId", session,
                     "consentArtifactId", source.artifactId(), "consentArtifactVersionId", source.versionId(),
-                    "consentScope", "PROCESSING", "consentAttestationIds", attestations);
+                    "consentSha256", source.sha256(), "consentScope", "PROCESSING", "consentAttestationIds", attestations);
             var wavMetadata = new HashMap<>(metadata);
             wavMetadata.put("kind", "LIVE_SESSION_WAV");
             var indexMetadata = new HashMap<>(metadata);
@@ -180,10 +174,31 @@ class PostgresqlMediaRequestLedgerTest {
             assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
                     wavRequest, wavKey, "INTERNAL", session, "wrong-parent-workspace"))
                     .isInstanceOf(IllegalArgumentException.class);
+            var wrongTenantParent = new LiveSessionOutputParent("other-tenant", principal, session,
+                    source.artifactId(), source.versionId(), source.sha256(), "PROCESSING", parentWorkspace);
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, wrongTenantParent)).isInstanceOf(SecurityException.class);
+            var wrongSessionParent = new LiveSessionOutputParent(tenant, principal,
+                    "ls-fedcba9876543210fedcba98", source.artifactId(), source.versionId(), source.sha256(),
+                    "PROCESSING", parentWorkspace);
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, wrongSessionParent)).isInstanceOf(SecurityException.class);
+            var wrongPrincipalParent = new LiveSessionOutputParent(tenant, "other-principal", session,
+                    source.artifactId(), source.versionId(), source.sha256(), "PROCESSING", parentWorkspace);
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, wrongPrincipalParent)).isInstanceOf(SecurityException.class);
+            var forgedWorkspaceParent = new LiveSessionOutputParent(tenant, principal, session, source.artifactId(),
+                    source.versionId(), source.sha256(), "PROCESSING", "forged-workspace");
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, forgedWorkspaceParent)).isInstanceOf(SecurityException.class);
             var wavUpload = artifacts.beginLiveSessionOutput(
-                    wavRequest, wavKey, "INTERNAL", session, parentWorkspace).session();
+                    wavRequest, wavKey, "INTERNAL", session, parent).session();
             var indexUpload = artifacts.beginLiveSessionOutput(
-                    indexRequest, indexKey, "INTERNAL", session, parentWorkspace).session();
+                    indexRequest, indexKey, "INTERNAL", session, parent).session();
+            assertThat(artifacts.lifecycleWorkspaceId(tenant, principal, wavUpload.uploadId()))
+                    .contains(sourceWorkspace);
+            assertThat(artifacts.lifecycleWorkspaceId(tenant, principal, indexUpload.uploadId()))
+                    .contains(sourceWorkspace);
             artifacts.append(tenant, principal, wavUpload.uploadId(), 0, wav);
             artifacts.append(tenant, principal, indexUpload.uploadId(), 0, index);
 
@@ -199,6 +214,12 @@ class PostgresqlMediaRequestLedgerTest {
             beforeConsentLock.set(() -> assertThat(rights.revoke(tenant, attestationId,
                     new Revocation(principal, Instant.now(), "revoke before atomic publication"))).isEqualTo(RevokeResult.REVOKED));
             assertThatThrownBy(() -> artifacts.completeLiveSessionOutputs(principal, session, wavUpload.uploadId(),
+                    indexUpload.uploadId(), consent, attestations)).isInstanceOf(IllegalArgumentException.class);
+            var wrongConsentParent = new LiveSessionOutputParent(tenant, principal, session, source.artifactId(),
+                    source.versionId(), "f".repeat(64), "PROCESSING", parentWorkspace);
+            assertThatThrownBy(() -> artifacts.completeLiveSessionOutputs(wrongConsentParent, wavUpload.uploadId(),
+                    indexUpload.uploadId(), consent, attestations)).isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> artifacts.completeLiveSessionOutputs(parent, wavUpload.uploadId(),
                     indexUpload.uploadId(), consent, attestations)).isInstanceOf(LiveOutputConsentRefusedException.class);
             assertThat(beforeConsentLock.get()).isNull();
             for (String key : List.of(wavKey, indexKey)) {

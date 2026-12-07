@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -637,6 +638,45 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void rightsRevokedDuringMasteringPreventAnyOutputRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        Set<String> granted = ConcurrentHashMap.newKeySet();
+        AtomicInteger resolutions = new AtomicInteger();
+        RightsConsentResolver revokeAfterAdmission = new RightsConsentResolver() {
+            @Override public String resolverId() { return "test-revoke-during-master"; }
+            @Override public boolean ready() { return true; }
+            @Override public Resolution resolve(ResolutionRequest request) {
+                if (!granted.contains(request.artifactId())) {
+                    return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
+                }
+                if (resolutions.incrementAndGet() == 1) {
+                    return new Resolution(Verdict.ADMITTED, Set.of(), List.of("initial-" + request.artifactId()), resolverId());
+                }
+                return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            }
+        };
+        HttpServer server = server(runtime, revokeAfterAdmission);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "revoked-during-master.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 1, tonePcm(48_000, 220, 72_000))));
+            granted.add(source.artifactId());
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> response = send(base, "POST", MASTERS,
+                    masterBody("rights-revoked-during-master", List.of(
+                            placementOf(source, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(403);
+            assertThat(object(read(response.body()).get("error"))).containsEntry("code", "RIGHTS_NOT_ADMITTED");
+            assertThat(resolutions).hasValue(2);
+            assertThat(artifactCount(runtime)).as("revoked output was not registered").isEqualTo(before);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void masterRejectsMixedWorkspaceStemsBeforeRightsResolutionOrRegistration() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);
@@ -876,11 +916,15 @@ class MediaDevMasterHttpTest {
     }
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
+        return server(runtime, resolver);
+    }
+
+    private HttpServer server(MediaRuntime runtime, RightsConsentResolver rightsResolver) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         ownerWorkspaceId = projects.workspaceId(TENANT, OWNER);
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
-        MediaDevMasterRuntime masters = new MediaDevMasterRuntime(runtime, ffmpeg, resolver,
+        MediaDevMasterRuntime masters = new MediaDevMasterRuntime(runtime, ffmpeg, rightsResolver,
                 MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevMasters(masters);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",

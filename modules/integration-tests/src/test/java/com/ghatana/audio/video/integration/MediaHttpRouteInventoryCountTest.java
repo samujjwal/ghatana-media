@@ -13,10 +13,10 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Guards the CT-01 observed HTTP route denominator without creating a second registry. */
+/** Guards the current HTTP route denominator without creating a second registry. */
 class MediaHttpRouteInventoryCountTest {
 
-    private static final int OBSERVED_HTTP_ROUTE_COUNT = 30;
+    private static final int CURRENT_HTTP_ROUTE_COUNT = 38;
     private static final Path OPENAPI_RELATIVE_PATH = Path.of("contracts/openapi/media.yaml");
     private static final Path ROUTE_MANIFEST_RELATIVE_PATH = Path.of("config/route-manifest.json");
     private static final Set<String> HTTP_METHODS = Set.of(
@@ -25,13 +25,13 @@ class MediaHttpRouteInventoryCountTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void openApiAndRuntimeManifestRetainTheObservedThirtyRouteDenominator() throws IOException {
+    void openApiAndRuntimeManifestRetainTheCurrentThirtyEightRouteDenominator() throws IOException {
         Path root = findRepositoryRoot();
         JsonNode openApi = YAML.readTree(Files.readString(root.resolve(OPENAPI_RELATIVE_PATH)));
         JsonNode routeManifest = JSON.readTree(Files.readString(root.resolve(ROUTE_MANIFEST_RELATIVE_PATH)));
 
-        assertThat(countOpenApiRoutes(openApi)).isEqualTo(OBSERVED_HTTP_ROUTE_COUNT);
-        assertThat(routeManifest.path("routes").size()).isEqualTo(OBSERVED_HTTP_ROUTE_COUNT);
+        assertThat(countOpenApiRoutes(openApi)).isEqualTo(CURRENT_HTTP_ROUTE_COUNT);
+        assertThat(routeManifest.path("routes").size()).isEqualTo(CURRENT_HTTP_ROUTE_COUNT);
     }
 
     private static int countOpenApiRoutes(JsonNode openApi) {

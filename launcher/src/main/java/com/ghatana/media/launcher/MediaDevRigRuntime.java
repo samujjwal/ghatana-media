@@ -530,7 +530,7 @@ final class MediaDevRigRuntime {
         details.put("reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
         throw new RigRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
-                "a texture asset has no current PROCESSING rights and consent admission; nothing was rendered", details);
+                "a texture asset has no current PROCESSING rights and consent admission; no output was registered", details);
     }
 
     // ------------------------------------------------------------------ production
@@ -943,6 +943,7 @@ final class MediaDevRigRuntime {
                             String frameSetSha, List<Map<String, Object>> frames, Map<String, Object> verification,
                             Map<String, Object> quality, long timescale, List<ResolvedAsset> assets, byte[] mp4,
                             GlbArtifact glb, MediaDevRenderCancellation cancellation) {
+        revalidateAssetRights(tenantId, assets);
         if (!cancellation.beginCommit()) throw new RigCancelledException();
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
@@ -1077,6 +1078,17 @@ final class MediaDevRigRuntime {
         MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(), manifestBytes,
                 "application/json", "json", "rig-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
         return new Render(video, glbArtifact, manifestArtifact, manifest, videoLineage, glbLineage, false);
+    }
+
+    private void revalidateAssetRights(String tenantId, List<ResolvedAsset> assets) {
+        for (ResolvedAsset asset : assets) {
+            Resolution current = admit(tenantId, asset.artifact(), asset.ref().path());
+            if (!current.equals(asset.resolution())) {
+                throw new RigRefusedException(409, "RIGHTS_CHANGED",
+                        "a texture asset's PROCESSING admission changed before output registration; nothing was published",
+                        Map.of("path", asset.ref().path(), "artifactId", asset.artifact().artifactId()));
+            }
+        }
     }
 
     private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,

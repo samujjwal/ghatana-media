@@ -65,6 +65,7 @@ class MediaDevSourceRightsProvisioningIT {
         String subject = "owner-source-rights-" + run;
         String bucket = "media-rights-" + run.substring(0, 16);
         String schema = "media_dev_rights_provision_" + run;
+        String workspaceId = "workspace-source-rights-" + run;
         String principal = "";
         int mediaPort;
         try (var socket = new java.net.ServerSocket(0)) { mediaPort = socket.getLocalPort(); }
@@ -95,6 +96,7 @@ class MediaDevSourceRightsProvisioningIT {
             environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
             environment.put("MEDIA_OIDC_REQUIRED", "true");
             environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", OPERATOR_PERMISSION);
+            environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             String token = issueOwnerToken(signingKey, issuer, tenant, subject);
 
             CommandResult generated = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
@@ -167,6 +169,83 @@ class MediaDevSourceRightsProvisioningIT {
             assertThat(conflict.exitCode()).as(conflict.output()).isNotZero();
             assertThat(conflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
             assertThat(sourceRecordCount(tenant, wavId, wavVersion)).isEqualTo(1);
+
+            CommandResult uploadedImage = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "image-upload", List.of(run));
+            assertThat(uploadedImage.exitCode()).as(uploadedImage.output()).isZero();
+            JsonNode imageView = JSON.readTree(uploadedImage.output());
+            String imageId = imageView.path("artifactId").asString();
+            String imageVersion = imageView.path("artifactVersionId").asString();
+            String imageSha = imageView.path("sha256").asString();
+            assertThat(imageView.path("workspaceId").asString()).isEqualTo(workspaceId);
+            assertThat(imageView.path("contentType").asString()).isEqualTo("image/png");
+            var storedImage = storedArtifact(POSTGRES, tenant, principal, imageId);
+            assertThat(storedImage.versionId()).isEqualTo(imageVersion);
+            assertThat(storedImage.contentType()).isEqualTo("image/png");
+            assertThat(storedImage.sha256()).isEqualTo(imageSha);
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, storedImage))).isEqualTo(imageSha);
+            assertThat(artifactWorkspaceId(tenant, principal, imageId, imageVersion)).isEqualTo(workspaceId);
+
+            String consentReference = "synthetic-consent-reference-" + run;
+            String clockReference = "synthetic-owner-clock-" + run;
+            String provenanceReference = "synthetic-owner-provenance-" + run;
+            String expiry = Instant.now().plus(Duration.ofMinutes(20)).toString();
+            List<String> sourceOptions = List.of(
+                    "--source-artifact-id", imageId,
+                    "--source-version-id", imageVersion,
+                    "--source-kind", "THIRD_PARTY",
+                    "--human-consent-disposition", "REQUIRED",
+                    "--consent-decision-id", consentReference,
+                    "--source-clock-evidence-ref", clockReference,
+                    "--provenance-ref", provenanceReference,
+                    "--operation", "vision.inspect.v1",
+                    "--purpose", "dev.vision-inspection",
+                    "--region", "local-dev",
+                    "--provider-retention", "NONE",
+                    "--expires-at", expiry,
+                    "--correlation-id", "source-rights-owner-image-" + run);
+
+            // Synthetic fixture reference only; this test creates no real consent or rights decision.
+            CommandResult sourcePlan = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "plan", sourceOptions);
+            assertThat(sourcePlan.exitCode()).as(sourcePlan.output()).isZero();
+            JsonNode plannedSource = JSON.readTree(sourcePlan.output());
+            assertThat(plannedSource.path("status").asString()).isEqualTo("PLAN_VALID");
+            assertThat(plannedSource.path("source").asString())
+                    .isEqualTo(new MediaArtifactVersionReference(imageId, imageVersion).canonicalRef());
+            assertThat(plannedSource.path("sourceSha256").asString()).isEqualTo(imageSha);
+            assertThat(plannedSource.path("sourceKind").asString()).isEqualTo("THIRD_PARTY");
+            assertThat(plannedSource.path("consentDecisionId").asString()).isEqualTo(consentReference);
+            assertThat(plannedSource.path("rightsRecordPersisted").asBoolean()).isFalse();
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
+
+            CommandResult sourceApply = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "apply", sourceOptions);
+            assertThat(sourceApply.exitCode()).as(sourceApply.output()).isZero();
+            JsonNode appliedSource = JSON.readTree(sourceApply.output());
+            assertThat(appliedSource.path("status").asString()).isEqualTo("APPLIED");
+            assertThat(appliedSource.path("source").asString()).isEqualTo(plannedSource.path("source").asString());
+            assertThat(appliedSource.path("sourceSha256").asString()).isEqualTo(imageSha);
+            assertThat(appliedSource.path("sourceKind").asString()).isEqualTo("THIRD_PARTY");
+            assertThat(appliedSource.path("consentDecisionId").asString()).isEqualTo(consentReference);
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isEqualTo(1);
+            assertPersistedOwnerImageRecord(tenant, principal, imageId, imageVersion, imageSha,
+                    workspaceId, consentReference, clockReference, provenanceReference);
+
+            CommandResult sourceReplay = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "apply", sourceOptions);
+            assertThat(sourceReplay.exitCode()).as(sourceReplay.output()).isZero();
+            assertThat(JSON.readTree(sourceReplay.output()).path("status").asString())
+                    .isEqualTo("APPLIED_EXACT_REPLAY");
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isEqualTo(1);
+
+            List<String> changedSourceScope = new java.util.ArrayList<>(sourceOptions);
+            changedSourceScope.set(changedSourceScope.indexOf("dev.vision-inspection"), "dev.other-purpose");
+            CommandResult sourceConflict = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "apply", changedSourceScope);
+            assertThat(sourceConflict.exitCode()).as(sourceConflict.output()).isNotZero();
+            assertThat(sourceConflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
+            assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isEqualTo(1);
         } finally {
             if (idp != null) idp.stop(0);
             Files.deleteIfExists(commandLog);
@@ -219,7 +298,10 @@ class MediaDevSourceRightsProvisioningIT {
             }
             throw new AssertionError("Core source-rights provisioner timed out");
         }
-        return new CommandResult(process.exitValue(), Files.readString(output));
+        String captured = Files.readString(output);
+        String result = captured.lines().filter(line -> !line.isBlank() && !line.contains("\"instant\""))
+                .reduce((first, last) -> last).orElse("");
+        return new CommandResult(process.exitValue(), result);
     }
 
     private static long sourceRecordCount(String tenant, String artifactId, String version) throws Exception {
@@ -238,7 +320,7 @@ class MediaDevSourceRightsProvisioningIT {
             String version, String sha, String provenance, String clockEvidence) throws Exception {
         try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
                     POSTGRES.getUsername(), POSTGRES.getPassword());
-                var statement = connection.prepareStatement("SELECT source_sha256, principal_id, source_owner_id, "
+                var statement = connection.prepareStatement("SELECT source_version, source_sha256, principal_id, source_owner_id, "
                         + "source_kind, human_consent_disposition, consent_decision_id, allowed_operations_csv, "
                         + "allowed_purposes_csv, allowed_regions_csv, allowed_provider_retentions_csv, "
                         + "source_clock_evidence_ref, provenance_ref, registered_by, revocation_epoch, revoked_at "
@@ -248,6 +330,7 @@ class MediaDevSourceRightsProvisioningIT {
             statement.setString(3, version);
             try (var row = statement.executeQuery()) {
                 assertThat(row.next()).isTrue();
+                assertThat(row.getString("source_version")).isEqualTo(version);
                 assertThat(row.getString("source_sha256")).isEqualTo(sha);
                 assertThat(row.getString("principal_id")).isEqualTo(principal);
                 assertThat(row.getString("source_owner_id")).isEqualTo(principal);
@@ -260,6 +343,56 @@ class MediaDevSourceRightsProvisioningIT {
                 assertThat(row.getString("allowed_provider_retentions_csv")).isEqualTo("NONE");
                 assertThat(row.getString("source_clock_evidence_ref")).isEqualTo(clockEvidence);
                 assertThat(row.getString("provenance_ref")).isEqualTo(provenance);
+                assertThat(row.getString("registered_by")).isEqualTo(principal);
+                assertThat(row.getLong("revocation_epoch")).isZero();
+                assertThat(row.getObject("revoked_at")).isNull();
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    private static String artifactWorkspaceId(String tenant, String principal, String artifactId,
+            String version) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement("SELECT workspace_id FROM media_artifacts "
+                        + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, version);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                String workspace = row.getString(1);
+                assertThat(row.next()).isFalse();
+                return workspace;
+            }
+        }
+    }
+
+    private static void assertPersistedOwnerImageRecord(String tenant, String principal, String artifactId,
+            String version, String sha, String workspace, String consentReference,
+            String clockReference, String provenanceReference) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement("SELECT source_sha256, principal_id, source_owner_id, "
+                        + "source_kind, human_consent_disposition, consent_decision_id, source_workspace_id, "
+                        + "source_clock_evidence_ref, provenance_ref, registered_by, revocation_epoch, revoked_at "
+                        + "FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, version);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString("source_sha256")).isEqualTo(sha);
+                assertThat(row.getString("principal_id")).isEqualTo(principal);
+                assertThat(row.getString("source_owner_id")).isEqualTo(principal);
+                assertThat(row.getString("source_kind")).isEqualTo("THIRD_PARTY");
+                assertThat(row.getString("human_consent_disposition")).isEqualTo("REQUIRED");
+                assertThat(row.getString("consent_decision_id")).isEqualTo(consentReference);
+                assertThat(row.getString("source_workspace_id")).isEqualTo(workspace);
+                assertThat(row.getString("source_clock_evidence_ref")).isEqualTo(clockReference);
+                assertThat(row.getString("provenance_ref")).isEqualTo(provenanceReference);
                 assertThat(row.getString("registered_by")).isEqualTo(principal);
                 assertThat(row.getLong("revocation_epoch")).isZero();
                 assertThat(row.getObject("revoked_at")).isNull();

@@ -84,7 +84,6 @@ const sourceId = requiredEnv("MEDIA_DEV_AUDIO_SOURCE_ID");
 const sourceVersion = requiredEnv("MEDIA_DEV_AUDIO_SOURCE_VERSION");
 const referenceId = requiredEnv("MEDIA_DEV_AUDIO_REFERENCE_ID");
 const referenceVersion = requiredEnv("MEDIA_DEV_AUDIO_REFERENCE_VERSION");
-const referenceText = requiredEnv("MEDIA_DEV_AUDIO_REFERENCE_TEXT");
 
 let browser;
 try {
@@ -161,7 +160,6 @@ try {
   await page.getByRole("heading", { name: "Audio restoration A/B", level: 2 }).waitFor({ timeout: 30_000 });
   const status = await statusResponse.json();
   assert.equal(status.engine.ready, true, "the real FFmpeg engine must be ready on this host");
-  assert.equal(status.transcriptDiff.ready, true, "the real Whisper model must be ready on this host");
   await page.locator("[data-audio-engine-status]").getByText(/is ready/u).waitFor({ timeout: 10_000 });
   releaseObsoleteContext.resolve();
   await page.locator("body[data-obsolete-context-consumed=true]").waitFor();
@@ -192,12 +190,12 @@ try {
   await page.getByLabel(/^Noise reduction in dB/u).fill("20");
   await page.getByLabel(/^Noise floor in dB/u).fill("-40");
 
-  // 4. Restore and measure with the mouse: declip + 50 Hz dehum + denoise against the clean reference, with Whisper diff.
+  // 4. Restore and measure synthetic non-speech with the mouse. Keep transcript diff optional and unrequested.
   await page.getByLabel("Reference artifact id").fill(referenceId);
   await page.getByLabel("Reference opaque version ID").fill(referenceVersion);
   await page.getByLabel("Remove mains hum").selectOption("50");
-  await page.getByLabel(/Also diff the Whisper transcript/u).check();
-  await page.getByLabel(/^Known clean text/u).fill(referenceText);
+  const transcriptToggle = page.getByLabel(/Also diff the Whisper transcript/u);
+  assert.equal(await transcriptToggle.isChecked(), false, "synthetic tones are not sent through speech recognition");
   const restorePost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/audio/restorations" && response.request().method() === "POST", { timeout: 120_000 });
   const comparePost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/audio/comparisons" && response.request().method() === "POST", { timeout: 300_000 });
   await page.getByRole("button", { name: "Restore and measure", exact: true }).click();
@@ -207,6 +205,8 @@ try {
   const compareResponse = await comparePost;
   assert.equal(compareResponse.status(), 201);
   const compared = await compareResponse.json();
+  assert.equal(Object.hasOwn(compareResponse.request().postDataJSON(), "transcript"), false,
+    "synthetic non-speech comparison omits the optional transcript request");
   const result = page.locator("[data-audio-result]");
   await result.waitFor({ timeout: 300_000 });
   await page.locator("[data-audio-measurement]").waitFor({ timeout: 30_000 });
@@ -234,9 +234,8 @@ try {
   assert.match(await result.locator("[data-verdict-text]").textContent(), /closer to it than the source/u);
   assert.ok(metrics.restored.snrDb > metrics.source.snrDb, "SNR vs the clean reference rose");
   assert.ok(metrics.restored.clippedSamples < metrics.source.clippedSamples, "clipped samples fell");
-  const transcriptNote = await result.locator("[data-transcript-status='MEASURED']").textContent();
-  assert.match(transcriptNote, /word error rate/u);
-  assert.equal(compared.report.transcript.status, "MEASURED");
+  assert.equal(compared.report.transcript.status, "NOT_REQUESTED");
+  assert.equal(await result.locator("[data-transcript-status='NOT_REQUESTED']").textContent(), "No transcript diff was requested.");
   assert.ok((await result.locator("[data-filter-graph]").textContent()).includes("afftdn=nr=20.0:nf=-40.0"), "the exact filter graph is shown");
   assert.equal(await result.locator("[data-restored-version]").textContent(), restored.artifact.artifactVersionId);
 

@@ -531,7 +531,7 @@ public final class MediaDevAudioRestorationRuntime {
         if (input.declaredByteLength() != null && input.declaredByteLength() != source.sizeBytes()) {
             throw invalid("input1.payload.declaredByteLength does not match the exact source artifact version");
         }
-        String rightsEvidence = requireRights(tenantId, source);
+        Resolution rightsAdmission = requireRightsAdmission(tenantId, source);
         requireWavMetadata(source);
         byte[] sourceBytes = readContent(tenantId, principalId, source);
         MediaDevAudioWav.Pcm pcm = decode(source, sourceBytes);
@@ -562,14 +562,14 @@ public final class MediaDevAudioRestorationRuntime {
         lineage.put("noiseOnlyFrameRange", range.view());
         lineage.put("format", Map.of("sampleRate", pcm.sampleRate(), "channels", pcm.channels(), "bitsPerSample", 16,
                 "frames", pcm.frames()));
-        lineage.put("rightsDecision", rightsEvidence);
+        lineage.put("rightsDecision", rightsEvidence(rightsAdmission));
         lineage.put("note", "DEV_ONLY deterministic local candidate from the exact source version. Only the host PROCESSING rights resolver admits the source; "
                 + "optional input2 references are context and NOT_EVALUATED by this adapter. Caller-designated frame span was not inferred. "
                 + "Measurements are signal diagnostics only and do not establish perceived improvement or quality.");
         return ledger.run(tenantId, principalId, LANE_NOISE_SUPPRESSION, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, LANE_NOISE_SUPPRESSION),
                 () -> produceNoiseSuppression(context, tenantId, principalId, request, source, sourceBytes, pcm,
-                        engine, lineage),
+                        engine, lineage, rightsAdmission),
                 output -> List.of(new OutputRef("candidate", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
@@ -577,7 +577,8 @@ public final class MediaDevAudioRestorationRuntime {
     private AudioOutput produceNoiseSuppression(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                 String tenantId, String principalId, NoiseSuppressionRequest request,
                                                 MediaArtifact source, byte[] sourceBytes, MediaDevAudioWav.Pcm sourcePcm,
-                                                Map<String, Object> engine, Map<String, Object> baseLineage) {
+                                                Map<String, Object> engine, Map<String, Object> baseLineage,
+                                                Resolution rightsAdmission) {
         NoiseCandidate candidate = runRmsBlockGate(sourceBytes, source, sourcePcm, request.parameters());
         String comment = "ghatana-media DEV_ONLY RMS_BLOCK_GATE_V1 requestId=" + request.requestId()
                 + " source=sha256:" + source.sha256();
@@ -593,6 +594,7 @@ public final class MediaDevAudioRestorationRuntime {
         provenance.put("outputDigest", "sha256:" + outputSha);
         provenance.put("profileRef", PROFILE_RMS_BLOCK_GATE_V1);
         lineage.put("provenance", provenance);
+        revalidateRightsBeforeRegistration(tenantId, source, rightsAdmission);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "audio-restoration");
         String fileName = "noise-suppressed-" + safeName(source.artifactId()) + ".wav";
@@ -809,7 +811,7 @@ public final class MediaDevAudioRestorationRuntime {
                     "no absolute FFmpeg path is configured for DEV_ONLY audio restoration", Map.of());
         }
         MediaArtifact source = exactVersion(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        String rightsEvidence = requireRights(tenantId, source);
+        Resolution rightsAdmission = requireRightsAdmission(tenantId, source);
         requireWavMetadata(source);
         byte[] sourceBytes = readContent(tenantId, principalId, source);
         MediaDevAudioWav.Pcm pcm = decode(source, sourceBytes);
@@ -832,13 +834,13 @@ public final class MediaDevAudioRestorationRuntime {
         lineage.put("engine", engine);
         lineage.put("format", Map.of("sampleRate", pcm.sampleRate(), "channels", pcm.channels(), "bitsPerSample", 16,
                 "frames", pcm.frames()));
-        lineage.put("rightsDecision", rightsEvidence);
+        lineage.put("rightsDecision", rightsEvidence(rightsAdmission));
         lineage.put("note", "Engine output for the exact source version. The source version is unchanged and remains "
                 + "available. No perceptual-quality, rights, approval or delivery claim; measure with a comparison.");
         return ledger.run(tenantId, principalId, LANE_RESTORE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, LANE_RESTORE),
                 () -> produceRestoration(context, tenantId, principalId, request, source, sourceBytes, pcm,
-                        filterGraph, lineage),
+                        filterGraph, lineage, rightsAdmission),
                 output -> List.of(new OutputRef("restored", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
@@ -846,7 +848,7 @@ public final class MediaDevAudioRestorationRuntime {
     private AudioOutput produceRestoration(MediaDevProjectRenderRuntime.RegistrationContext context,
                                            String tenantId, String principalId, RestoreRequest request, MediaArtifact source,
                                            byte[] sourceBytes, MediaDevAudioWav.Pcm pcm, String filterGraph,
-                                           Map<String, Object> lineage) {
+                                           Map<String, Object> lineage, Resolution rightsAdmission) {
         // The registered artifact is content-addressed per tenant (unique sha256+size), so the WAV carries its own
         // provenance comment (validated request id and source digest): a second request never collides with the first.
         String provenance = "ghatana-media DEV_ONLY audio restoration requestId=" + request.requestId() + " source=sha256:" + source.sha256();
@@ -866,6 +868,7 @@ public final class MediaDevAudioRestorationRuntime {
             throw new AudioRefusedException(502, "AUDIO_RESTORATION_OUTPUT_INVALID",
                     "the engine produced silence from non-silent input; nothing was registered", Map.of());
         }
+        revalidateRightsBeforeRegistration(tenantId, source, rightsAdmission);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "audio-restoration");
         String sha = MediaDevProjectRenderRuntime.sha256Hex(restored);
@@ -966,8 +969,8 @@ public final class MediaDevAudioRestorationRuntime {
             throw new AudioRefusedException(422, "COMPARISON_LINEAGE_MISMATCH",
                     "the restored version is not a recorded restoration of the named source version", Map.of());
         }
-        String sourceRights = requireRights(tenantId, source);
-        String referenceRights = reference == null ? null : requireRights(tenantId, reference);
+        Resolution sourceRights = requireRightsAdmission(tenantId, source);
+        Resolution referenceRights = reference == null ? null : requireRightsAdmission(tenantId, reference);
         requireWavMetadata(source);
         requireWavMetadata(restored);
         if (reference != null) requireWavMetadata(reference);
@@ -996,7 +999,7 @@ public final class MediaDevAudioRestorationRuntime {
                                           String tenantId, String principalId, CompareRequest request, MediaArtifact source,
                                           MediaArtifact restored, MediaArtifact reference, MediaDevAudioWav.Pcm sourcePcm,
                                           MediaDevAudioWav.Pcm restoredPcm, MediaDevAudioWav.Pcm referencePcm,
-                                          String sourceRights, String referenceRights, LocalWhisperCppRunner whisper) {
+                                          Resolution sourceRights, Resolution referenceRights, LocalWhisperCppRunner whisper) {
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("schema", SCHEMA_COMPARISON);
         document.put("requestId", request.requestId());
@@ -1058,7 +1061,8 @@ public final class MediaDevAudioRestorationRuntime {
         lineage.put("source", sourceRef(source));
         lineage.put("restored", sourceRef(restored));
         if (reference != null) lineage.put("reference", sourceRef(reference));
-        lineage.put("rightsDecision", sourceRights + (referenceRights == null ? "" : ";" + referenceRights));
+        lineage.put("rightsDecision", rightsEvidence(sourceRights)
+                + (referenceRights == null ? "" : ";" + rightsEvidence(referenceRights)));
         lineage.put("transcript", Map.of("status", String.valueOf(transcript.get("status"))));
         // Erasure finds derived outputs through sources[]: every version this report was computed from.
         List<Map<String, Object>> derivedFrom = new java.util.ArrayList<>(List.of(sourceRef(source), sourceRef(restored)));
@@ -1068,6 +1072,8 @@ public final class MediaDevAudioRestorationRuntime {
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
         metadata.put("purpose", "audio-comparison");
         String sha = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+        revalidateRightsBeforeRegistration(tenantId, source, sourceRights);
+        if (reference != null) revalidateRightsBeforeRegistration(tenantId, reference, referenceRights);
         UploadRequest upload = new UploadRequest(tenantId, principalId, "comparison-" + safeName(restored.artifactId()) + ".json",
                 "application/json", bytes.length, sha, source.classification(), Duration.ofDays(30), metadata);
         MediaArtifact artifact = register(context, tenantId, principalId, upload,
@@ -1362,29 +1368,45 @@ public final class MediaDevAudioRestorationRuntime {
         }
     }
 
-    private String requireRights(String tenantId, MediaArtifact artifact) {
+    private Resolution requireRightsAdmission(String tenantId, MediaArtifact artifact) {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(), artifact.versionId(),
                     artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException unavailable) {
             throw new AudioRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
-                    "source rights and consent could not be resolved; nothing was processed", Map.of("scope", "PROCESSING"));
+                    "source rights and consent could not be resolved; no output was registered", Map.of("scope", "PROCESSING"));
         }
-        return switch (resolution.verdict()) {
-            case ADMITTED -> "rights-attestation:" + String.join(",", resolution.attestationIds());
+        switch (resolution.verdict()) {
+            case ADMITTED -> { return resolution; }
             case UNAVAILABLE -> throw new AudioRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
-                    "source rights and consent could not be resolved; nothing was processed", Map.of("scope", "PROCESSING"));
+                    "source rights and consent could not be resolved; no output was registered", Map.of("scope", "PROCESSING"));
             case DENIED -> throw denied("RIGHTS_DECISION_DENIED");
             case REVOKED -> throw denied("RIGHTS_DECISION_REVOKED");
             case STALE -> throw denied("RIGHTS_DECISION_STALE");
             case MISMATCH -> throw denied("RIGHTS_DECISION_MISMATCH");
-        };
+        }
+        throw new IllegalStateException("unhandled rights verdict " + resolution.verdict());
+    }
+
+    private static String rightsEvidence(Resolution resolution) {
+        return "rights-attestation:" + String.join(",", resolution.attestationIds());
+    }
+
+    private void revalidateRightsBeforeRegistration(String tenantId, MediaArtifact artifact,
+                                                    Resolution admittedSnapshot) {
+        Resolution current = requireRightsAdmission(tenantId, artifact);
+        if (!admittedSnapshot.equals(current)) {
+            throw new AudioRefusedException(409, "RIGHTS_DECISION_CHANGED",
+                    "the exact source version's PROCESSING admission changed during audio processing; nothing was registered",
+                    Map.of("scope", "PROCESSING", "artifactId", artifact.artifactId(),
+                            "artifactVersionId", artifact.versionId()));
+        }
     }
 
     private static AudioRefusedException denied(String code) {
         return new AudioRefusedException(403, code,
-                "source rights and consent do not admit this operation; nothing was processed or registered",
+                "source rights and consent do not admit this operation; no output was registered",
                 Map.of("scope", "PROCESSING"));
     }
 

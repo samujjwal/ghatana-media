@@ -374,6 +374,30 @@ class AnimationRendererTest {
     }
 
     @Test
+    void compositesTransparentRasterPixelsOverEarlierShapesInSceneOrder() throws Exception {
+        var base = new AnimationRenderer.Shape("blue-base", AnimationRenderer.Primitive.RECTANGLE,
+                1, 1, 2, 1, 0, 0xff0000ff, List.of());
+        var overlay = new AnimationRenderer.Shape("rgba-overlay", AnimationRenderer.Primitive.RASTER_ASSET,
+                1, 1, 2, 1, 0, 0xffffffff, List.of(), "rgba");
+        var asset = new AnimationRenderer.RasterAsset("rgba", 2, 1,
+                new int[] { 0x00ffffff, 0x80ff0000 });
+        var profile = new AnimationRenderer.Profile(10, 1, 1);
+        var renderer = new AnimationRenderer();
+
+        var rasterOnTop = ImageIO.read(new ByteArrayInputStream(renderer.render(spec(),
+                new AnimationRenderer.Scene(4, 3, 0xff101820, List.of(base, overlay), List.of(), List.of(asset)), profile)
+                .frames().getFirst().png()));
+        assertThat(rasterOnTop.getRGB(1, 1)).isEqualTo(0xff0000ff); // Transparent white reveals the vector below.
+        assertThat(rasterOnTop.getRGB(2, 1)).isEqualTo(0xff80007f); // Half-alpha red over blue.
+
+        var vectorOnTop = ImageIO.read(new ByteArrayInputStream(renderer.render(spec(),
+                new AnimationRenderer.Scene(4, 3, 0xff101820, List.of(overlay, base), List.of(), List.of(asset)), profile)
+                .frames().getFirst().png()));
+        assertThat(vectorOnTop.getRGB(1, 1)).isEqualTo(0xff0000ff);
+        assertThat(vectorOnTop.getRGB(2, 1)).isEqualTo(0xff0000ff); // Reversing the list puts the vector on top.
+    }
+
+    @Test
     void rasterAssetShapeRequiresAnAssetId() {
         assertThatThrownBy(() -> new AnimationRenderer.Shape("unbound-logo", AnimationRenderer.Primitive.RASTER_ASSET,
                 0, 0, 1, 1, 0, 0xffffffff, List.of(), null))

@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -61,11 +62,15 @@ class MediaDevAnimationHttpTest {
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final AtomicInteger rightsChecks = new AtomicInteger();
+    private final AtomicInteger revokeAtRightsCheck = new AtomicInteger(-1);
+    private final ConcurrentLinkedQueue<ResolutionRequest> rightsRequests = new ConcurrentLinkedQueue<>();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
-            rightsChecks.incrementAndGet();
+            rightsRequests.add(request);
+            int check = rightsChecks.incrementAndGet();
+            if (check == revokeAtRightsCheck.get()) revoked.set(true);
             if (!admitted.contains(request.artifactId())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
@@ -354,6 +359,36 @@ class MediaDevAnimationHttpTest {
             HttpResponse<String> undecodable = send(base, "POST", RENDERS, body("asset-4", withAsset(broken), 14), OWNER, PERMISSIONS);
             assertThat(undecodable.statusCode()).as(undecodable.body()).isEqualTo(422);
             assertThat(undecodable.body()).contains("ASSET_NOT_SUPPORTED");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void sourceRightsRevokedAfterEncodingFailsBeforeRegisteringAnyOutput() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            MediaArtifact asset = upload(runtime, "revoked-during-render.png", "image/png", png(16, 16));
+            admitted.add(asset.artifactId());
+            int before = artifactCount(runtime);
+            revokeAtRightsCheck.set(rightsChecks.get() + 2);
+
+            HttpResponse<String> response = send(base, "POST", RENDERS,
+                    body("animation-source-revoked-before-registration", withAsset(asset), 14), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(403);
+            assertThat(response.body()).contains("RIGHTS_NOT_ADMITTED", "REVOKED");
+            assertThat(artifactCount(runtime)).as("revocation after encoding registers no outputs").isEqualTo(before);
+            List<ResolutionRequest> checked = rightsRequests.stream()
+                    .filter(request -> request.artifactId().equals(asset.artifactId())).toList();
+            assertThat(checked).hasSize(2);
+            assertThat(checked).extracting(ResolutionRequest::artifactVersion)
+                    .containsExactly(asset.versionId(), asset.versionId());
+            assertThat(checked).extracting(ResolutionRequest::contentSha256)
+                    .containsExactly(asset.sha256(), asset.sha256());
+            assertThat(checked).allSatisfy(request -> assertThat(request.scope().name()).isEqualTo("PROCESSING"));
         } finally {
             server.stop(0);
         }

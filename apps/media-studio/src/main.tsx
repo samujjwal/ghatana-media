@@ -60,6 +60,10 @@ function App(): React.ReactElement {
   const [completedUpload, setCompletedUpload] = React.useState<{ readonly uploadId: string; readonly artifact: CanonicalMediaArtifactObservation } | null>(null);
   const [exactVersionRead, setExactVersionRead] = React.useState<ExactVersionReadState>({ state: "idle" });
   const exactVersionReadController = React.useRef<AbortController | undefined>(undefined);
+  const workspaceRequestEpoch = React.useRef(0);
+  const projectReadEpoch = React.useRef(0);
+  const contextRequestEpoch = React.useRef(0);
+  const workspaceCandidateEditEpoch = React.useRef(0);
   const client = React.useMemo(() => token ? new MediaDevProjectTimelineClient({ baseUrl: hostUrl, bearerToken: () => token }) : null, [token]);
   const operationClient = React.useMemo(() => token && context ? new MediaOperationClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token, defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context]);
   const canonicalClient = React.useMemo(() => token && context ? new MediaCanonicalClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token }) : null, [token, context]);
@@ -81,6 +85,9 @@ function App(): React.ReactElement {
     let active = true;
     void completeLogin(oidc, window.location.search, browserDeps()).then((session) => {
       if (!active) return;
+      workspaceRequestEpoch.current += 1;
+      projectReadEpoch.current += 1;
+      contextRequestEpoch.current += 1;
       setToken(session.accessToken); setExpiresAt(session.expiresAtMs); setAuthMessage("Signed in. Checking host-verified workspace access…");
     }).catch((error: unknown) => { if (active) setAuthMessage(error instanceof OidcLoginError ? error.message : "Sign-in could not be completed."); })
       .finally(() => { window.history.replaceState({}, document.title, window.location.pathname); });
@@ -89,32 +96,41 @@ function App(): React.ReactElement {
 
   const refreshContext = React.useCallback(async () => {
     if (!client) return;
+    const requestEpoch = ++contextRequestEpoch.current;
+    const candidateEditEpoch = workspaceCandidateEditEpoch.current;
+    workspaceRequestEpoch.current += 1;
+    projectReadEpoch.current += 1;
     clearExactVersionRead();
     setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setSelectedWorkspaceId(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
       const observedContext = await client.getContext();
+      if (contextRequestEpoch.current !== requestEpoch) return;
       setContext(observedContext);
-      setWorkspaceCandidate(observedContext.selectedAuthorizedWorkspaceId);
+      if (workspaceCandidateEditEpoch.current === candidateEditEpoch) setWorkspaceCandidate(observedContext.selectedAuthorizedWorkspaceId);
       setAccess("unknown");
       setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
     } catch (error) {
+      if (contextRequestEpoch.current !== requestEpoch) return;
       setContext(null); setProjects(undefined); setUploadCapability(undefined); setUploadPolicy(null);
       setAccess(error instanceof MediaDevProjectTimelineError && error.status === 403 ? "denied" : "unknown");
       setProjectMessage(error instanceof MediaDevProjectTimelineError && error.status === 403 ? "Workspace access was denied. Project data is hidden." : safeMessage(error));
     }
   }, [client]);
-  React.useEffect(() => { if (client) void refreshContext(); else { setAccess("unknown"); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); } }, [client, refreshContext]);
+  React.useEffect(() => { if (client) void refreshContext(); else { contextRequestEpoch.current += 1; workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; setAccess("unknown"); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); } }, [client, refreshContext]);
 
-  const loadProjects = React.useCallback(async (workspaceId: string) => {
-    if (!canonicalClient || !context || workspaceId !== selectedWorkspaceId) return;
+  const loadProjects = React.useCallback(async (workspaceId: string, requestEpoch: number) => {
+    if (workspaceRequestEpoch.current !== requestEpoch || !canonicalClient || !context || workspaceId !== selectedWorkspaceId) return;
+    const projectRequestEpoch = ++projectReadEpoch.current;
     setProjects(undefined); setAccess("loading"); setSelected(null); setRevision(null);
     try {
       const listed = await canonicalClient.listProjects(workspaceId);
+      if (workspaceRequestEpoch.current !== requestEpoch || projectReadEpoch.current !== projectRequestEpoch) return;
       if (listed.outcome !== "OBSERVED" || listed.tenantId !== context.tenantId || listed.principalId !== context.principalId || listed.workspaceId !== workspaceId) {
         setProjects(undefined); setAccess("unknown"); setProjectMessage("The project list is unknown. No cached project rows are shown."); return;
       }
       setProjects(listed.records); setAccess("resolved"); setProjectMessage("");
     } catch (error) {
+      if (workspaceRequestEpoch.current !== requestEpoch || projectReadEpoch.current !== projectRequestEpoch) return;
       setProjects(undefined); setSelectedWorkspaceId(null);
       setAccess((error as { statusCode?: number })?.statusCode === 403 ? "denied" : "unknown");
       setProjectMessage((error as { statusCode?: number })?.statusCode === 403 ? "Workspace access was denied. Project data is hidden." : safeMessage(error));
@@ -123,23 +139,29 @@ function App(): React.ReactElement {
 
   async function confirmWorkspaceSelection() {
     if (!client || !context || !token) return;
+    const requestEpoch = ++workspaceRequestEpoch.current;
+    projectReadEpoch.current += 1;
     clearExactVersionRead();
     const workspaceId = workspaceCandidate.trim();
     setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setSelectedWorkspaceId(null); setUploadCapability(undefined); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
       await workspaceContextClient.confirmWorkspaceSelection({ accessToken: token, verifiedTenantId: context.tenantId, workspaceId });
+      if (workspaceRequestEpoch.current !== requestEpoch) return;
       setSelectedWorkspaceId(workspaceId);
       // listProjects is the canonical PXD-294 observation; a selector alone never grants access.
       const listed = await canonicalClient!.listProjects(workspaceId);
+      if (workspaceRequestEpoch.current !== requestEpoch) return;
       if (listed.outcome !== "OBSERVED" || listed.tenantId !== context.tenantId || listed.principalId !== context.principalId || listed.workspaceId !== workspaceId) {
         setProjects(undefined); setAccess("unknown"); setProjectMessage("The project list is unknown. No cached project rows are shown."); return;
       }
       setProjects(listed.records); setAccess("resolved"); setProjectMessage("");
       if (context.capabilities.artifactUpload) {
         const policy = await client.getArtifactUploadPolicy();
+        if (workspaceRequestEpoch.current !== requestEpoch) return;
         if (policy.scope === "DEV_ONLY") setUploadPolicy(policy.maxChunkBytes);
       }
     } catch (error) {
+      if (workspaceRequestEpoch.current !== requestEpoch) return;
       setSelectedWorkspaceId(null); setProjects(undefined); setUploadCapability(undefined); setUploadPolicy(null);
       setAccess(error instanceof MediaWorkspaceSelectionError && error.outcome === "DENIED" || (error as { statusCode?: number })?.statusCode === 403 ? "denied" : "unknown");
       setProjectMessage(error instanceof MediaWorkspaceSelectionError ? error.message : safeMessage(error));
@@ -147,7 +169,7 @@ function App(): React.ReactElement {
   }
   React.useEffect(() => {
     if (!expiresAt) return;
-    const expire = () => { clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
+    const expire = () => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) { expire(); return; }
     const timer = window.setTimeout(expire, remaining);
@@ -184,17 +206,25 @@ function App(): React.ReactElement {
     if (actionId !== "media.action.create-project" || !client || !context || !payload || !selectedWorkspaceId || selectedWorkspaceId !== context.selectedAuthorizedWorkspaceId) return { status: "unavailable", reason: "This action is unavailable." };
     const { selectedAuthorizedWorkspaceId, title, requestId } = payload;
     if (selectedAuthorizedWorkspaceId !== selectedWorkspaceId || typeof title !== "string" || typeof requestId !== "string") return { status: "denied", reason: "The request does not match the authenticated workspace." };
+    const requestEpoch = workspaceRequestEpoch.current;
     try {
       const created = await client.createProject({ selectedAuthorizedWorkspaceId, title, requestId });
+      if (workspaceRequestEpoch.current !== requestEpoch) return { status: "failed", reason: "The project request outcome is unknown; refresh the current workspace before retrying." };
       if (created.scope !== "DEV_ONLY") return { status: "unavailable", reason: "Unexpected operation scope." };
-      await loadProjects(selectedWorkspaceId);
+      await loadProjects(selectedWorkspaceId, requestEpoch);
+      if (workspaceRequestEpoch.current !== requestEpoch) return { status: "failed", reason: "The project request outcome is unknown; refresh the current workspace before retrying." };
       return { status: "request-acknowledged", requestId };
-    } catch (error) { return error instanceof MediaDevProjectTimelineError && error.status === 403 ? { status: "denied", reason: "Access denied." } : { status: "failed", reason: "Outcome is unknown; reconcile by refreshing." }; }
+    } catch (error) {
+      if (workspaceRequestEpoch.current !== requestEpoch) return { status: "failed", reason: "The project request outcome is unknown; refresh the current workspace before retrying." };
+      return error instanceof MediaDevProjectTimelineError && error.status === 403 ? { status: "denied", reason: "Access denied." } : { status: "failed", reason: "Outcome is unknown; reconcile by refreshing." };
+    }
   } }), [client, context, loadProjects, selectedWorkspaceId]);
 
   const projectProjection: FirstUseProjectProjection = { view: "find-projects", accessState: access, workspaceName: selectedWorkspaceId && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId ? context.workspaceName : undefined, selectedAuthorizedWorkspaceId: selectedWorkspaceId ?? undefined, projects: access === "resolved" ? projects?.map((project) => ({ id: project.projectId, name: project.title })) : undefined, message: projectMessage, projectNameDraft: draft };
   const requestId = React.useMemo(() => `create-${crypto.randomUUID()}`, [context?.selectedAuthorizedWorkspaceId, draft]);
   const action = context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" ? { id: "media.action.create-project", label: "Create project", enabled: true, payload: { selectedAuthorizedWorkspaceId: context.selectedAuthorizedWorkspaceId, title: draft, requestId }, subjectRefs: [`workspace:${context.selectedAuthorizedWorkspaceId}`, `project-create:${requestId}`] } : { id: "media.action.create-project", label: "Create project", enabled: false };
+  const callbackWorkspaceEpoch = workspaceRequestEpoch.current;
+  const callbackProjectReadEpoch = projectReadEpoch.current;
   React.useEffect(() => {
     if (!uploadPolicy || !operationClient || !context?.capabilities.artifactUpload || !selectedWorkspaceId || selectedWorkspaceId !== context.selectedAuthorizedWorkspaceId || access !== "resolved" || !classification || !retention.trim()) { setUploadCapability(undefined); return; }
     setUploadCapability({ runtimeAdmission: "ADMITTED", classification, retention: retention.trim(), maxChunkBytes: uploadPolicy, client: operationClient });
@@ -203,17 +233,23 @@ function App(): React.ReactElement {
 
   async function openProject(projectId: string) {
     if (!client || access !== "resolved" || !canOpenObservedDevProject(projectId, selectedWorkspaceId, context?.selectedAuthorizedWorkspaceId, projects)) return;
+    const requestEpoch = ++projectReadEpoch.current;
+    const requestWorkspaceEpoch = workspaceRequestEpoch.current;
+    const openedWorkspaceId = selectedWorkspaceId;
     setSelected(null); setRevision(null); setProjectMessage("Loading the current project head…");
     try {
       const read = await client.getProject(projectId);
-      if (!selectedWorkspaceId || read.project.workspaceId !== selectedWorkspaceId || read.project.tenantId !== context?.tenantId) throw new Error("Project is outside the confirmed workspace.");
+      if (projectReadEpoch.current !== requestEpoch || workspaceRequestEpoch.current !== requestWorkspaceEpoch) return;
+      if (!openedWorkspaceId || read.project.workspaceId !== openedWorkspaceId || read.project.tenantId !== context?.tenantId) throw new Error("Project is outside the confirmed workspace.");
       const exact = await client.getRevision(projectId, read.currentRevision.revisionId);
+      if (projectReadEpoch.current !== requestEpoch || workspaceRequestEpoch.current !== requestWorkspaceEpoch) return;
       if (exact.revision.projectId !== read.project.projectId || exact.revision.revisionId !== read.currentRevision.revisionId) throw new Error("Exact revision mismatch");
       setSelected(read); setRevision(exact.revision); setProjectMessage("");
-    } catch (error) { setSelected(null); setRevision(null); setProjectMessage(safeMessage(error)); }
+    } catch (error) { if (projectReadEpoch.current === requestEpoch && workspaceRequestEpoch.current === requestWorkspaceEpoch) { setSelected(null); setRevision(null); setProjectMessage(safeMessage(error)); } }
   }
 
   const onRevisionObserved = React.useCallback((project: DevProject, observed: DevProjectRevision) => {
+    if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch || projectReadEpoch.current !== callbackProjectReadEpoch) return;
     if (project.tenantId !== context?.tenantId || project.workspaceId !== selectedWorkspaceId
       || project.projectId !== selected?.project.projectId || project.headRevisionId !== observed.revisionId) return;
     setSelected((current) => current?.project.projectId === project.projectId
@@ -223,35 +259,42 @@ function App(): React.ReactElement {
     setProjects((current) => current?.map((row) => row.projectId === project.projectId
       ? { ...row, headRevisionId: observed.revisionId }
       : row));
-  }, [context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
+  }, [callbackProjectReadEpoch, callbackWorkspaceEpoch, context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
 
   const onProjectAccessDenied = React.useCallback((deniedProject: DevProject) => {
+    if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch || projectReadEpoch.current !== callbackProjectReadEpoch) return;
     const currentProject = selectedProjectRef.current;
     if (!currentProject || currentProject.projectId !== deniedProject.projectId
       || currentProject.tenantId !== deniedProject.tenantId
       || currentProject.workspaceId !== deniedProject.workspaceId
       || currentProject.ownerPrincipalId !== deniedProject.ownerPrincipalId) return;
+    workspaceRequestEpoch.current += 1;
+    projectReadEpoch.current += 1;
     clearExactVersionRead();
     setAccess("denied"); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null);
     setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage("");
     setClassification(""); setRetention("");
     setProjectMessage("Current project access was denied. Project data is hidden.");
-  }, [clearExactVersionRead]);
+  }, [callbackProjectReadEpoch, callbackWorkspaceEpoch, clearExactVersionRead]);
 
   function updateWorkspaceCandidate(value: string) {
+    workspaceRequestEpoch.current += 1;
+    projectReadEpoch.current += 1;
+    workspaceCandidateEditEpoch.current += 1;
     clearExactVersionRead();
     setWorkspaceCandidate(value); setSelectedWorkspaceId(null); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setAccess("unknown"); setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
   }
 
   const onUploadStateChange = React.useCallback((state: "pending" | "reconciliation-required" | "idle"): void => {
+    if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return;
     if (state === "pending") { clearExactVersionRead(); setCompletedArtifact(null); }
     if (state === "reconciliation-required") setUploadMessage("Upload outcome is unknown. Reopen the same transfer to reconcile before retrying.");
-  }, [clearExactVersionRead]);
+  }, [callbackWorkspaceEpoch, clearExactVersionRead]);
 
   return <main className="media-studio">
     <header><h1>Media Studio</h1><p>OIDC bearer verified by the Media host · host-derived DEV_ONLY context · development operations</p></header>
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
-      <button onClick={() => { clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
+      <button onClick={() => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
       <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim()}>Confirm workspace</button></section>
       <FirstUseProjectScreen data={projectWorkflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
         landmark="section" landmarkLabel="Project workspace" />
@@ -265,8 +308,8 @@ function App(): React.ReactElement {
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
       <ArtifactIntakeScreen data={intakeWorkflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
         landmark="section" landmarkLabel="Artifact intake"
-        onArtifactCompleted={(artifact) => { setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
-        onUploadCompleted={(artifact, uploadId) => { clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
+        onArtifactCompleted={(artifact) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
+        onUploadCompleted={(artifact, uploadId) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
         onUploadStateChange={onUploadStateChange} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section aria-label="Exact artifact version inspection">

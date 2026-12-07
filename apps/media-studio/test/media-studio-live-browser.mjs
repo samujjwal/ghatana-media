@@ -186,6 +186,50 @@ async function assertStudioLandmarks(page) {
     "the upload flow is a named region inside the host main landmark");
 }
 
+async function tabToVisibleButton(page, start, target, label) {
+  await start.focus();
+  assert.equal(await start.evaluate((element) => element === document.activeElement), true,
+    `${label}: keyboard traversal starts from its supplied control`);
+  await target.waitFor({ state: "visible" });
+  await page.waitForFunction((element) => element instanceof HTMLButtonElement && !element.disabled,
+    await target.elementHandle());
+
+  const tabbableControls = page.locator(
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), '
+      + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  );
+  const maximumTabs = await tabbableControls.count();
+  for (let index = 0; index < maximumTabs; index += 1) {
+    await page.keyboard.press("Tab");
+    if (!await target.evaluate((element) => element === document.activeElement)) continue;
+
+    const focus = await target.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return {
+        nativeButton: element instanceof HTMLButtonElement,
+        disabled: element instanceof HTMLButtonElement && element.disabled,
+        tabIndex: element.tabIndex,
+        focusVisible: element.matches(":focus-visible"),
+        outlineStyle: style.outlineStyle,
+        outlineWidth: Number.parseFloat(style.outlineWidth),
+        visible: bounds.width > 0 && bounds.height > 0
+          && style.visibility !== "hidden" && style.display !== "none"
+          && bounds.bottom > 0 && bounds.top < window.innerHeight,
+      };
+    });
+    assert.equal(focus.nativeButton, true, `${label} is a native button`);
+    assert.equal(focus.disabled, false, `${label} is enabled`);
+    assert.equal(focus.tabIndex, 0, `${label} participates in sequential keyboard navigation`);
+    assert.equal(focus.focusVisible, true, `${label} exposes keyboard focus visibly`);
+    assert.equal(focus.outlineStyle, "solid", `${label} has a visible focus outline`);
+    assert.ok(focus.outlineWidth >= 2, `${label} focus outline is at least 2px`);
+    assert.equal(focus.visible, true, `${label} is visible at the current viewport`);
+    return;
+  }
+  assert.fail(`Tab did not reach ${label} within ${maximumTabs} available stops`);
+}
+
 function observeApi(page) {
   const requests = [];
   const responses = [];
@@ -336,11 +380,79 @@ try {
     && new URL(response.url()).pathname === "/api/v1/workspace-context");
   const authorizedList = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === "/api/v1/projects");
-  await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
-  assert.equal((await authorizedSelection).status(), 204);
-  const authorizedListResponse = await authorizedList;
-  assert.equal(authorizedListResponse.status(), 200);
-  assert.equal((await authorizedListResponse.json()).outcome, "OBSERVED");
+  let releaseAuthorizedList;
+  let markAuthorizedListHeld;
+  const authorizedListGate = new Promise((resolve) => { releaseAuthorizedList = resolve; });
+  let rejectAuthorizedListHeld;
+  const authorizedListHeld = new Promise((resolve, reject) => {
+    markAuthorizedListHeld = resolve;
+    rejectAuthorizedListHeld = reject;
+  });
+  const holdTimeoutController = new AbortController();
+  const holdTimeout = delay(30_000, undefined, { signal: holdTimeoutController.signal }).then(() => {
+    throw new Error("The authorized project-list response was not held within 30 seconds.");
+  });
+  let heldAuthorizedList = false;
+  const holdAuthorizedProjectList = async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (!heldAuthorizedList && request.method() === "GET" && url.pathname === "/api/v1/projects"
+      && url.searchParams.get("workspaceId") === workspaceId) {
+      heldAuthorizedList = true;
+      try {
+        const backendResponse = await route.fetch();
+        markAuthorizedListHeld();
+        await authorizedListGate;
+        await route.fulfill({ response: backendResponse });
+      } catch (error) {
+        rejectAuthorizedListHeld(error);
+        throw error;
+      }
+      return;
+    }
+    await route.continue();
+  };
+  await contextPage.route("**/api/v1/projects**", holdAuthorizedProjectList);
+  try {
+    await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+    assert.equal((await authorizedSelection).status(), 204);
+    await Promise.race([authorizedListHeld, holdTimeout]);
+    holdTimeoutController.abort();
+    await contextPage.getByLabel("Workspace ID").fill(`${workspaceId}-stale`);
+    await contextPage.getByText(
+      "Confirm the selected workspace through the Shared handoff before project data is shown.",
+      { exact: true },
+    ).waitFor();
+    releaseAuthorizedList();
+    const authorizedListResponse = await authorizedList;
+    assert.equal(authorizedListResponse.status(), 200);
+    const authorizedListBody = await authorizedListResponse.json();
+    assert.equal(authorizedListBody.outcome, "OBSERVED");
+    assert.ok(authorizedListBody.records.some((project) => project.projectId === projectId),
+      "the delayed response contains the actual authorized project");
+    await contextPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await contextPage.getByLabel("Workspace ID").inputValue(), `${workspaceId}-stale`);
+    assert.equal(await contextPage.getByText(title, { exact: true }).count(), 0,
+      "a delayed old-workspace response must not reveal its project after the candidate changes");
+    assert.equal(await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).count(), 0,
+      "a delayed old-workspace response must not restore a project action");
+
+    await contextPage.getByLabel("Workspace ID").fill(workspaceId);
+    const restoredSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === "/api/v1/workspace-context");
+    const restoredList = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/api/v1/projects");
+    await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+    assert.equal((await restoredSelection).status(), 204);
+    const restoredListResponse = await restoredList;
+    assert.equal(restoredListResponse.status(), 200);
+    assert.equal((await restoredListResponse.json()).outcome, "OBSERVED");
+    await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).waitFor({ timeout: 30_000 });
+  } finally {
+    holdTimeoutController.abort();
+    releaseAuthorizedList();
+    await contextPage.unroute("**/api/v1/projects**", holdAuthorizedProjectList);
+  }
   await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).waitFor({ timeout: 30_000 });
   const projectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
@@ -360,7 +472,7 @@ try {
       "every Media API call must carry the verified OIDC bearer");
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
       method === "PUT" && path === "/api/v1/workspace-context");
-    assert.equal(workspaceConfirmations.length, 2, "initial selection and post-restart selection must be acknowledged");
+    assert.equal(workspaceConfirmations.length, 3, "initial, delayed, and restored workspace selections must be acknowledged");
     assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace selection must be acknowledged");
     emit({ event: "studio-project-reopened", principal: verifiedContext.principalId, workspaceId, projectId, revisionId });
     await awaitLine("studio-project-reopened-verified");
@@ -434,14 +546,66 @@ try {
 
     await contextPage.getByLabel("Classification").selectOption("INTERNAL");
     await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
-    await contextPage.getByLabel("Existing upload ID to recover").fill(uploadId);
-    await contextPage.getByLabel("Choose source file for recovery").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
-    await contextPage.getByRole("button", { name: "Inspect existing upload" }).click();
+    const recoveryRegion = contextPage.getByRole("region", { name: "Recover an interrupted upload" });
+    const recoveryUploadId = recoveryRegion.getByLabel("Existing upload ID to recover");
+    await recoveryUploadId.fill(uploadId);
+    await recoveryRegion.getByLabel("Choose source file for recovery")
+      .setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
+    const inspectExistingUpload = recoveryRegion.getByRole("button", { name: "Inspect existing upload", exact: true });
+    await tabToVisibleButton(contextPage, recoveryUploadId, inspectExistingUpload, "Inspect existing upload");
+    await contextPage.keyboard.press("Enter");
     await contextPage.getByText("The same caller-scoped upload, file digest, metadata, retention, unexpired session, and contiguous OPEN position were observed. No bytes have been sent yet.", { exact: true }).waitFor({ timeout: 30_000 });
-    const observedPrefix = await contextPage.getByLabel("Observed upload available for recovery").locator("dd").nth(2).textContent();
+    const observedPrefix = await recoveryRegion.getByLabel("Observed upload available for recovery").locator("dd").nth(2).textContent();
     assert.equal(Number(observedPrefix), acknowledgedBytes);
-    await contextPage.getByRole("button", { name: "Resume from observed upload", exact: true }).click();
-    await contextPage.getByText(/Upload completion acknowledged for artifact/u).waitFor({ timeout: 60_000 });
+    const resumeObservedUpload = recoveryRegion.getByRole("button", { name: "Resume from observed upload", exact: true });
+    await tabToVisibleButton(contextPage, inspectExistingUpload, resumeObservedUpload, "Resume from observed upload");
+    let releaseResumedChunk;
+    let markResumedChunkHeld;
+    let rejectResumedChunkHeld;
+    const resumedChunkGate = new Promise((resolve) => { releaseResumedChunk = resolve; });
+    const resumedChunkHeld = new Promise((resolve, reject) => {
+      markResumedChunkHeld = resolve;
+      rejectResumedChunkHeld = reject;
+    });
+    const resumedChunkTimeoutController = new AbortController();
+    const resumedChunkTimeout = delay(30_000, undefined, { signal: resumedChunkTimeoutController.signal }).then(() => {
+      throw new Error("The resumed upload chunk was not held within 30 seconds.");
+    });
+    const holdResumedChunk = async (route) => {
+      try {
+        const backendResponse = await route.fetch();
+        markResumedChunkHeld();
+        await resumedChunkGate;
+        await route.fulfill({ response: backendResponse });
+      } catch (error) {
+        rejectResumedChunkHeld(error);
+        throw error;
+      }
+    };
+    await contextPage.route("**/api/v1/artifacts/uploads/*/chunks/1", holdResumedChunk, { times: 1 });
+    try {
+      await contextPage.keyboard.press("Enter");
+      await Promise.race([resumedChunkHeld, resumedChunkTimeout]);
+      resumedChunkTimeoutController.abort();
+      const resumedChunkResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+        && new URL(response.url()).pathname.endsWith("/chunks/1"));
+      const projectReadDuringUpload = contextPage.waitForResponse((response) => response.request().method() === "GET"
+        && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
+      const revisionReadDuringUpload = contextPage.waitForResponse((response) => response.request().method() === "GET"
+        && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}/revisions/${revisionId}`);
+      await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+      assert.equal((await projectReadDuringUpload).status(), 200);
+      assert.equal((await revisionReadDuringUpload).status(), 200);
+      await contextPage.getByRole("region", { name: "Selected project workspace" })
+        .getByText(`Read back exact revision: ${revisionId}`).waitFor();
+      releaseResumedChunk();
+      assert.equal((await resumedChunkResponse).status(), 200);
+      await contextPage.getByText(/Upload completion acknowledged for artifact/u).waitFor({ timeout: 60_000 });
+    } finally {
+      resumedChunkTimeoutController.abort();
+      releaseResumedChunk();
+      await contextPage.unroute("**/api/v1/artifacts/uploads/*/chunks/1", holdResumedChunk);
+    }
     const artifactText = await contextPage.locator("main").getByText(/Artifact .* · SHA-256 [a-f0-9]{64}/u).textContent();
     const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
     assert.ok(artifactMatch);
@@ -495,7 +659,7 @@ try {
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
       method === "PUT" && path === "/api/v1/workspace-context");
-    assert.equal(workspaceConfirmations.length, 3, "each of the three explicit workspace confirmations must receive one response");
+    assert.equal(workspaceConfirmations.length, 4, "each explicit workspace confirmation must receive one response");
     assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace confirmation must be acknowledged");
     const acknowledgedWorkspaceRequestIds = new Set(workspaceConfirmations.map(({ id }) => id));
     const unexplainedFailures = observed.failures.filter((failure) => {

@@ -288,31 +288,29 @@ describe("Shared control reuse in Media screens", () => {
       onStepSelect,
       children: React.createElement("p", null, "Workflow details"),
     };
-    const html = renderToStaticMarkup(React.createElement(MediaTaskFlow, props));
-    expect(html).toMatch(/<button[^>]*aria-current="step"/u);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-labelledby="media-step-deliver-number media-step-deliver-state media-step-deliver-title"[^>]*aria-describedby="media-step-deliver-description media-step-deliver-reason"/u);
-    expect(html).toContain('<span id="media-step-deliver-number">2</span>');
-    expect(html).toContain('<span id="media-step-deliver-state" class="media-step-state">available</span>');
-    expect(html).toContain('<span id="media-step-deliver-title">Deliver</span>');
-    expect(html).toContain('<span id="media-step-deliver-description">Delivery follows review.</span>');
-    expect(html).toContain('<p id="media-step-deliver-reason">Complete review first.</p>');
-    expect(html).not.toContain('data-ds="button"');
-
-    const flowTree = MediaTaskFlow(props);
-    const stepButtons: React.ReactElement[] = [];
-    const visit = (node: React.ReactNode): void => {
-      if (Array.isArray(node)) {
-        node.forEach(visit);
-        return;
-      }
-      if (!React.isValidElement(node)) return;
-      if (node.type === "button") stepButtons.push(node);
-      else visit((node.props as { children?: React.ReactNode }).children);
-    };
-    visit(flowTree);
+    const { container } = render(React.createElement(MediaTaskFlow, props));
+    const stepButtons = container.querySelectorAll("button");
     expect(stepButtons).toHaveLength(2);
-    (stepButtons[0]!.props as { onClick: () => void }).onClick();
-    (stepButtons[1]!.props as { onClick: () => void }).onClick();
+    expect(container.querySelector('button[aria-current="step"]')).toBeTruthy();
+    expect(container.querySelector('[data-ds="button"]')).toBeNull();
+
+    const deliverButton = screen.getByRole("button", { name: /Deliver/u }) as HTMLButtonElement;
+    expect(deliverButton.tagName).toBe("BUTTON");
+    expect(deliverButton.disabled).toBe(true);
+
+    const labelledBy = (deliverButton.getAttribute("aria-labelledby") ?? "").split(/\s+/u).filter(Boolean);
+    const describedBy = (deliverButton.getAttribute("aria-describedby") ?? "").split(/\s+/u).filter(Boolean);
+    expect(labelledBy).toHaveLength(3);
+    expect(labelledBy.map((id) => document.getElementById(id)?.textContent?.trim())).toEqual([
+      "2", "available", "Deliver",
+    ]);
+    expect(describedBy).toHaveLength(2);
+    expect(describedBy.map((id) => document.getElementById(id)?.textContent?.trim())).toEqual([
+      "Delivery follows review.", "Complete review first.",
+    ]);
+
+    fireEvent.click(container.querySelector('button[aria-current="step"]')!);
+    fireEvent.click(deliverButton);
     expect(onStepSelect).toHaveBeenCalledTimes(1);
     expect(onStepSelect).toHaveBeenCalledWith("review");
   });

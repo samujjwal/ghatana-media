@@ -8,10 +8,10 @@
  */
 import { describeContentFailure, readVerifiedContent } from "@audio-video/ui/screens";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
+import { appendCapturedSamples, FRAME_SAMPLES, trailingSamplesOmittedMessage } from "./dev-live-frameizer.mjs";
 
 const origin = window.location.origin;
 const RATE = 48_000;
-const FRAME_SAMPLES = 960;
 const FRAME_BYTES = FRAME_SAMPLES * 2;
 const MAX_BATCH_FRAMES = 40;
 const SEND_INTERVAL_MS = 200;
@@ -311,14 +311,9 @@ async function startCapture(): Promise<void> {
   oscillator.connect(gain).connect(capture).connect(mute).connect(context.destination);
   capture.port.onmessage = (event: MessageEvent<Float32Array>): void => {
     if (current.ended || current.closing) return;
-    for (const sample of event.data) {
-      current.pending[current.pendingFill] = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
-      current.pendingFill += 1;
-      if (current.pendingFill === FRAME_SAMPLES) {
-        current.frames.push(new Uint8Array(current.pending.slice().buffer));
-        current.pendingFill = 0;
-      }
-    }
+    const batch = appendCapturedSamples(current.pending, current.pendingFill, event.data);
+    current.frames.push(...batch.frames);
+    current.pendingFill = batch.pendingFill;
   };
   current.context = context; current.oscillator = oscillator;
   oscillator.start();
@@ -333,9 +328,10 @@ async function stopAndStore(): Promise<void> {
   if (!owner || !current || current.ended) return;
   stopButton.disabled = true; abortButton.disabled = true;
   failureBox.hidden = true;
+  const omittedTail = trailingSamplesOmittedMessage(current.pendingFill);
   current.closing = true;
   stopCapture();
-  statusLine.textContent = "Sending the remaining frames…";
+  statusLine.textContent = `Sending remaining full frames; ${omittedTail}.`;
   const last = current.frames.length - 1;
   const deadline = Date.now() + 60_000;
   while (!current.ended && (current.needsReadback || current.acked < last) && Date.now() < deadline) { await pump(); await sleep(50); }
@@ -444,10 +440,10 @@ async function stopAndStore(): Promise<void> {
     text("[data-stored-frames]", String(json.outputs.frameCount));
     text("[data-host-sha]", json.outputs.pcmSha256);
     text("[data-sent-sha256]", sentSha);
-    text("[data-verified]", `yes (${sent.length / 2} samples)`);
+    text("[data-verified]", `yes (${sent.length / 2} full-frame samples); ${omittedTail}`);
     resultBox.hidden = false;
     byId<HTMLElement>("live-result-heading").focus();
-    statusLine.textContent = "Stored. The stored audio equals what this page sent.";
+    statusLine.textContent = `Stored. The stored audio equals the complete frames sent; ${omittedTail}.`;
     startButton.disabled = false;
   } catch (error) {
     if (live !== current) return;

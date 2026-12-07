@@ -74,6 +74,20 @@ class MediaDevRigSpecTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void jointLimitEqualityAtAKeyframeIsAccepted() {
+        Map<String, Object> spec = arm();
+        ((List<Object>) ((Map<String, Object>) ((List<Object>) spec.get("bones")).get(1)).get("keyframes"))
+                .set(1, key(23, 150));
+
+        MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse("tenant-a", spec);
+        var pose = new SpatialRigEngine().evaluate(parsed.rig("tenant-a", "exact-joint-limit"), parsed.time(23), source -> true);
+
+        assertThat(parsed.bones().get(1).keys().get(1).degrees()).isEqualTo(150.0);
+        assertThat(pose.bones()).containsKey("elbow");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void jointLimitViolationAtAKeyframeIs422WithTheKeyframePath() {
         Map<String, Object> spec = arm();
         ((List<Object>) ((Map<String, Object>) ((List<Object>) spec.get("bones")).get(1)).get("keyframes")).set(1, key(23, 151));

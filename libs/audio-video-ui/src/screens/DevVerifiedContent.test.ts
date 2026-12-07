@@ -31,7 +31,9 @@ describe("DevVerifiedContent", () => {
     expect(document.querySelector(tag)).toBeNull();
     click(/^Preview/u);
     await waitFor(() => expect(document.querySelector(`${tag}[data-verified-preview="${kind}"]`)).not.toBeNull());
-    expect(screen.getByRole("status").textContent).toContain("Bytes verified against the registered version");
+    expect(screen.getByRole("status").textContent).toContain(
+      `${kind.toUpperCase()} bytes verified against the registered version: SHA-256 ${artifact.sha256} (${bytes.byteLength} bytes).`,
+    );
     const node = document.querySelector(tag)!;
     expect(node.getAttribute("src")).toBe("blob:fixture/0");
     if (tag !== "img") expect(node.hasAttribute("controls")).toBe(true);
@@ -67,14 +69,18 @@ describe("DevVerifiedContent", () => {
   });
   it("downloads only verified bytes as an attachment link, and GLB offers download but no preview", async () => {
     const clicks: Array<{ href: string; download: string }> = [];
+    const artifact = await art("model/gltf-binary");
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicks.push({ href: this.href, download: this.download }); });
-    render(React.createElement(DevVerifiedContent, { reader: okReader("model/gltf-binary"), artifact: await art("model/gltf-binary"), kind: "glb" }));
+    render(React.createElement(DevVerifiedContent, { reader: okReader("model/gltf-binary"), artifact, kind: "glb" }));
     expect(screen.queryByRole("button", { name: /^Preview/u })).toBeNull();
     click(/^Download GLB/u);
     await waitFor(() => expect(clicks).toHaveLength(1));
     expect(clicks[0]).toEqual({ href: "blob:fixture/0", download: "art-1.glb" });
     expect(document.querySelector("img, video, audio")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("Bytes verified against the registered version");
+    // The successful attachment follows exact-version digest verification and reports its byte count.
+    expect(screen.getByRole("status").textContent).toContain(
+      `GLB bytes verified against the registered version: SHA-256 ${artifact.sha256}. Saved art-1.glb (${bytes.byteLength} bytes).`,
+    );
   });
   it("does not download unverified bytes", async () => {
     const clicks: unknown[] = [];

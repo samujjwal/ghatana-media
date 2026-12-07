@@ -164,6 +164,62 @@ class AnimationJ13LocalScenarioSliceTest {
     }
 
     @Test
+    void childTranslationInterpolatesInRotatedParentSpaceAndExportsOnChildNode() throws Exception {
+        var base = authoredRig();
+        var handTrack = List.of(
+                key(0, new SpatialRigEngine.Vec3(0, 1, 0), SpatialRigEngine.Quaternion.IDENTITY),
+                key(1, new SpatialRigEngine.Vec3(0, 3, 0), SpatialRigEngine.Quaternion.IDENTITY));
+        var rig = new SpatialRigEngine.Rig(base.id(), base.coordinateFrame(), base.orientationRepresentation(),
+                base.sourceVersions(), base.bones(), Map.of("root", base.tracks().get("root"), "hand", handTrack),
+                base.sourceProjectRevisionRef());
+        var engine = new SpatialRigEngine();
+
+        var pose = engine.evaluateWithAuthority(rig, SpatialRigEngine.RationalTime.of(1, 2),
+                source -> SpatialRigEngine.RightsOutcome.ELIGIBLE);
+        assertThat(pose.bones().get("hand").position().x())
+                .isCloseTo(1 - Math.sqrt(2), org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(pose.bones().get("hand").position().y())
+                .isCloseTo(Math.sqrt(2), org.assertj.core.data.Offset.offset(1e-12));
+
+        var artifact = engine.exportGlb(rig, source -> SpatialRigEngine.RightsOutcome.ELIGIBLE);
+        ByteBuffer glb = ByteBuffer.wrap(artifact.bytes()).order(ByteOrder.LITTLE_ENDIAN);
+        glb.position(12);
+        int jsonLength = glb.getInt();
+        assertThat(glb.getInt()).isEqualTo(0x4e4f534a);
+        byte[] jsonBytes = new byte[jsonLength];
+        glb.get(jsonBytes);
+        JsonNode document = new ObjectMapper().readTree(jsonBytes);
+        int binaryLength = glb.getInt();
+        assertThat(glb.getInt()).isEqualTo(0x004e4942);
+        byte[] binary = new byte[binaryLength];
+        glb.get(binary);
+
+        JsonNode nodes = document.path("nodes");
+        int rootIndex = -1, handIndex = -1;
+        for (int index = 0; index < nodes.size(); index++) {
+            if ("root".equals(nodes.get(index).path("name").asString())) rootIndex = index;
+            if ("hand".equals(nodes.get(index).path("name").asString())) handIndex = index;
+        }
+        assertThat(rootIndex).isGreaterThanOrEqualTo(0);
+        assertThat(handIndex).isGreaterThanOrEqualTo(0);
+        assertThat(nodes.get(rootIndex).path("children").get(0).asInt()).isEqualTo(handIndex);
+
+        JsonNode channels = document.path("animations").get(0).path("channels");
+        JsonNode samplers = document.path("animations").get(0).path("samplers");
+        JsonNode handTranslation = null;
+        for (JsonNode channel : channels) {
+            if (channel.path("target").path("node").asInt() == handIndex
+                    && "translation".equals(channel.path("target").path("path").asString())) {
+                handTranslation = channel;
+            }
+        }
+        assertThat(handTranslation).isNotNull();
+        float[] translations = decodeAccessor(document,
+                samplers.get(handTranslation.path("sampler").asInt()).path("output").asInt(), binary, 3);
+        assertThat(translations).containsExactly(0f, 1f, 0f, 0f, 3f, 0f);
+    }
+
+    @Test
     void sourceBoundPoseMatchesObservableGlbHierarchyAndAnimationOutput() throws Exception {
         var engine = new SpatialRigEngine();
         var rig = authoredRig();

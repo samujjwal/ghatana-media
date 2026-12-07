@@ -60,6 +60,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
 import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.LiveSessionOutputParent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
@@ -779,6 +780,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private UploadSession beginUploadInternal(
             UploadRequest request, String idempotencyKey, String originCorrelationId,
             boolean deliveryPackage, String workspaceId) {
+        return beginUploadInternalWithDisposition(
+                request, idempotencyKey, originCorrelationId, deliveryPackage, workspaceId).session();
+    }
+
+    private MediaRuntimeContracts.UploadBeginResult beginUploadInternalWithDisposition(
+            UploadRequest request, String idempotencyKey, String originCorrelationId,
+            boolean deliveryPackage, String workspaceId) {
         requireIdempotencyKey(idempotencyKey);
         if (idempotencyKey.startsWith("recorder-render-output:")
                 || idempotencyKey.startsWith("recorder-render-companion:")
@@ -806,7 +814,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         audit.info("MEDIA_UPLOAD_STARTED tenantId={} uploadId={} contentType={} expectedSize={} classification={}",
                 request.tenantId(), session.uploadId(), request.contentType(), request.expectedSizeBytes(),
                 request.classification());
-        return session;
+        return begin;
     }
 
     private static void requireIdempotencyKey(String value) {
@@ -871,6 +879,24 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return artifactStore.completeLiveSessionOutputs(principalId, sessionId, wavUploadId, indexUploadId, consent, attestationIds);
     }
 
+    List<MediaArtifact> completeLiveSessionOutputs(
+            MediaDevLiveSessionRuntime.OutputParent capability, String principalId, String sessionId,
+            String wavUploadId, String indexUploadId,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent,
+            List<String> attestationIds) {
+        ensureOpen();
+        if (config.productionLike()) throw new SecurityException("live-session publication is DEV_ONLY");
+        requirePrincipal(principalId);
+        if (capability == null) throw new SecurityException("Live-session output parent capability is required");
+        LiveSessionOutputParent source = capability.owner.validatedOutputParent(
+                capability, principalId, sessionId, consent, null);
+        String workspaceId = artifactWorkspaceId(source.tenantId(), source.principalId(),
+                source.consentArtifactId(), source.consentArtifactVersionId()).orElse(null);
+        LiveSessionOutputParent parent = capability.owner.validatedOutputParent(
+                capability, principalId, sessionId, consent, workspaceId);
+        return artifactStore.completeLiveSessionOutputs(parent, wavUploadId, indexUploadId, consent, attestationIds);
+    }
+
     String stageLiveSessionOutput(UploadRequest request, String idempotencyKey, String sessionId, byte[] bytes) {
         ensureOpen();
         if (config.productionLike()) throw new SecurityException("live-session publication is DEV_ONLY");
@@ -885,6 +911,33 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         var staged = artifactStore.beginLiveSessionOutput(request, idempotencyKey,
                 acceptedEventClassification(request.classification()), requireOriginCorrelationId(sessionId),
                 workspaceId).session();
+        return resumeLiveSessionOutput(request, bytes, staged);
+    }
+
+    String stageLiveSessionOutput(UploadRequest request, String idempotencyKey,
+                                  MediaDevLiveSessionRuntime.OutputParent capability, byte[] bytes) {
+        ensureOpen();
+        if (config.productionLike()) throw new SecurityException("live-session publication is DEV_ONLY");
+        requireIdempotencyKey(idempotencyKey);
+        if (capability == null) throw new SecurityException("Live-session output parent capability is required");
+        if (bytes == null || !isLiveSessionOutput(request.metadata())
+                || bytes.length != request.expectedSizeBytes() || bytes.length > config.maximumArtifactBytes()) {
+            throw new IllegalArgumentException("Live-session staging requires bounded, exact session output bytes");
+        }
+        LiveSessionOutputParent source = capability.owner.validatedOutputParent(capability, request, null);
+        String workspaceId = artifactWorkspaceId(source.tenantId(), source.principalId(),
+                source.consentArtifactId(), source.consentArtifactVersionId()).orElse(null);
+        LiveSessionOutputParent parent = capability.owner.validatedOutputParent(capability, request, workspaceId);
+        if (!parent.sessionId().equals(request.metadata().get("sessionId"))) {
+            throw new SecurityException("Live-session output session does not match its owner capability");
+        }
+        var staged = artifactStore.beginLiveSessionOutput(request, idempotencyKey,
+                acceptedEventClassification(request.classification()), requireOriginCorrelationId(parent.sessionId()),
+                parent).session();
+        return resumeLiveSessionOutput(request, bytes, staged);
+    }
+
+    private String resumeLiveSessionOutput(UploadRequest request, byte[] bytes, UploadSession staged) {
         if (staged.status() == UploadStatus.OPEN) {
             if (!staged.tenantId().equals(request.tenantId()) || !staged.principalId().equals(request.principalId())
                     || staged.expectedSizeBytes() != bytes.length
@@ -2336,7 +2389,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && decision.providerProfileVersion().equals(snapshot.profileVersion())
                 && decision.targetSchemaDigest().equals(snapshot.targetSchemaDigest())
                 && decision.configurationDigest().equals(reservation.profileConfigurationDigest())
-                && reservation.acceptanceAuthorityDecisionRefs().contains(decision.decisionRef())
+                && reservation.profileDecisionRef().equals(decision.decisionRef())
                 && decision.admitsBudget(reservation.maximumInputBytes(), reservation.maximumOutputBytes(),
                         reservation.maximumAttempts(), reservation.maximumCostUnits(), decision.maximumDurationMs());
     }
@@ -2393,7 +2446,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && Objects.equals(result.get("outputContentType"), candidate.outputContentType());
     }
 
-    private record CanonicalTranscodeExecution(
+    record CanonicalTranscodeExecution(
             MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts reservation,
             com.ghatana.media.runtime.MediaTranscodeProfileAuthority.Decision profileDecision,
             MediaSourceAuthorizationContracts.Evidence sourceRights, Duration maximumDuration) { }
@@ -5301,7 +5354,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
         if (!WAVE2_SOURCE_RIGHTS_JOB_TYPES.contains(request.jobType())
                 && provider.processingBoundary() != ProcessingBoundary.EXTERNAL
-                && !config.productionLike()) return;
+                && !config.productionLike()
+                && !(request.jobType() == JobType.TRANSCODE && expectedEvidence != null)) return;
         String operation = request.jobType().name();
         // Local diagnostic jobs retain their development behavior. Every external provider
         // effect and every production modality must carry evidence through this boundary.
@@ -6630,15 +6684,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "streamKind", opening.streamKind().name(),
                         "streamState", StreamState.OPEN.name()));
         boolean atomicOpenEvent = streamStore.supportsAtomicStreamOpenedLifecycleEvent();
-        StreamSession session = atomicOpenEvent
-                ? streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent, workspaceId)
-                : streamStore.create(opening, hash(token));
+        StreamSession session;
+        if (atomicOpenEvent) {
+            session = streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent, workspaceId);
+        } else if (workspaceId != null) {
+            // Non-event stores still need to retain the host-derived workspace so later interactive actions
+            // can re-resolve current membership against this exact session attribution.
+            session = streamStore.createWithLifecycleIntent(opening, hash(token), null, workspaceId);
+        } else {
+            session = streamStore.create(opening, hash(token));
+        }
         activeStreams.put(streamKey(authenticated.tenantId(), sessionId),
                 new StreamControl(new Cancellation(), provider, request.governanceContext(), consent));
         audit.info("MEDIA_STREAM_OPENED tenantId={} sessionId={} kind={} provider={} maxBufferedBytes={} consentAuthority={}",
                 authenticated.tenantId(), sessionId, request.streamKind(), provider.providerId(),
                 request.maximumBufferedBytes(), consent.authorityId());
         return new StreamSessionRegistration(session, token);
+    }
+
+    /** Reads only the immutable workspace persisted when this exact owner-scoped stream was opened. */
+    Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
+        if (stream(tenantId, principalId, sessionId).isEmpty()) return Optional.empty();
+        return streamStore.lifecycleWorkspaceId(tenantId, sessionId)
+                .filter(workspaceId -> workspaceId != null && !workspaceId.isBlank()
+                        && workspaceId.equals(workspaceId.strip()));
     }
 
     public StreamSession connectStream(String tenantId, String sessionId, String token) {
@@ -7965,7 +8034,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Instant checkedAt = clock.instant();
         var profile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
                 execution.snapshot().inputs(), authenticated);
-        if (!sameProfileApproval(profile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)) {
+        if (!sameProfileApproval(profile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
+                || !currentTranscodeProfileMatches(
+                        profile, execution.snapshot(), execution.reservation())) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
                     "TRANSCODE_PROFILE", "current profile and destination approval changed or expired");
         }
@@ -8015,7 +8086,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Instant checkedAt = clock.instant();
         var currentProfile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
                 execution.snapshot().inputs(), authenticated);
-        if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)) {
+        if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
+                || !currentTranscodeProfileMatches(
+                        currentProfile, execution.snapshot(), execution.reservation())) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
                     "TRANSCODE_PROFILE", "current profile and destination approval changed or expired at effect boundary");
         }
@@ -8351,7 +8424,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             request, dispatchArtifact, value, dispatchAttempt, outcome.provider(), providerResult);
                     DeliveryPackageRegistration deliveryRegistration = registerDeliveryPackage(
                             request, dispatchArtifact, value, dispatchAttempt, outcome.provider(), providerResult,
-                            sourceAuthorization, authenticated);
+                            sourceAuthorization, authenticated, transcodeExecution);
                     providerResult = deliveryRegistration.providerResult();
                     if (audioRegistration.registeredArtifact() != null) {
                         providerResult = audioRegistration.providerResult();
@@ -8839,6 +8912,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaProcessingProvider provider, Map<String, Object> providerResult,
             MediaSourceAuthorizationContracts.Evidence sourceAuthorization,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return registerDeliveryPackage(request, source, job, attempt, provider, providerResult,
+                sourceAuthorization, authenticated, null);
+    }
+
+    DeliveryPackageRegistration registerDeliveryPackage(
+            ProcessingJobRequest request, MediaArtifact source, ProcessingJob job, ProcessingAttempt attempt,
+            MediaProcessingProvider provider, Map<String, Object> providerResult,
+            MediaSourceAuthorizationContracts.Evidence sourceAuthorization,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            CanonicalTranscodeExecution transcodeExecution) {
         if (request.jobType() != JobType.TRANSCODE) {
             return new DeliveryPackageRegistration(providerResult, null, null);
         }
@@ -8847,26 +8930,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             ReservationFacts facts = jobStore.findTranscodeReservationFacts(job.tenantId(), job.jobId())
                     .orElseThrow(() -> new DeliveryPackageRegistrationException(
                             "typed transcode reservation is unavailable for output registration", null));
-            maximumOutputBytes = Math.min(maximumOutputBytes, facts.maximumOutputBytes());
             MediaTranscodeSubmissionSnapshot snapshot = jobStore.findTranscodeSubmissionSnapshot(
                             job.tenantId(), job.jobId())
                     .orElseThrow(() -> new DeliveryPackageRegistrationException(
                             "typed transcode acceptance snapshot is unavailable for output registration", null));
-            var approval = transcodeProfileAuthority == null ? null
-                    : transcodeProfileAuthority.resolve(snapshot.inputs(), authenticated);
-            if (approval == null || !approval.binds(snapshot.inputs(), clock.instant())
-                    || !approval.configurationDigest().equals(facts.profileConfigurationDigest())
-                    || !approval.profileVersionRef().equals(snapshot.profileVersionRef())
-                    || !approval.providerProfileRef().equals(snapshot.profileRef())
-                    || !approval.providerProfileVersion().equals(snapshot.profileVersion())
-                    || !approval.targetSchemaDigest().equals(snapshot.targetSchemaDigest())
-                    || !approval.admitsBudget(facts.maximumInputBytes(), facts.maximumOutputBytes(),
-                            facts.maximumAttempts(), facts.maximumCostUnits(), approval.maximumDurationMs())) {
-                throw new DeliveryPackageRegistrationException(
-                        "current profile and destination approval is unavailable for output registration", null);
-            }
+            requireCurrentTranscodeProfileForOutput(job, transcodeExecution, authenticated, snapshot, facts);
+            maximumOutputBytes = Math.min(maximumOutputBytes, facts.maximumOutputBytes());
         }
         java.nio.file.Path staged = null;
+        String attemptId = null;
+        MediaRuntimeContracts.UploadBeginResult outputBegin = null;
         try {
             if (attempt == null) {
                 throw new IllegalStateException("TRANSCODE delivery output requires a persisted provider attempt");
@@ -8947,7 +9020,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new IllegalStateException("delivery package absolute retention is invalid");
             }
 
-            String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+            attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
                     persisted.tenantId(), persisted.jobId(), persisted.attemptNumber());
             Map<String, Object> lineage = new LinkedHashMap<>();
             lineage.put("derivation", "TRANSCODE");
@@ -8971,10 +9044,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             + "-attempt-" + persisted.attemptNumber() + "." + extension,
                     descriptor.contentType(), descriptor.byteCount(), descriptor.sha256(),
                     currentSource.classification(), stableRetention, lineage, absoluteExpiry);
+            // A provider copy can take long enough for source rights or policy to change. Revalidate
+            // after the private copy is verified and before creating canonical upload state.
+            requireCurrentSourceAuthorization(
+                    request, currentSource, provider, sourceAuthorization, authenticated);
+            if (transcodeExecution != null) {
+                requireCurrentTranscodeProfileForOutput(job, transcodeExecution, authenticated);
+            }
             String idempotencyKey = "transcode-output:" + sha256Hex(attemptId);
             String workspaceId = jobStore.lifecycleWorkspaceId(request.tenantId(), job.jobId()).orElse(null);
-            UploadSession session = beginUploadInternal(
+            outputBegin = beginUploadInternalWithDisposition(
                     upload, idempotencyKey, request.correlationId(), true, workspaceId);
+            UploadSession session = outputBegin.session();
             if (!session.expiresAt().equals(absoluteExpiry)) {
                 throw new IllegalStateException("replayed output registration has a different absolute expiry");
             }
@@ -8990,6 +9071,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     }
                 }
             }
+            // Upload staging is durable; bind artifact publication to a current decision as well.
+            requireCurrentSourceAuthorization(
+                    request, currentSource, provider, sourceAuthorization, authenticated);
+            if (transcodeExecution != null) {
+                requireCurrentTranscodeProfileForOutput(job, transcodeExecution, authenticated);
+            }
             MediaArtifact registered = completeUploadInternal(
                     request.tenantId(), request.principalId(), session.uploadId());
             if (!registered.tenantId().equals(request.tenantId())
@@ -9004,8 +9091,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             return new DeliveryPackageRegistration(providerResult, registered, descriptor);
         } catch (DeliveryPackageRegistrationException failure) {
+            abortFailedDeliveryUpload(request, attemptId, outputBegin, job.jobId(), failure);
             throw failure;
         } catch (Exception failure) {
+            abortFailedDeliveryUpload(request, attemptId, outputBegin, job.jobId(), failure);
             throw new DeliveryPackageRegistrationException(
                     "TRANSCODE delivery package could not be verified and registered", failure);
         } finally {
@@ -9017,6 +9106,69 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             job.jobId(), cleanupFailure.getClass().getSimpleName());
                 }
             }
+        }
+    }
+
+    private void abortFailedDeliveryUpload(
+            ProcessingJobRequest request, String attemptId, MediaRuntimeContracts.UploadBeginResult begin,
+            String jobId, Exception registrationFailure) {
+        if (begin == null || !begin.created() || attemptId == null) return;
+        try {
+            if (!artifactStore.abortDeliveryPackage(
+                    request.tenantId(), request.principalId(), begin.session().uploadId(), attemptId)) {
+                registrationFailure.addSuppressed(new IllegalStateException(
+                        "exact private TRANSCODE delivery upload abort was not confirmed"));
+                audit.error("MEDIA_DELIVERY_UPLOAD_ABORT_UNCONFIRMED jobId={} uploadId={}",
+                        jobId, begin.session().uploadId());
+            }
+        } catch (RuntimeException abortFailure) {
+            registrationFailure.addSuppressed(abortFailure);
+            audit.error("MEDIA_DELIVERY_UPLOAD_ABORT_FAILED jobId={} uploadId={} failureType={}",
+                    jobId, begin.session().uploadId(), abortFailure.getClass().getSimpleName());
+        }
+    }
+
+    private void requireCurrentTranscodeProfileForOutput(
+            ProcessingJob job, CanonicalTranscodeExecution execution,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        if (execution == null) {
+            throw new DeliveryPackageRegistrationException(
+                    "accepted profile decision is unavailable for typed transcode output", null);
+        }
+        ReservationFacts facts = jobStore.findTranscodeReservationFacts(job.tenantId(), job.jobId())
+                .orElseThrow(() -> new DeliveryPackageRegistrationException(
+                        "typed transcode reservation is unavailable for output registration", null));
+        MediaTranscodeSubmissionSnapshot snapshot = jobStore.findTranscodeSubmissionSnapshot(
+                        job.tenantId(), job.jobId())
+                .orElseThrow(() -> new DeliveryPackageRegistrationException(
+                        "typed transcode acceptance snapshot is unavailable for output registration", null));
+        requireCurrentTranscodeProfileForOutput(job, execution, authenticated, snapshot, facts);
+    }
+
+    private void requireCurrentTranscodeProfileForOutput(
+            ProcessingJob job, CanonicalTranscodeExecution execution,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts facts) {
+        try {
+            execution.snapshot().requireJobBinding(job);
+            snapshot.requireJobBinding(job);
+            if (!snapshot.sameSubmission(execution.snapshot()) || !facts.equals(execution.reservation())) {
+                throw new IllegalStateException("typed transcode acceptance changed during output registration");
+            }
+            if (transcodeProfileAuthority == null || !transcodeProfileAuthority.ready()) {
+                throw new IllegalStateException("current transcode profile authority is unavailable");
+            }
+            var current = transcodeProfileAuthority.revalidate(
+                    execution.profileDecision(), snapshot.inputs(), authenticated);
+            if (!sameProfileApproval(current, execution.profileDecision(), snapshot.inputs(), clock.instant())
+                    || !currentTranscodeProfileMatches(current, snapshot, facts)) {
+                throw new IllegalStateException("current profile decision no longer matches accepted authority");
+            }
+        } catch (DeliveryPackageRegistrationException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new DeliveryPackageRegistrationException(
+                    "current profile and destination approval is unavailable for output registration", failure);
         }
     }
 

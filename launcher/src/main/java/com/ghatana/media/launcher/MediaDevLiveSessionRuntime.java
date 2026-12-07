@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.LiveSessionOutputParent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -218,6 +219,17 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         void remember(long sequence, int crc) {
             if (sequence >= crcs.length) crcs = Arrays.copyOf(crcs, Math.max(crcs.length * 2, (int) sequence + 1));
             crcs[(int) sequence] = crc;
+        }
+    }
+
+    /** Opaque in-process capability for one session currently owned by this runtime instance. */
+    static final class OutputParent {
+        final MediaDevLiveSessionRuntime owner;
+        private final Session session;
+
+        private OutputParent(MediaDevLiveSessionRuntime owner, Session session) {
+            this.owner = owner;
+            this.session = session;
         }
     }
 
@@ -807,13 +819,14 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             indexArtifact = register(session, "index", indexBytes, "application/json", "live-" + session.id + ".pts.json", indexLineage);
         } else {
             try {
-                String wavUpload = stageOutput(session, "wav", wav, "audio/wav", "live-" + session.id + ".wav", wavLineage);
-                String indexUpload = stageOutput(session, "index", indexBytes, "application/json",
+                OutputParent parent = outputParent(session);
+                String wavUpload = stageOutput(session, parent, "wav", wav, "audio/wav", "live-" + session.id + ".wav", wavLineage);
+                String indexUpload = stageOutput(session, parent, "index", indexBytes, "application/json",
                         "live-" + session.id + ".pts.json", indexLineage);
                 var consent = new ResolutionRequest(session.tenantId, open.consentArtifactId(), open.consentVersionId(),
                         session.consentSha256, open.scope());
-                var artifacts = runtime.completeLiveSessionOutputs(session.principalId, session.id, wavUpload,
-                        indexUpload, consent, last.attestationIds());
+                var artifacts = runtime.completeLiveSessionOutputs(parent, session.principalId, session.id,
+                        wavUpload, indexUpload, consent, last.attestationIds());
                 wavArtifact = artifacts.get(0);
                 indexArtifact = artifacts.get(1);
             } catch (com.ghatana.media.runtime.MediaRuntimeContracts.LiveOutputConsentRefusedException refused) {
@@ -850,18 +863,75 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         }
     }
 
-    private String stageOutput(Session session, String part, byte[] bytes, String contentType, String fileName,
-                               Map<String, Object> metadata) {
+    private String stageOutput(Session session, OutputParent parent, String part, byte[] bytes, String contentType,
+                               String fileName, Map<String, Object> metadata) {
         UploadRequest upload = outputUpload(session, bytes, contentType, fileName, metadata);
-        return runtime.stageLiveSessionOutput(upload, outputKey(session, part), session.id, bytes);
+        return runtime.stageLiveSessionOutput(upload, outputKey(session, part), parent, bytes);
     }
 
     private static UploadRequest outputUpload(Session session, byte[] bytes, String contentType, String fileName,
                                               Map<String, Object> metadata) {
         Map<String, Object> lineage = new LinkedHashMap<>(metadata);
         lineage.put("purpose", "live-session-output");
+        lineage.put("consentSha256", session.consentSha256);
         return new UploadRequest(session.tenantId, session.principalId, fileName, contentType, bytes.length,
                 MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofDays(30), lineage);
+    }
+
+    private OutputParent outputParent(Session session) {
+        if (sessions.get(session.id) != session || session.state != State.FINALIZING) {
+            throw new SecurityException("Live-session output requires its current finalizing owner session");
+        }
+        return new OutputParent(this, session);
+    }
+
+    LiveSessionOutputParent validatedOutputParent(OutputParent capability, UploadRequest request, String workspaceId) {
+        Objects.requireNonNull(request, "request");
+        if (capability == null || capability.owner != this || sessions.get(capability.session.id) != capability.session
+                || capability.session.state != State.FINALIZING) {
+            throw new SecurityException("Live-session output parent capability is stale or unowned");
+        }
+        Session session = capability.session;
+        Map<String, Object> metadata = request.metadata();
+        if (!session.tenantId.equals(request.tenantId()) || !session.principalId.equals(request.principalId())
+                || !session.id.equals(metadata.get("sessionId"))
+                || !session.open.consentArtifactId().equals(metadata.get("consentArtifactId"))
+                || !session.open.consentVersionId().equals(metadata.get("consentArtifactVersionId"))
+                || !session.open.scope().name().equals(metadata.get("consentScope"))
+                || !session.consentSha256.equals(metadata.get("consentSha256"))) {
+            throw new SecurityException("Live-session output request does not match its exact owner and consent source");
+        }
+        return new LiveSessionOutputParent(session.tenantId, session.principalId, session.id,
+                session.open.consentArtifactId(), session.open.consentVersionId(), session.consentSha256,
+                session.open.scope().name(), workspaceId);
+    }
+
+    LiveSessionOutputParent validatedOutputParent(OutputParent capability, String tenantId, String principalId,
+            String sessionId, ResolutionRequest consent, String workspaceId) {
+        if (capability == null || capability.owner != this || sessions.get(capability.session.id) != capability.session
+                || capability.session.state != State.FINALIZING) {
+            throw new SecurityException("Live-session output parent capability is stale or unowned");
+        }
+        Session session = capability.session;
+        if (!session.tenantId.equals(tenantId) || !session.principalId.equals(principalId)
+                || !session.id.equals(sessionId) || !session.tenantId.equals(consent.tenantId())
+                || !session.open.consentArtifactId().equals(consent.artifactId())
+                || !session.open.consentVersionId().equals(consent.artifactVersion())
+                || !session.consentSha256.equals(consent.contentSha256())
+                || session.open.scope() != consent.scope()) {
+            throw new SecurityException("Live-session completion does not match its exact owner and consent source");
+        }
+        return new LiveSessionOutputParent(session.tenantId, session.principalId, session.id,
+                session.open.consentArtifactId(), session.open.consentVersionId(), session.consentSha256,
+                session.open.scope().name(), workspaceId);
+    }
+
+    LiveSessionOutputParent validatedOutputParent(OutputParent capability, String principalId, String sessionId,
+            ResolutionRequest consent, String workspaceId) {
+        if (capability == null || capability.owner != this || sessions.get(capability.session.id) != capability.session) {
+            throw new SecurityException("Live-session output parent capability is stale or unowned");
+        }
+        return validatedOutputParent(capability, capability.session.tenantId, principalId, sessionId, consent, workspaceId);
     }
 
     private static String outputKey(Session session, String part) {

@@ -514,7 +514,21 @@ final class MediaDevAnimationRuntime {
         details.put("reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
         throw new AnimationRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
-                "an image asset has no current PROCESSING rights and consent admission; nothing was rendered", details);
+                "an image asset has no current PROCESSING rights and consent admission; no output was registered", details);
+    }
+
+    /** Recheck exact immutable source versions after encoding and before output registration starts. */
+    private List<ResolvedAsset> revalidateAssets(String tenantId, List<ResolvedAsset> assets,
+                                                 MediaDevRenderCancellation cancellation) {
+        if (assets.isEmpty()) return assets;
+        List<ResolvedAsset> current = new ArrayList<>(assets.size());
+        for (ResolvedAsset asset : assets) {
+            requireNotCancelled(cancellation);
+            Resolution resolution = admit(tenantId, asset.artifact(), asset.ref().path());
+            current.add(new ResolvedAsset(asset.ref(), asset.artifact(), resolution));
+        }
+        requireNotCancelled(cancellation);
+        return List.copyOf(current);
     }
 
     private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -593,6 +607,7 @@ final class MediaDevAnimationRuntime {
                 entry.put("ptsTicks", (long) (int) entry.get("index") * ticksPerFrame);
             }
             byte[] mp4 = Files.readAllBytes(out);
+            assets = revalidateAssets(tenantId, assets, cancellation);
             return register(context, tenantId, principalId, request, parsed, specSha, frameSetSha, frames, verification, timescale,
                     assets, mp4, cancellation);
         } catch (IOException failure) {

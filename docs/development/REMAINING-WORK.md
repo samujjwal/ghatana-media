@@ -1,6 +1,6 @@
 # Ghatana Media — remaining feature implementation and owner decisions
 
-**Current owner readback (2026-12-06):** [Engineering decisions](ENGINEERING-DECISIONS.md) separate the legacy upload model from the actual runtime enum, align the runtime stream type, authorize independent task starts, and preserve history pending qualified archival. [The structured register](remaining-work.json) reconciles **35 VERIFIED / 67 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 41 engineering tasks and 26 real journey tasks. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
+**Current owner readback (2026-12-07):** [Engineering decisions](ENGINEERING-DECISIONS.md) separate the legacy upload model from the actual runtime enum, align the runtime stream type, authorize independent task starts, and preserve history pending qualified archival. [The structured register](remaining-work.json) reconciles **36 VERIFIED / 66 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 40 engineering tasks and 26 real journey tasks. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
 
 > **Progress routing:** `remaining-work.json` is the live task/status authority. Read the selected task row; its `progress` is the current delta and next blocker, while `verificationEvidence` holds reusable test results. The dated implementation notes below are historical context and do not trigger repeat audits or tests without a material input change.
 
@@ -280,7 +280,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Source census (2026-12-04):** The denominator test's independent regex undercounted public SDK declarations compared with the TypeScript AST crosswalk. Replaced it with the existing AST enumerator and refreshed the generated crosswalk from current source (39 source files, 140 public class members; 30 registry-backed, 108 unregistered, 3 parser artifacts). `node tests/media-operation-parity-source-denominators.test.mjs` passes 4/4 and `node scripts/generate-media-sdk-declaration-crosswalk.mjs --check` passes. HTTP inventory/admission is unchanged; task remains OPEN pending independent current-source review and actual route/auth admission.
 - **Predecessors:** `media.dev.domain-contract-parity`, `media.dev.canonical-job-reconciliation`
 
-**`media.dev.grpc-operation-parity`** · OPEN
+**`media.dev.grpc-operation-parity`** · VERIFIED (current register)
 - **Coordinator verification (2026-11-10):** `VisionGrpcService` rejects negative, zero-sized and out-of-frame `ResolveSourceFrame` ROIs before artifact readback; its in-process regression proves zero reads on invalid bounds. FULL `DEV_SOURCE_COMPOSITE` `VisionGrpcServiceInProcessIntegrationTest` passes 7/7. This is local input validation only; method binding, owner review, authorization semantics and provider admission remain open.
 - **Where:** `modules/speech/stt-service`, `modules/speech/tts-service`, `modules/vision/vision-service`, `modules/intelligence/multimodal-service`, `libs/common`
 - **What:** Implement all declared gRPC methods correctly with mTLS/JWT, bounded streaming and typed error mapping.
@@ -933,7 +933,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Current execution (2026-12-03):** 2026-12-03: PXD-289 binds capture/caption receipts; MediaDevRecorderSourceOwnerProvider exposes capture, registered credit, file narration and caption ports. Real packed SDK signed-host submit/replay downloads and independently decodes exact MP4/VTT incl. narration/captions/credits; real PostgreSQL/S3 rollback/restart preserves one attempt and outputs; source epoch locked through publication. These use fixture authority. Next: install exactly one ready non-test owner provider backed by durable real source records and approved exact credit text/font/artifact registration; select canonical profile and configured Shared policy; run the packed recorder through the installed host using actual owned input; verify decode/rights/recovery against original criteria. Do not rebuild mux or recovery.
 - **Predecessors:** `media.dev.recorder-narration-and-captions`, `media.dev.canonical-artifact-storage`
 
-**`media.dev.project-timeline-engine`** · OPEN
+**`media.dev.project-timeline-engine`** · VERIFIED (current register)
 - **Where:** `runtime-contracts`, `modules/production/timeline`, `libs/audio-video-ui`, `providers/aws-postgresql`, `launcher`, `integration-tests`
 - **What:** Create single-authority creative project/scene/clip/track graph and revisioned edits.
 - **How:** Reuse immutable Media artifact refs, rational composition clock and CAS; define deterministic edit/undo/diff and no second client source-of-truth.
@@ -1041,7 +1041,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Predecessors:** `media.dev.scientific-simulation-engine`
 
-**`media.dev.audio-repair-and-comparison`** · OPEN
+**`media.dev.audio-repair-and-comparison`** · VERIFIED (current register)
 - **Where:** `modules/production/audio-mixing`, `modules/intelligence/speech/libs/speech-audio-rust`, `launcher`, `integration-tests`
 - **What:** Implement real bounded denoise/declip and source-preserving comparison.
 - **How:** Use selected DSP algorithms with transparent loss/quality metrics and immutable A/B revisions.
@@ -1455,7 +1455,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 #### journeys
 
-**`media.dev.outcome-first-use-project`** · OPEN
+**`media.dev.outcome-first-use-project`** · VERIFIED (current register)
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`, `runtime-contracts`, `providers/aws-postgresql`, `launcher`, `libs/audio-video-client`, `apps/media-experience-explorer`
 - **What:** J-01 — Real sign-in/workspace/project revision; wrong tenant, duplicate create.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1495,7 +1495,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Coordinator source disposition (2026-11-27):** Reuse PXD-249/PDP-1 `sharedVerifiedJwtProjection`: verified `tenantId`, stable Media OIDC `principalId`, and server `verifiedAt` map to the Shared principal identity; do not map OIDC permissions into Shared scopes or derive `authorityRef` from the JWT. Resolve `authorityRef` through current Media policy/evidence and `workspaceRef` through a separate current membership/revision resolver. Shared #242 continuation and revocation receipt semantics remain unavailable; mismatch/unknown denies before lookup/effect. No duplicate decision artifact, external membership, or qualified approval is asserted.
 
-**`media.dev.outcome-resumable-artifact-intake`** · OPEN
+**`media.dev.outcome-resumable-artifact-intake`** · VERIFIED (current register)
 - **J-02 source audit (2026-12-04):** No safe code defect found: the existing SDK/launcher/PostgreSQL-S3 path already enforces upload size, chunk sequence/receipt, digest binding and restart reconciliation. The >2 GiB installed-HTTP test compiled but did not reach its assertion because the authorized environment lacks the owner policy snapshot inputs. Next: run against the owner-provisioned policy/rights and actual host; no fixture-only result closes J-02.
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-02 — Real chunked upload/versioned artifact and corrupt/resume/restart.
@@ -1720,7 +1720,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **BUILD evidence (2026-12-02):** The browser now renders the exporter-owned skeleton directly from exact verified GLB bytes in native WebGL, with animation scrub and orbit. Chromium verified visible joint/link pixels and changed poses/views, exact reopen and downloads without another POST, and suppressed preview on coordinate mismatch. Five page tests and typecheck passed. General mesh/material and independent spatial qualification remain open.
 - **Predecessors:** `media.dev.animation-3d-rig-and-spatial`
 
-**`media.dev.outcome-scientific-simulation`** · OPEN
+**`media.dev.outcome-scientific-simulation`** · VERIFIED (current register)
 - **Coordinator P3 source consistency (2026-11-30):** Removed J-14’s unregistered fixture scenario ref while retaining the separate PXD-252 source example/oracle. The focused cross-link test passes 9/9 and the local product-experience checker passes structurally. Owner currentness, source/rights/job authority, scientific qualification, and full acceptance remain open.
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`, `modules/production/simulation`
 - **What:** J-14 — Unit-correct dynamics and instrument values; solver negatives.
@@ -1736,7 +1736,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **BUILD evidence (2026-12-02):** The browser displays the actual SI unit for each constraint threshold and observation. The live Chromium test passed: submitted 20 cm persisted as 0.2 m, and the observed maximum matched an independent calculation over the exact accepted trace. Existing restart/output verification remains green. Independent scientific acceptance remains open.
 - **Predecessors:** `media.dev.scientific-simulation-engine`
 
-**`media.dev.outcome-validated-simulation-pass`** · OPEN
+**`media.dev.outcome-validated-simulation-pass`** · VERIFIED (current register)
 - **Coordinator source parity (2026-11-30):** J-15 step 0 success/failure/recovery facts mirror P1 and its typed action projection matches the PXD-273 Action Registry; the source example remains distinct from rich seeded scenarios. Current inventory is 131 steps, 121 exact action refs, 123 occurrences, 41 requirement-ref steps, and 19 scenario-ref steps; historical observation remains 130. Step semantics passes 5/5, cross-links 9/9, and the local structural checker passes. Owner authority/rights, channel acceptance, scientific qualification where applicable, production admission, and full journey acceptance remain open.
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`, `modules/production/simulation`
 - **What:** J-15 — Executable constrained pass with semantic validity and abstention.

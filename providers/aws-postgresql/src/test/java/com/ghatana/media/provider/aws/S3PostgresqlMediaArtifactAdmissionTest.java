@@ -2,6 +2,7 @@ package com.ghatana.media.provider.aws;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaAttemptId;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -381,6 +382,107 @@ class S3PostgresqlMediaArtifactAdmissionTest {
                 }
             }
         });
+    }
+
+    @Test
+    void deliveryPackageAbortIsExactAttemptScopedAndReplaySafe() throws Exception {
+        withStore((store, admin, bucket, environment) -> {
+            String tenant = "tenant-delivery-abort";
+            String principal = "principal-delivery-abort";
+            String workspace = "workspace-delivery-abort-test";
+            byte[] firstBytes = "private attempt one".getBytes(StandardCharsets.UTF_8);
+            byte[] secondBytes = "private attempt two".getBytes(StandardCharsets.UTF_8);
+            String firstAttempt = MediaAttemptId.fromPersistedKey(tenant, "job-delivery-abort", 1);
+            String secondAttempt = MediaAttemptId.fromPersistedKey(tenant, "job-delivery-abort", 2);
+            UploadRequest firstRequest = deliveryRequest(tenant, principal, firstAttempt, firstBytes);
+            UploadRequest secondRequest = deliveryRequest(tenant, principal, secondAttempt, secondBytes);
+            String firstKey = deliveryIdempotencyKey(firstAttempt);
+            String secondKey = deliveryIdempotencyKey(secondAttempt);
+
+            var first = store.beginDeliveryPackage(firstRequest, firstKey, "RESTRICTED", firstAttempt, workspace);
+            assertThat(first.created()).isTrue();
+            store.append(tenant, principal, first.session().uploadId(), 0, firstBytes);
+            String firstChunk = chunkKey(environment, tenant, first.session().uploadId());
+            assertThat(objectExists(admin, bucket, firstChunk)).isTrue();
+
+            var second = store.beginDeliveryPackage(secondRequest, secondKey, "RESTRICTED", secondAttempt, workspace);
+            assertThat(second.created()).isTrue();
+            store.append(tenant, principal, second.session().uploadId(), 0, secondBytes);
+            String secondChunk = chunkKey(environment, tenant, second.session().uploadId());
+            assertThat(objectExists(admin, bucket, secondChunk)).isTrue();
+
+            assertThat(store.abortDeliveryPackage(tenant, principal, first.session().uploadId(), secondAttempt))
+                    .as("a different persisted attempt cannot abort the first upload").isFalse();
+            assertThat(store.upload(tenant, first.session().uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+
+            assertThat(store.abortDeliveryPackage(tenant, principal, first.session().uploadId(), firstAttempt)).isTrue();
+            assertThat(store.abortDeliveryPackage(tenant, principal, first.session().uploadId(), firstAttempt))
+                    .as("the exact ABORTED attempt can retry cleanup").isTrue();
+            assertThat(store.upload(tenant, first.session().uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.ABORTED);
+            assertThat(objectExists(admin, bucket, firstChunk)).isFalse();
+            assertThat(chunkRowCount(environment, tenant, first.session().uploadId())).isZero();
+            var replay = store.beginDeliveryPackage(firstRequest, firstKey, "RESTRICTED", firstAttempt, workspace);
+            assertThat(replay.created()).isFalse();
+            assertThat(replay.session().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.ABORTED);
+
+            assertThat(store.upload(tenant, second.session().uploadId()).orElseThrow().status())
+                    .as("aborting one attempt leaves the concurrent attempt open")
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+            assertThat(objectExists(admin, bucket, secondChunk)).isTrue();
+            assertThat(store.abortDeliveryPackage(tenant, principal, second.session().uploadId(), firstAttempt))
+                    .as("one attempt ID cannot abort another upload ID").isFalse();
+            assertThat(store.abortDeliveryPackage(tenant, principal, second.session().uploadId(), secondAttempt))
+                    .isTrue();
+            assertThat(objectExists(admin, bucket, secondChunk)).isFalse();
+        });
+    }
+
+    private static UploadRequest deliveryRequest(String tenant, String principal, String attemptId, byte[] bytes) {
+        var expiry = java.time.Instant.now().plus(Duration.ofDays(1))
+                .truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        return new UploadRequest(tenant, principal, "private-output.flac", "audio/flac", bytes.length,
+                sha256(bytes), "RESTRICTED", Duration.ofDays(1), Map.of(
+                        "derivation", "TRANSCODE", "attemptId", attemptId), expiry);
+    }
+
+    private static String deliveryIdempotencyKey(String attemptId) {
+        return "transcode-output:" + sha256(attemptId.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String chunkKey(Map<String, String> environment, String tenant, String uploadId)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"));
+             var query = connection.prepareStatement(
+                     "SELECT object_key FROM media_upload_chunks WHERE tenant_id=? AND upload_id=? AND chunk_index=0")) {
+            query.setString(1, tenant);
+            query.setString(2, uploadId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getString(1);
+            }
+        }
+    }
+
+    private static long chunkRowCount(Map<String, String> environment, String tenant, String uploadId)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"));
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_upload_chunks WHERE tenant_id=? AND upload_id=?")) {
+            query.setString(1, tenant);
+            query.setString(2, uploadId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static boolean objectExists(S3Client admin, String bucket, String key) {
+        return admin.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).build()).contents().stream()
+                .anyMatch(object -> object.key().equals(key));
     }
 
     private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact upload(

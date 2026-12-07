@@ -87,6 +87,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static final String SHARED_PURPOSE = "workspace-membership";
     private static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
     private static final String PROJECT_LIST_SCOPE = "media.operation-slice.list-projects.v1";
+    private static final String STREAM_SESSION_SCOPE = "media.operation.stream-session.v1";
     private static final Set<String> SHARED_WORKSPACE_SCOPES = Set.of(
             "media.operation-slice.create-project.v1",
             "media.operation-slice.begin-upload.v1",
@@ -125,7 +126,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     }
 
     @Test
-    void realOidcMembershipScopesAndLifecycleFeedRemainBoundAcrossKeyAndMembershipRotation() throws Exception {
+    void realOidcMembershipScopesLifecycleFeedAndStreamRemainBoundAcrossKeyAndMembershipRotation() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String bucket = "media-shared-it-" + run;
         String timelineSchema = "media_dev_shared_" + run;
@@ -202,6 +203,9 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             mediaEnvironment.put("MEDIA_OIDC_JWKS_TTL_SECONDS", "10");
             mediaEnvironment.put("MEDIA_OIDC_JWKS_MIN_REFRESH_SECONDS", "1");
             mediaEnvironment.put("MEDIA_OIDC_REQUIRED", "true");
+            Path streamProviderEffects = work.resolve("stream-provider-effects.log");
+            mediaEnvironment.put(MediaLauncherProcessFixtures.StreamEffectProbe.EFFECT_PATH_ENV,
+                    streamProviderEffects.toString());
             String jobId = "shared-it-terminal-job-" + run;
             String terminalAggregateRef = seedTerminalLifecycleJob(
                     mediaEnvironment, TENANT, principalId, workspaceId, jobId, run);
@@ -209,6 +213,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
             mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             installProcessingProvider(services);
+            installStreamEffectProbe(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved integration runtime classpath").isNotBlank();
             String mediaClasspath = services + java.io.File.pathSeparator + childClasspath;
@@ -355,6 +360,58 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             assertThat(authGatewayFixture.membershipResolveCount()).isGreaterThanOrEqualTo(8);
             assertAuthenticatedProjectAndProcessingRoutes(mediaPort, TENANT, principalId, workspaceId,
                     rotatedToken, run, runtimeSchema);
+
+            Set<String> streamScopes = new LinkedHashSet<>(SHARED_WORKSPACE_SCOPES);
+            streamScopes.add(STREAM_SESSION_SCOPE);
+            insertActiveRevision(principalId, workspaceId, membershipRef, 7, streamScopes);
+            HttpResponse<String> streamMembership = authGatewayFixture.resolveMembership(
+                    rotatedToken, TENANT, workspaceId, STREAM_SESSION_SCOPE);
+            assertThat(streamMembership.statusCode()).as(streamMembership.body()).isEqualTo(200);
+            assertThat(strings(JSON.readTree(streamMembership.body()).path("grantedScopes")))
+                    .containsExactly(STREAM_SESSION_SCOPE);
+
+            String streamCorrelationId = "shared-it-stream-" + run;
+            HttpResponse<String> openedStream = mediaRequest(mediaPort, TENANT, rotatedToken,
+                    "POST", "/api/v1/streams", JSON.writeValueAsString(Map.of(
+                            "tenantId", TENANT,
+                            "principalId", principalId,
+                            "correlationId", streamCorrelationId,
+                            "streamKind", "AUDIO",
+                            "providerHint", MediaLauncherProcessFixtures.StreamEffectProbe.PROVIDER_ID,
+                            "maximumBufferedBytes", 128,
+                            "leaseDuration", "PT30S",
+                            "metadata", Map.of())));
+            assertThat(openedStream.statusCode()).as(openedStream.body()).isEqualTo(201);
+            JsonNode openedRegistration = JSON.readTree(openedStream.body());
+            String streamSessionId = openedRegistration.path("session").path("sessionId").asString();
+            String streamConnectionToken = openedRegistration.path("connectionToken").asString();
+            assertThat(streamSessionId).isNotBlank();
+            assertThat(streamConnectionToken).isNotBlank();
+            assertThat(openedRegistration.path("session").path("state").asString()).isEqualTo("OPEN");
+            assertStreamStateUnchanged(runtimeSchema, TENANT, principalId, workspaceId, streamSessionId);
+
+            Instant streamRevokedAt = Instant.now();
+            insertMembershipRevision(principalId, workspaceId, membershipRef, 8,
+                    "REVOKED", streamRevokedAt.minusSeconds(1), streamRevokedAt.plusSeconds(600),
+                    streamRevokedAt, Set.of());
+            Map<String, String> streamHeaders = Map.of("X-Stream-Token", streamConnectionToken);
+            HttpResponse<String> revokedConnect = mediaRequest(mediaPort, TENANT, rotatedToken,
+                    "POST", "/api/v1/streams/" + streamSessionId + "/connect", null, streamHeaders);
+            assertUndisclosedStreamDenial(revokedConnect, streamSessionId, streamConnectionToken,
+                    TENANT, principalId, workspaceId);
+            HttpResponse<String> revokedFrame = mediaBytesRequest(mediaPort, TENANT, rotatedToken,
+                    "POST", "/api/v1/streams/" + streamSessionId + "/frames/0",
+                    new byte[] {1, 2, 3}, streamHeaders);
+            assertUndisclosedStreamDenial(revokedFrame, streamSessionId, streamConnectionToken,
+                    TENANT, principalId, workspaceId);
+            HttpResponse<String> revokedClose = mediaRequest(mediaPort, TENANT, rotatedToken,
+                    "POST", "/api/v1/streams/" + streamSessionId + "/close", null, streamHeaders);
+            assertUndisclosedStreamDenial(revokedClose, streamSessionId, streamConnectionToken,
+                    TENANT, principalId, workspaceId);
+            assertStreamStateUnchanged(runtimeSchema, TENANT, principalId, workspaceId, streamSessionId);
+            assertThat(Files.exists(streamProviderEffects))
+                    .as("revoked stream actions must not invoke the streaming provider")
+                    .isFalse();
             passed = true;
         } finally {
             if (media != null) stopProcess(media);
@@ -402,7 +459,8 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                     mappers.add(hardcodedMapper("media-route-permissions", "media_permissions",
                             "media:event:read media:event:checkpoint media:job:read media:job:create "
                                     + "media:artifact:create media:artifact:write media:artifact:read "
-                                    + "media:project:dev:create", "String"));
+                                    + "media:project:dev:create media:stream:create media:stream:write "
+                                    + "media:stream:close", "String"));
                 }
             }
             for (JsonNode value : realm.path("users")) {
@@ -571,6 +629,14 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                 MediaLauncherProcessFixtures.Stt.class.getName() + "\n");
     }
 
+    private static void installStreamEffectProbe(Path services) throws IOException {
+        Path serviceDir = services.resolve("META-INF/services");
+        Files.createDirectories(serviceDir);
+        Files.writeString(serviceDir.resolve(
+                "com.ghatana.media.runtime.MediaRuntimeContracts$MediaStreamingProvider"),
+                MediaLauncherProcessFixtures.StreamEffectProbe.class.getName() + "\n");
+    }
+
     private static void writeLifecyclePolicy(
             Path path, String tenant, String principal, String workspace, String terminalAggregateRef)
             throws Exception {
@@ -726,6 +792,37 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         }
     }
 
+    private static void assertStreamStateUnchanged(
+            String runtimeSchema, String tenant, String principal, String workspace, String sessionId)
+            throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     mediaJdbcUrl(runtimeSchema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT state,version,last_sequence,buffered_bytes,workspace_id,
+                            (SELECT COUNT(*) FROM media_processing_lifecycle_outbox
+                             WHERE tenant_id=? AND aggregate_type='stream-session' AND aggregate_id=?)
+                                AS lifecycle_events
+                     FROM media_stream_sessions
+                     WHERE tenant_id=? AND principal_id=? AND session_id=?
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, sessionId);
+            query.setString(3, tenant);
+            query.setString(4, principal);
+            query.setString(5, sessionId);
+            try (ResultSet rows = query.executeQuery()) {
+                assertThat(rows.next()).as("the exact opened stream row remains persisted").isTrue();
+                assertThat(rows.getString("state")).isEqualTo("OPEN");
+                assertThat(rows.getLong("version")).isEqualTo(1);
+                assertThat(rows.getLong("last_sequence")).isEqualTo(-1);
+                assertThat(rows.getLong("buffered_bytes")).isZero();
+                assertThat(rows.getString("workspace_id")).isEqualTo(workspace);
+                assertThat(rows.getLong("lifecycle_events")).isEqualTo(1);
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
     private static void assertMembershipLineage(String principal, String workspace,
             String membershipRef, long revisionCount) throws Exception {
         try (Connection connection = DriverManager.getConnection(
@@ -787,6 +884,12 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                 "shared-it-terminal-job-" + run, "dev-workspace.");
     }
 
+    private static void assertUndisclosedStreamDenial(HttpResponse<String> response,
+            String sessionId, String connectionToken, String tenant, String principal, String workspace) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(403);
+        assertThat(response.body()).doesNotContain(tenant, principal, workspace, sessionId, connectionToken);
+    }
+
     private static void assertUndisclosedGatewayDenial(HttpResponse<String> response,
             String tenant, String principal, String workspace) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(401);
@@ -812,10 +915,17 @@ class MediaSharedLifecycleMembershipIntegrationIT {
 
     private static HttpResponse<String> mediaBytesRequest(int port, String tenant, String token,
             String method, String path, byte[] body) throws Exception {
+        return mediaBytesRequest(port, tenant, token, method, path, body, Map.of());
+    }
+
+    private static HttpResponse<String> mediaBytesRequest(int port, String tenant, String token,
+            String method, String path, byte[] body, Map<String, String> headers) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .header("Authorization", "Bearer " + token)
                 .header("X-Tenant-Id", tenant)
                 .header("Content-Type", "application/octet-stream")
+                .headers(headers.entrySet().stream().flatMap(entry -> java.util.stream.Stream.of(
+                        entry.getKey(), entry.getValue())).toArray(String[]::new))
                 .method(method, HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
         return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());

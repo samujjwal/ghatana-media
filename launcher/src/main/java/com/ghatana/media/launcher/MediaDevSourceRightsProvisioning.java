@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.type.TypeReference;
@@ -18,6 +19,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.security.DigestOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -31,7 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/** Source-owner-only DEV registration using exact canonical master-report and WAV records. */
+/** DEV source-rights registration for generated masters and exact owner-provided artifact versions. */
 final class MediaDevSourceRightsProvisioning {
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
@@ -67,8 +70,62 @@ final class MediaDevSourceRightsProvisioning {
         }
     }
 
+    /** Owner-supplied rights for an exact existing artifact version. */
+    record SourceInputs(String sourceArtifactId, String sourceVersionId,
+            MediaSourceAuthorizationContracts.SourceKind sourceKind,
+            MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+            String consentDecisionId, String sourceClockEvidenceRef, String provenanceRef,
+            String operation, String purpose, String region, ProviderDataRetention providerRetention,
+            Instant expiresAt, String correlationId) {
+        SourceInputs {
+            MediaArtifactVersionReference reference = new MediaArtifactVersionReference(sourceArtifactId, sourceVersionId);
+            sourceArtifactId = reference.artifactId();
+            sourceVersionId = reference.versionId();
+            Objects.requireNonNull(sourceKind, "sourceKind");
+            Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
+            consentDecisionId = consentDecisionId == null ? "" : consentDecisionId;
+            if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN) {
+                if (humanConsentDisposition
+                        != MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                        || !consentDecisionId.isEmpty()) {
+                    throw new IllegalArgumentException("nonhuman source must explicitly exclude a consent decision");
+                }
+            } else if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING
+                    || sourceKind == MediaSourceAuthorizationContracts.SourceKind.THIRD_PARTY) {
+                if (humanConsentDisposition != MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                        || consentDecisionId.isBlank()) {
+                    throw new IllegalArgumentException("human or third-party source requires an exact consent decision");
+                }
+                consentDecisionId = narrow(consentDecisionId, "consentDecisionId", "[A-Za-z0-9][A-Za-z0-9._:-]{0,254}");
+            } else {
+                throw new IllegalArgumentException("unknown source kind cannot be registered");
+            }
+            sourceClockEvidenceRef = narrow(sourceClockEvidenceRef, "sourceClockEvidenceRef",
+                    "[A-Za-z0-9][A-Za-z0-9._:-]{0,511}");
+            provenanceRef = narrow(provenanceRef, "provenanceRef", "[A-Za-z0-9][A-Za-z0-9._:-]{0,511}");
+            operation = narrow(operation, "operation", "[a-z][a-z0-9._:-]{0,63}");
+            purpose = narrow(purpose, "purpose", "[a-z][a-z0-9._:-]{0,254}");
+            region = narrow(region, "region", "[a-z][a-z0-9._-]{0,63}");
+            if (operation.contains("*") || purpose.contains("*") || region.contains("*")) {
+                throw new IllegalArgumentException("wildcard source scope is not allowed");
+            }
+            Objects.requireNonNull(providerRetention, "providerRetention");
+            if (providerRetention == ProviderDataRetention.UNKNOWN) {
+                throw new IllegalArgumentException("providerRetention must be an explicit known value");
+            }
+            Objects.requireNonNull(expiresAt, "expiresAt");
+            expiresAt = Instant.ofEpochMilli(expiresAt.toEpochMilli());
+            correlationId = narrow(correlationId, "correlationId", "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+        }
+    }
+
     record Result(boolean applied, boolean replayed, MediaArtifact report, MediaArtifact wav,
                   String sourceClockEvidenceRef, SourceRecord record) { }
+
+    record SourceResult(boolean applied, boolean replayed, MediaArtifact source,
+            String sourceClockEvidenceRef, String provenanceRef, SourceRecord record) { }
+
+    private record Persistence(boolean applied, boolean replayed, SourceRecord record) { }
 
     static final class ProvisioningException extends RuntimeException {
         private final String code;
@@ -80,12 +137,51 @@ final class MediaDevSourceRightsProvisioning {
     private final MediaArtifactStore artifacts;
     private final MediaSourceRightsAdministration rights;
     private final Clock clock;
+    private final long maximumArtifactBytes;
 
     MediaDevSourceRightsProvisioning(MediaArtifactStore artifacts,
             MediaSourceRightsAdministration rights, Clock clock) {
+        this(artifacts, rights, clock, MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES);
+    }
+
+    MediaDevSourceRightsProvisioning(MediaArtifactStore artifacts,
+            MediaSourceRightsAdministration rights, Clock clock, long maximumArtifactBytes) {
         this.artifacts = Objects.requireNonNull(artifacts, "artifacts");
         this.rights = Objects.requireNonNull(rights, "rights");
         this.clock = Objects.requireNonNull(clock, "clock");
+        if (maximumArtifactBytes < 1 || maximumArtifactBytes > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+            throw new IllegalArgumentException("maximumArtifactBytes is outside the Media service limit");
+        }
+        this.maximumArtifactBytes = maximumArtifactBytes;
+    }
+
+    SourceResult executeSource(Mode mode, SourceInputs inputs, VerifiedIdentity identity) {
+        Objects.requireNonNull(mode, "mode");
+        Objects.requireNonNull(inputs, "inputs");
+        Objects.requireNonNull(identity, "identity");
+        if (!identity.idpVerified()) throw new ProvisioningException("OIDC_IDENTITY_REQUIRED");
+        if (!inputs.expiresAt().isAfter(clock.instant())) {
+            throw new ProvisioningException("SOURCE_RIGHTS_EXPIRY_NOT_FUTURE");
+        }
+        requireDevAdapters();
+
+        String tenantId = identity.tenantId();
+        String principalId = identity.principalId();
+        MediaArtifactVersionReference reference = new MediaArtifactVersionReference(
+                inputs.sourceArtifactId(), inputs.sourceVersionId());
+        MediaArtifact source = requireOwnedSource(tenantId, principalId, reference);
+        String workspaceId = exactSourceWorkspace(tenantId, principalId, source);
+        verifySourceBytes(source, tenantId, principalId);
+
+        RegisterRequest request = new RegisterRequest(
+                tenantId, principalId, source.artifactId(), source.versionId(), source.sha256(), principalId,
+                inputs.sourceKind(), inputs.humanConsentDisposition(), inputs.consentDecisionId(),
+                Set.of(inputs.operation()), Set.of(inputs.purpose()), Set.of(inputs.region()),
+                Set.of(inputs.providerRetention()), inputs.sourceClockEvidenceRef(), inputs.provenanceRef(),
+                inputs.expiresAt(), inputs.correlationId(), workspaceId);
+        Persistence persistence = persist(mode, request, identity);
+        return new SourceResult(persistence.applied(), persistence.replayed(), source,
+                inputs.sourceClockEvidenceRef(), inputs.provenanceRef(), persistence.record());
     }
 
     Result execute(Mode mode, Inputs inputs, VerifiedIdentity identity) {
@@ -100,7 +196,6 @@ final class MediaDevSourceRightsProvisioning {
 
         String tenantId = identity.tenantId();
         String principalId = identity.principalId();
-        MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated = identity.toAuthenticatedPrincipal();
         MediaArtifact report = requireOwnedArtifact(tenantId, principalId,
                 new MediaArtifactVersionReference(inputs.reportArtifactId(), inputs.reportVersionId()),
                 "application/json", MediaDevSourceClockEvidence.MAX_REPORT_BYTES);
@@ -137,9 +232,15 @@ final class MediaDevSourceRightsProvisioning {
                 Set.of(inputs.providerRetention()), clockEvidenceRef, reportRef,
                 inputs.expiresAt(), inputs.correlationId(), sourceWorkspaceId);
 
+        Persistence persistence = persist(mode, request, identity);
+        return new Result(persistence.applied(), persistence.replayed(), report, verified.wav(),
+                clockEvidenceRef, persistence.record());
+    }
+
+    private Persistence persist(Mode mode, RegisterRequest request, VerifiedIdentity identity) {
         Optional<SourceRecord> existing;
         try {
-            existing = rights.record(tenantId, verified.wav().artifactId(), verified.wav().versionId());
+            existing = rights.record(request.tenantId(), request.artifactId(), request.sourceVersion());
         } catch (RuntimeException unavailable) {
             throw new ProvisioningException("SOURCE_RIGHTS_READ_UNAVAILABLE", unavailable);
         }
@@ -148,21 +249,18 @@ final class MediaDevSourceRightsProvisioning {
             if (!matches(record, request) || record.revoked()) {
                 throw new ProvisioningException("SOURCE_RIGHTS_REPLAY_CONFLICT");
             }
-            return new Result(mode == Mode.APPLY, true, report, verified.wav(), clockEvidenceRef, record);
+            return new Persistence(mode == Mode.APPLY, true, record);
         }
-        if (mode == Mode.PLAN) {
-            return new Result(false, false, report, verified.wav(), clockEvidenceRef, null);
-        }
+        if (mode == Mode.PLAN) return new Persistence(false, false, null);
 
         boolean replayed = false;
         try {
-            rights.register(request, authenticated);
+            rights.register(request, identity.toAuthenticatedPrincipal());
         } catch (RuntimeException registrationFailure) {
-            // A concurrent exact apply may have won the unique source-version key. Only an exact persisted
-            // record is accepted as replay; every conflict or unavailable read preserves the original failure.
+            // Accept a race only when the exact source-version record is present and current.
             try {
                 Optional<SourceRecord> afterRace = rights.record(
-                        tenantId, verified.wav().artifactId(), verified.wav().versionId());
+                        request.tenantId(), request.artifactId(), request.sourceVersion());
                 if (afterRace.isEmpty() || !matches(afterRace.orElseThrow(), request)
                         || afterRace.orElseThrow().revoked()) {
                     throw new ProvisioningException("SOURCE_RIGHTS_REGISTER_FAILED", registrationFailure);
@@ -177,7 +275,7 @@ final class MediaDevSourceRightsProvisioning {
         }
         SourceRecord persisted;
         try {
-            persisted = rights.record(tenantId, verified.wav().artifactId(), verified.wav().versionId())
+            persisted = rights.record(request.tenantId(), request.artifactId(), request.sourceVersion())
                     .orElseThrow(() -> new ProvisioningException("SOURCE_RIGHTS_READBACK_MISSING"));
         } catch (ProvisioningException failure) {
             throw failure;
@@ -187,7 +285,7 @@ final class MediaDevSourceRightsProvisioning {
         if (!matches(persisted, request) || persisted.revoked()) {
             throw new ProvisioningException("SOURCE_RIGHTS_READBACK_MISMATCH");
         }
-        return new Result(true, replayed, report, verified.wav(), clockEvidenceRef, persisted);
+        return new Persistence(true, replayed, persisted);
     }
 
     private void requireDevAdapters() {
@@ -225,6 +323,66 @@ final class MediaDevSourceRightsProvisioning {
             throw new ProvisioningException("EXACT_SOURCE_OWNER_OR_VERSION_MISMATCH");
         }
         return artifact;
+    }
+
+    private MediaArtifact requireOwnedSource(String tenant, String principal,
+            MediaArtifactVersionReference reference) {
+        final MediaArtifact artifact;
+        try {
+            artifact = artifacts.artifact(tenant, reference)
+                    .orElseThrow(() -> new ProvisioningException("EXACT_SOURCE_ARTIFACT_UNAVAILABLE"));
+        } catch (ProvisioningException expected) {
+            throw expected;
+        } catch (RuntimeException unavailable) {
+            throw new ProvisioningException("EXACT_SOURCE_ARTIFACT_UNAVAILABLE", unavailable);
+        }
+        if (!tenant.equals(artifact.tenantId()) || !principal.equals(artifact.principalId())
+                || !reference.artifactId().equals(artifact.artifactId())
+                || !reference.versionId().equals(artifact.versionId())) {
+            throw new ProvisioningException("EXACT_SOURCE_OWNER_OR_VERSION_MISMATCH");
+        }
+        if (artifact.contentType() == null || artifact.contentType().isBlank()
+                || artifact.sizeBytes() < 1 || artifact.sizeBytes() > maximumArtifactBytes) {
+            throw new ProvisioningException("EXACT_SOURCE_CONTENT_BOUNDS_INVALID");
+        }
+        return artifact;
+    }
+
+    private String exactSourceWorkspace(String tenant, String principal, MediaArtifact source) {
+        try {
+            return artifacts.lifecycleWorkspaceId(tenant, principal, source.artifactId(), source.versionId())
+                    .filter(value -> !value.isBlank())
+                    .orElseThrow(() -> new ProvisioningException("SOURCE_WORKSPACE_READ_UNAVAILABLE"));
+        } catch (ProvisioningException expected) {
+            throw expected;
+        } catch (RuntimeException unavailable) {
+            throw new ProvisioningException("SOURCE_WORKSPACE_READ_UNAVAILABLE", unavailable);
+        }
+    }
+
+    private void verifySourceBytes(MediaArtifact source, String tenant, String principal) {
+        if (source.sizeBytes() > maximumArtifactBytes) {
+            throw new ProvisioningException("EXACT_SOURCE_CONTENT_BOUNDS_INVALID");
+        }
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+        try (DigestOutputStream sink = new DigestOutputStream(OutputStream.nullOutputStream(), digest)) {
+            Optional<ArtifactContentReadReceipt> receipt = artifacts.copyContent(tenant, principal,
+                    source.artifactId(), source.version(), sink, maximumArtifactBytes);
+            if (receipt.isEmpty() || receipt.orElseThrow().bytesCopied() != source.sizeBytes()
+                    || !receipt.orElseThrow().sha256().equals(source.sha256())
+                    || !HexFormat.of().formatHex(digest.digest()).equals(source.sha256())) {
+                throw new ProvisioningException("EXACT_SOURCE_CONTENT_INVALID");
+            }
+        } catch (ProvisioningException expected) {
+            throw expected;
+        } catch (IOException | RuntimeException unavailable) {
+            throw new ProvisioningException("EXACT_SOURCE_CONTENT_INVALID", unavailable);
+        }
     }
 
     private Map<String, Object> readJsonArtifact(MediaArtifact artifact, String tenant, String principal,

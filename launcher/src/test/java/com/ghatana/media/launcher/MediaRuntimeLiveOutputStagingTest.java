@@ -1,6 +1,9 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadBeginResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
@@ -83,7 +86,7 @@ class MediaRuntimeLiveOutputStagingTest {
 
     private static MediaArtifactStore withStoredPrefix(UploadRequest request) {
         var store = mock(MediaArtifactStore.class);
-        when(store.beginLiveSessionOutput(request, KEY, "INTERNAL", SESSION_ID))
+        when(store.beginLiveSessionOutput(request, KEY, "INTERNAL", SESSION_ID, (String) null))
                 .thenReturn(new UploadBeginResult(checkpoint(request, 5, 1), false));
         return store;
     }
@@ -91,8 +94,13 @@ class MediaRuntimeLiveOutputStagingTest {
     private MediaRuntime runtime(MediaArtifactStore store) {
         var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, MAX_CHUNK_BYTES, MAX_ARTIFACT_BYTES,
                 Duration.ofSeconds(2), 1, "", "", true, false, work);
+        var streams = new LocalMediaRuntimeSupport.StreamStore();
+        Instant now = Instant.now();
+        streams.create(new StreamSession("tenant", SESSION_ID, "principal", StreamKind.AUDIO, "local",
+                StreamState.OPEN, -1, 0, 1_024, 0, now.plus(Duration.ofMinutes(5)), now, now,
+                null, Map.of(), 1), "a".repeat(64));
         return new MediaRuntime(config, store, new LocalMediaRuntimeSupport.JobStore(),
-                new LocalMediaRuntimeSupport.StreamStore(), null,
+                streams, null,
                 MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), MediaLifecyclePublisher.disabled(),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(), List.of());
     }

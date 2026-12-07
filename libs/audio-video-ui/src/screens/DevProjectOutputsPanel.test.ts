@@ -20,14 +20,14 @@ const RENDER_VERSION = "av1_project_render_registered";
 const REPLACED_RENDER_VERSION = "av1_project_render_replaced";
 const SRC_VERSION = "av1_project_source_registered";
 
-function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; revisionId?: string; sha?: string } = {}): unknown {
+function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; revisionId?: string; timelineId?: string; sha?: string } = {}): unknown {
   const format = over.format ?? "gif";
   const sha = over.sha ?? SHA;
   return {
     renderId: "art-render-1", replayed: over.replayed ?? false, scope: "DEV_ONLY",
     artifact: { artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
     lineage: {
-      projectId: "project-1", revisionId: over.revisionId ?? "rev-5", timelineId: "main", timelineSemanticVersionId: "tv-9",
+      projectId: "project-1", revisionId: over.revisionId ?? "rev-5", timelineId: over.timelineId ?? "main", timelineSemanticVersionId: "tv-9",
       engine: format === "gif" ? "gif-engine" : "mp4-engine", format, frameCount: 20,
       sources: [{ clipId: "clip-1", trackId: "video-1", artifactId: "src-1", artifactVersionId: SRC_VERSION, startFrame: 0, endFrameExclusive: 10 }],
       ...(format === "mp4" ? { encoding: { videoCodec: "h264", audioCodec: "aac", videoPtsExact: true, videoFrameCount: 20, expectedDurationSeconds: 2 } } : {}),
@@ -161,6 +161,15 @@ describe("DevProjectOutputsPanel render", () => {
     await waitFor(() => expect(status("render-status")).toContain("Reopened render art-render-1"));
     expect(port.getRender).toHaveBeenCalledWith("project-1", "art-render-1");
     expect(screen.getByRole("heading", { name: /Registered render · reopened/u })).toBeTruthy();
+  });
+
+  it("refuses a render response bound to a different requested timeline", async () => {
+    const port = fakePort({ requestRender: vi.fn(() => ok(201, renderBody({ timelineId: "other-timeline" }))) });
+    mount(port);
+    click("Render exact revision");
+    await waitFor(() => expect(status("render-status")).toContain("INVALID_RESPONSE"));
+    expect(screen.queryByRole("article", { name: /Registered render/u })).toBeNull();
+    expect(port.getRender).not.toHaveBeenCalled();
   });
 
   it("shows the verified encoding block for MP4 and sends format mp4", async () => {
@@ -713,7 +722,9 @@ describe("DevProjectOutputsPanel verified preview and download", () => {
     expect(readArtifactContent).toHaveBeenCalledWith({
       artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, sha256: sha, maxBytes: expect.any(Number),
     });
-    expect(document.body.textContent).toContain("Bytes verified against the registered version");
+    expect(document.body.textContent).toContain(
+      `GIF bytes verified against the registered version: SHA-256 ${sha} (${GIF.byteLength} bytes).`,
+    );
     expect(document.querySelector("img")!.getAttribute("src")).toBe("blob:fixture/render");
     expect(JSON.stringify(readArtifactContent.mock.calls)).not.toMatch(/token|Bearer/iu);
     expect(screen.getByRole("button", { name: /Download GIF/u })).toBeTruthy();

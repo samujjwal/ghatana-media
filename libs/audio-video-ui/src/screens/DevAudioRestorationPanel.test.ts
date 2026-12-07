@@ -317,6 +317,10 @@ describe("DevAudioRestorationPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: /Load both clips/u }));
       await waitFor(() => expect(document.querySelector("audio")).toBeTruthy());
       expect(readArtifactContent).toHaveBeenCalledTimes(2);
+      expect(readArtifactContent.mock.calls).toEqual([
+        [expect.objectContaining({ artifactId: "src-1", artifactVersionId: SRC_VERSION, sha256: SRC_SHA, maxBytes: expect.any(Number) })],
+        [expect.objectContaining({ artifactId: "out-1", artifactVersionId: OUT_VERSION, sha256: OUT_SHA, maxBytes: expect.any(Number) })],
+      ]);
       expect(document.querySelector("[data-ab-status]")!.textContent).toContain(SRC_SHA);
       expect(document.querySelector("[data-ab-status]")!.textContent).toContain(OUT_SHA);
       const audio = document.querySelector("audio") as HTMLAudioElement;

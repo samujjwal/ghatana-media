@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 
 import java.io.BufferedReader;
@@ -27,8 +28,12 @@ public final class MediaDevSourceRightsProvisioningCommand {
     static final String OPERATOR_PERMISSION = "media:source-rights:dev:provision";
     private static final int MAX_TOKEN_CHARS = 16_384;
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final Set<String> OPTIONS = Set.of("--report-artifact-id", "--report-version-id", "--operation",
-            "--purpose", "--region", "--provider-retention", "--expires-at", "--correlation-id");
+    private static final Set<String> COMMON_OPTIONS = Set.of("--operation", "--purpose", "--region",
+            "--provider-retention", "--expires-at", "--correlation-id");
+    private static final Set<String> REPORT_OPTIONS = Set.of("--report-artifact-id", "--report-version-id");
+    private static final Set<String> SOURCE_OPTIONS = Set.of("--source-artifact-id", "--source-version-id",
+            "--source-kind", "--human-consent-disposition", "--consent-decision-id",
+            "--source-clock-evidence-ref", "--provenance-ref");
 
     private MediaDevSourceRightsProvisioningCommand() { }
 
@@ -43,7 +48,7 @@ public final class MediaDevSourceRightsProvisioningCommand {
             String profile = MediaDeploymentProfiles.canonical(environment.getOrDefault(
                     "MEDIA_RUNTIME_ENVIRONMENT", environment.getOrDefault("MEDIA_PROFILE", "local")));
             if (!"dev".equals(profile)) throw new CommandFailure("DEV_PROFILE_REQUIRED");
-            MediaRuntimeConfig.fromEnvironment(environment);
+            MediaRuntimeConfig runtimeConfig = MediaRuntimeConfig.fromEnvironment(environment);
             // This root-managed exact target binding must pass before ServiceLoader can construct a provider;
             // the PostgreSQL adapter runs Flyway from its constructor.
             MediaDevSourceRightsTargetAllowlist.requireExactDevTarget(environment);
@@ -73,20 +78,36 @@ public final class MediaDevSourceRightsProvisioningCommand {
             MediaSourceRightsAdministration rights = administrations.getFirst();
             try (store; rights) {
                 MediaDevSourceRightsProvisioning provisioning = new MediaDevSourceRightsProvisioning(
-                        store, rights, clock);
-                MediaDevSourceRightsProvisioning.Result result = provisioning.execute(
-                        parsed.mode(), parsed.inputs(), identity);
+                        store, rights, clock, runtimeConfig.maximumArtifactBytes());
                 Map<String, Object> response = new HashMap<>();
-                response.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
-                        ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
-                        : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
-                response.put("source", com.ghatana.media.runtime.MediaArtifactVersionReference
-                        .from(result.wav()).canonicalRef());
-                response.put("sourceSha256", result.wav().sha256());
-                response.put("provenance", com.ghatana.media.runtime.MediaArtifactVersionReference
-                        .from(result.report()).canonicalRef());
-                response.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
-                response.put("rightsRecordPersisted", result.record() != null);
+                if (parsed.sourceInputs() != null) {
+                    MediaDevSourceRightsProvisioning.SourceResult result = provisioning.executeSource(
+                            parsed.mode(), parsed.sourceInputs(), identity);
+                    response.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
+                            ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
+                            : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
+                    response.put("source", com.ghatana.media.runtime.MediaArtifactVersionReference
+                            .from(result.source()).canonicalRef());
+                    response.put("sourceSha256", result.source().sha256());
+                    response.put("provenance", result.provenanceRef());
+                    response.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
+                    response.put("sourceKind", parsed.sourceInputs().sourceKind().name());
+                    response.put("consentDecisionId", parsed.sourceInputs().consentDecisionId());
+                    response.put("rightsRecordPersisted", result.record() != null);
+                } else {
+                    MediaDevSourceRightsProvisioning.Result result = provisioning.execute(
+                            parsed.mode(), parsed.inputs(), identity);
+                    response.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
+                            ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
+                            : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
+                    response.put("source", com.ghatana.media.runtime.MediaArtifactVersionReference
+                            .from(result.wav()).canonicalRef());
+                    response.put("sourceSha256", result.wav().sha256());
+                    response.put("provenance", com.ghatana.media.runtime.MediaArtifactVersionReference
+                            .from(result.report()).canonicalRef());
+                    response.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
+                    response.put("rightsRecordPersisted", result.record() != null);
+                }
                 output.println(JSON.writeValueAsString(response));
                 return 0;
             }
@@ -108,23 +129,30 @@ public final class MediaDevSourceRightsProvisioningCommand {
         }
     }
 
-    private static Parsed parse(String[] args) {
+    static Parsed parse(String[] args) {
         if (args == null || args.length < 1) throw new CommandFailure("MODE_REQUIRED_PLAN_OR_APPLY");
         MediaDevSourceRightsProvisioning.Mode mode = switch (args[0]) {
             case "plan" -> MediaDevSourceRightsProvisioning.Mode.PLAN;
             case "apply" -> MediaDevSourceRightsProvisioning.Mode.APPLY;
             default -> throw new CommandFailure("MODE_REQUIRED_PLAN_OR_APPLY");
         };
-        if ((args.length - 1) != OPTIONS.size() * 2) throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
+        if ((args.length - 1) % 2 != 0) throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
         Map<String, String> values = new HashMap<>();
         for (int index = 1; index < args.length; index += 2) {
             String key = args[index];
             String value = args[index + 1];
-            if (!OPTIONS.contains(key) || value == null || values.putIfAbsent(key, value) != null) {
+            if (!COMMON_OPTIONS.contains(key) && !REPORT_OPTIONS.contains(key) && !SOURCE_OPTIONS.contains(key)
+                    || value == null || values.putIfAbsent(key, value) != null) {
                 throw new CommandFailure("INVALID_OR_DUPLICATE_OPTION");
             }
         }
-        if (!values.keySet().equals(OPTIONS)) throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
+        boolean reportMode = values.keySet().containsAll(COMMON_OPTIONS)
+                && values.keySet().containsAll(REPORT_OPTIONS)
+                && values.keySet().size() == COMMON_OPTIONS.size() + REPORT_OPTIONS.size();
+        boolean sourceMode = values.keySet().containsAll(COMMON_OPTIONS)
+                && values.keySet().containsAll(SOURCE_OPTIONS)
+                && values.keySet().size() == COMMON_OPTIONS.size() + SOURCE_OPTIONS.size();
+        if (!reportMode && !sourceMode) throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
         ProviderDataRetention retention;
         try {
             retention = ProviderDataRetention.valueOf(values.get("--provider-retention"));
@@ -138,10 +166,27 @@ public final class MediaDevSourceRightsProvisioningCommand {
         } catch (RuntimeException invalid) {
             throw new CommandFailure("ISO_INSTANT_EXPIRY_REQUIRED");
         }
+        if (sourceMode) {
+            final MediaSourceAuthorizationContracts.SourceKind sourceKind;
+            final MediaSourceAuthorizationContracts.HumanConsentDisposition consentDisposition;
+            try {
+                sourceKind = MediaSourceAuthorizationContracts.SourceKind.valueOf(values.get("--source-kind"));
+                consentDisposition = MediaSourceAuthorizationContracts.HumanConsentDisposition.valueOf(
+                        values.get("--human-consent-disposition"));
+            } catch (RuntimeException invalid) {
+                throw new CommandFailure("SOURCE_KIND_AND_CONSENT_DISPOSITION_REQUIRED");
+            }
+            return new Parsed(mode, null, new MediaDevSourceRightsProvisioning.SourceInputs(
+                    values.get("--source-artifact-id"), values.get("--source-version-id"), sourceKind,
+                    consentDisposition, values.get("--consent-decision-id"),
+                    values.get("--source-clock-evidence-ref"), values.get("--provenance-ref"),
+                    values.get("--operation"), values.get("--purpose"), values.get("--region"),
+                    retention, expiresAt, values.get("--correlation-id")));
+        }
         return new Parsed(mode, new MediaDevSourceRightsProvisioning.Inputs(
                 values.get("--report-artifact-id"), values.get("--report-version-id"),
                 values.get("--operation"), values.get("--purpose"), values.get("--region"),
-                retention, expiresAt, values.get("--correlation-id")));
+                retention, expiresAt, values.get("--correlation-id")), null);
     }
 
     private static String readToken(InputStream input) {
@@ -166,8 +211,9 @@ public final class MediaDevSourceRightsProvisioningCommand {
         administrations.forEach(value -> { try { value.close(); } catch (Exception ignored) { } });
     }
 
-    private record Parsed(MediaDevSourceRightsProvisioning.Mode mode,
-            MediaDevSourceRightsProvisioning.Inputs inputs) { }
+    record Parsed(MediaDevSourceRightsProvisioning.Mode mode,
+            MediaDevSourceRightsProvisioning.Inputs inputs,
+            MediaDevSourceRightsProvisioning.SourceInputs sourceInputs) { }
 
     private static final class CommandFailure extends RuntimeException {
         private final String code;

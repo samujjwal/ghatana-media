@@ -10,12 +10,17 @@ import com.ghatana.governance.PolicyReasonCode;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
@@ -348,6 +353,41 @@ public final class MediaLauncherProcessFixtures {
                                             "glossaryDisposition", "NOT_REQUESTED",
                                             "transcriptText", text))),
                     "b".repeat(64), Instant.now()));
+        }
+    }
+
+    /** Records only actual streaming-provider effects for isolated authorization-boundary integration tests. */
+    public static final class StreamEffectProbe implements MediaStreamingProvider {
+        public static final String PROVIDER_ID = "media-test-stream-effect-probe";
+        public static final String EFFECT_PATH_ENV = "MEDIA_FIXTURE_STREAM_EFFECT_PATH";
+
+        @Override public String providerId() { return PROVIDER_ID; }
+        @Override public Set<StreamKind> capabilities() { return java.util.EnumSet.allOf(StreamKind.class); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 100; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+
+        @Override public CompletableFuture<StreamAck> accept(StreamContext context, StreamFrame frame) {
+            recordEffect("accept");
+            return CompletableFuture.completedFuture(new StreamAck(
+                    frame.sequence(), context.session().bufferedBytes() + frame.payload().length, false));
+        }
+
+        @Override public void closeSession(StreamContext context) {
+            recordEffect("close");
+        }
+
+        private static void recordEffect(String effect) {
+            String target = System.getenv(EFFECT_PATH_ENV);
+            if (target == null || target.isBlank()) throw new IllegalStateException("STREAM_EFFECT_PATH_REQUIRED");
+            try {
+                Files.writeString(Path.of(target), effect + "\n", StandardOpenOption.CREATE,
+                        StandardOpenOption.APPEND);
+            } catch (IOException failure) {
+                throw new IllegalStateException("STREAM_EFFECT_RECORD_FAILED", failure);
+            }
         }
     }
 

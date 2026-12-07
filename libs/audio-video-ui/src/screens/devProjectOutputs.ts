@@ -175,7 +175,7 @@ const num = (value: unknown): number | null => typeof value === "number" && Numb
  * Accept a render body only when it is internally consistent and matches what was asked.
  * Anything else is an invalid host response, never a success.
  */
-export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; format?: DevRenderFormat }): RenderView {
+export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; timelineId?: string; format?: DevRenderFormat }): RenderView {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY") throw new Error("Render response is not a DEV_ONLY body.");
   const artifact = raw.artifact;
   const lineage = raw.lineage;
@@ -197,6 +197,7 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
   const engine = str(lineage.engine);
   if (lineage.projectId !== expected.projectId || !revisionId || !timelineId || !engine
     || (expected.revisionId !== undefined && revisionId !== expected.revisionId)
+    || (expected.timelineId !== undefined && timelineId !== expected.timelineId)
     || (expected.format !== undefined && format !== expected.format)) {
     throw new Error("Render lineage does not match the requested exact project revision.");
   }

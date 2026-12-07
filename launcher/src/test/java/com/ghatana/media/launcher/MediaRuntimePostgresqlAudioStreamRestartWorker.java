@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +36,8 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
     private static final String PRINCIPAL_VIDEO_ID = "principal-video-restart";
     private static final String PROVIDER_ID = "fixture-audio-streaming-provider";
     private static final String VIDEO_PROVIDER_ID = "fixture-video-streaming-provider";
+    private static final String AUDIO_WORKSPACE_ID = "workspace-audio-restart";
+    private static final String VIDEO_WORKSPACE_ID = "workspace-video-restart";
     private static final String PURPOSE = "media.stream.audio.capture";
     private static final String VIDEO_PURPOSE = "media.stream.video.capture";
     private static final String SOURCE_VERSION = "source@v1";
@@ -73,7 +76,8 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         try {
             var registration = runtime.openStream(new StreamSessionRequest(
                     tenantId, PRINCIPAL_ID, "audio-restart-correlation", StreamKind.AUDIO,
-                    PROVIDER_ID, 128, Duration.ofMinutes(5), Map.of(), governance()));
+                    PROVIDER_ID, 128, Duration.ofMinutes(5), Map.of(), governance()),
+                    new AuthenticatedPrincipal(tenantId, PRINCIPAL_ID, Instant.now()), AUDIO_WORKSPACE_ID);
             runtime.connectStream(tenantId, registration.session().sessionId(), registration.connectionToken());
             CanonicalStreamFramePort port = runtime.audioStreamFramePort(
                     tenantId, PRINCIPAL_ID, registration.session().sessionId(), registration.connectionToken());
@@ -128,6 +132,9 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         RuntimeFixture fixture = newRuntime(root, StreamKind.AUDIO);
         MediaRuntime runtime = fixture.runtime();
         try {
+            require(runtime.streamWorkspaceId(tenantId, PRINCIPAL_ID, preRestartBinding.streamId())
+                            .orElseThrow().equals(AUDIO_WORKSPACE_ID),
+                    "exact host-resolved workspace attribution must survive PostgreSQL process restart");
             runtime.connectStream(tenantId, preRestartBinding.streamId(), token);
             CanonicalStreamFramePort port = runtime.audioStreamFramePort(
                     tenantId, PRINCIPAL_ID, preRestartBinding.streamId(), token);
@@ -193,7 +200,8 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
             var registration = runtime.openStream(new StreamSessionRequest(
                     tenantId, PRINCIPAL_VIDEO_ID, "video-restart-correlation", StreamKind.VIDEO,
                     VIDEO_PROVIDER_ID, 128, Duration.ofMinutes(5), Map.of(), videoGovernance(),
-                    "camera.clock.v1"));
+                    "camera.clock.v1"),
+                    new AuthenticatedPrincipal(tenantId, PRINCIPAL_VIDEO_ID, Instant.now()), VIDEO_WORKSPACE_ID);
             runtime.connectStream(tenantId, PRINCIPAL_VIDEO_ID,
                     registration.session().sessionId(), registration.connectionToken());
             CanonicalVideoStreamFramePort port = runtime.videoStreamFramePort(
@@ -257,6 +265,9 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         RuntimeFixture fixture = newRuntime(root, StreamKind.VIDEO);
         MediaRuntime runtime = fixture.runtime();
         try {
+            require(runtime.streamWorkspaceId(tenantId, PRINCIPAL_VIDEO_ID, preRestartBinding.streamId())
+                            .orElseThrow().equals(VIDEO_WORKSPACE_ID),
+                    "exact host-resolved video workspace attribution must survive PostgreSQL process restart");
             runtime.connectStream(tenantId, PRINCIPAL_VIDEO_ID, preRestartBinding.streamId(), token);
             CanonicalVideoStreamFramePort port = runtime.videoStreamFramePort(
                     tenantId, PRINCIPAL_VIDEO_ID, preRestartBinding.streamId(), token);

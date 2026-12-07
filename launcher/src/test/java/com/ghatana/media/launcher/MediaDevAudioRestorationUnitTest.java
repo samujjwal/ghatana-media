@@ -19,11 +19,13 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceip
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -37,11 +39,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -109,6 +115,132 @@ class MediaDevAudioRestorationUnitTest {
         }
         verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
         verifyNoInteractions(registrar);
+    }
+
+    @Test
+    void restorationDoesNotRegisterWhenExactSourceRightsAreRevokedDuringFfmpegProcessing() throws Exception {
+        String ffmpeg = System.getenv(MediaDevProjectRenderRuntime.FFMPEG_ENV);
+        assertThat(ffmpeg).as(MediaDevProjectRenderRuntime.FFMPEG_ENV).isNotBlank();
+
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        byte[] sourceBytes = MediaDevAudioWav.write(tone(440, 6000, 8_000));
+        String sourceSha = MediaDevProjectRenderRuntime.sha256Hex(sourceBytes);
+        MediaArtifact source = new MediaArtifact("tenant", "owner", "source", "source-version", "source.wav",
+                "audio/wav", sourceBytes.length, sourceSha, "test:source", "INTERNAL", Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(3_600), Map.of());
+        when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
+        when(runtime.artifactWorkspaceId("tenant", "owner", source.artifactId(), source.versionId()))
+                .thenReturn(Optional.of("workspace-a"));
+        var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("source-attestation"), "fixture");
+        var revoked = new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), "fixture");
+        when(rights.resolve(rightsRequest(source))).thenReturn(admitted, revoked);
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(4).write(sourceBytes);
+            return Optional.of(new ArtifactContentReadReceipt(source.version(), source.sha256(), sourceBytes.length));
+        }).when(runtime).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                    MediaDevRequestLedger.inMemory(), null, Path.of(ffmpeg), null, Duration.ofSeconds(15));
+            var request = new RestoreRequest("restore-revoked-mid-process", source.artifactId(), source.versionId(),
+                    new Operations(null, null, new Denoise(12, -50, false), null));
+
+            assertThatThrownBy(() -> audio.restore(registrationContext(request.requestId()), "tenant", "owner", request))
+                    .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                        assertThat(refused.status()).isEqualTo(403);
+                        assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED");
+                    });
+            verify(rights, times(2)).resolve(rightsRequest(source));
+            verifyNoInteractions(registrar);
+        } finally {
+            metrics.close();
+        }
+    }
+
+    @Test
+    void restorationRegistersAnExactVersionCandidateFromTheAdmittedSource() throws Exception {
+        String configuredFfmpeg = System.getenv(MediaDevProjectRenderRuntime.FFMPEG_ENV);
+        assumeTrue(configuredFfmpeg != null && !configuredFfmpeg.isBlank(),
+                MediaDevProjectRenderRuntime.FFMPEG_ENV + " is required for the local FFmpeg path");
+        Path ffmpeg = Path.of(configuredFfmpeg);
+        assumeTrue(Files.isRegularFile(ffmpeg) && Files.isExecutable(ffmpeg), "configured FFmpeg is executable");
+
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        byte[] sourceBytes = MediaDevAudioWav.write(add(tone(440, 6_000, 12_000), white(450, 12_000, 20261206L)));
+        byte[] originalSourceBytes = sourceBytes.clone();
+        String sourceSha = MediaDevProjectRenderRuntime.sha256Hex(sourceBytes);
+        MediaArtifact source = new MediaArtifact("tenant", "owner", "noisy-source", "noisy-source-v1",
+                "interview.wav", "audio/wav", sourceBytes.length, sourceSha, "test:source", "INTERNAL",
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(3_600), Map.of());
+        when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
+        when(runtime.artifactWorkspaceId("tenant", "owner", source.artifactId(), source.versionId()))
+                .thenReturn(Optional.of("workspace-a"));
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(4).write(sourceBytes);
+            return Optional.of(new ArtifactContentReadReceipt(source.version(), source.sha256(), sourceBytes.length));
+        }).when(runtime).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+
+        var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("source-attestation"), "fixture");
+        when(rights.resolve(rightsRequest(source))).thenReturn(admitted);
+        when(registrar.register(any(), any(), anyString(), any())).thenAnswer(call -> {
+            var request = call.<com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest>getArgument(1);
+            byte[] bytes = call.getArgument(3);
+            MediaArtifact candidate = new MediaArtifact(request.tenantId(), request.principalId(),
+                    "restored-candidate", "restored-candidate-v1", request.fileName(), request.contentType(),
+                    bytes.length, request.expectedSha256(), "test:candidate", request.classification(),
+                    Instant.now(), Instant.now().plus(request.retention()), request.metadata());
+            return new MediaDevProjectRenderRuntime.Registered(candidate, false);
+        });
+
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights, MediaDevRequestLedger.inMemory(),
+                    null, ffmpeg, null, Duration.ofSeconds(15));
+            var request = new RestoreRequest("restore-positive", source.artifactId(), source.versionId(),
+                    new Operations(null, null, new Denoise(20, -45, true), null));
+
+            var output = audio.restore(registrationContext(request.requestId()), "tenant", "owner", request);
+            ArgumentCaptor<com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest> upload =
+                    ArgumentCaptor.forClass(com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest.class);
+            ArgumentCaptor<byte[]> candidate = ArgumentCaptor.forClass(byte[].class);
+            verify(registrar).register(any(), upload.capture(), anyString(), candidate.capture());
+            byte[] candidateBytes = candidate.getValue();
+            assertThat(output.kind()).isEqualTo("RESTORATION");
+            assertThat(output.replayed()).isFalse();
+            assertThat(output.artifact().artifactId()).isEqualTo("restored-candidate");
+            assertThat(output.artifact().versionId()).isEqualTo("restored-candidate-v1");
+            assertThat(output.artifact().sha256()).isEqualTo(MediaDevProjectRenderRuntime.sha256Hex(candidateBytes));
+            assertThat(output.lineage().get("source")).isEqualTo(Map.of(
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                    "sha256", source.sha256(), "contentType", source.contentType()));
+            assertThat(output.lineage().get("rightsDecision")).isEqualTo("rights-attestation:source-attestation");
+            assertThat(upload.getValue().expectedSha256()).isEqualTo(output.artifact().sha256());
+            assertThat(upload.getValue().metadata()).containsEntry("restorationSchema",
+                    MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION).containsEntry("source", output.lineage().get("source"));
+            assertThat(upload.getValue().metadata()).containsEntry("requestId", request.requestId());
+            assertThat((String) output.lineage().get("filterGraph")).contains("afftdn=nr=20.0:nf=-45.0:tn=1")
+                    .doesNotContain("loudnorm");
+            assertThat((String) ((Map<?, ?>) output.lineage().get("engine")).get("version"))
+                    .startsWith("ffmpeg version ");
+            MediaDevAudioWav.Pcm candidatePcm = MediaDevAudioWav.parse(candidateBytes);
+            assertThat(candidatePcm.sampleRate()).isEqualTo(RATE);
+            assertThat(candidatePcm.channels()).isEqualTo(1);
+            assertThat(candidatePcm.samples()).hasSize(12_000);
+            assertThat(candidateBytes).isNotEqualTo(sourceBytes);
+            assertThat(sourceBytes).isEqualTo(originalSourceBytes);
+            verify(runtime).copyArtifactContent(eq("tenant"), eq("owner"), eq(source.artifactId()),
+                    eq(source.version()), any(), anyLong());
+            verify(rights, times(2)).resolve(rightsRequest(source));
+        } finally {
+            metrics.close();
+        }
     }
 
     @Test

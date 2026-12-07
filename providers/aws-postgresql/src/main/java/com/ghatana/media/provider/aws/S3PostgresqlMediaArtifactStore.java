@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.LiveSessionOutputParent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactLineage;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactScanDecision;
@@ -199,6 +200,88 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     @Override
+    public boolean abortDeliveryPackage(
+            String tenantId, String principalId, String uploadId, String attemptId) {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        require(uploadId, "uploadId");
+        if (attemptId == null || !attemptId.matches("media-attempt-v1:[a-f0-9]{64}")) return false;
+        String idempotencyKey = "transcode-output:" + sha256(
+                attemptId.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        List<ChunkRow> stagedChunks;
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                UploadRow current = lockUpload(connection, tenantId, uploadId);
+                if (!matchesDeliveryPackageAttempt(current, principalId, idempotencyKey, attemptId)
+                        || current.artifactId() != null) {
+                    connection.commit();
+                    return false;
+                }
+                if (current.status() == UploadStatus.OPEN) {
+                    try (PreparedStatement abort = connection.prepareStatement(
+                            "UPDATE media_upload_sessions SET status='ABORTED',finalization_token=NULL,"
+                                    + "finalization_started_at=NULL,updated_at=? WHERE tenant_id=? AND upload_id=? "
+                                    + "AND principal_id=? AND idempotency_key=? AND delivery_package_registration=TRUE "
+                                    + "AND artifact_id IS NULL AND status='OPEN'")) {
+                        abort.setLong(1, System.currentTimeMillis());
+                        abort.setString(2, tenantId);
+                        abort.setString(3, uploadId);
+                        abort.setString(4, principalId);
+                        abort.setString(5, idempotencyKey);
+                        if (abort.executeUpdate() != 1) {
+                            throw new IllegalStateException("Exact delivery upload changed before abort");
+                        }
+                    }
+                } else if (current.status() != UploadStatus.ABORTED) {
+                    connection.commit();
+                    return false;
+                }
+                stagedChunks = chunks(connection, tenantId, uploadId);
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("abort staged Media delivery package", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open staged Media delivery abort", failure);
+        }
+
+        // The committed ABORTED state fences new append and finalization calls. Keep the exact
+        // chunk manifest until object deletion succeeds so an idempotent retry can finish cleanup.
+        for (ChunkRow chunk : stagedChunks) {
+            state.s3().deleteObject(DeleteObjectRequest.builder().bucket(state.bucket())
+                    .key(chunk.objectKey()).build());
+        }
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                UploadRow current = lockUpload(connection, tenantId, uploadId);
+                if (matchesDeliveryPackageAttempt(current, principalId, idempotencyKey, attemptId)
+                        && current.status() == UploadStatus.ABORTED) {
+                    try (PreparedStatement remove = connection.prepareStatement(
+                            "DELETE FROM media_upload_chunks WHERE tenant_id=? AND upload_id=?")) {
+                        remove.setString(1, tenantId);
+                        remove.setString(2, uploadId);
+                        remove.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return true;
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("finish staged Media delivery abort", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open staged Media delivery cleanup", failure);
+        }
+    }
+
+    @Override
     public UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
         return beginReconciledDeliveryPackage(request, attemptId, null);
     }
@@ -254,10 +337,17 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 && row.idempotencyKey().matches("reconciliation-output:[a-f0-9]{64}");
     }
 
+    private static boolean matchesDeliveryPackageAttempt(
+            UploadRow row, String principalId, String idempotencyKey, String attemptId) {
+        return row != null && row.deliveryPackage() && row.principalId().equals(principalId)
+                && idempotencyKey.equals(row.idempotencyKey())
+                && attemptId.equals(row.metadata().get("attemptId"));
+    }
+
     @Override
     public UploadBeginResult beginLiveSessionOutput(
             UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
-        return beginLiveSessionOutput(request, idempotencyKey, eventClassification, originCorrelationId, null);
+        return beginLiveSessionOutput(request, idempotencyKey, eventClassification, originCorrelationId, (String) null);
     }
 
     @Override
@@ -285,27 +375,104 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             throw new IllegalArgumentException("Live-session output role, key, and media type must match");
         }
         validateUploadLifecycle(eventClassification, originCorrelationId);
-        String ownerWorkspace = liveSessionWorkspace(request.tenantId(), sessionId, workspaceId);
+        String ownerWorkspace = liveSessionWorkspace(request.tenantId(), request.principalId(), sessionId, workspaceId);
         return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false,
                 ownerWorkspace);
     }
 
-    private String liveSessionWorkspace(String tenantId, String sessionId, String suppliedWorkspaceId) {
+    @Override
+    public UploadBeginResult beginLiveSessionOutput(
+            UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId,
+            LiveSessionOutputParent parent) {
+        if (parent == null || !parent.tenantId().equals(request.tenantId())
+                || !parent.principalId().equals(request.principalId())) {
+            throw new SecurityException("Live-session output parent owner does not match the upload request");
+        }
+        var metadata = request.metadata();
+        if (!parent.sessionId().equals(metadata.get("sessionId"))
+                || !parent.consentArtifactId().equals(metadata.get("consentArtifactId"))
+                || !parent.consentArtifactVersionId().equals(metadata.get("consentArtifactVersionId"))
+                || !parent.consentSha256().equals(metadata.get("consentSha256"))
+                || !parent.consentScope().equals(metadata.get("consentScope"))) {
+            throw new SecurityException("Live-session output metadata does not match its exact parent capability");
+        }
+        requireExactConsentWorkspace(parent);
+        validateLiveSessionOutputMetadata(request, idempotencyKey, eventClassification, originCorrelationId,
+                parent.sessionId());
+        if (!parent.sessionId().equals(originCorrelationId)) {
+            throw new IllegalArgumentException("Live-session output correlation must match its exact parent session");
+        }
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false,
+                parent.workspaceId());
+    }
+
+    private void validateLiveSessionOutputMetadata(UploadRequest request, String idempotencyKey,
+            String eventClassification, String originCorrelationId, String expectedSessionId) {
+        var metadata = request.metadata();
+        if (!(metadata.get("sessionId") instanceof String sessionId) || !expectedSessionId.equals(sessionId)
+                || !sessionId.matches("ls-[0-9a-f]{24}")
+                || !(metadata.get("consentArtifactId") instanceof String artifactId) || artifactId.isBlank()
+                || !(metadata.get("consentArtifactVersionId") instanceof String versionId) || versionId.isBlank()
+                || !(metadata.get("consentSha256") instanceof String sha256) || !sha256.matches("[0-9a-f]{64}")
+                || !(metadata.get("consentScope") instanceof String scope) || scope.isBlank()
+                || !(metadata.get("consentAttestationIds") instanceof List<?> ids) || ids.isEmpty()
+                || !"INTERNAL".equals(eventClassification) || !"INTERNAL".equals(request.classification())
+                || !"live-session-output".equals(metadata.get("purpose"))
+                || !"media.dev.live-session.v1".equals(metadata.get("liveSessionSchema"))
+                || !"DEV_ONLY".equals(metadata.get("scope"))) {
+            throw new IllegalArgumentException("Exact DEV live-session output metadata is required");
+        }
+        boolean wav = ("dev-live:" + sessionId + ":wav").equals(idempotencyKey)
+                && "LIVE_SESSION_WAV".equals(metadata.get("kind")) && "audio/wav".equals(request.contentType());
+        boolean index = ("dev-live:" + sessionId + ":index").equals(idempotencyKey)
+                && "LIVE_SESSION_PTS_INDEX".equals(metadata.get("kind")) && "application/json".equals(request.contentType())
+                && metadata.get("wavSha256") instanceof String wavSha256 && wavSha256.matches("[0-9a-f]{64}");
+        if (!wav && !index) throw new IllegalArgumentException("Live-session output role, key, and media type must match");
+        validateUploadLifecycle(eventClassification, originCorrelationId);
+    }
+
+    private String liveSessionWorkspace(String tenantId, String principalId, String sessionId, String suppliedWorkspaceId) {
         try (Connection connection = state.connection();
              PreparedStatement query = connection.prepareStatement(
-                     "SELECT workspace_id FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
+                     "SELECT principal_id,workspace_id FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
             query.setString(1, tenantId);
             query.setString(2, sessionId);
             try (ResultSet row = query.executeQuery()) {
                 if (!row.next()) throw new IllegalArgumentException("Live-session output parent is unavailable");
-                String persisted = row.getString(1);
-                if (row.next() || !java.util.Objects.equals(persisted, suppliedWorkspaceId)) {
+                String persistedPrincipal = row.getString(1);
+                String persisted = row.getString(2);
+                if (row.next() || !principalId.equals(persistedPrincipal)
+                        || !java.util.Objects.equals(persisted, suppliedWorkspaceId)) {
                     throw new IllegalArgumentException("Live-session output workspace does not match its parent owner");
                 }
                 return persisted;
             }
         } catch (SQLException failure) {
             throw databaseFailure("read live-session output parent workspace", failure);
+        }
+    }
+
+    private void requireExactConsentWorkspace(LiveSessionOutputParent parent) {
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_artifacts WHERE tenant_id=? AND principal_id=? AND artifact_id=? "
+                             + "AND version_id=? AND sha256=?")) {
+            query.setString(1, parent.tenantId());
+            query.setString(2, parent.principalId());
+            query.setString(3, parent.consentArtifactId());
+            query.setString(4, parent.consentArtifactVersionId());
+            query.setString(5, parent.consentSha256());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) {
+                    throw new SecurityException("Exact live-session consent source owner is unavailable");
+                }
+                String persistedWorkspace = row.getString(1);
+                if (row.next() || !java.util.Objects.equals(persistedWorkspace, parent.workspaceId())) {
+                    throw new SecurityException("Live-session parent workspace does not match its exact consent source");
+                }
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read exact live-session consent source workspace", failure);
         }
     }
 
@@ -635,13 +802,47 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     public List<MediaArtifact> completeLiveSessionOutputs(
             String principalId, String sessionId, String wavUploadId, String indexUploadId,
             com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
+        return completeLiveSessionOutputsInternal(principalId, sessionId, wavUploadId, indexUploadId,
+                consent, attestationIds, null);
+    }
+
+    @Override
+    public List<MediaArtifact> completeLiveSessionOutputs(
+            LiveSessionOutputParent parent, String wavUploadId, String indexUploadId,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
+        if (parent == null || !parent.tenantId().equals(consent.tenantId())
+                || !parent.consentArtifactId().equals(consent.artifactId())
+                || !parent.consentArtifactVersionId().equals(consent.artifactVersion())
+                || !parent.consentSha256().equals(consent.contentSha256())
+                || !parent.consentScope().equals(consent.scope().name())) {
+            throw new SecurityException("Live-session completion does not match its exact parent capability");
+        }
+        requireExactConsentWorkspace(parent);
+        return completeLiveSessionOutputsInternal(parent.principalId(), parent.sessionId(), wavUploadId,
+                indexUploadId, consent, attestationIds, parent);
+    }
+
+    private List<MediaArtifact> completeLiveSessionOutputsInternal(
+            String principalId, String sessionId, String wavUploadId, String indexUploadId,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds,
+            LiveSessionOutputParent parent) {
         ensureOpen();
         List<String> attestations = List.copyOf(attestationIds);
         String tenant = consent.tenantId();
+        if (parent == null) {
+            String stagedWorkspace = lifecycleWorkspaceId(tenant, principalId, wavUploadId).orElse(null);
+            liveSessionWorkspace(tenant, principalId, sessionId, stagedWorkspace);
+        }
         var wavSession = requireLiveUpload(tenant, principalId, sessionId, wavUploadId, "wav",
-                "LIVE_SESSION_WAV", "audio/wav", consent, attestations);
+                "LIVE_SESSION_WAV", "audio/wav", consent, attestations, parent);
         var indexSession = requireLiveUpload(tenant, principalId, sessionId, indexUploadId, "index",
-                "LIVE_SESSION_PTS_INDEX", "application/json", consent, attestations);
+                "LIVE_SESSION_PTS_INDEX", "application/json", consent, attestations, parent);
+        if (parent != null && (!java.util.Objects.equals(parent.workspaceId(),
+                lifecycleWorkspaceId(tenant, principalId, wavUploadId).orElse(null))
+                || !java.util.Objects.equals(parent.workspaceId(),
+                lifecycleWorkspaceId(tenant, principalId, indexUploadId).orElse(null)))) {
+            throw new SecurityException("Live-session output workspaces do not match their exact parent context");
+        }
         if (!wavSession.expectedSha256().equals(indexSession.metadata().get("wavSha256"))) {
             throw new IllegalArgumentException("The timing index does not bind the paired WAV digest");
         }
@@ -982,7 +1183,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     private UploadSession requireLiveUpload(String tenant, String principal, String sessionId, String uploadId,
             String role, String kind, String contentType,
-            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestations) {
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestations,
+            LiveSessionOutputParent parent) {
         var upload = findUploadReceipt(tenant, principal, "dev-live:" + sessionId + ":" + role)
                 .orElseThrow().session();
         var metadata = upload.metadata();
@@ -993,7 +1195,13 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 || !kind.equals(metadata.get("kind")) || !consent.artifactId().equals(metadata.get("consentArtifactId"))
                 || !consent.artifactVersion().equals(metadata.get("consentArtifactVersionId"))
                 || !consent.scope().name().equals(metadata.get("consentScope"))
-                || !attestations.equals(metadata.get("consentAttestationIds"))) {
+                || !attestations.equals(metadata.get("consentAttestationIds"))
+                || parent != null && (!parent.tenantId().equals(tenant) || !parent.principalId().equals(principal)
+                        || !parent.sessionId().equals(sessionId)
+                        || !parent.consentArtifactId().equals(metadata.get("consentArtifactId"))
+                        || !parent.consentArtifactVersionId().equals(metadata.get("consentArtifactVersionId"))
+                        || !parent.consentSha256().equals(metadata.get("consentSha256"))
+                        || !parent.consentScope().equals(metadata.get("consentScope")))) {
             throw new IllegalArgumentException("The upload does not belong to the exact DEV live-session output pair");
         }
         return upload;

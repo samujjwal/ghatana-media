@@ -23,10 +23,17 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [accessDenied, setAccessDenied] = React.useState(false);
+  const refreshGeneration = React.useRef(0);
   React.useEffect(() => {
+    refreshGeneration.current += 1;
+    setRefreshing(false);
     setAccessDenied(false);
     setRefreshMessage("");
-  }, [project.projectId]);
+    return () => {
+      refreshGeneration.current += 1;
+    };
+  }, [client, accessToken, tenantId, principalId, project.projectId, project.tenantId,
+    project.workspaceId, project.ownerPrincipalId]);
   const outputs = React.useMemo(
     () => createMediaStudioDevProjectOutputsPort(accessToken, tenantId, principalId, fetch),
     [accessToken, tenantId, principalId],
@@ -34,10 +41,13 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
 
   const refreshProjectHead = async (): Promise<void> => {
     if (refreshing) return;
+    const generation = ++refreshGeneration.current;
+    const isCurrent = (): boolean => refreshGeneration.current === generation;
     setRefreshing(true);
     setRefreshMessage("Refreshing the current project head…");
     try {
       const observed = await client.getProject(project.projectId);
+      if (!isCurrent()) return;
       if (observed.scope !== "DEV_ONLY"
         || observed.project.projectId !== project.projectId
         || observed.project.tenantId !== project.tenantId
@@ -47,6 +57,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
         throw new Error("The current project head did not match this workspace.");
       }
       const exact = await client.getRevision(project.projectId, observed.currentRevision.revisionId);
+      if (!isCurrent()) return;
       if (exact.scope !== "DEV_ONLY"
         || exact.revision.projectId !== project.projectId
         || exact.revision.tenantId !== project.tenantId
@@ -56,6 +67,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
       onRevisionObserved(observed.project, exact.revision);
       setRefreshMessage(`Current project head refreshed at revision ${exact.revision.revisionId}.`);
     } catch (error) {
+      if (!isCurrent()) return;
       if (error instanceof MediaDevProjectTimelineError && (error.status === 401 || error.status === 403)) {
         setAccessDenied(true);
         onAccessDenied(project);
@@ -63,7 +75,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
       }
       setRefreshMessage("The current project head is unknown. Refresh before making further changes.");
     } finally {
-      setRefreshing(false);
+      if (isCurrent()) setRefreshing(false);
     }
   };
 

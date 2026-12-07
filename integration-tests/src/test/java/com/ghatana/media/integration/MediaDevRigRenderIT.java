@@ -108,6 +108,8 @@ class MediaDevRigRenderIT {
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, Path.of(ffmpeg()));
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // This DEV_ONLY journey requires core execution readiness while full-product feed/policy readiness stays false.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
@@ -125,8 +127,10 @@ class MediaDevRigRenderIT {
             byte[] textureB = texture(0xFF7FA58A, 0xFF4F7A5C);
             String assetA = upload(port, tenant, principal, token, run + "-a", "floor-a.png", "image/png", textureA);
             String assetB = upload(port, tenant, principal, token, run + "-b", "floor-b.png", "image/png", textureB);
-            String versionA = storedArtifact(POSTGRES, tenant, principal, assetA).versionId();
-            String versionB = storedArtifact(POSTGRES, tenant, principal, assetB).versionId();
+            var storedAssetA = storedArtifact(POSTGRES, tenant, principal, assetA);
+            String versionA = storedAssetA.versionId();
+            var storedAssetB = storedArtifact(POSTGRES, tenant, principal, assetB);
+            String versionB = storedAssetB.versionId();
             assertThat(rows(tenant, principal, "video/mp4")).isZero();
 
             // ---- fault: typed 422 with JSON paths (joint limit, coordinates, structure, budgets); nothing registered ----
@@ -190,7 +194,18 @@ class MediaDevRigRenderIT {
             assertThat(rows(tenant, principal, "golden-" + run)).as("one video, one GLB, one manifest").isEqualTo(3);
             JsonNode manifest = created.path("manifest");
             assertThat(manifest.path("frames")).hasSize(FRAMES);
-            assertThat(created.path("videoLineage").path("parent").path("artifactId").asString()).isEqualTo(assetA);
+            JsonNode videoParent = created.path("videoLineage").path("parent");
+            assertThat(videoParent.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(videoParent.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(videoParent.path("sha256").asString()).isEqualTo(storedAssetA.sha256());
+            JsonNode videoSource = created.path("videoLineage").path("sources").path(0);
+            assertThat(videoSource.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(videoSource.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(videoSource.path("sha256").asString()).isEqualTo(storedAssetA.sha256());
+            JsonNode glbSource = created.path("glbLineage").path("sources").path(0);
+            assertThat(glbSource.path("artifactId").asString()).isEqualTo(assetA);
+            assertThat(glbSource.path("artifactVersionId").asString()).isEqualTo(versionA);
+            assertThat(glbSource.path("sha256").asString()).isEqualTo(storedAssetA.sha256());
             assertThat(created.path("glbLineage").path("glb").path("sourceVersions")).hasSize(2);
 
             // ---- independent verification of the STORED bytes ----
@@ -427,6 +442,41 @@ class MediaDevRigRenderIT {
             assertThat(afterCrash.path("replayed").asBoolean()).isFalse();
             assertThat(render(port, tenant, token, crashBody, 200).path("renderId").asString()).isEqualTo(afterCrash.path("renderId").asString());
             assertThat(rows(tenant, principal, "kill-launcher-" + run)).as("exactly one video, one GLB and one manifest").isEqualTo(3);
+            JsonNode reopenedCrash = get(port, tenant, token, RENDERS + "/" + afterCrash.path("renderId").asString(), 200);
+            assertThat(reopenedCrash.path("renderId")).isEqualTo(afterCrash.path("renderId"));
+            assertThat(reopenedCrash.path("manifest").path("frameSetSha256").asString())
+                    .isEqualTo(afterCrash.path("manifest").path("frameSetSha256").asString());
+            assertThat(reopenedCrash.path("video")).isEqualTo(afterCrash.path("video"));
+            assertThat(reopenedCrash.path("glb")).isEqualTo(afterCrash.path("glb"));
+            assertThat(reopenedCrash.path("manifestArtifact")).isEqualTo(afterCrash.path("manifestArtifact"));
+            assertThat(reopenedCrash.path("videoLineage")).isEqualTo(afterCrash.path("videoLineage"));
+            assertThat(reopenedCrash.path("glbLineage")).isEqualTo(afterCrash.path("glbLineage"));
+            for (String lineage : List.of("videoLineage", "glbLineage")) {
+                JsonNode source = reopenedCrash.path(lineage).path("sources").path(0);
+                assertThat(source.path("artifactId").asString()).isEqualTo(assetB);
+                assertThat(source.path("artifactVersionId").asString()).isEqualTo(versionB);
+                assertThat(source.path("sha256").asString()).isEqualTo(storedAssetB.sha256());
+            }
+            MediaDevLiveFixtures.StoredArtifact reopenedCrashVideo = storedArtifact(POSTGRES, tenant, principal,
+                    reopenedCrash.path("video").path("artifactId").asString());
+            assertThat(reopenedCrashVideo.versionId()).isEqualTo(reopenedCrash.path("video").path("artifactVersionId").asString());
+            assertThat(reopenedCrashVideo.sha256()).isEqualTo(reopenedCrash.path("video").path("sha256").asString());
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashVideo)))
+                    .isEqualTo(reopenedCrash.path("video").path("sha256").asString());
+            MediaDevLiveFixtures.StoredArtifact reopenedCrashGlb = storedArtifact(POSTGRES, tenant, principal,
+                    reopenedCrash.path("glb").path("artifactId").asString());
+            assertThat(reopenedCrashGlb.versionId()).isEqualTo(reopenedCrash.path("glb").path("artifactVersionId").asString());
+            assertThat(reopenedCrashGlb.sha256()).isEqualTo(reopenedCrash.path("glb").path("sha256").asString());
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashGlb)))
+                    .isEqualTo(reopenedCrash.path("glb").path("sha256").asString());
+            MediaDevLiveFixtures.StoredArtifact reopenedCrashManifest = storedArtifact(POSTGRES, tenant, principal,
+                    reopenedCrash.path("manifestArtifact").path("artifactId").asString());
+            assertThat(reopenedCrashManifest.versionId())
+                    .isEqualTo(reopenedCrash.path("manifestArtifact").path("artifactVersionId").asString());
+            assertThat(reopenedCrashManifest.sha256())
+                    .isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
+            assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashManifest)))
+                    .isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
 
             // ---- restart: replay and determinism across the restart ----
             JsonNode replayAfterRestart = render(port, tenant, token, request("kill-encoder-" + run, goldenB, 14), 200);

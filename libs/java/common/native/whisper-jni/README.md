@@ -36,3 +36,22 @@ shared libraries plus `build-info.properties` containing the pin, target,
 compiler, and runtime hashes. The build verifies JNI exports, the linked
 whisper ABI, relocatable RUNPATHs, and resolved runtime dependencies. It does
 not download or admit models, voices, or provider profiles.
+
+## Opt-in bridge smoke
+
+After building the package, the maintained smoke test can load the actual JNI
+bridge without a model. It checks invalid model-path handling, `free(0)`, native
+cancellation allocation/cancel/free, rejection of a zero cancellation handle
+and an invalid context; it does not run inference or qualify a model or provider.
+The test skips in the default suite unless `media.whisper.nativeSmoke.enabled=true`
+is set.
+
+From the repository root, use JDK 27 and the built package path:
+
+```sh
+export JAVA_HOME=/path/to/jdk-27
+export PATH="$JAVA_HOME/bin:$PATH"
+export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.nativeSmoke.enabled=true"
+./gradlew --no-daemon :services:media:libs:java:common:test \
+  --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest'
+```

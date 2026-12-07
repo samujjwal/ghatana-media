@@ -10,7 +10,12 @@ import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -110,6 +115,7 @@ class MediaDevAudioRestorationFaultIT {
             Path wrapper = ffmpegWrapper(markers);
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             environment.put("MEDIA_DEV_AUDIO_RESTORE_TIMEOUT_SECONDS", "60");
@@ -231,6 +237,24 @@ class MediaDevAudioRestorationFaultIT {
             assertThat(reopened.path("artifact").path("sha256").asString()).isEqualTo(sha256(restoredBytes));
             assertThat(reopened.path("lineage").path("source").path("sha256").asString()).isEqualTo(sha256(sourceBytes));
             assertThat(reopened.path("lineage").path("filterGraph").asString()).contains("adeclip", "bandreject=f=50", "afftdn");
+            JsonNode reopenedArtifact = reopened.path("artifact");
+            String artifactId = URLEncoder.encode(reopenedArtifact.path("artifactId").asString(), StandardCharsets.UTF_8);
+            String versionId = URLEncoder.encode(reopenedArtifact.path("artifactVersionId").asString(), StandardCharsets.UTF_8);
+            String digest = "sha256:" + reopenedArtifact.path("sha256").asString();
+            String encodedDigest = URLEncoder.encode(digest, StandardCharsets.UTF_8);
+            String contentPath = "/dev/v1/artifacts/" + artifactId + "/content?versionId=" + versionId
+                    + "&version=" + encodedDigest;
+            HttpRequest contentRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + contentPath))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", digest)
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> content = HttpClient.newHttpClient().send(contentRequest, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(content.statusCode()).as(contentPath).isEqualTo(200);
+            assertThat(content.headers().firstValue("Content-Type")).contains("audio/wav");
+            assertThat(content.body()).isEqualTo(restoredBytes);
+            assertThat(sha256(content.body())).isEqualTo(digest.substring("sha256:".length()));
             JsonNode replayAfterRestart = JSON.readTree(assertStatus(restore(port, tenant, token,
                     body("j07-killed-" + run, sourceId, version, OPS)), 200));
             assertThat(replayAfterRestart.path("outputId").asString()).isEqualTo(restoredId);
@@ -277,9 +301,115 @@ class MediaDevAudioRestorationFaultIT {
             assertThat(elapsedMillis).as("the engine was cut off at the deadline").isLessThan(15_000);
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(3);
             Files.deleteIfExists(markers.resolve("slow"));
-            assertStatus(restore(port, tenant, token, body("j07-deadline-" + run, sourceId, version, OPS)), 201);
+            JsonNode deadlineRetry = JSON.readTree(assertStatus(restore(port, tenant, token,
+                    body("j07-deadline-" + run, sourceId, version, OPS)), 201));
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(4);
-            System.out.println("J07_FAULTS engineRuns=" + invocations(markers) + " registeredWavs=4 (1 source + 3 restorations)");
+
+            // ---- measured source/restored comparison against an exact synthetic clean reference ----
+            short[] cleanReferenceSamples = new short[24_000 * 6];
+            for (int frame = 0; frame < cleanReferenceSamples.length; frame++) {
+                double timeSeconds = frame / 24_000.0;
+                double clean = 6_000 * Math.sin(2 * Math.PI * 220 * timeSeconds)
+                        + 3_000 * Math.sin(2 * Math.PI * 660 * timeSeconds);
+                cleanReferenceSamples[frame] = (short) Math.round(clean);
+            }
+            byte[] cleanReferenceBytes = wav(24_000, cleanReferenceSamples);
+            String cleanReferenceId = upload(port, tenant, owner, token, "j07-fault-clean-reference-" + run,
+                    "clean-reference.wav", "audio/wav", cleanReferenceBytes);
+            StoredArtifact sourceRow = storedArtifact(POSTGRES, tenant, owner, sourceId);
+            StoredArtifact candidateRow = storedArtifact(POSTGRES, tenant, owner, restoredId);
+            StoredArtifact referenceRow = storedArtifact(POSTGRES, tenant, owner, cleanReferenceId);
+            String candidateVersion = retried.path("artifact").path("artifactVersionId").asString();
+            assertThat(sourceRow.versionId()).isEqualTo(version);
+            assertThat(candidateRow.versionId()).isEqualTo(candidateVersion);
+            assertThat(referenceRow.versionId()).isNotEqualTo(sourceRow.versionId());
+            assertThat(s3Bytes(LOCALSTACK, bucket, sourceRow)).isEqualTo(sourceBytes);
+            assertThat(s3Bytes(LOCALSTACK, bucket, candidateRow)).isEqualTo(restoredBytes);
+            assertThat(s3Bytes(LOCALSTACK, bucket, referenceRow)).isEqualTo(cleanReferenceBytes);
+            post(port, tenant, token, "/dev/v1/rights/attestations", Map.of(
+                    "artifactId", cleanReferenceId, "artifactVersionId", referenceRow.versionId(),
+                    "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                    "basis", "TEST: exact mathematical tone reference generated by this test; no recording or real-world rights"), 201);
+            Map<String, Object> compareRequest = Map.of("requestId", "j07-fault-compare-" + run,
+                    "source", Map.of("artifactId", sourceId, "artifactVersionId", sourceRow.versionId()),
+                    "restored", Map.of("artifactId", restoredId, "artifactVersionId", candidateRow.versionId()),
+                    "reference", Map.of("artifactId", cleanReferenceId, "artifactVersionId", referenceRow.versionId()));
+            JsonNode comparison = post(port, tenant, token, "/dev/v1/audio/comparisons", compareRequest, 201);
+            String comparisonId = comparison.path("outputId").asString();
+            JsonNode report = comparison.path("report");
+            assertThat(report.path("source").path("artifactId").asString()).isEqualTo(sourceId);
+            assertThat(report.path("source").path("artifactVersionId").asString()).isEqualTo(sourceRow.versionId());
+            assertThat(report.path("source").path("sha256").asString()).isEqualTo(sourceRow.sha256());
+            assertThat(report.path("restored").path("artifactId").asString()).isEqualTo(restoredId);
+            assertThat(report.path("restored").path("artifactVersionId").asString()).isEqualTo(candidateRow.versionId());
+            assertThat(report.path("restored").path("sha256").asString()).isEqualTo(candidateRow.sha256());
+            assertThat(report.path("reference").path("artifactId").asString()).isEqualTo(cleanReferenceId);
+            assertThat(report.path("reference").path("artifactVersionId").asString()).isEqualTo(referenceRow.versionId());
+            assertThat(report.path("reference").path("sha256").asString()).isEqualTo(referenceRow.sha256());
+            MediaDevAudioSupport.Wav decodedSource = decodeWithFfmpeg(sourceBytes);
+            MediaDevAudioSupport.Wav decodedCandidate = decodeWithFfmpeg(restoredBytes);
+            MediaDevAudioSupport.Wav decodedReference = decodeWithFfmpeg(cleanReferenceBytes);
+            assertThat(decodedSource.sampleRate()).isEqualTo(24_000);
+            assertThat(decodedCandidate.samples().length).isEqualTo(decodedReference.samples().length);
+            assertThat(decodedSource.samples().length).isEqualTo(decodedReference.samples().length);
+            JsonNode metrics = report.path("metrics");
+            double independentSourceSnr = snrDb(decodedSource.samples(), decodedReference.samples());
+            double independentCandidateSnr = snrDb(decodedCandidate.samples(), decodedReference.samples());
+            assertThat(metrics.path("source").path("snrDb").asDouble())
+                    .isCloseTo(independentSourceSnr, org.assertj.core.data.Offset.offset(0.01));
+            assertThat(metrics.path("restored").path("snrDb").asDouble())
+                    .isCloseTo(independentCandidateSnr, org.assertj.core.data.Offset.offset(0.01));
+            assertThat(metrics.path("delta").path("snrDb").asDouble())
+                    .isCloseTo(independentCandidateSnr - independentSourceSnr,
+                            org.assertj.core.data.Offset.offset(0.01));
+            assertThat(metrics.path("source").path("clippedSamples").isNumber()).isTrue();
+            assertThat(metrics.path("restored").path("clippedSamples").isNumber()).isTrue();
+
+            StoredArtifact comparisonRow = storedArtifact(POSTGRES, tenant, owner, comparisonId);
+            assertThat(comparison.path("artifact").path("artifactVersionId").asString())
+                    .isEqualTo(comparisonRow.versionId());
+            assertThat(comparison.path("artifact").path("sha256").asString()).isEqualTo(comparisonRow.sha256());
+            byte[] reportBytes = s3Bytes(LOCALSTACK, bucket, comparisonRow);
+            assertThat(sha256(reportBytes)).isEqualTo(comparisonRow.sha256());
+            assertThat(JSON.readTree(reportBytes).path("source").path("artifactVersionId").asString())
+                    .isEqualTo(sourceRow.versionId());
+
+            // Reopen the persisted report after a fresh launcher process and read the exact JSON artifact bytes.
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, owner);
+            JsonNode reopenedComparison = get(port, tenant, token, "/dev/v1/audio/outputs/" + comparisonId, 200);
+            assertThat(reopenedComparison.path("artifact").path("artifactVersionId").asString())
+                    .isEqualTo(comparisonRow.versionId());
+            assertThat(reopenedComparison.path("artifact").path("sha256").asString()).isEqualTo(comparisonRow.sha256());
+            assertThat(reopenedComparison.path("lineage").path("source").path("artifactVersionId").asString())
+                    .isEqualTo(sourceRow.versionId());
+            assertThat(reopenedComparison.path("lineage").path("restored").path("artifactVersionId").asString())
+                    .isEqualTo(candidateRow.versionId());
+            assertThat(reopenedComparison.path("lineage").path("reference").path("artifactVersionId").asString())
+                    .isEqualTo(referenceRow.versionId());
+            assertThat(reopenedComparison.path("report").path("metrics")).isEqualTo(metrics);
+            String comparisonArtifactId = URLEncoder.encode(comparisonId, StandardCharsets.UTF_8);
+            String comparisonVersionId = URLEncoder.encode(comparisonRow.versionId(), StandardCharsets.UTF_8);
+            String comparisonDigest = "sha256:" + comparisonRow.sha256();
+            String comparisonContentPath = "/dev/v1/artifacts/" + comparisonArtifactId + "/content?versionId="
+                    + comparisonVersionId + "&version=" + URLEncoder.encode(comparisonDigest, StandardCharsets.UTF_8);
+            HttpRequest comparisonContentRequest = HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + port + comparisonContentPath))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", comparisonDigest)
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> comparisonContent = HttpClient.newHttpClient().send(
+                    comparisonContentRequest, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(comparisonContent.statusCode()).as(comparisonContentPath).isEqualTo(200);
+            assertThat(comparisonContent.headers().firstValue("Content-Type")).contains("application/json");
+            assertThat(comparisonContent.body()).isEqualTo(reportBytes);
+            assertThat(sha256(comparisonContent.body())).isEqualTo(comparisonDigest.substring("sha256:".length()));
+            System.out.println("J07_FAULTS engineRuns=" + invocations(markers)
+                    + " registeredWavs=5 (1 source + 3 restorations + 1 clean reference)");
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
