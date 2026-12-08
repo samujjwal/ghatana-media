@@ -420,7 +420,8 @@ class MediaDevMasterHttpTest {
     @Test
     void selectedOriginalFoleyPackMeetsTheOwnerMasteringProfileAndShipsDecodableAudio() throws Exception {
         MediaRuntime runtime = runtime();
-        Path pack = Path.of(System.getProperty("user.dir"), "examples", "media-reference-pack", "foley-stems-v1");
+        Path pack = Path.of(System.getProperty("user.dir")).getParent()
+                .resolve("examples/media-reference-pack/foley-stems-v1");
         Map<String, Object> manifest = read(Files.readString(pack.resolve("manifest.json")));
         assertThat(manifest).containsEntry("packId", "foley-stems-v1");
         assertThat(manifest).containsEntry("rightsRegistration", "NOT_PERFORMED");
@@ -477,6 +478,8 @@ class MediaDevMasterHttpTest {
                 assertThat(lineage).containsEntry("index", index)
                         .containsEntry("artifactId", source.artifactId())
                         .containsEntry("artifactVersionId", source.versionId())
+                        .containsEntry("gainDb", 20.0 * Math.log10(selectedGains.get((String) object(files.get(index)).get("filename"))))
+                        .containsEntry("pan", 0.0)
                         .containsEntry("sampleRateHz", 48_000)
                         .containsEntry("sampleFormat", "PCM_S16LE")
                         .containsEntry("startFrame", 0)
