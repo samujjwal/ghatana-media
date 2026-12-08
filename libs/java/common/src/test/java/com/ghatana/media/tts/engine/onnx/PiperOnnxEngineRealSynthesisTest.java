@@ -22,22 +22,25 @@ import com.ghatana.media.tts.phoneme.TextToPhonemeConverter;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Opt-in real Piper synthesis: pinned CC BY 4.0 LibriTTS-R voice model, exact
- * sidecar, and canonical espeak-ng phonemization via the pinned
- * piper_phonemize binary. Proves real decodable 22,050 Hz PCM, exact phoneme
- * symbol coverage against the sidecar map, and engine honesty — not voice
- * likeness consent or production voice admission. The opt-in configuration
- * also pins the binary, bundled libraries, and espeak-ng data tree.
+ * Opt-in local evaluation of the exact LJSpeech-medium Piper candidate pinned
+ * in wave2-reference-candidates.v1.json. Proves real decodable 22,050 Hz PCM,
+ * exact phoneme symbol coverage against the sidecar map, and engine honesty.
+ * This candidate remains REVIEW_ONLY: this test does not establish voice
+ * likeness/distribution rights, independent quality, or production admission.
+ * The opt-in configuration pins the model, model card, binary, bundled
+ * libraries, and espeak-ng data tree.
  */
 class PiperOnnxEngineRealSynthesisTest {
 
     private static final String MODEL_ENV = "GHATANA_MEDIA_PIPER_VOICE_MODEL";
     private static final String MODEL_SHA256 =
-            "10bb85e071d616fcf4071f369f1799d0491492ab3c5d552ec19fb548fac13195";
+            "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22";
     private static final String SIDECAR_SHA256 =
-            "b471dc60d2d8335e819c393d196d6fbf792817f40051257b269878505bc9afb3";
+            "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860";
+    private static final String MODEL_CARD_SHA256 =
+            "fbee1529c89d36b3fe76d7e9f3f832dce17f44900a52d76a9bda735654766b4d";
     private static final String PHONEMIZE_SHA256 =
-            "9c38ce2ccd2329d049ee54550c12d43153883df4902ff685290b066e0380a2ad";
+            "57b9048572c14926eea17d9b0c6d6035a26ea7605af850d000dcd97dbd91b501";
     private static final int VOICE_SAMPLE_RATE = 22_050;
 
     @Test
@@ -62,11 +65,13 @@ class PiperOnnxEngineRealSynthesisTest {
         Path model = pinnedModel();
         Path sidecar = model.resolveSibling(model.getFileName() + ".json");
         assertThat(sha256(sidecar)).isEqualTo(SIDECAR_SHA256);
+        Path modelCard = model.resolveSibling("en_US-ljspeech-medium.MODEL_CARD");
+        assertThat(sha256(modelCard)).isEqualTo(MODEL_CARD_SHA256);
 
         TtsConfig config = TtsConfig.builder()
                 .voiceModelPath(model)
-                .defaultVoiceId("en_US-libritts_r-medium")
-                .availableVoices(List.of("en_US-libritts_r-medium"))
+                .defaultVoiceId("en_US-ljspeech-medium")
+                .availableVoices(List.of("en_US-ljspeech-medium"))
                 .sampleRate(VOICE_SAMPLE_RATE)
                 .maxConcurrentRequests(2)
                 .enableProsody(false)
@@ -92,11 +97,24 @@ class PiperOnnxEngineRealSynthesisTest {
             assertThat(nonZero).as("synthesized PCM must contain real samples")
                     .isGreaterThan(VOICE_SAMPLE_RATE / 10);
             assertThat(peak).as("synthesized PCM must be non-silent").isGreaterThan(100);
+            AudioData repeatedAudio = engine.synthesize("Repeated use.", SynthesisOptions.defaults());
+            assertThat(repeatedAudio).isNotNull();
+            assertThat(repeatedAudio.sampleRate()).isEqualTo(VOICE_SAMPLE_RATE);
+            assertThat(repeatedAudio.channels()).isEqualTo(1);
+            assertThat(repeatedAudio.bitsPerSample()).isEqualTo(16);
+            assertThat(repeatedAudio.data().length).isGreaterThan(VOICE_SAMPLE_RATE / 10);
+            ByteBuffer repeatedPcm = ByteBuffer.wrap(repeatedAudio.data()).order(ByteOrder.LITTLE_ENDIAN);
+            boolean repeatedHasSignal = false;
+            while (repeatedPcm.remaining() >= 2) {
+                if (repeatedPcm.getShort() != 0) repeatedHasSignal = true;
+            }
+            assertThat(repeatedHasSignal).as("repeated synthesis must return non-silent PCM").isTrue();
             double seconds = audio.data().length / 2.0 / VOICE_SAMPLE_RATE;
-            System.out.printf("PIPER_REAL_SYNTH voice=en_US-libritts_r-medium license=CC-BY-4.0 "
-                            + "modelSha256=%s sidecarSha256=%s phonemizerSha256=%s "
+            System.out.printf("PIPER_REAL_SYNTH voice=en_US-ljspeech-medium usage=LOCAL_EVALUATION "
+                            + "status=REVIEW_ONLY modelSha256=%s sidecarSha256=%s modelCardSha256=%s "
+                            + "phonemizerSha256=%s engineUses=2 "
                             + "sampleRate=%d pcmSeconds=%.3f peak=%d nonZeroSamples=%d%n",
-                    MODEL_SHA256, SIDECAR_SHA256, PHONEMIZE_SHA256,
+                    MODEL_SHA256, SIDECAR_SHA256, MODEL_CARD_SHA256, PHONEMIZE_SHA256,
                     VOICE_SAMPLE_RATE, seconds, peak, nonZero);
         }
     }
@@ -123,9 +141,11 @@ class PiperOnnxEngineRealSynthesisTest {
     private static Path pinnedModel() throws Exception {
         String configured = System.getenv(MODEL_ENV);
         Assumptions.assumeTrue(configured != null && !configured.isBlank(),
-                "set " + MODEL_ENV + " to the pinned CC BY 4.0 Piper voice model");
+                "set " + MODEL_ENV + " to the pinned LJSpeech local-evaluation model");
         Path model = Path.of(configured).toRealPath();
         assertThat(sha256(model)).isEqualTo(MODEL_SHA256);
+        Path modelCard = model.resolveSibling("en_US-ljspeech-medium.MODEL_CARD");
+        assertThat(sha256(modelCard)).isEqualTo(MODEL_CARD_SHA256);
         // The phonemizer must be present for a real synthesis; fail loudly otherwise.
         phonemizeConverter().orElseThrow(() -> new IllegalStateException("phonemizer missing"));
         return model;

@@ -1,0 +1,80 @@
+{
+  "authorityNote": "Original source provenance only. No Media source-rights record, mastering-profile approval, quality qualification, or delivery authority is asserted.",
+  "creatorMethod": "first-principles deterministic synthesis; no recordings, samples, speech, models, or third-party audio",
+  "files": [
+    {
+      "bitsPerSample": 16,
+      "bytes": 768044,
+      "channels": 2,
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4.0,
+      "filename": "kick.wav",
+      "frameCount": 192000,
+      "gain": 1.0,
+      "pan": 0.0,
+      "role": "low-frequency percussion",
+      "sampleRateHz": 48000,
+      "sha256": "859a1346b10957a8107979405b8a4d02ffab7fa5c4ac1269dea82eb1cb828317",
+      "sourceVersionLabel": "foley-stems-v1/kick@1"
+    },
+    {
+      "bitsPerSample": 16,
+      "bytes": 768044,
+      "channels": 2,
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4.0,
+      "filename": "bass.wav",
+      "frameCount": 192000,
+      "gain": 0.85,
+      "pan": 0.0,
+      "role": "tonal bass",
+      "sampleRateHz": 48000,
+      "sha256": "e8318536c7d6916b824d859114a4d61be1a472f9761bfc69bd20a80f26709017",
+      "sourceVersionLabel": "foley-stems-v1/bass@1"
+    },
+    {
+      "bitsPerSample": 16,
+      "bytes": 768044,
+      "channels": 2,
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4.0,
+      "filename": "pad.wav",
+      "frameCount": 192000,
+      "gain": 0.8,
+      "pan": 0.0,
+      "role": "chord pad",
+      "sampleRateHz": 48000,
+      "sha256": "fc2760b761e95e114d38ab5c2f47b357975a990d2ff1d48fa5b09dc7011fd971",
+      "sourceVersionLabel": "foley-stems-v1/pad@1"
+    },
+    {
+      "bitsPerSample": 16,
+      "bytes": 768044,
+      "channels": 2,
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4.0,
+      "filename": "texture.wav",
+      "frameCount": 192000,
+      "gain": 0.75,
+      "pan": 0.0,
+      "role": "seeded filtered-noise percussion",
+      "sampleRateHz": 48000,
+      "sha256": "6f43acf9c9f7de98dc1b7cc15fb8e5faf34490424cd5f4defe29238d75739be0",
+      "sourceVersionLabel": "foley-stems-v1/texture@1"
+    }
+  ],
+  "generator": "generate_pack.py",
+  "generatorVersion": 1,
+  "packId": "foley-stems-v1",
+  "rightsRegistration": "NOT_PERFORMED",
+  "sampleClock": {
+    "bitsPerSample": 16,
+    "channels": 2,
+    "durationSeconds": 4.0,
+    "format": "PCM_S16LE",
+    "frameCount": 192000,
+    "sampleRateHz": 48000
+  },
+  "seed": 17202612,
+  "sourceKind": "ORIGINAL_NONHUMAN"
+}

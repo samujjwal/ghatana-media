@@ -1,0 +1,186 @@
+{
+  "requestId": "REPLACE_WITH_NEW_REQUEST_ID",
+  "encoder": {
+    "crf": 14
+  },
+  "spec": {
+    "width": 320,
+    "height": 180,
+    "background": "#101828",
+    "fps": {
+      "numerator": 24,
+      "denominator": 1
+    },
+    "frameCount": 48,
+    "coordinateFrame": {
+      "handedness": "RIGHT_HANDED",
+      "upAxis": "Y",
+      "unit": "METRE"
+    },
+    "camera": {
+      "position": [
+        3.8,
+        2.8,
+        7.2
+      ],
+      "lookAt": [
+        0.0,
+        1.1,
+        0.0
+      ],
+      "verticalFovDegrees": 48,
+      "near": 0.1,
+      "far": 30.0
+    },
+    "bones": [
+      {
+        "id": "mast",
+        "parent": null,
+        "restPosition": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tip": [
+          0.0,
+          1.1,
+          0.0
+        ],
+        "radius": 0.17,
+        "color": "#D69A52",
+        "maxDeviationDegrees": 45,
+        "keyframes": [
+          {
+            "frame": 0,
+            "rotation": {
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "degrees": -4
+            }
+          },
+          {
+            "frame": 47,
+            "rotation": {
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "degrees": 4
+            }
+          }
+        ]
+      },
+      {
+        "id": "swing-arm",
+        "parent": "mast",
+        "restPosition": [
+          0.0,
+          1.1,
+          0.0
+        ],
+        "tip": [
+          0.85,
+          0.0,
+          0.0
+        ],
+        "radius": 0.11,
+        "color": "#4E9FAE",
+        "maxDeviationDegrees": 120,
+        "keyframes": [
+          {
+            "frame": 0,
+            "rotation": {
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "degrees": -26
+            }
+          },
+          {
+            "frame": 47,
+            "rotation": {
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "degrees": 38
+            }
+          }
+        ]
+      },
+      {
+        "id": "lantern-arm",
+        "parent": "swing-arm",
+        "restPosition": [
+          0.85,
+          0.0,
+          0.0
+        ],
+        "tip": [
+          0.55,
+          0.08,
+          0.0
+        ],
+        "radius": 0.08,
+        "color": "#E66C74",
+        "maxDeviationDegrees": 140,
+        "keyframes": [
+          {
+            "frame": 0,
+            "rotation": {
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "degrees": 25
+            }
+          },
+          {
+            "frame": 47,
+            "rotation": {
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "degrees": -35
+            }
+          }
+        ]
+      }
+    ],
+    "endEffector": {
+      "bone": "lantern-arm",
+      "offset": [
+        0.55,
+        0.08,
+        0.0
+      ],
+      "markerRadius": 0.13,
+      "color": "#FFD56B"
+    },
+    "floor": {
+      "y": -0.5,
+      "halfExtent": 3.0,
+      "tiles": 6,
+      "colorA": "#71818C",
+      "colorB": "#3E5663",
+      "textureAssetId": "courtyard-tile"
+    },
+    "assets": [
+      {
+        "id": "courtyard-tile",
+        "artifactId": "REPLACE_WITH_OWNER_REGISTERED_ARTIFACT_ID",
+        "artifactVersionId": "REPLACE_WITH_OWNER_REGISTERED_OPAQUE_VERSION_ID"
+      }
+    ]
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "width": 320,
+  "height": 180,
+  "background": "#0B132C",
+  "fps": {
+    "numerator": 24,
+    "denominator": 1
+  },
+  "frameCount": 48,
+  "assets": [
+    {
+      "id": "observatory-image",
+      "artifactId": "REPLACE_WITH_OWNER_REGISTERED_ARTIFACT_ID",
+      "artifactVersionId": "REPLACE_WITH_OWNER_REGISTERED_OPAQUE_VERSION_ID"
+    }
+  ],
+  "shapes": [
+    {
+      "id": "landscape",
+      "primitive": "RASTER_ASSET",
+      "x": 0,
+      "y": 0,
+      "width": 320,
+      "height": 180,
+      "keyframes": [],
+      "assetId": "observatory-image"
+    },
+    {
+      "id": "orbiting-lantern",
+      "primitive": "ELLIPSE",
+      "x": 22,
+      "y": 55,
+      "width": 14,
+      "height": 14,
+      "keyframes": [
+        {
+          "frame": 0,
+          "x": 0,
+          "y": 0,
+          "scaleX": 1,
+          "scaleY": 1,
+          "opacity": 1,
+          "easing": "EASE_IN_OUT"
+        },
+        {
+          "frame": 24,
+          "x": 86,
+          "y": -23,
+          "scaleX": 1.1,
+          "scaleY": 1.1,
+          "opacity": 0.75,
+          "easing": "EASE_IN_OUT"
+        },
+        {
+          "frame": 47,
+          "x": 166,
+          "y": 8,
+          "scaleX": 0.7,
+          "scaleY": 0.7,
+          "opacity": 0.2,
+          "easing": "LINEAR"
+        }
+      ],
+      "color": "#FFE3A9"
+    },
+    {
+      "id": "signal-star",
+      "primitive": "ELLIPSE",
+      "x": 52,
+      "y": 47,
+      "width": 5,
+      "height": 5,
+      "keyframes": [
+        {
+          "frame": 0,
+          "opacity": 0.2,
+          "easing": "EASE_IN_OUT"
+        },
+        {
+          "frame": 20,
+          "x": 8,
+          "y": -8,
+          "opacity": 1,
+          "easing": "EASE_OUT"
+        },
+        {
+          "frame": 47,
+          "x": 16,
+          "y": -18,
+          "opacity": 0.1,
+          "easing": "LINEAR"
+        }
+      ],
+      "color": "#D4F2FF"
+    },
+    {
+      "id": "observatory-beacon",
+      "primitive": "RECTANGLE",
+      "x": 151,
+      "y": 59,
+      "width": 4,
+      "height": 14,
+      "keyframes": [
+        {
+          "frame": 0,
+          "opacity": 0.35
+        },
+        {
+          "frame": 12,
+          "opacity": 1
+        },
+        {
+          "frame": 24,
+          "opacity": 0.35
+        },
+        {
+          "frame": 36,
+          "opacity": 1
+        },
+        {
+          "frame": 47,
+          "opacity": 0.35
+        }
+      ],
+      "color": "#FFD080"
+    }
+  ]
+}
