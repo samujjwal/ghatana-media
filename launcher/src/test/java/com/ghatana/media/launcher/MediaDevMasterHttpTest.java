@@ -420,44 +420,44 @@ class MediaDevMasterHttpTest {
     @Test
     void selectedOriginalFoleyPackMeetsTheOwnerMasteringProfileAndShipsDecodableAudio() throws Exception {
         MediaRuntime runtime = runtime();
-        Path pack = Path.of(System.getProperty("user.dir")).getParent()
-                .resolve("examples/media-reference-pack/foley-stems-v1");
-        Map<String, Object> manifest = read(Files.readString(pack.resolve("manifest.json")));
-        assertThat(manifest).containsEntry("packId", "foley-stems-v1");
-        assertThat(manifest).containsEntry("rightsRegistration", "NOT_PERFORMED");
-
-        Map<String, Double> selectedGains = Map.of("kick.wav", 1.00, "bass.wav", 0.85,
-                "pad.wav", 0.80, "texture.wav", 0.75);
-        List<?> files = (List<?>) manifest.get("files");
-        assertThat(files).hasSize(4);
-        List<MediaArtifact> sources = new ArrayList<>();
-        List<Map<String, Object>> placements = new ArrayList<>();
-        List<Piece> remixPieces = new ArrayList<>();
-        for (Object rawFile : files) {
-            Map<String, Object> metadata = object(rawFile);
-            String name = (String) metadata.get("filename");
-            double gain = selectedGains.get(name);
-            byte[] bytes = Files.readAllBytes(pack.resolve(name));
-            String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
-            assertThat(bytes).hasSize(((Number) metadata.get("bytes")).intValue());
-            assertThat(digest).isEqualTo(metadata.get("sha256"));
-            assertThat(metadata).containsEntry("sampleRateHz", 48_000).containsEntry("channels", 2)
-                    .containsEntry("bitsPerSample", 16).containsEntry("frameCount", 192_000)
-                    .containsEntry("gain", gain).containsEntry("pan", 0.0);
-            MediaDevAudioWav.Pcm sourcePcm = MediaDevAudioWav.parse(bytes, true);
-            assertThat(sourcePcm.sampleRate()).isEqualTo(48_000);
-            assertThat(sourcePcm.channels()).isEqualTo(2);
-            assertThat(sourcePcm.frames()).isEqualTo(192_000);
-
-            MediaArtifact source = upload(runtime, name, "audio/wav", bytes);
-            admitted.add(source.artifactId()); // Test resolver only; this is not an owner-issued PROCESSING attestation.
-            sources.add(source);
-            placements.add(placementOf(source, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
-            remixPieces.add(new Piece(sourcePcm.raw(), 2, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
-        }
-
         HttpServer server = server(runtime);
         try {
+            Path pack = Path.of(System.getProperty("user.dir")).getParent()
+                    .resolve("examples/media-reference-pack/foley-stems-v1");
+            Map<String, Object> manifest = read(Files.readString(pack.resolve("manifest.json")));
+            assertThat(manifest).containsEntry("packId", "foley-stems-v1");
+            assertThat(manifest).containsEntry("rightsRegistration", "NOT_PERFORMED");
+
+            Map<String, Double> selectedGains = Map.of("kick.wav", 1.00, "bass.wav", 0.85,
+                    "pad.wav", 0.80, "texture.wav", 0.75);
+            List<?> files = (List<?>) manifest.get("files");
+            assertThat(files).hasSize(4);
+            List<MediaArtifact> sources = new ArrayList<>();
+            List<Map<String, Object>> placements = new ArrayList<>();
+            List<Piece> remixPieces = new ArrayList<>();
+            for (Object rawFile : files) {
+                Map<String, Object> metadata = object(rawFile);
+                String name = (String) metadata.get("filename");
+                double gain = selectedGains.get(name);
+                byte[] bytes = Files.readAllBytes(pack.resolve(name));
+                String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+                assertThat(bytes).hasSize(((Number) metadata.get("bytes")).intValue());
+                assertThat(digest).isEqualTo(metadata.get("sha256"));
+                assertThat(metadata).containsEntry("sampleRateHz", 48_000).containsEntry("channels", 2)
+                        .containsEntry("bitsPerSample", 16).containsEntry("frameCount", 192_000)
+                        .containsEntry("gain", gain).containsEntry("pan", 0.0);
+                MediaDevAudioWav.Pcm sourcePcm = MediaDevAudioWav.parse(bytes, true);
+                assertThat(sourcePcm.sampleRate()).isEqualTo(48_000);
+                assertThat(sourcePcm.channels()).isEqualTo(2);
+                assertThat(sourcePcm.frames()).isEqualTo(192_000);
+
+                MediaArtifact source = upload(runtime, name, "audio/wav", bytes);
+                admitted.add(source.artifactId()); // Test resolver only; this is not an owner-issued PROCESSING attestation.
+                sources.add(source);
+                placements.add(placementOf(source, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
+                remixPieces.add(new Piece(sourcePcm.raw(), 2, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
+            }
+
             HttpResponse<String> response = send(base(server), "POST", MASTERS,
                     masterBody("selected-foley-profile", placements, null, -16.0, -1.0), OWNER, PERMISSIONS);
             assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
