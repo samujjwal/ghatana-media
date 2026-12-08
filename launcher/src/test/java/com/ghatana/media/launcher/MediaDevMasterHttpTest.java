@@ -418,6 +418,102 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void selectedOriginalFoleyPackMeetsTheOwnerMasteringProfileAndShipsDecodableAudio() throws Exception {
+        MediaRuntime runtime = runtime();
+        Path pack = Path.of(System.getProperty("user.dir"), "examples", "media-reference-pack", "foley-stems-v1");
+        Map<String, Object> manifest = read(Files.readString(pack.resolve("manifest.json")));
+        assertThat(manifest).containsEntry("packId", "foley-stems-v1");
+        assertThat(manifest).containsEntry("rightsRegistration", "NOT_PERFORMED");
+
+        Map<String, Double> selectedGains = Map.of("kick.wav", 1.00, "bass.wav", 0.85,
+                "pad.wav", 0.80, "texture.wav", 0.75);
+        List<?> files = (List<?>) manifest.get("files");
+        assertThat(files).hasSize(4);
+        List<MediaArtifact> sources = new ArrayList<>();
+        List<Map<String, Object>> placements = new ArrayList<>();
+        List<Piece> remixPieces = new ArrayList<>();
+        for (Object rawFile : files) {
+            Map<String, Object> metadata = object(rawFile);
+            String name = (String) metadata.get("filename");
+            double gain = selectedGains.get(name);
+            byte[] bytes = Files.readAllBytes(pack.resolve(name));
+            String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+            assertThat(bytes).hasSize(((Number) metadata.get("bytes")).intValue());
+            assertThat(digest).isEqualTo(metadata.get("sha256"));
+            assertThat(metadata).containsEntry("sampleRateHz", 48_000).containsEntry("channels", 2)
+                    .containsEntry("bitsPerSample", 16).containsEntry("frameCount", 192_000)
+                    .containsEntry("gain", gain).containsEntry("pan", 0.0);
+            MediaDevAudioWav.Pcm sourcePcm = MediaDevAudioWav.parse(bytes, true);
+            assertThat(sourcePcm.sampleRate()).isEqualTo(48_000);
+            assertThat(sourcePcm.channels()).isEqualTo(2);
+            assertThat(sourcePcm.frames()).isEqualTo(192_000);
+
+            MediaArtifact source = upload(runtime, name, "audio/wav", bytes);
+            admitted.add(source.artifactId()); // Test resolver only; this is not an owner-issued PROCESSING attestation.
+            sources.add(source);
+            placements.add(placementOf(source, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
+            remixPieces.add(new Piece(sourcePcm.raw(), 2, 20.0 * Math.log10(gain), 0.0, 0, 0, 0));
+        }
+
+        HttpServer server = server(runtime);
+        try {
+            HttpResponse<String> response = send(base(server), "POST", MASTERS,
+                    masterBody("selected-foley-profile", placements, null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            Map<String, Object> view = read(response.body());
+            Map<String, Object> report = object(view.get("report"));
+            Map<String, Object> measurement = object(report.get("measurement"));
+            assertThat(object(report.get("target"))).containsEntry("integratedLufs", -16.0)
+                    .containsEntry("truePeakDbtp", -1.0);
+            assertThat(measurement).containsEntry("targetMet", true).containsEntry("clippedSamples", 0);
+            assertThat(((Number) measurement.get("integratedLufs")).doubleValue()).isBetween(-16.25, -15.75);
+            assertThat(((Number) measurement.get("truePeakDbtp")).doubleValue()).isLessThanOrEqualTo(-1.0);
+
+            List<?> lineageStems = (List<?>) report.get("stems");
+            assertThat(lineageStems).hasSize(4);
+            for (int index = 0; index < sources.size(); index++) {
+                MediaArtifact source = sources.get(index);
+                Map<String, Object> lineage = object(lineageStems.get(index));
+                assertThat(lineage).containsEntry("index", index)
+                        .containsEntry("artifactId", source.artifactId())
+                        .containsEntry("artifactVersionId", source.versionId())
+                        .containsEntry("sampleRateHz", 48_000)
+                        .containsEntry("sampleFormat", "PCM_S16LE")
+                        .containsEntry("startFrame", 0)
+                        .containsEntry("pcmSha256", sha256Pcm(MediaDevAudioWav.parse(
+                                Files.readAllBytes(pack.resolve((String) object(files.get(index)).get("filename"))), true).raw()));
+            }
+            assertThat(object(report.get("rightsDecision"))).containsEntry("uploadedStems", 4)
+                    .containsEntry("legalClearanceClaimed", false).containsEntry("productionGrant", false);
+
+            byte[] wav = content(runtime, (String) object(view.get("wav")).get("artifactId"));
+            byte[] flac = content(runtime, (String) object(view.get("flac")).get("artifactId"));
+            MediaDevAudioWav.Pcm mastered = MediaDevAudioWav.parse(wav, true);
+            assertThat(mastered.sampleRate()).isEqualTo(48_000);
+            assertThat(mastered.channels()).isEqualTo(2);
+            assertThat(mastered.frames()).isEqualTo(192_000);
+            assertThat(mastered.raw()).doesNotContain((short) 32767, (short) -32768);
+
+            Path wavFile = root.resolve("selected-foley.wav");
+            Files.write(wavFile, wav);
+            double[] ffmpegMeasure = ebur128(wavFile);
+            assertThat(ffmpegMeasure[0]).as("independent integrated loudness").isBetween(-16.25, -15.75);
+            assertThat(ffmpegMeasure[1]).as("independent true peak ceiling").isLessThanOrEqualTo(-1.0);
+
+            Path flacFile = root.resolve("selected-foley.flac");
+            Files.write(flacFile, flac);
+            byte[] decodedFlac = runBytes(ffmpeg.toString(), "-nostdin", "-v", "error", "-i", flacFile.toString(),
+                    "-f", "s16le", "-acodec", "pcm_s16le", "-");
+            assertThat(decodedFlac).isEqualTo(Arrays.copyOfRange(wav, 44, 44 + mastered.raw().length * 2));
+
+            // The selected gains and common sample clock are bound to the exact source bytes consumed by the existing DSP.
+            assertPlacementExact(mastered.raw(), ((Number) measurement.get("preLimiterGainDb")).doubleValue(), remixPieces);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void masterReopenRefusesReportOutputOrMetadataThatContradictsItsRegisteredSiblings() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);
