@@ -164,6 +164,33 @@ class MediaOidcKeycloakIT {
     }
 
     @Test
+    void privilegedDevRolesRequireExplicitAssignmentInTheActualRealm() throws Exception {
+        String sourceProvision = "media:source-rights:dev:provision";
+        String reconcile = "media:job:reconcile";
+        var verifier = com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier.fromEnvironment(
+                Map.of("MEDIA_OIDC_ISSUER", issuer, "MEDIA_OIDC_AUDIENCE", AUDIENCE),
+                java.time.Clock.systemUTC()).orElseThrow();
+
+        TestUser ordinary = createUser(REALM, "ordinary", "tenant-a", "media-operator", "media-dev-workspace");
+        var ordinaryIdentity = verifier.verifyToken(token(REALM, DIRECT_CLIENT,
+                ordinary.username, ordinary.password, null));
+        assertThat(ordinaryIdentity.verified()).isTrue();
+        assertThat(ordinaryIdentity.permissions()).doesNotContain(sourceProvision, reconcile);
+
+        TestUser sourceOwner = createUser(REALM, "source-owner", "tenant-a", "media-dev-workspace", sourceProvision);
+        var ownerIdentity = verifier.verifyToken(token(REALM, DIRECT_CLIENT,
+                sourceOwner.username, sourceOwner.password, null));
+        assertThat(ownerIdentity.verified()).isTrue();
+        assertThat(ownerIdentity.permissions()).contains(sourceProvision).doesNotContain(reconcile);
+
+        TestUser recoveryOperator = createUser(REALM, "recovery", "tenant-a", reconcile);
+        var recoveryIdentity = verifier.verifyToken(token(REALM, DIRECT_CLIENT,
+                recoveryOperator.username, recoveryOperator.password, null));
+        assertThat(recoveryIdentity.verified()).isTrue();
+        assertThat(recoveryIdentity.permissions()).contains(reconcile).doesNotContain(sourceProvision);
+    }
+
+    @Test
     void usersWithoutMappedRolesAreForbiddenAndAnonymousOrApiKeyCallsAreRefused() throws Exception {
         TestUser unprivileged = createUser(REALM, "norole", "tenant-a");
         String token = token(REALM, DIRECT_CLIENT, unprivileged.username, unprivileged.password, null);

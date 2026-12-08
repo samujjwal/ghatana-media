@@ -14,6 +14,7 @@ production topology. Media itself contains no Keycloak-specific code: it verifie
   `127.0.0.1:8180` only. The admin password is required from your shell and is never defaulted or committed.
 - `realm/ghatana-media-realm.json`: realm `ghatana-media`.
   - **No users and no passwords.** Self-registration is off; brute-force protection is on; access tokens live 5 minutes.
+  - Restricted standalone roles `media:source-rights:dev:provision` and `media:job:reconcile` require explicit assignment to the authorized source owner or recovery operator, respectively. Neither is included in the composite roles. Role assignment does not confer workspace membership, consent or profile approval.
   - Realm roles named exactly like the Media permission strings (`media:job:read`, `media:artifact:create`, ...) plus the
     `media:project:dev:*` and `media:delivery:dev:*` DEV_ONLY route permissions. Composite roles: `media-operator` (all
     canonical permissions) and `media-dev-workspace` (DEV_ONLY project/review/delivery routes plus artifact and job
@@ -35,6 +36,8 @@ docker compose -f deploy/keycloak/docker-compose.yml up -d
 deploy/keycloak/scripts/create-test-user.sh --username reviewer1 --tenant tenant-a \
     --roles media-dev-workspace --credentials-file deploy/keycloak/.local/reviewer1.credentials
 ```
+
+For an approved private DEV source owner use the existing command with `--roles media-dev-workspace,media:source-rights:dev:provision` and the actual approved tenant. Assign `media:job:reconcile` separately only to an authorized recovery operator. Existing realms are not automatically updated by startup import; the administrator must add the exact missing standalone roles and assign them explicitly, then obtain fresh OIDC tokens. Never import the TEST realm or its credentials into the persistent DEV installation. See [private DEV provisioning](../../docs/OPERATIONS.md#private-development-authorization-provisioning). The new opt-in `MediaOidcKeycloakIT.privilegedDevRolesRequireExplicitAssignmentInTheActualRealm` checks explicit assignment and absence from ordinary composite roles.
 
 `deploy/keycloak/.local/` and `*.credentials` are git-ignored.
 

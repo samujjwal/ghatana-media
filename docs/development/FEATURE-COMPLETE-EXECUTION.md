@@ -4,6 +4,10 @@
 
 ## Current execution — convert implementation into original task closures
 
+### Immediate decision — use prepared inputs and execute
+
+Reviewed Media `7fe74efbc7dee959dab9630925737e4701afae31`, Shared `b5d5ba8fffb33f6519ef2a43608083f3373a7723`. All 12 manifest-listed files across the three prepared source packs were fetched at this immutable remote commit and matched exact byte counts and SHA-256 digests (3,857,768 bytes total). No more content discovery for J07/J12/J13/J17 and the first J20. The actual technical owner selections, mastering target and narrow transcode profile are in [ENGINEERING-DECISIONS.md](ENGINEERING-DECISIONS.md). The base Keycloak realm was missing explicit source-rights-provision and job-reconciliation role definitions; add standalone roles without implicit grants. Creative routes also consume separate PROCESSING attestations, which source-mode CLI does not create. Use the [specific operational sequence](../OPERATIONS.md#first-authorized-nonhuman-creative-batch) to provision the real development identity, membership, exact artifact/version, applicable source record/attestation and current policy/audit. Execute J07 first, then mastering/animation; do not generate more packs. Reuse the reported Piper 2/2 synthesis result. No global engineering hold, new rights system or repeated VISION audit. Register remains 36 VERIFIED / 66 OPEN / 1 optional; no installed effect or closure is claimed by these changes.
+
 ### Stop repeating completed work
 
 - Shared main contains the 23-value finite workspace membership registry, V10, all eight Media producer scopes and distinct `media.operation.lifecycle-events.projection.apply.v1`. Keep the 16-scope request/grant limit and least-privilege role subsets. The remaining work is installed artifact/pin correspondence and actual scoped membership provisioning, not another registry change.

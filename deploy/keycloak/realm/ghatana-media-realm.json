@@ -58,12 +58,20 @@
         "description": "Media permission (route-manifest permission string)"
       },
       {
+        "name": "media:job:reconcile",
+        "description": "Restricted job-reconciliation permission; explicit operator assignment only"
+      },
+      {
         "name": "media:job:read",
         "description": "Media permission (route-manifest permission string)"
       },
       {
         "name": "media:provider:read",
         "description": "Media permission (route-manifest permission string)"
+      },
+      {
+        "name": "media:source-rights:dev:provision",
+        "description": "Private development source-owner provisioning command; explicit source-owner assignment only"
       },
       {
         "name": "media:stream:close",
