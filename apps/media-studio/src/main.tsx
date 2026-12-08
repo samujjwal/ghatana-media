@@ -6,12 +6,13 @@ import { ArtifactIntakeScreen, FirstUseProjectScreen, type ArtifactUploadCapabil
 import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevProject, type DevProjectContext, type DevProjectListRecord, type DevProjectRead, type DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
-import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
 import { canOpenObservedDevProject } from "./project-readback";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "@audio-video/client/oidc-login";
 import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
 import { MediaStudioProjectWorkspace } from "./project-workspace";
+import { createVerifiedStudioCanonicalClient } from "./verified-canonical-client";
+import { JobStatusLookup } from "./job-status-lookup";
 
 type Env = { VITE_MEDIA_OIDC_ISSUER?: string; VITE_MEDIA_OIDC_CLIENT_ID?: string; VITE_MEDIA_OIDC_SCOPE?: string; VITE_MEDIA_HOST_URL?: string };
 const env = (import.meta as ImportMeta & { env: Env }).env;
@@ -20,6 +21,7 @@ try { oidc = readOidcConfig(env, window.location); } catch { /* Keep sign-in una
 const hostUrl = window.location.origin;
 const projectWorkflowData: MediaDataPort = { currentProjection: { title: "Projects", description: "Create and open projects in the selected workspace.", steps: [{ id: "review", title: "Workspace", description: "Use the workspace selected by the authenticated Media host.", state: "current" }], currentStepId: "review" } };
 const intakeWorkflowData: MediaDataPort = { currentProjection: { title: "Import media", description: "Upload source media and inspect its exact artifact version.", steps: [{ id: "review", title: "Source intake", description: "Use the selected authorized workspace.", state: "current" }], currentStepId: "review" } };
+const jobStatusWorkflowData: MediaDataPort = { currentProjection: { title: "Check job outcome", description: "Read the current owner status for one exact job ID.", steps: [{ id: "observe", title: "Observe status", description: "Read the same job from the authenticated Media host.", state: "current" }], currentStepId: "observe" }, operationObservation: { state: "READY", progress: { kind: "none" } } };
 const contextPort = { locale: navigator.language || "en-US" };
 
 type ExactVersionReadState =
@@ -66,7 +68,9 @@ function App(): React.ReactElement {
   const workspaceCandidateEditEpoch = React.useRef(0);
   const client = React.useMemo(() => token ? new MediaDevProjectTimelineClient({ baseUrl: hostUrl, bearerToken: () => token }) : null, [token]);
   const operationClient = React.useMemo(() => token && context ? new MediaOperationClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token, defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context]);
-  const canonicalClient = React.useMemo(() => token && context ? new MediaCanonicalClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token }) : null, [token, context]);
+  const canonicalClient = React.useMemo(() => token && context
+    ? createVerifiedStudioCanonicalClient(hostUrl, token, context)
+    : null, [token, context]);
   const artifactMetadataClient = React.useMemo(() => token && context ? new MediaDevArtifactMetadataClient({
     baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token,
   }) : null, [token, context?.tenantId]);
@@ -311,6 +315,7 @@ function App(): React.ReactElement {
         onArtifactCompleted={(artifact) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
         onUploadCompleted={(artifact, uploadId) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
         onUploadStateChange={onUploadStateChange} />
+      <JobStatusLookup readClient={canonicalClient} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>
