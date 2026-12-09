@@ -19,6 +19,7 @@ type CapabilitiesState =
   | { readonly phase: "loaded"; readonly capabilities: VoiceCapabilities };
 type Attempt = { readonly fingerprint: string; readonly requestId: string };
 type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string };
+type FormField = "voice" | "locale" | "text" | "rate";
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending" }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
 
@@ -48,12 +49,15 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [pending, setPending] = React.useState<"synthesize" | "read" | null>(null);
   const [outputId, setOutputId] = React.useState("");
   const [failure, setFailure] = React.useState<VoiceFailure | null>(null);
-  const [formErrors, setFormErrors] = React.useState<readonly string[]>([]);
+  const [formErrors, setFormErrors] = React.useState<Partial<Record<FormField, string>>>({});
   const [shown, setShown] = React.useState<Synthesis | null>(null);
   const [placement, setPlacement] = React.useState<Placement>({ phase: "idle" });
   const attempt = React.useRef<Attempt | null>(null);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
+  const voiceField = React.useRef<HTMLSelectElement | null>(null);
+  const localeField = React.useRef<HTMLSelectElement | null>(null);
   const textField = React.useRef<HTMLTextAreaElement | null>(null);
+  const rateField = React.useRef<HTMLInputElement | null>(null);
   const alive = React.useRef(true);
 
   React.useEffect(() => {
@@ -87,6 +91,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const usable = !!capabilities && capabilities.ready && capabilities.voices.length > 0 && capabilities.verifiedLanguages.length > 0;
   const chooseLocale = (locale: string): void => {
     setSelectedLocale(locale);
+    clearFormErrors("locale", "voice");
     if (!capabilities) return;
     const offered = voicesForLocale(capabilities, locale);
     setSelectedVoice((current) => offered.includes(current) ? current
@@ -94,20 +99,32 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   };
   const disabled = locked || pending !== null || !usable;
   const validOutputId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(outputId.trim());
+  const errorId = (field: FormField): string => scopedId(`voice-${field}-error`);
+  const clearFormErrors = (...fields: FormField[]): void => {
+    setFormErrors((current) => {
+      const next = { ...current };
+      for (const field of fields) delete next[field];
+      return next;
+    });
+  };
 
   const synthesize = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
     if (!capabilities || disabled) return;
-    const errors: string[] = [];
+    const errors: Partial<Record<FormField, string>> = {};
     const trimmed = text.trim();
-    if (!trimmed) errors.push("Enter the text to speak.");
-    if (text.length > capabilities.maxTextChars) errors.push(`The text is limited to ${capabilities.maxTextChars} characters.`);
+    if (!selectedVoice) errors.voice = "Choose a voice.";
+    if (!selectedLocale) errors.locale = "Choose a locale.";
+    if (!trimmed) errors.text = "Enter the text to speak.";
+    else if (text.length > capabilities.maxTextChars) errors.text = `The text is limited to ${capabilities.maxTextChars} characters.`;
     const speakingRate = Number(rate);
-    if (!rate.trim() || !Number.isFinite(speakingRate) || speakingRate < 0.5 || speakingRate > 2) errors.push("Speaking rate must be a number from 0.5 to 2.0.");
-    if (!selectedVoice) errors.push("Choose a voice.");
-    if (!selectedLocale) errors.push("Choose a locale.");
+    if (!rate.trim() || !Number.isFinite(speakingRate) || speakingRate < 0.5 || speakingRate > 2) errors.rate = "Speaking rate must be a number from 0.5 to 2.0.";
     setFormErrors(errors);
-    if (errors.length > 0) { textField.current?.focus(); return; }
+    if (errors.voice) voiceField.current?.focus();
+    else if (errors.locale) localeField.current?.focus();
+    else if (errors.text) textField.current?.focus();
+    else if (errors.rate) rateField.current?.focus();
+    if (Object.keys(errors).length > 0) return;
 
     // The same input keeps the same request identifier, so a retry after an unknown outcome can never duplicate.
     const fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, text]);
@@ -190,29 +207,37 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <p id={scopedId("voice-synthesis-help")}>Only voices and locales the installed model verifies are offered.</p>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-select")}>Voice</label>
-        <select id={scopedId("voice-select")} value={selectedVoice} disabled={disabled} onChange={(event) => setSelectedVoice(event.currentTarget.value)}>
+        <select id={scopedId("voice-select")} ref={voiceField} value={selectedVoice} disabled={disabled}
+          aria-invalid={formErrors.voice ? true : undefined} aria-errormessage={formErrors.voice ? errorId("voice") : undefined}
+          onChange={(event) => { setSelectedVoice(event.currentTarget.value); clearFormErrors("voice"); }}>
           {offeredVoices.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
       </div>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-locale")}>Locale</label>
-        <select id={scopedId("voice-locale")} value={selectedLocale} disabled={disabled} onChange={(event) => chooseLocale(event.currentTarget.value)}>
+        <select id={scopedId("voice-locale")} ref={localeField} value={selectedLocale} disabled={disabled}
+          aria-invalid={formErrors.locale ? true : undefined} aria-errormessage={formErrors.locale ? errorId("locale") : undefined}
+          onChange={(event) => chooseLocale(event.currentTarget.value)}>
           {capabilities?.verifiedLanguages.map((tag) => <option key={tag} value={tag}>{languageLabel(tag)}</option>)}
         </select>
       </div>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-text")}>Text to speak</label>
         <textarea id={scopedId("voice-text")} ref={textField} rows={4} value={text} disabled={disabled}
-          maxLength={capabilities?.maxTextChars} aria-describedby={scopedId("voice-text-count")} aria-invalid={formErrors.length > 0 ? true : undefined}
-          onChange={(event) => { setText(event.currentTarget.value); setFormErrors([]); }} />
+          maxLength={capabilities?.maxTextChars} aria-describedby={scopedId("voice-text-count")}
+          aria-invalid={formErrors.text ? true : undefined} aria-errormessage={formErrors.text ? errorId("text") : undefined}
+          onChange={(event) => { setText(event.currentTarget.value); clearFormErrors("text"); }} />
         <p id={scopedId("voice-text-count")} className="voice-count">{text.length} of {capabilities?.maxTextChars ?? "…"} characters</p>
       </div>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-rate")}>Speaking rate (0.5 to 2.0)</label>
-        <input id={scopedId("voice-rate")} type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
-          onChange={(event) => { setRate(event.currentTarget.value); setFormErrors([]); }} />
+        <input id={scopedId("voice-rate")} ref={rateField} type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
+          aria-invalid={formErrors.rate ? true : undefined} aria-errormessage={formErrors.rate ? errorId("rate") : undefined}
+          onChange={(event) => { setRate(event.currentTarget.value); clearFormErrors("rate"); }} />
       </div>
-      {formErrors.length > 0 && <ul role="alert" className="voice-errors">{formErrors.map((message) => <li key={message}>{message}</li>)}</ul>}
+      {Object.keys(formErrors).length > 0 && <ul role="alert" className="voice-errors">
+        {(Object.entries(formErrors) as [FormField, string][]).map(([field, message]) => <li key={field} id={errorId(field)}>{message}</li>)}
+      </ul>}
       <p><button type="submit" disabled={disabled} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button></p>
     </form>
 

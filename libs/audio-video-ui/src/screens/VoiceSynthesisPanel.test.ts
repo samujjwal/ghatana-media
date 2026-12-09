@@ -116,11 +116,20 @@ describe("VoiceSynthesisPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     expect(screen.getByRole("alert").textContent).toContain("Enter the text to speak.");
     expect(document.activeElement).toBe(screen.getByLabelText("Text to speak"));
+    expect(screen.getByLabelText("Text to speak").getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(screen.getByLabelText("Text to speak").getAttribute("aria-errormessage")!)?.textContent)
+      .toBe("Enter the text to speak.");
+    expect(screen.getByLabelText(/Speaking rate/u).getAttribute("aria-invalid")).toBeNull();
     expect(port.synthesize).not.toHaveBeenCalled();
     type("hello");
     fireEvent.change(screen.getByLabelText(/Speaking rate/u), { target: { value: "9" } });
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     expect(screen.getByRole("alert").textContent).toContain("Speaking rate");
+    expect(document.activeElement).toBe(screen.getByLabelText(/Speaking rate/u));
+    expect(screen.getByLabelText("Text to speak").getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByLabelText(/Speaking rate/u).getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(screen.getByLabelText(/Speaking rate/u).getAttribute("aria-errormessage")!)?.textContent)
+      .toBe("Speaking rate must be a number from 0.5 to 2.0.");
     expect(port.synthesize).not.toHaveBeenCalled();
   });
 
