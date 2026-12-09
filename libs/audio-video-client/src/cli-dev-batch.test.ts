@@ -221,6 +221,62 @@ describe('ghatanamedia-api-dev batch command confirmation boundary', () => {
     expect(JSON.stringify(requests)).not.toContain(token);
   });
 
+  it('keeps transport-defined definitive submit rejections typed while a 422 stays unknown', async () => {
+    const plan = await writePlan('typed-submit-rejections.json', [
+      batchItem('request-first', 5_000),
+      { ...batchItem('request-later', 5_000), id: 'item-b' },
+    ]);
+    const fixture = join(directory, 'typed-submit-rejection-fetch.mjs');
+    await writeFile(fixture, `
+import { appendFileSync } from 'node:fs';
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  appendFileSync(process.env.REJECTION_LOG, JSON.stringify({ method, path: url.pathname }) + '\\n');
+  const status = Number(process.env.REJECTION_STATUS);
+  const code = process.env.REJECTION_CODE;
+  return new Response(JSON.stringify({ code, message: 'typed submit rejection',
+    correlationId: 'correlation-rejection', retryable: false,
+    category: status === 409 ? 'CONFLICT' : 'VALIDATION' }), {
+    status, headers: { 'content-type': 'application/json' },
+  });
+};
+`);
+
+    for (const [status, code, expectedBatchCode, expectedStatus] of [
+      [400, 'INVALID_REQUEST', 'INVALID_REQUEST', 'ERROR'],
+      [409, 'IDEMPOTENCY_CONFLICT', 'IDEMPOTENCY_CONFLICT', 'ERROR'],
+      [409, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 'ERROR'],
+      [422, 'SOURCE_NOT_ADMITTED', 'OUTCOME_UNKNOWN', 'OUTCOME_UNKNOWN'],
+    ] as const) {
+      const requestLog = join(directory, `typed-submit-${status}-${code}.jsonl`);
+      const result = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
+        REJECTION_LOG: requestLog,
+        REJECTION_STATUS: String(status),
+        REJECTION_CODE: code,
+      });
+      const report = JSON.parse(result.stdout);
+      const unknown = expectedStatus === 'OUTCOME_UNKNOWN';
+      expect(result.status).toBe(unknown ? 10 : 1);
+      expect(result.stderr).toBe('');
+      expect(report.items).toMatchObject([
+        { id: 'item-a', requestId: 'request-first', status: expectedStatus,
+          finality: unknown ? 'UNKNOWN' : null,
+          error: { code: expectedBatchCode, ...(unknown ? {} : { statusCode: status }) } },
+        { id: 'item-b', requestId: 'request-later', status: 'NOT_RUN', finality: null },
+      ]);
+      expect(report.summary).toMatchObject({
+        total: 2,
+        failed: unknown ? 0 : 1,
+        outcomeUnknown: unknown ? 1 : 0,
+        notRun: 1,
+        success: false,
+      });
+      const requests = (await readFile(requestLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toEqual([{ method: 'POST', path: '/api/v1/jobs' }]);
+    }
+  });
+
   it('rejects unadmitted commands and malformed confirmed plans before dispatch', async () => {
     for (const command of ['capture start', 'recorder start']) {
       const plan = await writePlan(`${command.replaceAll(' ', '-')}.json`, [{ id: 'item-a', command, options: {} }]);

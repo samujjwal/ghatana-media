@@ -1403,6 +1403,20 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
         && error.detail.code === 'JOB_CANCELLATION_NOT_ADMITTED') {
         writeError('JOB_CANCELLATION_NOT_ADMITTED', 'This local-development host or provider does not admit job cancellation.',
           { statusCode: 422, requestId: args.values['--request-id'] }, 1, args.command, commandIds);
+      } else if (channel === 'local-development' && args.command === 'job submit'
+        && (error.statusCode === 400
+          || error.statusCode === 409 && ['IDEMPOTENCY_CONFLICT', 'VERSION_CONFLICT'].includes(error.detail.code))) {
+        // CanonicalMediaClient.submitJob treats 400 and exact 409 conflicts as definitive rejections.
+        // Preserve that no-new-submission result for the batch classifier instead of flattening it to
+        // MEDIA_REQUEST_FAILED/OUTCOME_UNKNOWN. A 422 remains ambiguous under the existing client contract.
+        const code = error.statusCode === 400 ? 'INVALID_REQUEST' : error.detail.code;
+        writeError(code, error.statusCode === 400
+          ? 'Media rejected the job submission as invalid; no job was accepted.'
+          : 'Media rejected the job submission as a request conflict; no new job was accepted.',
+        { statusCode: error.statusCode, ...mutationExtra(args),
+          ...(SERVER_CODE_PATTERN.test(error.detail.code) ? { serverCode: error.detail.code } : {}),
+          ...safeCorrelationExtra(error.detail.correlationId, bearerToken) },
+        1, args.command, commandIds);
       } else {
         writeError('MEDIA_REQUEST_FAILED', 'Media did not return the requested observation; success is not inferred.', {
           statusCode: error.statusCode,
