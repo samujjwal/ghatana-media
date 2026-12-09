@@ -1,0 +1,180 @@
+/*
+ * Copyright (c) 2026 Ghatana Inc.
+ * All rights reserved.
+ */
+package com.ghatana.audio.video.tools;
+
+import com.ghatana.agent.framework.tools.ToolContract;
+import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
+import com.ghatana.agent.framework.tools.ToolExecutionFailure;
+import com.ghatana.agent.framework.tools.ToolExecutionResult;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.toolruntime.ToolExecutor;
+import io.activej.promise.Promise;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Optional Media-owned registration and authenticated invocation boundary for Media agent tools.
+ *
+ * <p>The supplied {@link ToolExecutor} remains the Tools-owned runtime and retains its configured policy,
+ * approval and monitoring behavior. This host registers the four existing Media handlers and gives each call
+ * host-derived principal, workspace and user bearer context. The factory is bound to the canonical Media job
+ * bridge; no direct launcher or provider path is installed here. Current Media rights, profile, provider and
+ * workload-delegation checks remain in the Media runtime.
+ *
+ * <p>The caller must supply the canonical {@link ToolContract}s from its trusted tool catalog. Contracts are
+ * selected by tool ID inside this host, so invocation callers cannot weaken policy by supplying another contract.
+ * The binder must be configured with the host's durable invocation ledger, fresh replay authorization and
+ * read-only UNKNOWN reconciliation. The job bridge should use {@link RuntimeMediaJobSubmissionPort} over the
+ * composed Media runtime.
+ *
+ * <p>This class composes a host boundary only. In particular, the existing multimodal handler remains
+ * {@code MULTIMODAL_NOT_ADMITTED} until its source-defined owner resolvers and canonical result readback are
+ * available.
+ */
+public final class MediaAgentToolHost {
+    private static final List<String> TOOL_IDS = List.of(
+            AudioVideoToolHandlerFactory.TOOL_ID_STT,
+            AudioVideoToolHandlerFactory.TOOL_ID_TTS,
+            AudioVideoToolHandlerFactory.TOOL_ID_VISION,
+            AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL);
+    private static final Set<String> TOOL_ID_SET = Set.copyOf(TOOL_IDS);
+
+    private static final class InvocationContext {
+        private final AuthenticatedPrincipal authenticated;
+        private final MediaJobSubmissionContext submission;
+
+        private InvocationContext(AuthenticatedPrincipal authenticated, MediaJobSubmissionContext submission) {
+            this.authenticated = authenticated;
+            this.submission = submission;
+        }
+    }
+
+    private final ToolExecutor toolRuntime;
+    private final Map<String, ToolContract> contracts;
+    private final Map<String, AudioVideoToolHandlerFactory.AuthenticatedToolHandler> handlers;
+    private final Map<String, InvocationContext> contexts = new ConcurrentHashMap<>();
+    private final Set<String> activeInvocations = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Registers Media's canonical tool handlers with the supplied Tools runtime.
+     *
+     * @param toolRuntime existing Tools-owned public runtime, already configured with its host policy and approvals
+     * @param executionBinder durable invocation claim, current replay authorizer and UNKNOWN reconciler
+     * @param jobBridge canonical Media job bridge over the composed Media runtime
+     * @param canonicalContracts trusted catalog contracts for exactly the four Media tool IDs
+     */
+    public MediaAgentToolHost(
+            ToolExecutor toolRuntime,
+            MediaToolExecutionBinder executionBinder,
+            MediaToolJobBridge jobBridge,
+            Map<String, ToolContract> canonicalContracts) {
+        this.toolRuntime = Objects.requireNonNull(toolRuntime, "toolRuntime");
+        this.contracts = contracts(canonicalContracts);
+        AudioVideoToolHandlerFactory factory = new AudioVideoToolHandlerFactory(
+                Objects.requireNonNull(executionBinder, "executionBinder"),
+                Objects.requireNonNull(jobBridge, "jobBridge"));
+
+        var registered = new java.util.LinkedHashMap<String, AudioVideoToolHandlerFactory.AuthenticatedToolHandler>();
+        for (String toolId : TOOL_IDS) {
+            AudioVideoToolHandlerFactory.AuthenticatedToolHandler handler = factory.createAuthenticated(toolId);
+            registered.put(toolId, handler);
+            toolRuntime.register(toolId, (envelope, contract) -> dispatch(toolId, handler, envelope, contract));
+        }
+        this.handlers = Map.copyOf(registered);
+    }
+
+    /**
+     * Runs one invocation using identity and workspace context obtained by the trusted host.
+     * Envelope actor and tenant values remain consistency fields; they never replace this principal.
+     */
+    public Promise<ToolExecutionResult> execute(
+            ToolExecutionEnvelope envelope,
+            AuthenticatedPrincipal authenticated,
+            MediaJobSubmissionContext submissionContext) {
+        Objects.requireNonNull(envelope, "envelope");
+        if (!handlers.containsKey(envelope.toolId())) return failure(envelope, "MEDIA_TOOL_NOT_REGISTERED");
+        ToolContract contract = contracts.get(envelope.toolId());
+        if (!contract.toolVersion().equals(envelope.toolVersion())
+                || contract.actionClass() != envelope.actionClass()) {
+            return failure(envelope, "MEDIA_TOOL_CONTRACT_MISMATCH");
+        }
+        if (authenticated == null || submissionContext == null) {
+            return failure(envelope, "MEDIA_AUTHENTICATED_CONTEXT_REQUIRED");
+        }
+        if (!authenticated.tenantId().equals(envelope.tenantId())) {
+            return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
+        }
+        String invocationId = envelope.invocationId();
+        if (!activeInvocations.add(invocationId)) {
+            return failure(envelope, "MEDIA_TOOL_INVOCATION_IN_PROGRESS");
+        }
+        InvocationContext invocationContext = new InvocationContext(authenticated, submissionContext);
+        if (contexts.putIfAbsent(invocationId, invocationContext) != null) {
+            activeInvocations.remove(invocationId);
+            return failure(envelope, "MEDIA_TOOL_INVOCATION_CONTEXT_UNAVAILABLE");
+        }
+
+        final Promise<ToolExecutionResult> result;
+        try {
+            result = Objects.requireNonNull(toolRuntime.execute(envelope, contract), "toolRuntime result");
+        } catch (RuntimeException unavailable) {
+            contexts.remove(invocationId, invocationContext);
+            activeInvocations.remove(invocationId);
+            return Promise.ofException(unavailable);
+        }
+        result.whenComplete((ignored, failure) -> {
+            contexts.remove(invocationId, invocationContext);
+            activeInvocations.remove(invocationId);
+        });
+        return result;
+    }
+
+    private Promise<ToolExecutionResult> dispatch(
+            String registeredToolId,
+            AudioVideoToolHandlerFactory.AuthenticatedToolHandler handler,
+            ToolExecutionEnvelope envelope,
+            ToolContract contract) {
+        if (!registeredToolId.equals(envelope.toolId())) {
+            return failure(envelope, "MEDIA_TOOL_REGISTRATION_MISMATCH");
+        }
+        InvocationContext context = contexts.get(envelope.invocationId());
+        if (context == null) return failure(envelope, "MEDIA_AUTHENTICATED_CONTEXT_REQUIRED");
+        if (!context.authenticated.tenantId().equals(envelope.tenantId())) {
+            return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
+        }
+        return handler.handleWithSubmissionContext(
+                envelope, contract, context.authenticated, context.submission);
+    }
+
+    private static Map<String, ToolContract> contracts(Map<String, ToolContract> supplied) {
+        Objects.requireNonNull(supplied, "canonicalContracts");
+        if (!supplied.keySet().equals(TOOL_ID_SET)) {
+            throw new IllegalArgumentException("canonical contracts must contain exactly the four Media tool IDs");
+        }
+        var copy = new java.util.LinkedHashMap<String, ToolContract>();
+        for (String toolId : TOOL_IDS) {
+            ToolContract contract = Objects.requireNonNull(supplied.get(toolId), "contract " + toolId);
+            if (!toolId.equals(contract.toolId())) {
+                throw new IllegalArgumentException("canonical contract key does not match its tool ID");
+            }
+            copy.put(toolId, contract);
+        }
+        return Map.copyOf(copy);
+    }
+
+    private static Promise<ToolExecutionResult> failure(ToolExecutionEnvelope envelope, String code) {
+        Instant now = Instant.now();
+        return Promise.of(ToolExecutionResult.failed(envelope.invocationId(),
+                new ToolExecutionFailure(ToolExecutionFailure.Kind.UNAVAILABLE,
+                        ToolExecutionFailure.Stage.ADMISSION, code, false, now),
+                envelope.invocationId(), now, Duration.ZERO));
+    }
+}
