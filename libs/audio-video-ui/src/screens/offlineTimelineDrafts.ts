@@ -364,7 +364,19 @@ export class OfflineTimelineDrafts {
         } catch (error) {
           if (error instanceof MediaDevProjectTimelineError && error.code === "REVISION_CONFLICT") {
             const head = error.details?.currentHeadRevisionId;
-            if (typeof head === "string") this.conflictHead = head;
+            this.conflictHead = undefined;
+            if (typeof head === "string") {
+              this.conflictHead = head;
+            } else {
+              // A conflict may race the preflight read and omit its head in the
+              // error body. Never present that stale preflight value as current.
+              try {
+                const current = await port.getProject(scope.projectId);
+                assertScope(current);
+                this.observedHead = current.project.headRevisionId;
+                this.conflictHead = current.project.headRevisionId;
+              } catch { /* report unknown; a later explicit review can refresh it */ }
+            }
             return { ...base, outcome: "CONFLICT" };
           }
           note(error);
@@ -396,7 +408,7 @@ export class OfflineTimelineDrafts {
       }
       case "CONFLICT":
         return { kind: "REVISION_CONFLICT", editId, baseRevisionId: review.draft.baseRevisionId,
-          currentHeadRevisionId: this.conflictHead ?? this.observedHead ?? "unknown",
+          currentHeadRevisionId: this.conflictHead ?? "unknown",
           message: "The project head changed since this draft was authored. Nothing was merged or overwritten; choose to keep yours (rebase) or take theirs." };
       case "REVOKED":
         return refused(denial ?? { status: 403, code: "FORBIDDEN", reason: "ACCESS_DENIED", message: "Access was revoked. The draft is kept; nothing was sent." });

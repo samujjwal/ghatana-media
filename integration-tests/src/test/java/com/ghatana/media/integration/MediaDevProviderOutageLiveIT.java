@@ -197,6 +197,9 @@ class MediaDevProviderOutageLiveIT {
         assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
         String classpath = services + java.io.File.pathSeparator + childClasspath;
         Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+        // This journey uses isolated DEV identity and test rights; require core execution readiness rather than
+        // full-product native lifecycle policy admission, which is a separate owner-provisioned deployment concern.
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         environment.put("MEDIA_LOCAL_MODEL_ROOT", data.toString());
         environment.put("MEDIA_WHISPER_CPP_BIN", whisper.path().toString());
@@ -593,6 +596,11 @@ class MediaDevProviderOutageLiveIT {
         String tracks = "/dev/v1/vision/tracks";
         String rois = "/dev/v1/vision/roi-analyses";
         awaitProvider(principal, "florence", "READY", Duration.ofSeconds(30));
+
+        // This vision-only journey does not use speech synthesis. Free its idle Kokoro worker so the local
+        // Florence recovery run has the shared GPU; absence is expected when the worker has not been started.
+        java.util.Optional<ProcessHandle> idleWorker = MediaDevFaultInjector.findDescendant(launcher, "kokoro_worker.py");
+        if (idleWorker.isPresent()) MediaDevFaultInjector.signal(idleWorker.get(), "KILL");
 
         // Real baseline analysis proves the lane works before any fault.
         JsonNode analysed = post(port, tenant, t, analyses, Map.of("requestId", "v-base-" + run, "artifactId", videoId,

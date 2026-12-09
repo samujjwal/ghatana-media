@@ -178,6 +178,39 @@ describe("offline timeline drafts", () => {
     expect(await drafts.replay(await drafts.review(draft.editId))).toMatchObject({ kind: "REVISION_CONFLICT", currentHeadRevisionId: "rev-5" });
   });
 
+  it("refreshes the current head when a conflict response omits it and never reports the preflight head as current", async () => {
+    const idb = new IDBFactory(); const f = fixture();
+    f.port.getProject
+      .mockResolvedValueOnce(read("rev-1")) // explicit review
+      .mockResolvedValueOnce(read("rev-1")) // fresh authorization read
+      .mockResolvedValueOnce(read("rev-1")) // CAS preflight
+      .mockResolvedValueOnce(read("rev-1")) // pre-effect authorization read
+      .mockResolvedValueOnce(read("rev-1")) // post-fence authorization read
+      .mockResolvedValueOnce(read("rev-5")); // post-conflict current head
+    f.port.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "Project head changed"));
+    const drafts = await open(idb, f.port, f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+    expect(await drafts.replay(await drafts.review(draft.editId)))
+      .toMatchObject({ kind: "REVISION_CONFLICT", currentHeadRevisionId: "rev-5" });
+    expect(f.port.getProject).toHaveBeenCalledTimes(6);
+  });
+
+  it("reports an unknown conflict head when the post-conflict refresh fails", async () => {
+    const idb = new IDBFactory(); const f = fixture();
+    f.port.getProject
+      .mockResolvedValueOnce(read("rev-1"))
+      .mockResolvedValueOnce(read("rev-1"))
+      .mockResolvedValueOnce(read("rev-1"))
+      .mockResolvedValueOnce(read("rev-1"))
+      .mockResolvedValueOnce(read("rev-1"))
+      .mockRejectedValueOnce(new MediaDevProjectTimelineError("TRANSPORT_ERROR", 0, "unavailable"));
+    f.port.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "Project head changed"));
+    const drafts = await open(idb, f.port, f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+    expect(await drafts.replay(await drafts.review(draft.editId)))
+      .toMatchObject({ kind: "REVISION_CONFLICT", currentHeadRevisionId: "unknown" });
+  });
+
   it.each([[401, "AUTH_EXPIRED"], [403, "ACCESS_DENIED"], [404, "PROJECT_UNAVAILABLE"]] as const)(
     "refuses with a typed %i outcome on the fresh authorization read and KEEPS the draft pending", async (status, reason) => {
     const idb = new IDBFactory(); const f = fixture();
