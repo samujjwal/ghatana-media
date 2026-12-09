@@ -833,6 +833,27 @@ describe("DevProjectOutputsPanel reviewer assignment", () => {
     expect(screen.getByRole("note", { name: "Review approval disclaimer" }).textContent).toMatch(/not human approval/u);
   });
 
+  it("reports currentness from the exact case readback when the source changes after decision receipt", async () => {
+    const port = await openAs("reviewer-1", { caseRevision: 1 });
+    fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Reviewed" } });
+    fireEvent.click(screen.getByLabelText(/I confirm/u));
+    port.recordReviewDecision.mockImplementation((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ currentness: "STALE", caseRevision: 2,
+        records: [{ ...decisionRecord(request.requestId, "Reviewed", 2), currentness: "STALE" }],
+        reviewState: { status: "DEV_ASSIGNED_REVIEWER_ACCEPT_STALE", latestDecision: { decision: "ACCEPT" }, establishesApproval: false, humanReviewApproval: false },
+      })));
+      return ok(201, receipt({ requestId: request.requestId, caseRevision: 2, appendRecordId: "rec-2", currentness: "CURRENT" }));
+    });
+
+    click("Record DEV_ONLY decision");
+
+    await waitFor(() => expect(status("review-status")).toContain("Recorded DEV_ONLY decision (HTTP 201)"));
+    expect(status("review-status")).toContain("subject is STALE");
+    expect(status("review-status")).not.toContain("subject is CURRENT");
+    expect(screen.getByText(/STALE · the reviewed version has changed/u)).toBeTruthy();
+  });
+
   it("assigns a reviewer with scopes and an expiry within 30 days, then revokes", async () => {
     const port = await openAs("owner-1", { assignments: [] });
     const assign = screen.getByRole("button", { name: "Assign reviewer" }) as HTMLButtonElement;

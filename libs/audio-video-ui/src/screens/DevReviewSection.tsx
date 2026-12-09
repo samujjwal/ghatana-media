@@ -179,7 +179,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "Exact review comment readback is unavailable.");
       }
       setReview(view); commentAttempt.current = null; setCommentText("");
-      setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): comment already recorded" : "Recorded comment (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${receipt.currentness}.`);
+      setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): comment already recorded" : "Recorded comment (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${view.currentness}.`);
     } catch (error) {
       const outcome = failReview(asHost(error));
       if (outcome.discardRequest) { commentAttempt.current = null; reread(review.reviewCaseId); }
@@ -214,7 +214,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "Exact review decision readback is unavailable.");
       }
       setReview(view); decisionAttempt.current = null; setConfirmed(false); setReason("");
-      setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): decision already recorded" : "Recorded DEV_ONLY decision (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${receipt.currentness}. This is not human approval (establishesApproval=false).`);
+      setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): decision already recorded" : "Recorded DEV_ONLY decision (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${view.currentness}. This is not human approval (establishesApproval=false).`);
     } catch (error) {
       const outcome = failReview(asHost(error));
       if (outcome.discardRequest || outcome.code === "REVIEW_SUBJECT_STALE" || outcome.tone === "denied") {
