@@ -82,6 +82,12 @@ const SHA256_VERSION_ID_PATTERN = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const REQUEST_ID_PATTERN = /^[\x21-\x7e]{1,255}$/u;
 const DEV_ONLY_ISSUER = 'urn:ghatana:media:dev-only';
 const DEV_ONLY_AUDIENCE = 'ghatana-media-dev';
+const MEDIA_OIDC_AUDIENCES: ReadonlySet<string> = new Set(['ghatana-media']);
+const MEDIA_OIDC_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set(['artifact upload', 'artifact inspect', 'job get']);
+const MAX_OIDC_TOKEN_CHARS = 16_384;
+const MAX_OIDC_AUDIENCE_COUNT = 8;
+const MAX_OIDC_CLOCK_SKEW_SECONDS = 120;
+const DEFAULT_OIDC_CLOCK_SKEW_SECONDS = 30;
 
 type CliCommandIds = Readonly<Record<string, string>>;
 type CliChannel = 'production' | 'local-development';
@@ -392,6 +398,86 @@ function hasLocalDevelopmentIdentityClaims(
   } catch {
     return false;
   }
+}
+
+function configuredOidcClockSkewSeconds(): number | null {
+  const configured = process.env.MEDIA_OIDC_CLOCK_SKEW_SECONDS;
+  if (configured === undefined || configured.trim() === '') return DEFAULT_OIDC_CLOCK_SKEW_SECONDS;
+  if (!/^(?:0|[1-9]\d{0,2})$/u.test(configured.trim())) return null;
+  const skew = Number(configured.trim());
+  return Number.isSafeInteger(skew) && skew <= MAX_OIDC_CLOCK_SKEW_SECONDS ? skew : null;
+}
+
+function resolveOidcTenantClaim(claims: Record<string, unknown>, path: string): unknown {
+  if (Object.hasOwn(claims, path)) return claims[path];
+  let value: unknown = claims;
+  for (const segment of path.split('.')) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)
+      || !Object.hasOwn(value, segment)) return undefined;
+    value = (value as Record<string, unknown>)[segment];
+  }
+  return value;
+}
+
+/**
+ * Local preflight only: this decodes untrusted claims to avoid sending obviously mismatched
+ * credentials. It does not verify the JWT signature, grant route permissions, or establish
+ * current workspace authority. The Media host remains the cryptographic and authorization
+ * authority for every request.
+ */
+function hasConfiguredOidcIdentityClaims(token: string, tenantId: string, principalId: string): boolean {
+  const issuer = process.env.MEDIA_OIDC_ISSUER?.trim();
+  const audience = process.env.MEDIA_OIDC_AUDIENCE?.trim();
+  const tenantClaim = process.env.MEDIA_OIDC_TENANT_CLAIM?.trim() || 'tenant_id';
+  const skewSeconds = configuredOidcClockSkewSeconds();
+  if (!issuer || issuer.length > 512 || /[\u0000-\u001f\u007f]/u.test(issuer)
+    || !audience || !MEDIA_OIDC_AUDIENCES.has(audience)
+    || tenantClaim.length > 512 || /[\u0000-\u001f\u007f]/u.test(tenantClaim)
+    || skewSeconds === null || token.length > MAX_OIDC_TOKEN_CHARS) return false;
+  try {
+    const segments = token.split('.');
+    if (segments.length !== 3 || segments.some((segment) => segment.length === 0)
+      || !/^[A-Za-z0-9_-]+$/u.test(segments[1]!)) return false;
+    const parsed: unknown = JSON.parse(Buffer.from(segments[1]!, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const claims = parsed as Record<string, unknown>;
+    const now = Math.floor(Date.now() / 1_000);
+    const subject = claims.sub;
+    const expiration = claims.exp;
+    const notBefore = claims.nbf;
+    const issuedAt = claims.iat;
+    let tenant = resolveOidcTenantClaim(claims, tenantClaim);
+    if (Array.isArray(tenant) && tenant.length === 1) tenant = tenant[0];
+    const rawAudience = claims.aud;
+    const audiences = typeof rawAudience === 'string' ? [rawAudience]
+      : Array.isArray(rawAudience) ? rawAudience : [];
+    if (audiences.length === 0 || audiences.length > MAX_OIDC_AUDIENCE_COUNT
+      || audiences.some((value) => typeof value !== 'string' || value.length === 0 || value.length > 512
+        || /[\u0000-\u001f\u007f]/u.test(value))) return false;
+    const issuerDigest = createHash('sha256').update(issuer, 'utf8').digest('hex').slice(0, 24);
+    const expectedPrincipal = `oidc:${issuerDigest}:${String(subject ?? '')}`;
+    return claims.iss === issuer
+      && audiences.includes(audience)
+      && claims.dev_only !== true
+      && !(typeof claims.typ === 'string' && ['ID', 'REFRESH', 'OFFLINE'].includes(claims.typ.toUpperCase()))
+      && typeof tenant === 'string' && tenant === tenantId
+      && typeof subject === 'string' && subject.length > 0 && subject.length <= 255
+      && subject === subject.trim() && !/[\u0000-\u001f\u007f]/u.test(subject)
+      && expectedPrincipal === principalId
+      && Number.isSafeInteger(expiration) && (expiration as number) + skewSeconds >= now
+      && (notBefore === undefined || (Number.isSafeInteger(notBefore)
+        && (notBefore as number) <= now + skewSeconds))
+      && (issuedAt === undefined || (Number.isSafeInteger(issuedAt)
+        && (issuedAt as number) <= now + skewSeconds));
+  } catch {
+    return false;
+  }
+}
+
+function hasLocalIdentityClaims(token: string, tenantId: string, principalId: string, command: string): boolean {
+  return hasLocalDevelopmentIdentityClaims(token, tenantId, principalId, command)
+    || (MEDIA_OIDC_PREFLIGHT_COMMANDS.has(command)
+      && hasConfiguredOidcIdentityClaims(token, tenantId, principalId));
 }
 
 function parseRequestTimeout(value: string | undefined): number {
@@ -838,9 +924,9 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
     writeError('INVALID_CONFIGURATION', 'GHATANA_MEDIA_BEARER_TOKEN is not a valid bearer credential.', {}, 2, command, commandIds);
     return;
   }
-  if (!hasLocalDevelopmentIdentityClaims(bearerToken, invocation.tenant, invocation.principal, command)) {
+  if (!hasLocalIdentityClaims(bearerToken, invocation.tenant, invocation.principal, command)) {
     writeError('LOCAL_DEV_IDENTITY_REJECTED',
-      'The local-development CLI requires a current DEV_ONLY identity with matching tenant, principal, issuer and audience.',
+      'The local-development CLI requires a current DEV_ONLY identity or configured OIDC identity matching tenant and principal.',
       {}, 3, command, commandIds);
     return;
   }
@@ -992,10 +1078,10 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
     writeError('INVALID_CONFIGURATION', 'GHATANA_MEDIA_BEARER_TOKEN is not a valid bearer credential.', {}, 2, args.command, commandIds);
     return;
   }
-  if (channel === 'local-development' && !hasLocalDevelopmentIdentityClaims(bearerToken, args.tenant, args.principal, args.command)) {
+  if (channel === 'local-development' && !hasLocalIdentityClaims(bearerToken, args.tenant, args.principal, args.command)) {
     writeError(
       'LOCAL_DEV_IDENTITY_REJECTED',
-      'The local-development CLI requires a current DEV_ONLY identity with matching tenant, principal, issuer, audience, and command permissions.',
+      'The local-development CLI requires a current DEV_ONLY identity or configured OIDC identity matching tenant and principal.',
       {},
       3,
       args.command,

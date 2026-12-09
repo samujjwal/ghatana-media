@@ -33,6 +33,12 @@ COMPOSE_FILE = MEDIA_ROOT / "deploy/local-dev/compose.yml"
 OWNER_POLICY_COMPOSE_FILE = MEDIA_ROOT / "deploy/local-dev/compose.owner-policy-snapshot.yml"
 OWNER_POLICY_CONTAINER_PATH = "/run/media/owner-policy-snapshot.json"
 MAX_OWNER_POLICY_SNAPSHOT_BYTES = 1024 * 1024
+SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE = MEDIA_ROOT / "deploy/local-dev/compose.source-rights-target-allowlist.yml"
+SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV = "MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_HOST_PATH"
+SOURCE_RIGHTS_ALLOWLIST_SCHEMA = "media.dev.source-rights-target-allowlist.v1"
+MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES = 16 * 1024
+LOCAL_MEDIA_S3_ENDPOINT = "http://minio:9000"
+LOCAL_MEDIA_S3_PREFIX = "media-runtime"
 PROJECT_PREFIX = "media-local-"
 REALM = "ghatana-media"
 ISSUER = "http://127.0.0.1:18180/realms/ghatana-media"
@@ -61,6 +67,10 @@ TEST_SELECTORS = {
     "source-rights": "com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT",
     "events": "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT",
     "workload-delegation": "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT",
+    "job-recovery": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+}
+TEST_SELECTOR_METHODS = {
+    "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
 }
 
 OWNER_SCOPES = [
@@ -70,10 +80,12 @@ OWNER_SCOPES = [
     "media.operation-slice.append-upload-chunk.v1",
     "media.operation-slice.complete-upload.v1",
     "media.operation-slice.submit-job.v1",
+    "media.operation.job.submit.v1",
     "media.operation.project-timeline.read.v1",
     "media.operation.project-timeline.write.v1",
     "media.operation.artifact.derive.v1",
 ]
+LEGACY_OWNER_SCOPES = [scope for scope in OWNER_SCOPES if scope != "media.operation.job.submit.v1"]
 
 OWNER_REALM_ROLES = [
     "media:project:dev:create",
@@ -187,7 +199,8 @@ def _docker_context_endpoint() -> str:
 
 
 def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
-                  owner_policy_snapshot: bool = False) -> list[str]:
+                  owner_policy_snapshot: bool = False,
+                  source_rights_allowlist: bool = False) -> list[str]:
     shared_compose = shared_root / "shared-services/auth-gateway/docker-compose.yml"
     if not shared_compose.is_file():
         raise StackError("Shared Auth Gateway Compose file is missing")
@@ -202,6 +215,11 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
             raise StackError("owner policy snapshot Compose override is unavailable")
         project_index = args.index("-p")
         args[project_index:project_index] = ["-f", str(OWNER_POLICY_COMPOSE_FILE)]
+    if source_rights_allowlist:
+        if not SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE.is_file():
+            raise StackError("source-rights target allowlist Compose override is unavailable")
+        project_index = args.index("-p")
+        args[project_index:project_index] = ["-f", str(SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE)]
     return args
 
 
@@ -986,26 +1004,43 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", username):
         raise StackError("owner username must be 3-64 safe characters")
     owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
-    request_path = state / "owners" / f"{owner_stem}-membership-request.json"
+    owner_dir = state / "owners"
+    update_path = owner_dir / f"{owner_stem}-membership-request-r2.json"
+    original_path = owner_dir / f"{owner_stem}-membership-request.json"
+    if update_path.exists():
+        original = _load_json(original_path)
+        request = _owner_scope_update_request(state, username, original)
+        return request
+    request_path = original_path
     request = _load_json(request_path)
     principal = request.get("principalId")
     issuer_principal_prefix = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":"
     if not isinstance(principal, str) or not principal.startswith(issuer_principal_prefix) \
             or not principal[len(issuer_principal_prefix):]:
         raise StackError("saved owner membership request is not bound to the local owner workspace")
-    _validate_owner_membership_request(request, "media-local", principal)
+    if request_path == update_path:
+        _validate_owner_membership_request(request, "media-local", principal,
+                                           expected_revision="1", scopes=OWNER_SCOPES)
+    else:
+        scopes = request.get("scopes")
+        if scopes not in (LEGACY_OWNER_SCOPES, OWNER_SCOPES):
+            raise StackError("saved owner membership request is not bound to the local owner workspace")
+        _validate_owner_membership_request(request, "media-local", principal,
+                                           expected_revision="0", scopes=scopes)
     return request
 
 
-def _validate_owner_membership_request(request: dict, tenant: str, principal: str) -> None:
+def _validate_owner_membership_request(
+        request: dict, tenant: str, principal: str, *, expected_revision: str = "0",
+        scopes: list[str] = OWNER_SCOPES) -> None:
     issuer_principal_prefix = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":"
     expected = {
         "action": "grant",
         "tenantId": tenant,
         "workspaceId": _workspace_id(tenant, principal),
         "principalId": principal,
-        "expectedRevision": "0",
-        "scopes": OWNER_SCOPES,
+        "expectedRevision": expected_revision,
+        "scopes": scopes,
     }
     if (tenant != "media-local" or not principal.startswith(issuer_principal_prefix)
             or not principal[len(issuer_principal_prefix):]
@@ -1016,20 +1051,55 @@ def _validate_owner_membership_request(request: dict, tenant: str, principal: st
         expiry = dt.datetime.fromisoformat(request.get("expiresAt", "").replace("Z", "+00:00"))
     except (ValueError, AttributeError, TypeError) as exc:
         raise StackError("saved owner membership request is incomplete") from exc
-    if (str(request_id) != request.get("requestId") or request.get("expectedRevision") != "0"
+    if (str(request_id) != request.get("requestId") or request.get("expectedRevision") != expected_revision
             or expiry.tzinfo is None or expiry <= dt.datetime.now(dt.timezone.utc)):
         raise StackError("saved owner membership request is stale or malformed")
+
+
+def _owner_scope_update_request(state: pathlib.Path, username: str, original: dict) -> dict:
+    owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
+    update_path = state / "owners" / f"{owner_stem}-membership-request-r2.json"
+    principal = original.get("principalId")
+    if not isinstance(principal, str):
+        raise StackError("saved owner membership request is not bound to the local owner workspace")
+    _validate_owner_membership_request(original, "media-local", principal,
+                                       expected_revision="0", scopes=LEGACY_OWNER_SCOPES)
+    if update_path.exists():
+        update = _load_json(update_path)
+        _validate_owner_membership_request(update, "media-local", principal,
+                                           expected_revision="1", scopes=OWNER_SCOPES)
+        for field in ("tenantId", "workspaceId", "principalId", "expiresAt"):
+            if update.get(field) != original.get(field):
+                raise StackError("saved owner scope update differs from the original membership binding")
+        if update.get("requestId") == original.get("requestId"):
+            raise StackError("saved owner scope update reuses the original membership request ID")
+        return update
+    update = {
+        **original,
+        "requestId": str(uuid.uuid4()),
+        "expectedRevision": "1",
+        "scopes": OWNER_SCOPES,
+    }
+    _write_private(update_path, json.dumps(update, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+    return update
 
 
 def _membership_grant_readback(result: subprocess.CompletedProcess, request: dict, target: dict) -> dict:
     target_binding_ref = target.get("targetBindingRef")
     request_scopes = request.get("scopes")
+    expected_revision = request.get("expectedRevision")
+    expected_readback_revision = None
+    if isinstance(expected_revision, str) and re.fullmatch(r"0|[1-9][0-9]{0,19}", expected_revision):
+        revision = int(expected_revision)
+        if revision < 18_446_744_073_709_551_615:
+            expected_readback_revision = str(revision + 1)
     if (request.get("action") != "grant" or request.get("tenantId") != "media-local"
             or not isinstance(request.get("workspaceId"), str)
             or not isinstance(request.get("principalId"), str)
             or not isinstance(request_scopes, list)
             or any(not isinstance(scope, str) for scope in request_scopes)
             or len(request_scopes) != len(set(request_scopes))
+            or expected_readback_revision is None
             or not isinstance(target_binding_ref, str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", target_binding_ref)):
         raise StackError("membership grant request or current target binding is invalid")
@@ -1042,8 +1112,7 @@ def _membership_grant_readback(result: subprocess.CompletedProcess, request: dic
             or response.get("status") not in ("APPLIED", "REPLAYED")
             or not isinstance(readback, dict)
             or readback.get("action") != "GRANT"
-            or not isinstance(readback.get("membershipRevision"), str)
-            or not readback.get("membershipRevision")
+            or readback.get("membershipRevision") != expected_readback_revision
             or readback.get("membershipState") != "ACTIVE"
             or not _same_duplicate_free_scope_set(readback.get("scopes"), request_scopes)
             or readback.get("targetBindingRef") != target_binding_ref):
@@ -1113,6 +1182,125 @@ def _owner_policy_snapshot_configuration(env: dict[str, str]) -> tuple[str, str]
     if not secrets.compare_digest(digest.hexdigest(), expected_digest):
         raise StackError("owner policy snapshot SHA-256 does not match")
     return str(host_path.absolute()), expected_digest
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _expected_source_rights_target(target: dict, env: dict[str, str]) -> dict[str, object]:
+    target_id = target.get("id")
+    database = target.get("mediaDatabase")
+    bucket = target.get("bucket")
+    if (not isinstance(target_id, str) or not re.fullmatch(r"[0-9a-f]{16}", target_id)
+            or database != "media_" + target_id or bucket != "media-local-" + target_id):
+        raise StackError("local source-rights target identity is invalid")
+    expected_jdbc = f"jdbc:postgresql://db:5432/{database}?sslmode=verify-full&sslrootcert=/run/media/ca.crt"
+    if env.get("MEDIA_DB_URL") != expected_jdbc or env.get("MEDIA_BUCKET") != bucket:
+        raise StackError("local source-rights database or bucket binding changed")
+    return {
+        "environment": "development",
+        "postgresHost": "db",
+        "postgresPort": 5432,
+        "postgresDatabase": database,
+        "s3Endpoint": LOCAL_MEDIA_S3_ENDPOINT,
+        "s3Bucket": bucket,
+        "s3Prefix": LOCAL_MEDIA_S3_PREFIX,
+    }
+
+
+def _parse_source_rights_allowlist(raw: bytes, expected_target: dict[str, object]) -> None:
+    if not raw or len(raw) > MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES:
+        raise StackError("source-rights target allowlist is empty or too large")
+    try:
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
+    except (UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        raise StackError("source-rights target allowlist JSON is malformed") from exc
+    if (not isinstance(document, dict) or set(document) != {"schema", "targets"}
+            or document.get("schema") != SOURCE_RIGHTS_ALLOWLIST_SCHEMA):
+        raise StackError("source-rights target allowlist schema is invalid")
+    targets = document.get("targets")
+    if not isinstance(targets, list) or len(targets) != 1:
+        raise StackError("source-rights target allowlist must contain exactly this local target")
+    entry = targets[0]
+    if not isinstance(entry, dict) or set(entry) != set(expected_target):
+        raise StackError("source-rights target allowlist fields are invalid")
+    if type(entry.get("postgresPort")) is not int or entry != expected_target:
+        raise StackError("source-rights target allowlist does not match this isolated target")
+
+
+def _read_root_owned_source_rights_allowlist(path: pathlib.Path) -> bytes:
+    if not path.is_absolute() or path != pathlib.Path(os.path.normpath(str(path))):
+        raise StackError("source-rights allowlist path must be absolute and normalized")
+    current = pathlib.Path(path.anchor)
+    try:
+        root_metadata = current.lstat()
+    except OSError as exc:
+        raise StackError("source-rights allowlist root path is unavailable") from exc
+    if not stat.S_ISDIR(root_metadata.st_mode) or root_metadata.st_uid != 0 or root_metadata.st_mode & 0o022:
+        raise StackError("source-rights allowlist root path must be root-owned and not group/world writable")
+    for index, segment in enumerate(path.parts[1:]):
+        current = current / segment
+        try:
+            metadata = current.lstat()
+        except OSError as exc:
+            raise StackError("source-rights allowlist path is unavailable or unsafe") from exc
+        final = index == len(path.parts[1:]) - 1
+        if stat.S_ISLNK(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+            raise StackError("source-rights allowlist path must be root-owned and not group/world writable")
+        if final:
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_size < 1
+                    or metadata.st_size > MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES
+                    or not metadata.st_mode & 0o400):
+                raise StackError("source-rights allowlist must be a readable regular file no larger than 16 KiB")
+        elif not stat.S_ISDIR(metadata.st_mode):
+            raise StackError("source-rights allowlist parent path is not a directory")
+
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        raise StackError("source-rights allowlist validation requires no-follow file opens")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | nofollow
+                             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (OSError, ValueError) as exc:
+        raise StackError("source-rights allowlist must be an existing readable regular file") from exc
+    try:
+        with os.fdopen(descriptor, "rb") as source:
+            metadata = os.fstat(source.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                    or metadata.st_mode & 0o022 or metadata.st_size < 1
+                    or metadata.st_size > MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES
+                    or not metadata.st_mode & 0o400):
+                raise StackError("source-rights allowlist file ownership or permissions are unsafe")
+            raw = source.read(MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES + 1)
+            if len(raw) > MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES:
+                raise StackError("source-rights allowlist must be no larger than 16 KiB")
+            return raw
+    except OSError as exc:
+        raise StackError("source-rights allowlist could not be read safely") from exc
+
+
+def _source_rights_allowlist_configuration(env: dict[str, str], target: dict) -> str | None:
+    configured_path = env.get(SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV, "")
+    if configured_path == "":
+        return None
+    if (configured_path != configured_path.strip()
+            or "$" in configured_path
+            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in configured_path)):
+        raise StackError(f"{SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV} contains unsafe whitespace or characters")
+    host_path = pathlib.Path(configured_path)
+    if not host_path.is_absolute():
+        raise StackError(f"{SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV} must be absolute")
+    if not SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE.is_file():
+        raise StackError("source-rights target allowlist Compose override is unavailable")
+    raw = _read_root_owned_source_rights_allowlist(host_path)
+    _parse_source_rights_allowlist(raw, _expected_source_rights_target(target, env))
+    return str(host_path)
 
 
 def _require_lifecycle_subscriber_policy_configuration(
@@ -1210,6 +1398,56 @@ def _wait_http(url: str, *, timeout: int = 90, ca_path: pathlib.Path | None = No
                     return
         except (OSError, TimeoutError, urllib.error.URLError):
             time.sleep(1)
+    raise StackError(f"local service readiness timed out: {urllib.parse.urlsplit(url).netloc}")
+
+
+def _parse_media_readiness_response(status_code: int, body: bytes) -> dict | None:
+    """Accept only an explicit ready response at the scope the local stack can provide."""
+    if status_code != 200:
+        raise StackError(f"Media readiness endpoint returned HTTP {status_code}")
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError) as exc:
+        raise StackError("Media readiness endpoint returned invalid JSON") from exc
+    if not isinstance(payload, dict):
+        raise StackError("Media readiness endpoint returned an invalid response")
+    scope = payload.get("readinessScope")
+    if scope not in ("CORE_EXECUTION", "FULL_PRODUCT"):
+        raise StackError("Media readiness endpoint returned an unsupported readiness scope")
+    if payload.get("status") not in ("READY", "NOT_READY"):
+        raise StackError("Media readiness endpoint returned an invalid status")
+    core_ready = payload.get("coreExecutionReady")
+    full_ready = payload.get("fullProductReady")
+    if not isinstance(core_ready, bool) or not isinstance(full_ready, bool):
+        raise StackError("Media readiness endpoint omitted readiness flags")
+    if payload["status"] != "READY" or not core_ready:
+        return None
+    if scope == "FULL_PRODUCT" and not full_ready:
+        return None
+    return {
+        "readinessScope": scope,
+        "coreExecutionReady": core_ready,
+        "fullProductReady": full_ready,
+    }
+
+
+def _wait_media_readiness(url: str, *, timeout: int = 180) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                body = response.read(65_537)
+                if len(body) > 65_536:
+                    raise StackError("Media readiness response exceeded its size limit")
+                ready = _parse_media_readiness_response(response.status, body)
+                if ready is not None:
+                    return ready
+        except urllib.error.HTTPError as error:
+            if error.code < 500:
+                raise StackError(f"Media readiness endpoint returned HTTP {error.code}") from error
+        except (OSError, TimeoutError, urllib.error.URLError):
+            pass
+        time.sleep(1)
     raise StackError(f"local service readiness timed out: {urllib.parse.urlsplit(url).netloc}")
 
 
@@ -1410,22 +1648,115 @@ def _exec_migrations_and_bind(state: pathlib.Path, shared_root: pathlib.Path, en
     _create_bucket(state, shared_root, env, target["bucket"])
 
 
+def _compose_published_ports(configuration: dict) -> set[int]:
+    services = configuration.get("services")
+    if not isinstance(services, dict):
+        raise StackError("local Compose port configuration is invalid")
+    ports: set[int] = set()
+    for service in services.values():
+        if not isinstance(service, dict):
+            raise StackError("local Compose port configuration is invalid")
+        bindings = service.get("ports", [])
+        if bindings is None:
+            continue
+        if not isinstance(bindings, list):
+            raise StackError("local Compose port configuration is invalid")
+        for binding in bindings:
+            if isinstance(binding, dict):
+                published = binding.get("published")
+            elif isinstance(binding, str):
+                parts = binding.split(":")
+                published = parts[-2] if len(parts) >= 2 else None
+            else:
+                raise StackError("local Compose port configuration is invalid")
+            if published in (None, "", 0, "0"):
+                continue
+            text = str(published)
+            match = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", text)
+            if not match:
+                raise StackError("local Compose published port is invalid")
+            first = int(match.group(1))
+            last = int(match.group(2) or first)
+            if first < 1 or last > 65535 or last < first:
+                raise StackError("local Compose published port is invalid")
+            ports.update(range(first, last + 1))
+    return ports
+
+
+def _preflight_compose_ports(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    target = _load_json(state / "target.json")
+    project = target.get("composeProject")
+    if not isinstance(project, str) or not project:
+        raise StackError("local Compose project identity is invalid")
+    configured = _compose(state, shared_root, ["config", "--format", "json"], timeout=30)
+    try:
+        configuration = json.loads(configured.stdout)
+    except (TypeError, ValueError) as exc:
+        raise StackError("local Compose port configuration is invalid") from exc
+    required_ports = _compose_published_ports(configuration)
+    if not required_ports:
+        return
+
+    listed = _run(["docker", "ps", "--quiet"], timeout=20)
+    container_ids = listed.stdout.decode("utf-8").split()
+    if not container_ids:
+        return
+    template = ('{{.Id}}\t{{with index .Config.Labels "com.docker.compose.project"}}'
+                '{{.}}{{else}}<unlabelled>{{end}}\t{{json .NetworkSettings.Ports}}')
+    inspected = _run(["docker", "inspect", "--format", template, *container_ids], timeout=30)
+    conflicts: dict[int, set[tuple[str, str]]] = {}
+    for line in inspected.stdout.decode("utf-8").splitlines():
+        fields = line.split("\t", 2)
+        if len(fields) != 3:
+            raise StackError("Docker port ownership preflight returned invalid container data")
+        container_id, owner_project, encoded_ports = fields
+        if owner_project == project:
+            continue
+        try:
+            port_bindings = json.loads(encoded_ports)
+        except ValueError as exc:
+            raise StackError("Docker port ownership preflight returned invalid container data") from exc
+        if not isinstance(port_bindings, dict):
+            continue
+        for bindings in port_bindings.values():
+            if not isinstance(bindings, list):
+                continue
+            for binding in bindings:
+                if not isinstance(binding, dict):
+                    continue
+                host_port = binding.get("HostPort")
+                if isinstance(host_port, str) and host_port.isdigit():
+                    port = int(host_port)
+                    if port in required_ports:
+                        conflicts.setdefault(port, set()).add((owner_project, container_id[:12]))
+    if conflicts:
+        port = min(conflicts)
+        owners = ", ".join(
+            f"project {owner_project} (container {container_id})"
+            for owner_project, container_id in sorted(conflicts[port]))
+        raise StackError(f"required local loopback port {port} is already owned by {owners}")
+
+
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     target = _load_json(state / "target.json")
     env = _env_values(state)
     owner_policy_snapshot = _require_lifecycle_subscriber_policy_configuration(env)
+    source_rights_allowlist = _source_rights_allowlist_configuration(env, target)
     shared_root = shared_root.resolve(strict=True)
     if str(shared_root) != target.get("sharedRoot"):
         raise StackError("Shared Compose root changed from the initialized target")
     _verify_compose_paths(state, shared_root)
     _run(["docker", "info", "--format", "{{.Name}}"], timeout=20)
+    _preflight_compose_ports(state, shared_root)
     # `compose up` reuses an existing image even when the Shared source has changed.
     # Build only the source-backed Auth Gateway; Docker's layer cache keeps unchanged
     # starts cheap and refreshes the continuation routes when their source changes.
     _compose(state, shared_root, ["build", "auth-gateway"], timeout=1800)
     _install_tls_target(state, shared_root, env)
     _exec_migrations_and_bind(state, shared_root, env)
-    compose = _compose_args(state, shared_root, owner_policy_snapshot=owner_policy_snapshot is not None)
+    compose = _compose_args(state, shared_root,
+                            owner_policy_snapshot=owner_policy_snapshot is not None,
+                            source_rights_allowlist=source_rights_allowlist is not None)
     _run(compose + ["up", "-d", "auth-gateway", "shared-https", "media"],
          cwd=MEDIA_ROOT, timeout=1200)
     # Media runs the installed distribution through a bind mount, which Compose
@@ -1436,8 +1767,10 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     # CA handling of the private, locally generated root certificate.
     _wait_http("https://127.0.0.1:18443/health", timeout=180,
                ca_path=state / "certs/shared-https.crt")
-    _wait_http("http://127.0.0.1:18090/health/ready", timeout=180)
-    print("Private local stack is ready: Keycloak 18180, Shared HTTPS 18443, Media 18090.")
+    readiness = _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    print("Private local stack is ready "
+          f"({readiness['readinessScope']}; fullProductReady={str(readiness['fullProductReady']).lower()}): "
+          "Keycloak 18180, Shared HTTPS 18443, Media 18090.")
     print("Generated credentials and tokens were not displayed.")
 
 
@@ -1523,7 +1856,9 @@ def _workspace_id(tenant: str, principal: str) -> str:
     return "dev-workspace." + digest
 
 
-def owner_target(state: pathlib.Path, shared_root: pathlib.Path, username: str, tenant: str) -> None:
+def owner_target(
+        state: pathlib.Path, shared_root: pathlib.Path, username: str, tenant: str, *,
+        update_shared_scopes: bool = False) -> None:
     if tenant != "media-local":
         raise StackError("the isolated local target only provisions tenant media-local")
     target = _load_json(state / "target.json")
@@ -1537,8 +1872,27 @@ def owner_target(state: pathlib.Path, shared_root: pathlib.Path, username: str, 
     principal = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":" + subject
     workspace = _workspace_id(tenant, principal)
     owner_request_file = owner_file.with_name(owner_file.stem + "-membership-request.json")
-    if owner_request_file.exists():
-        request = _load_json(owner_request_file)
+    owner_update_request_file = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
+    if owner_update_request_file.exists():
+        original = _load_json(owner_request_file)
+        request = _owner_scope_update_request(state, username, original)
+        _validate_owner_membership_request(request, tenant, principal,
+                                           expected_revision="1", scopes=OWNER_SCOPES)
+    elif owner_request_file.exists():
+        original = _load_json(owner_request_file)
+        original_scopes = original.get("scopes")
+        if original_scopes == LEGACY_OWNER_SCOPES and update_shared_scopes:
+            request = _owner_scope_update_request(state, username, original)
+            _validate_owner_membership_request(request, tenant, principal,
+                                               expected_revision="1", scopes=OWNER_SCOPES)
+        elif original_scopes == LEGACY_OWNER_SCOPES:
+            request = original
+            _validate_owner_membership_request(request, tenant, principal,
+                                               expected_revision="0", scopes=LEGACY_OWNER_SCOPES)
+        else:
+            request = original
+            _validate_owner_membership_request(request, tenant, principal,
+                                               expected_revision="0", scopes=OWNER_SCOPES)
     else:
         expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat().replace("+00:00", "Z")
         request = {
@@ -1547,7 +1901,8 @@ def owner_target(state: pathlib.Path, shared_root: pathlib.Path, username: str, 
             "scopes": OWNER_SCOPES, "expiresAt": expires,
         }
         _write_private(owner_request_file, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
-    _validate_owner_membership_request(request, tenant, principal)
+        _validate_owner_membership_request(request, tenant, principal,
+                                           expected_revision="0", scopes=OWNER_SCOPES)
     _membership_grant_readback(
         _compose(state, shared_root,
             ["exec", "--user", "0:0", "-T", "auth-gateway", "/app/bin/auth-gateway", "--workspace-membership-admin"],
@@ -1578,12 +1933,52 @@ def _is_jdk27(version_text: str) -> bool:
 def _selector_gradle_command(selector: str) -> list[str]:
     if selector not in TEST_SELECTORS:
         raise StackError("test selector is not in the local runner allowlist")
+    test_filter = TEST_SELECTORS[selector]
+    method = TEST_SELECTOR_METHODS.get(selector)
+    if method is not None:
+        test_filter = f"{test_filter}.{method}"
     return [
         "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
         "-Pghatana.media.compositeScope=FOCUSED",
         "-Pghatana.media.focusedModules=runtime-integration",
-        ":services:media:integration-tests:test", "--tests", TEST_SELECTORS[selector], "--offline",
+        ":services:media:integration-tests:test", "--tests", test_filter, "--offline",
     ]
+
+
+def _selector_report_path(selector: str) -> pathlib.Path:
+    if selector not in TEST_SELECTORS:
+        raise StackError("test selector is not in the local runner allowlist")
+    # Gradle writes one XML report per test class, even when --tests selects one method.
+    return MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+
+
+def _configure_render_tool_environment(env: dict[str, str]) -> None:
+    for variable, source in (
+        ("MEDIA_DEV_RENDER_FFMPEG", "GHATANA_MEDIA_FFMPEG"),
+        ("MEDIA_DEV_RENDER_FFPROBE", "GHATANA_MEDIA_FFPROBE"),
+    ):
+        if not env.get(variable, "").strip():
+            configured = env.get(source, "").strip()
+            if configured:
+                env[variable] = configured
+
+    for variable, executable in (
+        ("MEDIA_DEV_RENDER_FFMPEG", "ffmpeg"),
+        ("MEDIA_DEV_RENDER_FFPROBE", "ffprobe"),
+    ):
+        if not env.get(variable, "").strip():
+            resolved = shutil.which(executable, path=env.get("PATH"))
+            if resolved:
+                env[variable] = resolved
+
+    for variable, source in (
+        ("GHATANA_MEDIA_FFMPEG", "MEDIA_DEV_RENDER_FFMPEG"),
+        ("GHATANA_MEDIA_FFPROBE", "MEDIA_DEV_RENDER_FFPROBE"),
+    ):
+        if not env.get(variable, "").strip():
+            resolved = env.get(source, "").strip()
+            if resolved:
+                env[variable] = resolved
 
 
 def run_test(selector: str) -> None:
@@ -1609,16 +2004,9 @@ def run_test(selector: str) -> None:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(java)
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
-    for variable, executable in (
-        ("MEDIA_DEV_RENDER_FFMPEG", "ffmpeg"),
-        ("MEDIA_DEV_RENDER_FFPROBE", "ffprobe"),
-    ):
-        if not env.get(variable, "").strip():
-            resolved = shutil.which(executable, path=env["PATH"])
-            if resolved:
-                env[variable] = resolved
+    _configure_render_tool_environment(env)
     gradle = _selector_gradle_command(selector)
-    report = MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+    report = _selector_report_path(selector)
     with _gradle_lock():
         result = _run(gradle, cwd=MEDIA_ROOT, env=env, timeout=7200, capture=True, check=False)
     if result.returncode != 0:
@@ -1675,6 +2063,8 @@ def parser() -> argparse.ArgumentParser:
     owner.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     owner.add_argument("--username", required=True)
     owner.add_argument("--tenant", required=True)
+    owner.add_argument("--update-shared-scopes", action="store_true",
+                       help="append the current exact owner scopes using a target-bound CAS grant")
     subscriber = sub.add_parser("lifecycle-subscriber",
                                 help="grant the private subscriber exact lifecycle scopes in an existing owner workspace")
     subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -1705,7 +2095,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "up":
             up_target(state, shared_root)
         elif args.command == "owner":
-            owner_target(state, shared_root, args.username, args.tenant)
+            owner_target(state, shared_root, args.username, args.tenant,
+                         update_shared_scopes=args.update_shared_scopes)
         elif args.command == "lifecycle-subscriber":
             lifecycle_subscriber_target(state, shared_root, args.owner_username)
         elif args.command == "down":

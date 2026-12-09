@@ -150,7 +150,7 @@ class MediaDevIssuerHeadlessRestartIT {
 
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-headless-" + run;
-        String principal = "media-dev-owner-" + run;
+        String subject = "media-dev-owner-" + run;
         String bucket = "media-dev-headless-" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
@@ -159,7 +159,9 @@ class MediaDevIssuerHeadlessRestartIT {
         Path sdkInput = Files.createTempFile("media-dev-headless-sdk-input-", ".wav");
         Path cliInput = Files.createTempFile("media-dev-headless-cli-input-", ".wav");
         Process launcher = null;
-        try {
+        try (MediaDevIssuerHeadlessAuthFixture auth = new MediaDevIssuerHeadlessAuthFixture(
+                POSTGRES, services.resolve("shared-auth"), run, tenant, subject)) {
+            String principal = auth.principal();
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
             }
@@ -168,6 +170,8 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port);
+            auth.configure(environment);
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
             environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
@@ -179,9 +183,11 @@ class MediaDevIssuerHeadlessRestartIT {
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
                     "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
             environment.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
-            String token = issueDevToken(tenant, principal);
+            String token = auth.ownerToken();
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            auth.assertExactSubmitScope(token);
+            auth.selectWorkspaceContext(port, token);
 
             byte[] bytes = syntheticWav();
             List<byte[]> chunks = List.of(Arrays.copyOfRange(bytes, 0, 128),
@@ -259,9 +265,10 @@ class MediaDevIssuerHeadlessRestartIT {
             String jobId = JSON.readTree(submitted.body()).path("jobId").asString();
             JsonNode beforeRestart = awaitCompletedJob(port, tenant, token, jobId, requestId);
             assertObservedTranscodeJob(beforeRestart, tenant, principal, artifactId, jobId, requestId);
-            String jobReadToken = issueJobReadOnlyDevToken(tenant, principal);
-            assertJobReadOnlyToken(jobReadToken, tenant, principal);
-            assertRealHostCliJobGet(tenant, principal, jobId, requestId, port, jobReadToken, beforeRestart);
+            String jobReadToken = auth.token(List.of("media:job:read"));
+            assertJobReadOnlyToken(jobReadToken, tenant, subject);
+            assertRealHostCliJobGet(tenant, principal, jobId, requestId, port,
+                    auth.issuer(), "ghatana-media", jobReadToken, beforeRestart);
 
             stopLauncher(launcher);
             launcher = null;
@@ -277,7 +284,8 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(recoveredJob.path("result")).isEqualTo(beforeRestart.path("result"));
             assertThat(recoveredJob.path("result").path("transcodeResult").path("artifactType").asString())
                     .isEqualTo("DELIVERY_PACKAGE");
-            assertRealHostCliJobGet(tenant, principal, jobId, requestId, port, jobReadToken, recoveredJob);
+            assertRealHostCliJobGet(tenant, principal, jobId, requestId, port,
+                    auth.issuer(), "ghatana-media", jobReadToken, recoveredJob);
 
             // Run the public package consumer against the same authenticated host and
             // identity as the raw HTTP journey above. Its mock contract test is not
@@ -306,8 +314,8 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            String readOnlyArtifactToken = issueArtifactReadOnlyDevToken(tenant, principal);
-            assertReadOnlyBrowserToken(readOnlyArtifactToken, tenant, principal, List.of("media:artifact:read"));
+            String readOnlyArtifactToken = auth.token(List.of("media:artifact:read"));
+            assertReadOnlyBrowserToken(readOnlyArtifactToken, tenant, subject, List.of("media:artifact:read"));
             HttpResponse<String> readOnlySession = send(port, tenant, readOnlyArtifactToken, "GET",
                     "/api/v1/artifacts/uploads/" + sdkUploadId, "", "application/json", null);
             assertThat(readOnlySession.statusCode()).as(readOnlySession.body()).isEqualTo(200);
@@ -387,8 +395,8 @@ class MediaDevIssuerHeadlessRestartIT {
             // upload/restart path above and uses a distinct synthetic source.
             byte[] cliBytes = syntheticWav(2);
             Files.write(cliInput, cliBytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
-            String cliUploadToken = issueDevToken(tenant, principal);
-            JsonNode cliUpload = runRealHostDevCli(tenant, principal, port, cliUploadToken,
+            String cliUploadToken = auth.ownerToken();
+            JsonNode cliUpload = runRealHostDevCli(tenant, principal, port, auth.issuer(), "ghatana-media", cliUploadToken,
                     List.of("artifact", "upload",
                             "--file", cliInput.toString(),
                             "--content-type", "audio/wav",
@@ -405,10 +413,11 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(cliArtifact.path("sha256").asString()).isEqualTo(cliDigest);
             assertThat(cliArtifact.path("sizeBytes").asLong()).isEqualTo(cliBytes.length);
 
-            String artifactReadOnlyToken = issueArtifactReadOnlyDevToken(tenant, principal);
-            assertReadOnlyBrowserToken(artifactReadOnlyToken, tenant, principal,
+            String artifactReadOnlyToken = auth.token(List.of("media:artifact:read"));
+            assertReadOnlyBrowserToken(artifactReadOnlyToken, tenant, subject,
                     List.of("media:artifact:read"));
-            JsonNode cliInspect = runRealHostDevCli(tenant, principal, port, artifactReadOnlyToken,
+            JsonNode cliInspect = runRealHostDevCli(tenant, principal, port, auth.issuer(), "ghatana-media",
+                    artifactReadOnlyToken,
                     List.of("artifact", "inspect", "--artifact", cliArtifactId),
                     "media.cli.local-development.artifact.inspect", "artifact");
             JsonNode inspectedCliArtifact = cliInspect.path("artifact");
@@ -431,29 +440,9 @@ class MediaDevIssuerHeadlessRestartIT {
                     tenant, cliArtifactId)).isEqualTo(1L);
             assertS3ArtifactBytes(bucket, cliArtifactId, cliBytes, port, tenant, principal,
                     artifactReadOnlyToken);
-            runJobRecoveryBrowser(tenant, principal, port, sdkJobAfterRestart);
+            runJobRecoveryBrowser(auth, tenant, principal, port, sdkJobAfterRestart);
         } finally {
-            try {
-                if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
-            } finally {
-                try { Files.deleteIfExists(log); }
-                finally {
-                    try { Files.deleteIfExists(sdkInput); }
-                    finally {
-                        try { Files.deleteIfExists(cliInput); }
-                        finally {
-                            try { deleteBucket(bucket); }
-                            finally {
-                                if (Files.exists(services)) try (var paths = Files.walk(services)) {
-                                    paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                                        try { Files.deleteIfExists(path); } catch (Exception ignored) { }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            cleanupHeadlessRestart(launcher, log, sdkInput, cliInput, bucket, services);
         }
     }
 
@@ -1591,22 +1580,6 @@ class MediaDevIssuerHeadlessRestartIT {
         return mintDevToken(repoRoot, tenant, principal, permissions, 120);
     }
 
-    private static String issueReadOnlyDevToken(String tenant, String principal, boolean jobRead) throws Exception {
-        Path repoRoot = mediaRepoRoot();
-        List<String> permissions = jobRead
-                ? List.of("media:project:dev:read", "media:job:read")
-                : List.of("media:project:dev:read");
-        return mintDevToken(repoRoot, tenant, principal, permissions, 300);
-    }
-
-    private static String issueArtifactReadOnlyDevToken(String tenant, String principal) throws Exception {
-        return mintDevToken(mediaRepoRoot(), tenant, principal, List.of("media:artifact:read"), 300);
-    }
-
-    private static String issueJobReadOnlyDevToken(String tenant, String principal) throws Exception {
-        return mintDevToken(mediaRepoRoot(), tenant, principal, List.of("media:job:read"), 300);
-    }
-
     private static String issueRecorderRenderDevToken(String tenant, String principal) throws Exception {
         return mintDevToken(mediaRepoRoot(), tenant, principal, List.of(
                 "media:artifact:create", "media:artifact:write", "media:artifact:read",
@@ -1944,6 +1917,25 @@ class MediaDevIssuerHeadlessRestartIT {
         } catch (Exception ignored) { }
     }
 
+    private static void cleanupHeadlessRestart(
+            Process launcher, Path log, Path sdkInput, Path cliInput, String bucket, Path services) throws Exception {
+        try {
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+        } finally {
+            try { Files.deleteIfExists(log); }
+            finally {
+                try { Files.deleteIfExists(sdkInput); }
+                finally {
+                    try { Files.deleteIfExists(cliInput); }
+                    finally {
+                        try { deleteBucket(bucket); }
+                        finally { deleteTree(services); }
+                    }
+                }
+            }
+        }
+    }
+
     private record RecorderSource(String artifactId, String versionId, String sha256, String contentType,
             String clockEvidence, String objectReference, long durationTicks) {
         private RecorderSource(String artifactId, String versionId, String sha256, String contentType,
@@ -1952,12 +1944,12 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
-    private static void assertJobReadOnlyToken(String token, String tenant, String principal) throws Exception {
+    private static void assertJobReadOnlyToken(String token, String tenant, String subject) throws Exception {
         String[] jwtParts = token.split("\\.");
         assertThat(jwtParts).hasSize(3);
         JsonNode claims = JSON.readTree(java.util.Base64.getUrlDecoder().decode(jwtParts[1]));
         assertThat(claims.path("tenant_id").asString()).isEqualTo(tenant);
-        assertThat(claims.path("sub").asString()).isEqualTo(principal);
+        assertThat(claims.path("sub").asString()).isEqualTo(subject);
         assertThat(claims.path("permissions").valueStream().map(JsonNode::asString).toList())
                 .containsExactly("media:job:read");
         assertThat(claims.path("exp").asLong() - claims.path("iat").asLong()).isEqualTo(300L);
@@ -1982,7 +1974,8 @@ class MediaDevIssuerHeadlessRestartIT {
     }
 
     private static void assertRealHostCliJobGet(String tenant, String principal, String jobId,
-            String requestId, int port, String token, JsonNode rawObservation) throws Exception {
+            String requestId, int port, String oidcIssuer, String oidcAudience, String token,
+            JsonNode rawObservation) throws Exception {
         Path repoRoot = mediaRepoRoot();
         Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
         JsonNode packageMetadata = JSON.readTree(Files.readString(packageJson));
@@ -2007,6 +2000,8 @@ class MediaDevIssuerHeadlessRestartIT {
             builder.environment().put("MEDIA_PROFILE", "dev");
             builder.environment().put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
             builder.environment().put("GHATANA_MEDIA_REQUEST_TIMEOUT_MS", "10000");
+            builder.environment().put("MEDIA_OIDC_ISSUER", oidcIssuer);
+            builder.environment().put("MEDIA_OIDC_AUDIENCE", oidcAudience);
             builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", token);
             Process cliProcess = builder.start();
             if (!cliProcess.waitFor(30, TimeUnit.SECONDS)) {
@@ -2099,7 +2094,8 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
-    private static JsonNode runRealHostDevCli(String tenant, String principal, int port, String token,
+    private static JsonNode runRealHostDevCli(String tenant, String principal, int port,
+            String oidcIssuer, String oidcAudience, String token,
             List<String> commandArguments, String expectedCommandId, String resultField) throws Exception {
         Path repoRoot = mediaRepoRoot();
         Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
@@ -2126,6 +2122,8 @@ class MediaDevIssuerHeadlessRestartIT {
             builder.environment().put("MEDIA_PROFILE", "dev");
             builder.environment().put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
             builder.environment().put("GHATANA_MEDIA_REQUEST_TIMEOUT_MS", "10000");
+            builder.environment().put("MEDIA_OIDC_ISSUER", oidcIssuer);
+            builder.environment().put("MEDIA_OIDC_AUDIENCE", oidcAudience);
             builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", token);
             Process cliProcess = builder.start();
             if (!cliProcess.waitFor(45, TimeUnit.SECONDS)) {
@@ -2183,22 +2181,24 @@ class MediaDevIssuerHeadlessRestartIT {
         return output;
     }
 
-    private static void runJobRecoveryBrowser(String tenant, String principal,
+    private static void runJobRecoveryBrowser(MediaDevIssuerHeadlessAuthFixture auth, String tenant, String principal,
             int hostPort, JsonNode observedJob) throws Exception {
         Path repoRoot = mediaRepoRoot();
-        String deniedToken = issueReadOnlyDevToken(tenant, principal, false);
-        String otherOwner = "media-dev-other-owner-" + UUID.randomUUID().toString().replace("-", "");
-        String otherOwnerToken = issueReadOnlyDevToken(tenant, otherOwner, true);
+        String deniedToken = auth.token(List.of("media:project:dev:read"));
+        String otherOwnerSubject = "media-dev-other-owner-" + UUID.randomUUID().toString().replace("-", "");
+        String otherOwnerToken = auth.otherOwnerToken(otherOwnerSubject,
+                List.of("media:project:dev:read", "media:job:read"));
         String jobId = observedJob.path("jobId").asString();
         String status = observedJob.path("status").asString();
         String version = observedJob.path("version").asString();
         assertThat(jobId).isNotBlank();
         assertThat(status).isEqualTo("COMPLETED");
         assertThat(version).isNotBlank();
-        String ownerToken = issueReadOnlyDevToken(tenant, principal, true);
-        assertReadOnlyBrowserToken(ownerToken, tenant, principal, List.of("media:project:dev:read", "media:job:read"));
-        assertReadOnlyBrowserToken(deniedToken, tenant, principal, List.of("media:project:dev:read"));
-        assertReadOnlyBrowserToken(otherOwnerToken, tenant, otherOwner,
+        String ownerToken = auth.token(List.of("media:project:dev:read", "media:job:read"));
+        assertReadOnlyBrowserToken(ownerToken, tenant, auth.subject(),
+                List.of("media:project:dev:read", "media:job:read"));
+        assertReadOnlyBrowserToken(deniedToken, tenant, auth.subject(), List.of("media:project:dev:read"));
+        assertReadOnlyBrowserToken(otherOwnerToken, tenant, otherOwnerSubject,
                 List.of("media:project:dev:read", "media:job:read"));
         ProcessBuilder builder = new ProcessBuilder("node",
                 "apps/media-experience-explorer/test/dev-job-recovery-live-browser.mjs");
@@ -2228,13 +2228,13 @@ class MediaDevIssuerHeadlessRestartIT {
                 .contains("\"mutationRequests\":0");
     }
 
-    private static void assertReadOnlyBrowserToken(String token, String tenant, String principal,
+    private static void assertReadOnlyBrowserToken(String token, String tenant, String subject,
             List<String> permissions) throws Exception {
         String[] jwtParts = token.split("\\.");
         assertThat(jwtParts).hasSize(3);
         JsonNode claims = JSON.readTree(java.util.Base64.getUrlDecoder().decode(jwtParts[1]));
         assertThat(claims.path("tenant_id").asString()).isEqualTo(tenant);
-        assertThat(claims.path("sub").asString()).isEqualTo(principal);
+        assertThat(claims.path("sub").asString()).isEqualTo(subject);
         assertThat(claims.path("permissions").valueStream().map(JsonNode::asString).toList())
                 .containsExactlyInAnyOrderElementsOf(permissions);
         assertThat(claims.path("exp").asLong() - claims.path("iat").asLong()).isEqualTo(300L);

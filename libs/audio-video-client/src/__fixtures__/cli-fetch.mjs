@@ -49,8 +49,10 @@ globalThis.fetch = async (input, init = {}) => {
     const artifactText = process.env.GHATANA_MEDIA_CLI_TEST_ARTIFACT;
     if (!sha256 || !artifactText) throw new Error('CLI upload fixture data is missing.');
     const artifact = JSON.parse(artifactText);
+    const tenantId = process.env.GHATANA_MEDIA_CLI_TEST_TENANT ?? 'tenant-a';
+    const principalId = process.env.GHATANA_MEDIA_CLI_TEST_PRINCIPAL ?? 'principal-a';
     const session = (bytesReceived = 0, nextChunkIndex = 0) => ({
-      uploadId: 'upload-a', tenantId: 'tenant-a', principalId: 'principal-a', fileName: 'source.bin',
+      uploadId: 'upload-a', tenantId, principalId, fileName: 'source.bin',
       contentType: 'application/octet-stream', expectedSizeBytes: 3, expectedSha256: sha256,
       classification: 'INTERNAL', createdAt: '2026-10-08T12:00:00.000Z',
       retention: 'PT720H', expiresAt: '2026-11-08T12:00:00.000Z', bytesReceived, nextChunkIndex, status: 'OPEN', metadata: {},

@@ -93,6 +93,29 @@ const createDevOnlyToken = (overrides: Record<string, unknown> = {}) => {
   return `test.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 };
 const devOnlyToken = createDevOnlyToken();
+const mediaOidcIssuer = 'http://127.0.0.1:18180/realms/ghatana-media';
+const mediaOidcAudience = 'ghatana-media';
+const oidcPrincipalId = (subject: string, issuer = mediaOidcIssuer) =>
+  `oidc:${createHash('sha256').update(issuer, 'utf8').digest('hex').slice(0, 24)}:${subject}`;
+const createOidcToken = (overrides: Record<string, unknown> = {}) => {
+  const issuedAt = Math.floor(Date.now() / 1_000);
+  const claims = {
+    iss: mediaOidcIssuer, aud: mediaOidcAudience, tenant_id: 'tenant-a', sub: 'owner-subject-a',
+    iat: issuedAt - 10, exp: issuedAt + 120, ...overrides,
+  };
+  return `${Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'test-key' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test-signature`;
+};
+const oidcJobCommand = (endpoint: string, principal: string) => [
+  'job', 'get', '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', principal, '--job', 'job-a',
+];
+const oidcArtifactInspectCommand = (endpoint: string, principal: string) => [
+  'artifact', 'inspect', '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', principal, '--artifact', 'artifact-a',
+];
+const oidcArtifactUploadCommand = (endpoint: string, principal: string, filePath: string) => [
+  'artifact', 'upload', '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', principal, '--file', filePath,
+  '--content-type', 'application/octet-stream', '--classification', 'INTERNAL', '--retention', 'P30D',
+  '--idempotency-key', 'owner-upload-a',
+];
 
 async function writeRouteFetchPreload(directory: string): Promise<string> {
   const preload = join(directory, 'cli-route-fetch.mjs');
@@ -1891,6 +1914,208 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       expect(missingAuth.stdout).toBe('');
       expect(JSON.parse(missingAuth.stderr)).toMatchObject({
         code: 'MISSING_AUTH_TOKEN', commandId: 'media.cli.local-development.job.cancel',
+      });
+      await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('allows configured Media OIDC identity preflight for loopback job get without treating claims as grants', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-job-get-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    expect(principal).toBe('oidc:a2df8fd7a38581ba953716a2:owner-subject-a');
+    const bearer = createOidcToken({ sub: subject });
+    const job = canonicalJob({ principalId: principal });
+    try {
+      const result = await invokeDev(oidcJobCommand(localDevEndpoint, principal), bearer,
+        fixtureEnvironment('job-get-success', requestLogPath, {
+          GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+          GHATANA_MEDIA_CLI_TEST_JOB: JSON.stringify(job),
+          MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+          MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+        }), fetchFixture);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('"jobId":"job-a"');
+      expect(result.stdout + result.stderr).not.toContain(bearer);
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: 'GET', path: '/api/v1/jobs/job-a', tenant: 'tenant-a', principal,
+        bearerMatches: true,
+      });
+      expect(requests[0].search).toBe('');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('allows configured Media OIDC identity preflight for loopback artifact inspect', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-artifact-inspect-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    const bearer = createOidcToken({ sub: subject });
+    const observedArtifact = { ...artifact, principalId: principal };
+    try {
+      const result = await invokeDev(oidcArtifactInspectCommand(localDevEndpoint, principal), bearer,
+        fixtureEnvironment('artifact-success', requestLogPath, {
+          GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+          GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(observedArtifact),
+          MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+          MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+        }), fetchFixture);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('"artifactId":"artifact-a"');
+      expect(result.stdout + result.stderr).not.toContain(bearer);
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: 'GET', path: '/api/v1/artifacts/artifact-a', tenant: 'tenant-a', principal,
+        bearerMatches: true,
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('allows configured Media OIDC identity preflight for loopback artifact upload', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-artifact-upload-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const sourcePath = join(directory, 'source.bin');
+    const sourceBytes = Buffer.from('abc');
+    const digest = createHash('sha256').update(sourceBytes).digest('hex');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    const bearer = createOidcToken({ sub: subject });
+    const uploadedArtifact = {
+      ...artifact, principalId: principal, fileName: 'source.bin', contentType: 'application/octet-stream',
+      sizeBytes: sourceBytes.length, sha256: digest, metadata: {},
+    };
+    try {
+      await writeFile(sourcePath, sourceBytes);
+      const result = await invokeDev(oidcArtifactUploadCommand(localDevEndpoint, principal, sourcePath), bearer,
+        fixtureEnvironment('upload-success', requestLogPath, {
+          GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+          GHATANA_MEDIA_CLI_TEST_TENANT: 'tenant-a',
+          GHATANA_MEDIA_CLI_TEST_PRINCIPAL: principal,
+          GHATANA_MEDIA_CLI_TEST_UPLOAD_SHA256: digest,
+          GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(uploadedArtifact),
+          MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+          MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+        }), fetchFixture);
+      const trace = await readFile(requestLogPath, 'utf8').catch(() => 'no request trace');
+      expect(result.status, `${result.stderr}\n${trace}`).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('"artifactId":"artifact-a"');
+      expect(result.stdout + result.stderr).not.toContain(bearer);
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests.map((request: { method: string; path: string }) => `${request.method} ${request.path}`)).toEqual([
+        'GET /dev/v1/artifact-upload-policy',
+        'POST /api/v1/artifacts/uploads',
+        'PUT /api/v1/artifacts/uploads/upload-a/chunks/0',
+        'GET /api/v1/artifacts/uploads/upload-a',
+        'POST /api/v1/artifacts/uploads/upload-a/complete',
+        'GET /api/v1/artifacts/artifact-a',
+      ]);
+      expect(requests.every((request: { bearerMatches: boolean }) => request.bearerMatches)).toBe(true);
+      expect(requests.slice(1).every((request: { tenant: string; principal: string }) =>
+        request.tenant === 'tenant-a' && request.principal === principal)).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['artifact upload', 'artifact inspect', 'job get'] as const)(
+    'rejects OIDC identity mismatches for %s before fetch', async (commandName) => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-job-get-rejected-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const sourcePath = join(directory, 'source.bin');
+    const sourceBytes = Buffer.from('abc');
+    const digest = createHash('sha256').update(sourceBytes).digest('hex');
+    const principal = oidcPrincipalId('owner-subject-a');
+    const badTokens = [
+      ['wrong issuer', createOidcToken({ iss: 'http://127.0.0.1:18180/realms/attacker' }), {}],
+      ['wrong audience', createOidcToken({ aud: 'media-other' }), {}],
+      ['wrong tenant', createOidcToken({ tenant_id: 'tenant-b' }), {}],
+      ['wrong mapped principal', createOidcToken({ sub: 'owner-subject-b' }), {}],
+      ['expired token', createOidcToken({ exp: Math.floor(Date.now() / 1_000) - 120 }), {}],
+      ['future not-before', createOidcToken({ nbf: Math.floor(Date.now() / 1_000) + 120 }), {}],
+      ['unconfigured audience', createOidcToken(), { MEDIA_OIDC_AUDIENCE: 'unlisted-media-audience' }],
+    ] as const;
+    const artifactForPrincipal = { ...artifact, principalId: principal };
+    try {
+      await writeFile(sourcePath, sourceBytes);
+      for (const [label, bearer, extraEnvironment] of badTokens) {
+        const commonEnvironment: NodeJS.ProcessEnv = {
+          GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+          MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+          MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+          ...extraEnvironment,
+        };
+        let args: string[];
+        let mode: string;
+        let commandEnvironment: NodeJS.ProcessEnv;
+        if (commandName === 'artifact upload') {
+          args = oidcArtifactUploadCommand(localDevEndpoint, principal, sourcePath);
+          mode = 'upload-success';
+          commandEnvironment = {
+            GHATANA_MEDIA_CLI_TEST_TENANT: 'tenant-a', GHATANA_MEDIA_CLI_TEST_PRINCIPAL: principal,
+            GHATANA_MEDIA_CLI_TEST_UPLOAD_SHA256: digest,
+            GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify({
+              ...artifactForPrincipal, fileName: 'source.bin', contentType: 'application/octet-stream',
+              sizeBytes: sourceBytes.length, sha256: digest, metadata: {},
+            }),
+          };
+        } else if (commandName === 'artifact inspect') {
+          args = oidcArtifactInspectCommand(localDevEndpoint, principal);
+          mode = 'artifact-success';
+          commandEnvironment = { GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(artifactForPrincipal) };
+        } else {
+          args = oidcJobCommand(localDevEndpoint, principal);
+          mode = 'job-get-success';
+          commandEnvironment = { GHATANA_MEDIA_CLI_TEST_JOB: JSON.stringify(canonicalJob({ principalId: principal })) };
+        }
+        const result = await invokeDev(args, bearer, fixtureEnvironment(mode, requestLogPath, {
+          ...commonEnvironment, ...commandEnvironment,
+        }), fetchFixture);
+        expect(result.status, `${commandName}: ${label}`).toBe(3);
+        expect(result.stdout).toBe('');
+        expect(JSON.parse(result.stderr)).toMatchObject({
+          code: 'LOCAL_DEV_IDENTITY_REJECTED',
+          commandId: `media.cli.local-development.${commandName.replace(' ', '.')}`,
+        });
+        expect(result.stderr).not.toContain(bearer);
+        await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the OIDC preflight scoped to loopback artifact upload, artifact inspect, and job get', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-command-scope-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    const bearer = createOidcToken({ sub: subject });
+    try {
+      const result = await invokeDev([
+        'job', 'submit', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', principal,
+        '--artifact', 'artifact-a', '--request-id', 'oidc-out-of-scope-request',
+      ], bearer, fixtureEnvironment('artifact-success', requestLogPath, {
+        GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+        GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(artifact),
+        MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+        MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+      }), fetchFixture);
+      expect(result.status).toBe(3);
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        code: 'LOCAL_DEV_IDENTITY_REJECTED', commandId: 'media.cli.local-development.job.submit',
       });
       await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {

@@ -1,0 +1,12 @@
+# Included only after stack.py validates an operator-provided exact-target file.
+services:
+  media:
+    environment:
+      MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE: /run/media/source-rights-target-allowlist.json
+    volumes:
+      - type: bind
+        source: ${MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_HOST_PATH:?source-rights target allowlist path is required}
+        target: /run/media/source-rights-target-allowlist.json
+        read_only: true
+        bind:
+          create_host_path: false

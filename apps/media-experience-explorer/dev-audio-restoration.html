@@ -14,8 +14,10 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Local FFmpeg denoise, declip and dehum of an exact WAV version into a NEW version; the source is never modified. Every figure is measured by the host; results are engine outputs with no perceptual-quality, approval, production-rights or delivery claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Requests stay on this page origin and use the configured loopback proxy; the access token is held in memory only.</p>
+        <p id="oidc-help" hidden>Authorization code with PKCE. The identity provider verifies who you are; the local host verifies the access token and resolves the DEV_ONLY actor.</p>
+        <button id="oidc-login" type="button" hidden>Sign in with identity provider (OIDC)</button>
+        <button id="disconnect" type="button" disabled>Disconnect and clear local identity</button>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="audio-root"></div>

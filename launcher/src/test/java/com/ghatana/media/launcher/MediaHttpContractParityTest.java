@@ -56,6 +56,20 @@ class MediaHttpContractParityTest {
 
         assertThat(configuredRoutes.keySet()).containsExactlyInAnyOrderElementsOf(runtimeRoutes);
         assertThat(documentedOperations.keySet()).containsExactlyInAnyOrderElementsOf(runtimeRoutes);
+        Map.of(
+                "POST /api/v1/consents", "media:consent:create",
+                "GET /api/v1/consents", "media:consent:read",
+                "GET /api/v1/consents/{consentId}", "media:consent:read",
+                "DELETE /api/v1/consents/{consentId}", "media:consent:revoke")
+                .forEach((id, permission) -> {
+                    String[] route = id.split(" ", 2);
+                    assertThat(MediaRouteManifest.requiredPermission(route[0], concretePath(route[1])))
+                            .as("runtime permission for %s", id).isEqualTo(permission);
+                    assertThat(documentedOperations.get(id).path("x-ghatana-security")
+                            .path("requiredPermissions").toString())
+                            .as("OpenAPI permissions for %s must match MediaRouteManifest", id)
+                            .isEqualTo("[\"" + permission + "\"]");
+                });
         for (RouteEntry route : MediaRouteManifest.all()) {
             String id = routeId(route);
             JsonNode configured = configuredRoutes.get(id);

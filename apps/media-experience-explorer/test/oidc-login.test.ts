@@ -6,6 +6,7 @@ import {
   createPkcePair,
   discover,
   isCallback,
+  isOidcSessionExpired,
   readOidcConfig,
   requireSecureEndpoint,
   type OidcLoginConfig,
@@ -122,6 +123,7 @@ describe("authorization code flow", () => {
     const exchange = calls.find((call) => call.url === discoveryDocument.token_endpoint)!;
     expect(exchange.init?.method).toBe("POST");
     expect(exchange.init?.credentials).toBe("omit");
+    expect(exchange.init?.redirect).toBe("error");
     const form = new URLSearchParams(exchange.init?.body as string);
     expect(form.get("grant_type")).toBe("authorization_code");
     expect(form.get("code")).toBe("abc");
@@ -167,5 +169,15 @@ describe("authorization code flow", () => {
     expect(isCallback("?error=access_denied&state=b")).toBe(true);
     expect(isCallback("?code=a")).toBe(false);
     expect(isCallback("")).toBe(false);
+  });
+});
+
+describe("session expiry", () => {
+  it("expires at the exact expiry instant and rejects invalid expiry values", () => {
+    const session = { expiresAtMs: 10_000 };
+    expect(isOidcSessionExpired(session, 9_999)).toBe(false);
+    expect(isOidcSessionExpired(session, 10_000)).toBe(true);
+    expect(isOidcSessionExpired(session, 10_001)).toBe(true);
+    expect(isOidcSessionExpired({ expiresAtMs: Number.NaN }, 9_999)).toBe(true);
   });
 });

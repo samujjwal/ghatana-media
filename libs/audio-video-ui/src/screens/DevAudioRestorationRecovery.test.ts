@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevAudioRestorationPanel } from "./DevAudioRestorationPanel";
 import { DevAudioHostError, type DevAudioCompareRequest, type DevAudioHostResponse, type DevAudioRestorationPort } from "./devAudioRestoration";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.removeItem("media.dev.audio-restoration.request-attempts.v1");
+  vi.unstubAllGlobals();
+});
 
 const SOURCE_VERSION = "av1_source_asset_01";
 const RESTORED_VERSION = "av1_restored_asset_01";
@@ -215,6 +219,33 @@ describe("DevAudioRestorationPanel recovery", () => {
       .toBe("av2_registered_restore_02"));
     expect(document.querySelector("[data-comparison-pending]")).toBeNull();
     expect(document.querySelector("[data-audio-result]")?.textContent).toContain("cmp-2");
+  });
+
+  it("uses a new comparison request when the restored artifact changes but its version ID is reused", async () => {
+    const sameVersionOtherArtifact = { ...restored, artifactId: "out-2", sha256: sha("d") };
+    const otherRestorationBody = {
+      ...restorationBody,
+      outputId: sameVersionOtherArtifact.artifactId,
+      artifact: { ...restorationBody.artifact, ...sameVersionOtherArtifact },
+    };
+    const restore = vi.fn()
+      .mockImplementationOnce(() => ok(201, restorationBody))
+      .mockImplementationOnce(() => ok(201, otherRestorationBody));
+    const compare = vi.fn()
+      .mockImplementationOnce(() => ok(201, comparisonBodyFor(restored, "cmp-1")))
+      .mockImplementationOnce(() => ok(201, comparisonBodyFor(sameVersionOtherArtifact, "cmp-2")));
+    const audio = port({ restore, compare });
+    await showSuccessfulRun(audio);
+
+    fireEvent.change(screen.getByLabelText("Remove mains hum"), { target: { value: "50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Restore and measure" }));
+    await waitFor(() => expect(document.querySelector("[data-audio-result]")?.textContent).toContain("cmp-2"));
+
+    const first = compare.mock.calls[0]![0];
+    const second = compare.mock.calls[1]![0];
+    expect(first.restored).toEqual({ artifactId: restored.artifactId, artifactVersionId: RESTORED_VERSION });
+    expect(second.restored).toEqual({ artifactId: sameVersionOtherArtifact.artifactId, artifactVersionId: RESTORED_VERSION });
+    expect(second.requestId).not.toBe(first.requestId);
   });
 
   it.each([

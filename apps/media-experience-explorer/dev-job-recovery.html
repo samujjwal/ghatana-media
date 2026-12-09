@@ -14,8 +14,10 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>This page reads an existing job through the canonical Media SDK. It does not cancel, retry, or change the job.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Requests stay on this page origin and use the configured loopback proxy; the access token is held in memory only.</p>
+        <p id="oidc-help" hidden>Authorization code with PKCE. The host resolves the DEV_ONLY actor and checks its existing job-read permission for each canonical read.</p>
+        <button id="oidc-login" type="button" hidden>Sign in with identity provider (OIDC)</button>
+        <button id="disconnect" type="button" disabled>Disconnect and clear local identity</button>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <section class="panel">

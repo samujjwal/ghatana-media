@@ -221,7 +221,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:consent:create],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -263,7 +263,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:consent:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/consents/{consentId}:
@@ -296,7 +296,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:consent:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
     delete:
@@ -329,7 +329,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:consent:revoke],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:

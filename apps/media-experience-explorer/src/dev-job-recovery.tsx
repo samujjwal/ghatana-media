@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MediaCanonicalClient, type CanonicalProcessingJob } from "@audio-video/client/canonical-operations";
 import { JobRecoveryScreen } from "@audio-video/ui/screens";
 import type { MediaTaskScreenProps } from "@audio-video/ui/screens";
+import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -10,9 +11,9 @@ const byId = <T extends HTMLElement>(id: string): T => {
   if (!node) throw new Error(`Missing page element: ${id}`);
   return node as T;
 };
-const tokenInput = byId<HTMLInputElement>("dev-token");
+const oidcButton = byId<HTMLButtonElement>("oidc-login");
+const oidcHelp = byId<HTMLParagraphElement>("oidc-help");
 const jobInput = byId<HTMLInputElement>("job-id");
-const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLButtonElement>("button[type=submit]")!;
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const showButton = byId<HTMLButtonElement>("show-job");
 const status = byId<HTMLParagraphElement>("connection-status");
@@ -22,7 +23,10 @@ const flow: Omit<MediaTaskScreenProps, "children"> = {
   actionPort: { invoke: async () => ({ status: "unavailable", reason: "This page exposes no job mutation action." }) },
   context: { locale: "en" },
 };
-let token: string | null = null;
+let oidcSession: OidcSession | null = null;
+let sessionExpiryTimer: number | null = null;
+let sessionGeneration = 0;
+let contextRead: AbortController | null = null;
 let client: MediaCanonicalClient | null = null;
 let connectedTenant: string | null = null;
 let renderedJobId: string | null = null;
@@ -30,37 +34,6 @@ const render = (): void => {
   if (!client || !renderedJobId) { root.render(null); return; }
   root.render(<JobRecoveryScreen {...flow} job={{ jobId: renderedJobId }} canonicalJobReadClient={client} />);
 };
-byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const raw = tokenInput.value.trim();
-  if (!raw) return;
-  token = raw;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  connectButton.disabled = true;
-  disconnectButton.disabled = false;
-  status.textContent = "Validating DEV_ONLY identity…";
-  try {
-    const response = await fetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
-    const context: unknown = await response.json();
-    if (!context || typeof context !== "object" || (context as {scope?: unknown}).scope !== "DEV_ONLY"
-      || typeof (context as {tenantId?: unknown}).tenantId !== "string"
-      || typeof (context as {principalId?: unknown}).principalId !== "string") throw new TypeError("Host returned an invalid DEV_ONLY context.");
-    connectedTenant = (context as {tenantId: string}).tenantId;
-    client = new MediaCanonicalClient({ baseUrl: origin, tenantId: connectedTenant,
-      getAccessToken: () => token ?? undefined,
-      defaultHeaders: { "X-Principal-Id": (context as {principalId: string}).principalId } });
-    status.textContent = "Connected to local DEV_ONLY host. Job reads are subject to the canonical owner permission.";
-    showButton.disabled = jobInput.value.trim().length === 0;
-    render();
-  } catch (error) {
-    token = null; client = null; connectedTenant = null; renderedJobId = null;
-    status.textContent = error instanceof Error ? error.message : "Unable to connect.";
-    tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
-    render();
-  }
-});
 const watchToggle = byId<HTMLButtonElement>("watch-toggle");
 const watchStatus = byId<HTMLParagraphElement>("watch-status");
 const watchDetail = byId<HTMLElement>("watch-detail");
@@ -100,6 +73,99 @@ const stopWatching = (): void => {
   watchAbort = null;
   watchToggle.textContent = "Start watching";
   setWatchStatus("idle", "Not watching.");
+};
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const clearSession = (message: string): void => {
+  sessionGeneration += 1;
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+  contextRead?.abort();
+  contextRead = null;
+  stopWatching();
+  oidcSession = null;
+  client = null;
+  connectedTenant = null;
+  renderedJobId = null;
+  jobInput.value = "";
+  watchToggle.disabled = true;
+  watchDetail.replaceChildren();
+  watchDetail.hidden = true;
+  observations.replaceChildren();
+  lastObserved = null;
+  lastStatus = null;
+  hostDown = false;
+  oidcButton.disabled = false;
+  disconnectButton.disabled = true;
+  showButton.disabled = true;
+  status.textContent = message;
+  render();
+};
+const accessTokenFor = (session: OidcSession, generation: number): string => {
+  if (sessionGeneration !== generation || oidcSession !== session) {
+    throw new Error("The signed-in identity is no longer active.");
+  }
+  if (isOidcSessionExpired(session)) {
+    clearSession("Signed-in access token expired. Sign in again.");
+    throw new Error("The signed-in access token expired.");
+  }
+  return session.accessToken;
+};
+const scheduleSessionExpiry = (session: OidcSession, generation: number): void => {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = window.setTimeout(() => {
+    sessionExpiryTimer = null;
+    if (sessionGeneration !== generation || oidcSession !== session) return;
+    if (isOidcSessionExpired(session)) clearSession("Signed-in access token expired. Sign in again.");
+    else scheduleSessionExpiry(session, generation);
+  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
+};
+const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
+  clearSession("Validating signed-in DEV_ONLY identity…");
+  const generation = sessionGeneration;
+  if (!nextSession.accessToken || isOidcSessionExpired(nextSession)) {
+    clearSession("The sign-in expired before the host could be connected. Sign in again.");
+    return;
+  }
+  oidcSession = nextSession;
+  scheduleSessionExpiry(nextSession, generation);
+  oidcButton.disabled = true;
+  disconnectButton.disabled = false;
+  status.textContent = "Validating signed-in DEV_ONLY identity…";
+  const controller = new AbortController();
+  contextRead = controller;
+  try {
+    const accessToken = accessTokenFor(nextSession, generation);
+    const response = await fetch(`${origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(response.status === 401 || response.status === 403
+      ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
+    const value: unknown = await response.json();
+    if (!value || typeof value !== "object" || (value as { scope?: unknown }).scope !== "DEV_ONLY"
+      || typeof (value as { tenantId?: unknown }).tenantId !== "string"
+      || !(value as { tenantId: string }).tenantId.trim()
+      || typeof (value as { principalId?: unknown }).principalId !== "string"
+      || !(value as { principalId: string }).principalId.trim()) {
+      throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    }
+    if (controller.signal.aborted || generation !== sessionGeneration) return;
+    accessTokenFor(nextSession, generation);
+    const tenantId = (value as { tenantId: string }).tenantId;
+    const principalId = (value as { principalId: string }).principalId;
+    connectedTenant = tenantId;
+    client = new MediaCanonicalClient({ baseUrl: origin, tenantId,
+      getAccessToken: () => accessTokenFor(nextSession, generation),
+      defaultHeaders: { "X-Principal-Id": principalId } });
+    status.textContent = `Connected to local DEV_ONLY host as ${principalId}. Canonical job reads remain subject to host authorization.`;
+    showButton.disabled = jobInput.value.trim().length === 0;
+    render();
+  } catch (error) {
+    if (controller.signal.aborted || generation !== sessionGeneration) return;
+    clearSession(error instanceof Error ? error.message : "Unable to connect.");
+  } finally {
+    if (contextRead === controller) contextRead = null;
+  }
 };
 const exactSnapshot = (value: unknown): string => JSON.stringify(value, (_key, child: unknown) =>
   child !== null && typeof child === "object" && !Array.isArray(child)
@@ -168,6 +234,39 @@ const pollOnce = async (): Promise<void> => {
   }
   if (watchAbort === controller) watchTimer = window.setTimeout(() => { void pollOnce(); }, WATCH_INTERVAL_MS);
 };
+const oidcConfig = (() => {
+  try { return readOidcConfig(import.meta.env, window.location); }
+  catch (error) {
+    status.textContent = error instanceof OidcLoginError ? error.message : "OIDC sign-in is not configured safely.";
+    return null;
+  }
+})();
+if (oidcConfig) {
+  oidcButton.hidden = false;
+  oidcHelp.hidden = false;
+  oidcButton.addEventListener("click", async () => {
+    oidcButton.disabled = true;
+    status.textContent = "Redirecting to the identity provider…";
+    try { window.location.assign(await beginLogin(oidcConfig, browserDeps())); }
+    catch (error) {
+      oidcButton.disabled = false;
+      status.textContent = error instanceof OidcLoginError ? error.message : "Unable to start OIDC sign-in.";
+    }
+  });
+  if (isCallback(window.location.search)) {
+    const search = window.location.search;
+    window.history.replaceState(null, "", window.location.pathname);
+    completeLogin(oidcConfig, search, browserDeps())
+      .then(connectWithSession)
+      .catch((error) => {
+        status.textContent = error instanceof OidcLoginError ? error.message : "OIDC sign-in could not be completed.";
+        oidcButton.disabled = false;
+      });
+  }
+} else {
+  if (isCallback(window.location.search)) window.history.replaceState(null, "", window.location.pathname);
+  if (status.textContent === "Not connected.") status.textContent = "OIDC sign-in is not configured for this page.";
+}
 watchToggle.addEventListener("click", () => {
   if (watchTimer !== null || watchAbort) { stopWatching(); return; }
   if (!client || !renderedJobId) return;
@@ -176,11 +275,7 @@ watchToggle.addEventListener("click", () => {
   void pollOnce();
 });
 disconnectButton.addEventListener("click", () => {
-  stopWatching(); watchToggle.disabled = true; watchDetail.replaceChildren(); watchDetail.hidden = true; observations.replaceChildren(); lastObserved = null; lastStatus = null; hostDown = false;
-  token = null; client = null; connectedTenant = null; renderedJobId = null;
-  jobInput.value = ""; tokenInput.disabled = false; connectButton.disabled = false;
-  disconnectButton.disabled = true; showButton.disabled = true;
-  status.textContent = "Disconnected. In-memory token cleared."; render();
+  clearSession("Disconnected. In-memory identity cleared.");
 });
 jobInput.addEventListener("input", () => { showButton.disabled = !client || !jobInput.value.trim(); });
 byId<HTMLFormElement>("job-form").addEventListener("submit", (event) => {
@@ -193,4 +288,14 @@ byId<HTMLFormElement>("job-form").addEventListener("submit", (event) => {
   watchToggle.disabled = false;
   render();
 });
-window.addEventListener("beforeunload", () => { token = null; client = null; connectedTenant = null; });
+window.addEventListener("beforeunload", () => {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+  contextRead?.abort();
+  contextRead = null;
+  sessionGeneration += 1;
+  oidcSession = null;
+  client = null;
+  connectedTenant = null;
+  stopWatching();
+});

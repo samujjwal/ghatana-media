@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
-const token = requiredEnv("MEDIA_DEV_RU_BROWSER_TOKEN");
+const token = requiredEnv("MEDIA_DEV_RU_OIDC_TEST_ACCESS_TOKEN");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -63,6 +63,34 @@ function positivePort(value) {
   return port;
 }
 
+async function installOidcMock(page, issuer, token) {
+  let tokenLifetimeSeconds = 300;
+  await page.route(`${issuer}/.well-known/openid-configuration`, (route) => route.fulfill({
+    contentType: "application/json",
+    json: {
+      issuer,
+      authorization_endpoint: `${issuer}/authorize`,
+      token_endpoint: `${issuer}/token`,
+    },
+  }));
+  await page.route(`${issuer}/authorize**`, (route) => {
+    const authorization = new URL(route.request().url());
+    const callback = new URL(authorization.searchParams.get("redirect_uri"));
+    callback.searchParams.set("code", "browser-test-code");
+    callback.searchParams.set("state", authorization.searchParams.get("state"));
+    return route.fulfill({ status: 302, headers: { location: callback.toString() } });
+  });
+  await page.route(`${issuer}/token`, (route) => {
+    const form = new URLSearchParams(route.request().postData() ?? "");
+    assert.equal(form.get("grant_type"), "authorization_code");
+    assert.equal(form.get("client_id"), "media-explorer-browser-test");
+    assert.equal(form.get("code"), "browser-test-code");
+    assert.match(form.get("code_verifier") ?? "", /^[A-Za-z0-9_-]{43}$/u);
+    return route.fulfill({ json: { access_token: token, token_type: "Bearer", expires_in: tokenLifetimeSeconds } });
+  });
+  return { setTokenLifetime(seconds) { tokenLifetimeSeconds = seconds; } };
+}
+
 // A unique Vite port in 5400-5499 (derived from a free port, then verified free); never the Explorer's own 4178.
 const vitePort = await new Promise((resolvePort, rejectPort) => {
   const probe = createServer();
@@ -81,7 +109,11 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   throw new Error("no free port in 5400-5499");
 });
 const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
-delete viteEnvironment.MEDIA_DEV_RU_BROWSER_TOKEN;
+const baseUrl = `http://127.0.0.1:${vitePort}`;
+const oidcIssuer = `${baseUrl}/mock-idp/realm`;
+viteEnvironment.VITE_MEDIA_OIDC_ISSUER = oidcIssuer;
+viteEnvironment.VITE_MEDIA_OIDC_CLIENT_ID = "media-explorer-browser-test";
+delete viteEnvironment.MEDIA_DEV_RU_OIDC_TEST_ACCESS_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
   env: viteEnvironment,
@@ -102,7 +134,6 @@ const size1 = (await readFile(fileV1)).length;
 
 let browser;
 try {
-  const baseUrl = `http://127.0.0.1:${vitePort}`;
   let ready = false;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (viteProcess.exitCode !== null) throw new Error(`Vite exited before ready:\n${viteOutput}`);
@@ -114,6 +145,7 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const disconnected = await context.newPage();
+  await installOidcMock(disconnected, oidcIssuer, token);
   await disconnected.addInitScript(() => {
     const fetchHost = window.fetch.bind(window);
     window.fetch = (input, options) => {
@@ -131,8 +163,7 @@ try {
     };
   });
   await disconnected.goto(`${baseUrl}/dev-resumable-upload.html`);
-  await disconnected.locator("#dev-token").fill("discarded-browser-test-token");
-  await disconnected.getByRole("button", { name: "Connect", exact: true }).click();
+  await disconnected.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
   await disconnected.waitForFunction(() => typeof window.finishOldContext === "function");
   await disconnected.locator("#disconnect").click();
   await disconnected.evaluate(async () => {
@@ -144,6 +175,7 @@ try {
   await disconnected.close();
 
   const page = await context.newPage();
+  const oidcMock = await installOidcMock(page, oidcIssuer, token);
   const pageErrors = [];
   const consoleErrors = [];
   const chunkPuts = [];
@@ -191,8 +223,8 @@ try {
   await page.goto(`${baseUrl}/dev-resumable-upload.html`, { waitUntil: "networkidle" });
   assert.equal(await page.locator("html").getAttribute("lang"), "en");
   assert.equal(await page.locator("#file").isDisabled(), true, "nothing is usable before connecting");
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  assert.equal(await page.locator("#dev-token").count(), 0, "the page does not accept pasted bearer tokens");
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
   await page.waitForFunction(() => document.getElementById("connection-status")?.textContent?.startsWith("Connected"), null, { timeout: 30_000 });
   assert.equal(await page.locator("#file").isEnabled(), true);
 
@@ -204,22 +236,76 @@ try {
   await page.waitForFunction(() => /Chunk 1 of/u.test(document.getElementById("progress-text")?.textContent ?? ""), null, { timeout: 60_000 });
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await page.waitForFunction(() => /^Paused at/u.test(document.getElementById("progress-text")?.textContent ?? ""), null, { timeout: 30_000 });
-  const pausedValue = await progressValue();
+  let pausedValue = await progressValue();
   assert.ok(pausedValue >= chunkBytes && pausedValue < size1, `paused partway: ${pausedValue} of ${size1}`);
   await delay(1500);
   assert.equal(await progressValue(), pausedValue, "progress does not move while paused");
   assert.equal(await page.getByRole("button", { name: "Resume", exact: true }).isEnabled(), true);
   assert.equal(await page.getByRole("button", { name: "Pause", exact: true }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "Start upload", exact: true }).isDisabled(), true);
-  const putsWhilePaused = chunkPuts.length;
+  let putsWhilePaused = chunkPuts.length;
   await delay(600);
   assert.equal(chunkPuts.length, putsWhilePaused, "no chunk is sent while paused");
 
-  // 3. Resume; the test harness SIGKILLs the launcher partway; the page waits and continues from the server offset.
+  // 3. Reload across OIDC navigation; actor mismatch and wrong bytes must not trigger upload mutations.
+  const beforeReloadMutationCount = apiRequests.filter(({ method, path }) =>
+    (method === "POST" && path === "/api/v1/artifacts/uploads") || method === "PUT" || path.endsWith("/completion") || path === "/dev/v1/intakes").length;
+  const uploadIdBeforeReload = chunkPuts[0].uploadId;
+  await page.route("**/dev/v1/context", (route) => route.fulfill({ json: {
+    scope: "DEV_ONLY", tenantId: "different-tenant", principalId: "different-principal", capabilities: { artifactUpload: true },
+  } }), { times: 1 });
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await page.locator("#file").isDisabled(), true, "a reload clears the in-memory file and identity");
+  const serializedCheckpoint = await page.evaluate(() => sessionStorage.getItem("media.dev.resumable-upload.checkpoint.v1"));
+  assert.ok(serializedCheckpoint, "the upload recovery checkpoint survives same-tab navigation");
+  const savedCheckpoint = JSON.parse(serializedCheckpoint);
+  assert.deepEqual(Object.keys(savedCheckpoint).sort(), ["fileFingerprint", "identityBinding", "lineageBinding", "requestId", "uploadId", "version"]);
+  assert.match(savedCheckpoint.identityBinding, /^[0-9a-f]{64}$/u);
+  assert.match(savedCheckpoint.lineageBinding, /^[0-9a-f]{64}$/u);
+  assert.ok(!serializedCheckpoint.includes("browser-media") && !serializedCheckpoint.includes("tenantId")
+    && !serializedCheckpoint.includes("principalId"), "raw lineage and owner IDs are not persisted");
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await page.waitForFunction(() => document.getElementById("connection-status")?.textContent?.includes("different DEV_ONLY identity"), null, { timeout: 30_000 });
+  assert.equal(await page.locator("#file").isDisabled(), true, "a different host-resolved actor cannot resume");
+  oidcMock.setTokenLifetime(5);
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await page.waitForFunction(() => document.getElementById("connection-status")?.textContent?.startsWith("Connected"), null, { timeout: 30_000 });
+  await page.waitForFunction(() => document.getElementById("connection-status")?.textContent?.includes("access token expired"), null, { timeout: 15_000 });
+  assert.equal(await page.locator("#file").isDisabled(), true, "token expiry clears the in-memory file and identity");
+  assert.ok(await page.evaluate(() => sessionStorage.getItem("media.dev.resumable-upload.checkpoint.v1")),
+    "token expiry retains only the tab-local recovery checkpoint");
+  oidcMock.setTokenLifetime(300);
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await page.waitForFunction(() => document.getElementById("connection-status")?.textContent?.startsWith("Connected"), null, { timeout: 30_000 });
+  assert.equal(await page.locator("#lineage").inputValue(), "my-media", "lineage text is not restored from storage");
+  await page.locator("#lineage").fill("browser-media");
+  await page.getByLabel("Media file (audio or video)").setInputFiles(fileV2);
+  await page.getByRole("button", { name: "Start upload", exact: true }).click();
+  await page.waitForFunction(() => document.getElementById("upload-error")?.textContent?.includes("UPLOAD_FILE_MISMATCH"));
+  const afterWrongFileMutationCount = apiRequests.filter(({ method, path }) =>
+    (method === "POST" && path === "/api/v1/artifacts/uploads") || method === "PUT" || path.endsWith("/completion") || path === "/dev/v1/intakes").length;
+  assert.equal(afterWrongFileMutationCount, beforeReloadMutationCount, "a mismatched reselected file sends no upload mutation");
+  await page.getByLabel("Media file (audio or video)").setInputFiles(fileV1);
+
+  // The host is re-read by upload ID before the first post-reload chunk; only the server's next index is used.
   const resumedChunkBytes = 262144;
   await page.getByLabel("Chunk size").selectOption(String(resumedChunkBytes));
-  const totalChunks1 = pausedValue / chunkBytes + Math.ceil((size1 - pausedValue) / resumedChunkBytes);
-  const checkpointPath = `**/api/v1/artifacts/uploads/${chunkPuts[0].uploadId}`;
+  await page.getByLabel("Pause between chunks (milliseconds, for slow links)").fill("400");
+  const totalChunks1 = 1 + Math.ceil((size1 - chunkBytes) / resumedChunkBytes);
+  const checkpointPath = `**/api/v1/artifacts/uploads/${uploadIdBeforeReload}`;
+  const beforeRecoveryPutCount = chunkPuts.length;
+  const beforeRecoveryMutationCount = apiRequests.filter(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads").length;
+  await page.getByRole("button", { name: "Start upload", exact: true }).click();
+  await page.waitForFunction(() => /Chunk 2 of/u.test(document.getElementById("progress-text")?.textContent ?? ""), null, { timeout: 60_000 });
+  assert.equal(chunkPuts[beforeRecoveryPutCount]?.index, 1, "the first resumed chunk uses the server's nextChunkIndex");
+  assert.equal(apiRequests.filter(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads").length,
+    beforeRecoveryMutationCount, "a saved upload ID is read back without creating another upload");
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.waitForFunction(() => /^Paused at/u.test(document.getElementById("progress-text")?.textContent ?? ""), null, { timeout: 30_000 });
+  pausedValue = await progressValue();
+  putsWhilePaused = chunkPuts.length;
+  assert.ok(pausedValue > chunkBytes && pausedValue < size1, `reload resumed at ${pausedValue} of ${size1}`);
+
   await page.route(checkpointPath, (route) => route.fulfill({
     json: { uploadId: "different-upload", status: "OPEN", nextChunkIndex: 1, bytesReceived: pausedValue },
   }), { times: 1 });
@@ -302,8 +388,7 @@ try {
   const beforeReload = apiRequests.length;
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(await page.getByRole("button", { name: "Load versions" }).isDisabled(), true);
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
   const loadVersions = page.getByRole("button", { name: "Load versions" });
   await loadVersions.waitFor();
   await page.waitForFunction(() => !document.getElementById("load-versions").disabled);

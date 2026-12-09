@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
-const token = requiredEnv("MEDIA_DEV_AUDIO_BROWSER_TOKEN");
+const token = requiredEnv("MEDIA_DEV_AUDIO_OIDC_TEST_ACCESS_TOKEN");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -63,13 +63,57 @@ function positivePort(value) {
   return port;
 }
 
+async function installOidcMock(page, issuer, accessToken) {
+  let expectedCodeChallenge = "";
+  await page.route(`${issuer}/.well-known/openid-configuration`, (route) => route.fulfill({
+    contentType: "application/json",
+    json: {
+      issuer,
+      authorization_endpoint: `${issuer}/authorize`,
+      token_endpoint: `${issuer}/token`,
+    },
+  }));
+  await page.route(`${issuer}/authorize**`, (route) => {
+    const authorization = new URL(route.request().url());
+    assert.equal(authorization.searchParams.get("response_type"), "code");
+    assert.equal(authorization.searchParams.get("client_id"), "media-explorer-audio-browser-test");
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    expectedCodeChallenge = authorization.searchParams.get("code_challenge") ?? "";
+    assert.match(expectedCodeChallenge, /^[A-Za-z0-9_-]{43}$/u);
+    assert.ok(authorization.searchParams.get("state"), "authorization request carries state");
+    const callback = new URL(authorization.searchParams.get("redirect_uri"));
+    assert.equal(callback.origin, new URL(issuer).origin, "mock authorization stays same-origin");
+    assert.equal(callback.pathname, "/dev-audio-restoration.html");
+    callback.searchParams.set("code", "browser-test-code");
+    callback.searchParams.set("state", authorization.searchParams.get("state"));
+    return route.fulfill({ status: 302, headers: { location: callback.toString() } });
+  });
+  await page.route(`${issuer}/token`, (route) => {
+    const form = new URLSearchParams(route.request().postData() ?? "");
+    const verifier = form.get("code_verifier") ?? "";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    assert.equal(form.get("grant_type"), "authorization_code");
+    assert.equal(form.get("client_id"), "media-explorer-audio-browser-test");
+    assert.equal(form.get("code"), "browser-test-code");
+    assert.equal(form.get("redirect_uri"), `${new URL(issuer).origin}/dev-audio-restoration.html`);
+    assert.match(verifier, /^[A-Za-z0-9_-]{43}$/u);
+    assert.equal(challenge, expectedCodeChallenge, "authorization challenge matches token exchange verifier");
+    assert.equal(form.has("client_secret"), false, "public client never sends a client secret");
+    return route.fulfill({ json: { access_token: accessToken, token_type: "Bearer", expires_in: 300 } });
+  });
+}
+
 const vitePort = await new Promise((resolvePort, rejectPort) => {
   const probe = createServer();
   probe.once("error", rejectPort);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolvePort(port)); });
 });
 const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
-delete viteEnvironment.MEDIA_DEV_AUDIO_BROWSER_TOKEN;
+const baseUrl = `http://127.0.0.1:${vitePort}`;
+const oidcIssuer = `${baseUrl}/mock-idp/audio`;
+viteEnvironment.VITE_MEDIA_OIDC_ISSUER = oidcIssuer;
+viteEnvironment.VITE_MEDIA_OIDC_CLIENT_ID = "media-explorer-audio-browser-test";
+delete viteEnvironment.MEDIA_DEV_AUDIO_OIDC_TEST_ACCESS_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
   env: viteEnvironment,
@@ -87,7 +131,6 @@ const referenceVersion = requiredEnv("MEDIA_DEV_AUDIO_REFERENCE_VERSION");
 
 let browser;
 try {
-  const baseUrl = `http://127.0.0.1:${vitePort}`;
   let ready = false;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (viteProcess.exitCode !== null) throw new Error(`Vite exited before ready:\n${viteOutput}`);
@@ -105,20 +148,25 @@ try {
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
+  await installOidcMock(page, oidcIssuer, token);
   page.on("pageerror", (error) => pageErrors.push(error.message));
   // net::ERR_NETWORK_CHANGED is Chromium reacting to host network-interface churn (other containers starting), not the page.
   page.on("console", (message) => { if (message.type() === "error" && !message.text().includes("net::ERR_NETWORK_CHANGED")) consoleErrors.push(message.text()); });
+  let contextRequestCount = 0;
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+    if (path.startsWith("/dev/v1/")) apiRequests.push({
+      method: request.method(), path, body: request.postData(), headers: request.headers(),
+      lateContext: path === "/dev/v1/context" && contextRequestCount++ === 0,
+    });
   });
-  const obsoleteToken = "discarded-test-connection";
+  const lateContextToken = token;
   const releaseObsoleteContext = Promise.withResolvers();
-  await page.addInitScript((discardedToken) => {
+  await page.addInitScript((testToken) => {
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       if (!String(input).endsWith("/dev/v1/context")
-          || new Headers(init?.headers).get("Authorization") !== `Bearer ${discardedToken}`) {
+          || new Headers(init?.headers).get("Authorization") !== `Bearer ${testToken}`) {
         return originalFetch(input, init);
       }
       const response = await originalFetch(input, { ...init, signal: undefined });
@@ -130,9 +178,11 @@ try {
       };
       return response;
     };
-  }, obsoleteToken);
+  }, lateContextToken);
+  let holdLateContext = true;
   await page.route("**/dev/v1/context", async (route) => {
-    if (route.request().headers().authorization !== `Bearer ${obsoleteToken}`) return route.continue();
+    if (!holdLateContext || route.request().headers().authorization !== `Bearer ${lateContextToken}`) return route.continue();
+    holdLateContext = false;
     await releaseObsoleteContext.promise;
     await route.fulfill({ json: { scope: "DEV_ONLY" } });
   });
@@ -141,28 +191,27 @@ try {
   // page once; warm it first, then connect (retrying a connect that a late reload interrupted).
   await page.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
   await page.reload({ waitUntil: "networkidle" });
-  const obsoleteContextRequest = page.waitForRequest((request) =>
+  assert.equal(await page.locator("#dev-token").count(), 0, "the restoration page has no pasted-token control");
+  const lateContextRequest = page.waitForRequest((request) =>
     new URL(request.url()).pathname === "/dev/v1/context"
-      && request.headers().authorization === `Bearer ${obsoleteToken}`);
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(obsoleteToken);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await obsoleteContextRequest;
+      && request.headers().authorization === `Bearer ${lateContextToken}`);
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await lateContextRequest;
   await page.locator("#disconnect").click();
+  releaseObsoleteContext.resolve();
+  await page.locator("body[data-obsolete-context-consumed=true]").waitFor();
   let statusResponse;
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
     const pending = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/audio/status", { timeout: 45_000 });
     pending.catch(() => {});
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
     try { statusResponse = await pending; break; } catch (error) { if (attempt >= 3) throw error; }
   }
   await page.getByRole("heading", { name: "Audio restoration A/B", level: 2 }).waitFor({ timeout: 30_000 });
   const status = await statusResponse.json();
   assert.equal(status.engine.ready, true, "the real FFmpeg engine must be ready on this host");
   await page.locator("[data-audio-engine-status]").getByText(/is ready/u).waitFor({ timeout: 10_000 });
-  releaseObsoleteContext.resolve();
-  await page.locator("body[data-obsolete-context-consumed=true]").waitFor();
   assert.ok(apiRequests.filter((request) => request.path === "/dev/v1/audio/status")
     .every((request) => request.headers.authorization === `Bearer ${token}`));
   assert.ok((await page.locator("[data-audio-engine-status]").textContent()).includes(status.engine.version), "the engine version shown is the host's");
@@ -326,10 +375,9 @@ try {
     declip: { threshold: 10 }, dehum: { frequencyHz: 50 }, denoise: { reductionDb: 20, noiseFloorDb: -40, trackNoise: true },
   });
   assert.equal(restoreBodies[0].operations.normalize, undefined, "normalization was not requested");
-  const obsoleteRequests = apiRequests.filter((entry) => entry.headers.authorization === `Bearer ${obsoleteToken}`);
+  const obsoleteRequests = apiRequests.filter((entry) => entry.lateContext);
   assert.deepEqual(obsoleteRequests.map(({ path }) => path), ["/dev/v1/context"]);
-  assert.ok(apiRequests.filter((entry) => !obsoleteRequests.includes(entry))
-    .every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "synthetic bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
@@ -341,8 +389,9 @@ try {
     }
   });
   await reopenedPage.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
-  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await installOidcMock(reopenedPage, oidcIssuer, token);
+  await reopenedPage.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await reopenedPage.locator("[data-audio-engine-status]").getByText(/is ready/u).waitFor({ timeout: 30_000 });
   await reopenedPage.getByLabel("Comparison artifact ID").fill(compared.outputId);
   await reopenedPage.getByRole("button", { name: "Reopen comparison", exact: true }).click();
   await reopenedPage.getByText("Saved comparison reopened.", { exact: true }).waitFor({ timeout: 20_000 });

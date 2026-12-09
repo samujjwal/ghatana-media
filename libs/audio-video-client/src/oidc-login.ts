@@ -33,6 +33,11 @@ export interface OidcSession {
   readonly expiresAtMs: number;
 }
 
+/** Treat the exact expiry instant (and an invalid expiry) as expired. */
+export function isOidcSessionExpired(session: Pick<OidcSession, "expiresAtMs">, nowMs = Date.now()): boolean {
+  return !Number.isFinite(session.expiresAtMs) || nowMs >= session.expiresAtMs;
+}
+
 export class OidcLoginError extends Error {
   constructor(readonly code: string, message: string) {
     super(message);
@@ -141,6 +146,7 @@ export async function completeLogin(config: OidcLoginConfig, search: string, dep
   const response = await deps.fetch(discovery.tokenEndpoint, {
     method: "POST",
     credentials: "omit",
+    redirect: "error",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams({
       grant_type: "authorization_code",

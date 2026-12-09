@@ -144,7 +144,8 @@ class MediaDevExplorerAudioRestorationLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_AUDIO_BROWSER_TOKEN", token);
+            // This is a synthetic DEV_ONLY test token: the browser receives it only from its same-origin mocked OIDC token endpoint.
+            env.put("MEDIA_DEV_AUDIO_OIDC_TEST_ACCESS_TOKEN", token);
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             env.put("MEDIA_DEV_VITE_VERSION", packageVersion(viteBinary));

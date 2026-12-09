@@ -20,6 +20,66 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_media_readiness_accepts_core_execution_but_reports_full_product_truthfully(self):
+        ready = stack._parse_media_readiness_response(200, json.dumps({
+            "status": "READY", "readinessScope": "CORE_EXECUTION",
+            "coreExecutionReady": True, "fullProductReady": False,
+        }).encode())
+
+        self.assertEqual({
+            "readinessScope": "CORE_EXECUTION",
+            "coreExecutionReady": True,
+            "fullProductReady": False,
+        }, ready)
+
+    def test_media_full_product_scope_waits_until_full_product_is_ready(self):
+        unready = stack._parse_media_readiness_response(200, json.dumps({
+            "status": "READY", "readinessScope": "FULL_PRODUCT",
+            "coreExecutionReady": True, "fullProductReady": False,
+        }).encode())
+        ready = stack._parse_media_readiness_response(200, json.dumps({
+            "status": "READY", "readinessScope": "FULL_PRODUCT",
+            "coreExecutionReady": True, "fullProductReady": True,
+        }).encode())
+
+        self.assertIsNone(unready)
+        self.assertEqual("FULL_PRODUCT", ready["readinessScope"])
+        self.assertTrue(ready["fullProductReady"])
+
+    def test_media_readiness_rejects_http_errors_and_malformed_contracts(self):
+        with self.assertRaisesRegex(stack.StackError, "HTTP 404"):
+            stack._parse_media_readiness_response(404, b"not found")
+        with self.assertRaisesRegex(stack.StackError, "invalid JSON"):
+            stack._parse_media_readiness_response(200, b"not json")
+        with self.assertRaisesRegex(stack.StackError, "unsupported readiness scope"):
+            stack._parse_media_readiness_response(200, json.dumps({
+                "status": "READY", "readinessScope": "UNKNOWN",
+                "coreExecutionReady": True, "fullProductReady": False,
+            }).encode())
+        with self.assertRaisesRegex(stack.StackError, "omitted readiness flags"):
+            stack._parse_media_readiness_response(200, json.dumps({
+                "status": "READY", "readinessScope": "CORE_EXECUTION",
+                "coreExecutionReady": True,
+            }).encode())
+
+    def test_wait_media_readiness_retries_unready_response_before_accepting_core_scope(self):
+        def response(payload):
+            result = mock.Mock(status=200)
+            result.read.return_value = json.dumps(payload).encode()
+            return contextlib.nullcontext(result)
+
+        with mock.patch.object(stack.urllib.request, "urlopen", side_effect=[
+                response({"status": "NOT_READY", "readinessScope": "CORE_EXECUTION",
+                          "coreExecutionReady": False, "fullProductReady": False}),
+                response({"status": "READY", "readinessScope": "CORE_EXECUTION",
+                          "coreExecutionReady": True, "fullProductReady": False}),
+        ]) as urlopen, mock.patch.object(stack.time, "sleep"):
+            readiness = stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=2)
+
+        self.assertTrue(readiness["coreExecutionReady"])
+        self.assertFalse(readiness["fullProductReady"])
+        self.assertEqual(2, urlopen.call_count)
+
     def _owner_target_fixture(self, root: pathlib.Path, username: str = "media-owner"):
         state = root / "operator-state"
         owners = state / "owners"
@@ -43,10 +103,8 @@ class LocalStackTest(unittest.TestCase):
             "principalId": principal, "requestId": "becc05c2-1e5d-4bc2-9d8d-7c760d79ccdd",
             "expectedRevision": "0", "scopes": stack.OWNER_SCOPES, "expiresAt": expires,
         }
-        owner_file = owners / f"{username}.json"
-        stack._write_private(owner_file.with_name(owner_file.stem + "-membership-request.json"),
-                             json.dumps(request), 0o400, exclusive=True)
         owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
+        owner_file = owners / f"{owner_stem}.json"
         stack._write_private(owners / f"{owner_stem}-membership-request.json",
                              json.dumps(request), 0o400, exclusive=True)
         return state, shared, owner_file, subject, request, target
@@ -55,7 +113,9 @@ class LocalStackTest(unittest.TestCase):
     def _membership_result(request, target, *, status="APPLIED", readback_overrides=None,
                            missing_readback=False):
         readback = {
-            "action": "GRANT", "membershipRevision": "1", "membershipState": "ACTIVE",
+            "action": "GRANT",
+            "membershipRevision": str(int(request.get("expectedRevision", "0")) + 1),
+            "membershipState": "ACTIVE",
             "scopes": sorted(request["scopes"]), "issuedAt": "2026-12-08T12:00:00Z",
             "expiresAt": request["expiresAt"], "effectiveRevocationAt": None,
             "targetBindingRef": target["targetBindingRef"],
@@ -101,6 +161,7 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual("", env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID"])
             self.assertNotIn("MEDIA_POLICY_SNAPSHOT_HOST_PATH", env)
             self.assertNotIn("MEDIA_POLICY_SNAPSHOT_SHA256", env)
+            self.assertNotIn(stack.SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV, env)
             self.assertEqual("media-lifecycle-subscriber", env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID"])
             self.assertEqual(
                 "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
@@ -123,7 +184,7 @@ class LocalStackTest(unittest.TestCase):
             self.assertNotEqual(env["MEDIA_DB_USER"], target_user)
             self.assertNotEqual(env["MEDIA_DB_PASSWORD"], env["MEDIA_TIMELINE_DB_PASSWORD"])
             self.assertIn("media.operation-slice.submit-job.v1", stack.OWNER_SCOPES)
-            self.assertNotIn("media.operation.job.submit.v1", stack.OWNER_SCOPES)
+            self.assertIn("media.operation.job.submit.v1", stack.OWNER_SCOPES)
             self.assertNotEqual(env["MEDIA_S3_SECRET_KEY"], env["MEDIA_LIFECYCLE_FEED_TOKEN_KEY"])
             self.assertNotEqual(env["MEDIA_LIFECYCLE_FEED_TOKEN_KEY"], env["MEDIA_LIFECYCLE_REDACTION_KEY"])
             realm = json.loads((state / "realm-import/ghatana-media-realm.json").read_text())
@@ -342,13 +403,22 @@ class LocalStackTest(unittest.TestCase):
             }), 0o600)
             stack._save_env(state, {"MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false"})
             calls = []
+            config = {"services": {"keycloak": {"ports": [{"published": "18180"}]}}}
 
             def compose(_state, _shared, args, **_kwargs):
                 calls.append(("compose", args))
+                if args == ["config", "--format", "json"]:
+                    return subprocess.CompletedProcess([], 0, stdout=json.dumps(config).encode(), stderr=b"")
                 return subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
 
             def run(args, **_kwargs):
                 calls.append(("run", args))
+                if args == ["docker", "ps", "--quiet"]:
+                    return subprocess.CompletedProcess([], 0, stdout=b"same-project-container\n", stderr=b"")
+                if args[:2] == ["docker", "inspect"]:
+                    bindings = '{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18180"}]}'
+                    line = f"same-project-container\tlocal-media-test\t{bindings}\n"
+                    return subprocess.CompletedProcess([], 0, stdout=line.encode(), stderr=b"")
                 return subprocess.CompletedProcess([], 0, stdout=b"local", stderr=b"")
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
@@ -356,7 +426,13 @@ class LocalStackTest(unittest.TestCase):
                  mock.patch.object(stack, "_run", side_effect=run), \
                  mock.patch.object(stack, "_install_tls_target") as install_tls, \
                  mock.patch.object(stack, "_exec_migrations_and_bind"), \
-                 mock.patch.object(stack, "_wait_http"):
+                 mock.patch.object(stack, "_wait_http"), \
+                 mock.patch.object(stack, "_wait_media_readiness", return_value={
+                     "readinessScope": "CORE_EXECUTION",
+                     "coreExecutionReady": True,
+                     "fullProductReady": False,
+                 }) as wait_media, \
+                 contextlib.redirect_stdout(io.StringIO()) as stdout:
                 stack.up_target(state, shared)
 
             build_index = calls.index(("compose", ["build", "auth-gateway"]))
@@ -367,6 +443,103 @@ class LocalStackTest(unittest.TestCase):
             self.assertLess(build_index, up_index)
             self.assertLess(up_index, restart_index)
             install_tls.assert_called_once()
+            wait_media.assert_called_once_with("http://127.0.0.1:18090/health/ready", timeout=180)
+            self.assertIn("CORE_EXECUTION; fullProductReady=false", stdout.getvalue())
+
+    def test_up_refuses_port_owned_by_another_compose_project_before_build_or_containers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            state = root / "operator-state"
+            state.mkdir()
+            shared = root / "shared"
+            shared.mkdir()
+            shared_compose = shared / "shared-services/auth-gateway/docker-compose.yml"
+            shared_compose.parent.mkdir(parents=True)
+            shared_compose.write_text("services: {}\n")
+            stack._write_private(state / "target.json", json.dumps({
+                "sharedRoot": str(shared), "composeProject": "local-media-test",
+            }), 0o600)
+            stack._save_env(state, {"MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false"})
+            config = {"services": {"keycloak": {"ports": [{"published": "18180"}]}}}
+            commands = []
+
+            def compose(_state, _shared, args, **_kwargs):
+                commands.append(("compose", args))
+                return subprocess.CompletedProcess([], 0, stdout=json.dumps(config).encode(), stderr=b"")
+
+            def run(args, **_kwargs):
+                commands.append(("run", args))
+                if args[:2] == ["docker", "info"]:
+                    return subprocess.CompletedProcess([], 0, stdout=b"local", stderr=b"")
+                if args == ["docker", "ps", "--quiet"]:
+                    return subprocess.CompletedProcess([], 0, stdout=b"other-container-id\n", stderr=b"")
+                if args[:2] == ["docker", "inspect"]:
+                    bindings = '{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18180"}]}'
+                    line = f"other-container-id\tother-compose-project\t{bindings}\n"
+                    return subprocess.CompletedProcess([], 0, stdout=line.encode(), stderr=b"")
+                self.fail(f"unexpected command in offline preflight: {args}")
+
+            with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_compose", side_effect=compose), \
+                 mock.patch.object(stack, "_run", side_effect=run), \
+                 mock.patch.object(stack, "_install_tls_target") as install_tls, \
+                 mock.patch.object(stack, "_exec_migrations_and_bind") as migrate:
+                with self.assertRaisesRegex(
+                        stack.StackError,
+                        r"required local loopback port 18180 is already owned by project other-compose-project"):
+                    stack.up_target(state, shared)
+
+            self.assertNotIn(("compose", ["build", "auth-gateway"]), commands)
+            install_tls.assert_not_called()
+            migrate.assert_not_called()
+
+    def test_up_refuses_unlabeled_container_port_and_reports_short_container_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            state = root / "operator-state"
+            state.mkdir()
+            shared = root / "shared"
+            shared.mkdir()
+            shared_compose = shared / "shared-services/auth-gateway/docker-compose.yml"
+            shared_compose.parent.mkdir(parents=True)
+            shared_compose.write_text("services: {}\n")
+            stack._write_private(state / "target.json", json.dumps({
+                "sharedRoot": str(shared), "composeProject": "local-media-test",
+            }), 0o600)
+            stack._save_env(state, {"MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false"})
+            config = {"services": {"keycloak": {"ports": [{"published": "18180"}]}}}
+            commands = []
+
+            def compose(_state, _shared, args, **_kwargs):
+                commands.append(("compose", args))
+                return subprocess.CompletedProcess([], 0, stdout=json.dumps(config).encode(), stderr=b"")
+
+            def run(args, **_kwargs):
+                commands.append(("run", args))
+                if args[:2] == ["docker", "info"]:
+                    return subprocess.CompletedProcess([], 0, stdout=b"local", stderr=b"")
+                if args == ["docker", "ps", "--quiet"]:
+                    return subprocess.CompletedProcess([], 0, stdout=b"0123456789abcdef\n", stderr=b"")
+                if args[:2] == ["docker", "inspect"]:
+                    bindings = '{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18180"}]}'
+                    line = f"0123456789abcdef\t<unlabelled>\t{bindings}\n"
+                    return subprocess.CompletedProcess([], 0, stdout=line.encode(), stderr=b"")
+                self.fail(f"unexpected command in offline preflight: {args}")
+
+            with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_compose", side_effect=compose), \
+                 mock.patch.object(stack, "_run", side_effect=run), \
+                 mock.patch.object(stack, "_install_tls_target") as install_tls, \
+                 mock.patch.object(stack, "_exec_migrations_and_bind") as migrate:
+                with self.assertRaisesRegex(
+                        stack.StackError,
+                        r"required local loopback port 18180 is already owned by project <unlabelled> "
+                        r"\(container 0123456789ab\)"):
+                    stack.up_target(state, shared)
+
+            self.assertNotIn(("compose", ["build", "auth-gateway"]), commands)
+            install_tls.assert_not_called()
+            migrate.assert_not_called()
 
     def test_up_does_not_start_services_when_auth_gateway_build_fails(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -382,18 +555,27 @@ class LocalStackTest(unittest.TestCase):
                 "sharedRoot": str(shared), "composeProject": "local-media-test",
             }), 0o600)
             stack._save_env(state, {"MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false"})
-            run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b"local", stderr=b""))
+            run = mock.Mock(side_effect=lambda args, **_kwargs: subprocess.CompletedProcess(
+                [], 0, stdout=b"" if args == ["docker", "ps", "--quiet"] else b"local", stderr=b""))
+            config = {"services": {"keycloak": {"ports": [{"published": "18180"}]}}}
+            compose_calls = []
+
+            def compose(_state, _shared, args, **_kwargs):
+                compose_calls.append(args)
+                if args == ["config", "--format", "json"]:
+                    return subprocess.CompletedProcess([], 0, stdout=json.dumps(config).encode(), stderr=b"")
+                raise stack.StackError("build failed")
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
-                 mock.patch.object(stack, "_compose", side_effect=stack.StackError("build failed")) as compose, \
+                 mock.patch.object(stack, "_compose", side_effect=compose), \
                  mock.patch.object(stack, "_run", side_effect=run), \
                  mock.patch.object(stack, "_install_tls_target") as install_tls, \
                  mock.patch.object(stack, "_exec_migrations_and_bind") as migrate:
                 with self.assertRaisesRegex(stack.StackError, "build failed"):
                     stack.up_target(state, shared)
 
-            compose.assert_called_once_with(state, shared, ["build", "auth-gateway"], timeout=1800)
-            self.assertEqual(1, run.call_count)  # Docker context preflight only.
+            self.assertEqual([["config", "--format", "json"], ["build", "auth-gateway"]], compose_calls)
+            self.assertEqual(2, run.call_count)  # Docker context and empty-container preflights.
             install_tls.assert_not_called()
             migrate.assert_not_called()
 
@@ -480,6 +662,106 @@ class LocalStackTest(unittest.TestCase):
             self.assertIn("read_only: true", source)
             self.assertIn("create_host_path: false", source)
 
+    def test_source_rights_allowlist_is_optional_and_requires_one_exact_target(self):
+        target_id = "0123456789abcdef"
+        target = {
+            "id": target_id,
+            "mediaDatabase": "media_" + target_id,
+            "bucket": "media-local-" + target_id,
+        }
+        env = {
+            "MEDIA_DB_URL": f"jdbc:postgresql://db:5432/media_{target_id}?sslmode=verify-full&sslrootcert=/run/media/ca.crt",
+            "MEDIA_BUCKET": "media-local-" + target_id,
+        }
+        self.assertIsNone(stack._source_rights_allowlist_configuration(env, target))
+
+        expected = stack._expected_source_rights_target(target, env)
+        document = {"schema": stack.SOURCE_RIGHTS_ALLOWLIST_SCHEMA, "targets": [expected]}
+        raw = json.dumps(document, separators=(",", ":")).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            state = root / "operator-state"
+            state.mkdir()
+            shared_compose = root / "shared/shared-services/auth-gateway/docker-compose.yml"
+            shared_compose.parent.mkdir(parents=True)
+            shared_compose.write_text("services: {}\n")
+            stack._write_private(state / "target.json", json.dumps({"composeProject": "media-local-test"}))
+            host_file = root / "root-owned-allowlist.json"
+            env[stack.SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV] = str(host_file)
+            with mock.patch.object(stack, "_read_root_owned_source_rights_allowlist", return_value=raw):
+                self.assertEqual(str(host_file), stack._source_rights_allowlist_configuration(env, target))
+
+            args = stack._compose_args(state, shared_compose.parent.parent.parent, source_rights_allowlist=True)
+            self.assertIn(str(stack.SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE), args)
+
+        self.assertEqual(expected, document["targets"][0])
+
+    def test_source_rights_allowlist_rejects_malformed_stale_or_broad_bindings(self):
+        target_id = "0123456789abcdef"
+        target = {
+            "id": target_id,
+            "mediaDatabase": "media_" + target_id,
+            "bucket": "media-local-" + target_id,
+        }
+        env = {
+            "MEDIA_DB_URL": f"jdbc:postgresql://db:5432/media_{target_id}?sslmode=verify-full&sslrootcert=/run/media/ca.crt",
+            "MEDIA_BUCKET": "media-local-" + target_id,
+        }
+        expected = stack._expected_source_rights_target(target, env)
+        valid = {"schema": stack.SOURCE_RIGHTS_ALLOWLIST_SCHEMA, "targets": [expected]}
+        stack._parse_source_rights_allowlist(json.dumps(valid).encode(), expected)
+
+        mismatched_target = {**expected, "s3Bucket": "another-bucket"}
+        cases = (
+            b"{",
+            b'{"schema":"wrong","targets":[]}',
+            b'{"schema":"media.dev.source-rights-target-allowlist.v1","schema":"duplicate","targets":[]}',
+            json.dumps({**valid, "targets": [expected, expected]}).encode(),
+            json.dumps({"schema": valid["schema"], "targets": [mismatched_target]}).encode(),
+            json.dumps({**valid, "unexpected": True}).encode(),
+            b"x" * (stack.MAX_SOURCE_RIGHTS_ALLOWLIST_BYTES + 1),
+        )
+        for raw in cases:
+            with self.subTest(raw_length=len(raw)), self.assertRaises(stack.StackError):
+                stack._parse_source_rights_allowlist(raw, expected)
+
+        with self.assertRaisesRegex(stack.StackError, "absolute"):
+            stack._source_rights_allowlist_configuration({
+                **env, stack.SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV: "relative/allowlist.json",
+            }, target)
+        with tempfile.TemporaryDirectory() as temp:
+            ordinary_file = pathlib.Path(temp) / "allowlist.json"
+            ordinary_file.write_text(json.dumps(valid))
+            with self.assertRaises(stack.StackError):
+                stack._read_root_owned_source_rights_allowlist(ordinary_file)
+
+    def test_source_rights_allowlist_up_preflight_fails_before_docker_and_override_is_read_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            state = root / "operator-state"
+            state.mkdir()
+            shared = root / "shared"
+            shared.mkdir()
+            stack._write_private(state / "target.json", json.dumps({
+                "id": "0123456789abcdef", "mediaDatabase": "media_0123456789abcdef",
+                "bucket": "media-local-0123456789abcdef", "composeProject": "media-local-test",
+            }))
+            stack._save_env(state, {
+                "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false",
+                stack.SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV: "relative/allowlist.json",
+            })
+            with mock.patch.object(stack, "_run") as run:
+                with self.assertRaisesRegex(stack.StackError, "must be absolute"):
+                    stack.up_target(state, shared)
+                run.assert_not_called()
+
+            source = stack.SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE.read_text()
+            self.assertIn("MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE: /run/media/source-rights-target-allowlist.json", source)
+            self.assertIn("${MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_HOST_PATH:?", source)
+            self.assertIn("target: /run/media/source-rights-target-allowlist.json", source)
+            self.assertIn("read_only: true", source)
+            self.assertIn("create_host_path: false", source)
+
     def test_lifecycle_subscriber_command_stages_grant_without_enabling_worker(self):
         with tempfile.TemporaryDirectory() as temp:
             state, shared, _, _, owner_request, target = self._owner_target_fixture(pathlib.Path(temp))
@@ -538,6 +820,57 @@ class LocalStackTest(unittest.TestCase):
                 compose.assert_called_once()
                 self.assertEqual(json.dumps(request, separators=(",", ":")).encode(),
                                  compose.call_args.kwargs["input_bytes"])
+
+    def test_existing_owner_scope_update_is_cas_bound_immutable_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, shared, owner_file, subject, current, target = self._owner_target_fixture(pathlib.Path(temp))
+            original = {**current, "scopes": stack.LEGACY_OWNER_SCOPES}
+            request_path = owner_file.with_name(owner_file.stem + "-membership-request.json")
+            stack._write_private(request_path, json.dumps(original), 0o400)
+
+            request = stack._owner_scope_update_request(state, "media-owner", original)
+            retry = stack._owner_scope_update_request(state, "media-owner", original)
+            self.assertEqual(request, retry)
+            self.assertEqual("1", request["expectedRevision"])
+            self.assertEqual(stack.OWNER_SCOPES, request["scopes"])
+            self.assertEqual(original["expiresAt"], request["expiresAt"])
+            self.assertNotEqual(original["requestId"], request["requestId"])
+            update_path = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
+            self.assertEqual(0o400, update_path.stat().st_mode & 0o777)
+            self.assertEqual(request, stack._owner_workspace_request(state, "media-owner"))
+
+            applied = self._membership_result(request, target)
+            with mock.patch.object(stack, "_env_values", return_value={}), \
+                 mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)), \
+                 mock.patch.object(stack, "_compose", return_value=applied) as compose, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                stack.owner_target(state, shared, "media-owner", "media-local", update_shared_scopes=True)
+            compose.assert_called_once()
+            self.assertEqual(request, json.loads(compose.call_args.kwargs["input_bytes"]))
+
+            replayed = self._membership_result(request, target, status="REPLAYED")
+            with mock.patch.object(stack, "_env_values", return_value={}), \
+                 mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)), \
+                 mock.patch.object(stack, "_compose", return_value=replayed) as compose, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                stack.owner_target(state, shared, "media-owner", "media-local")
+            compose.assert_called_once()
+            self.assertEqual(request, json.loads(compose.call_args.kwargs["input_bytes"]))
+
+    def test_owner_scope_update_refuses_changed_original_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, _, owner_file, _, current, _ = self._owner_target_fixture(pathlib.Path(temp))
+            original = {**current, "scopes": stack.LEGACY_OWNER_SCOPES}
+            request_path = owner_file.with_name(owner_file.stem + "-membership-request.json")
+            stack._write_private(request_path, json.dumps(original), 0o400)
+            update = stack._owner_scope_update_request(state, "media-owner", original)
+            changed = {**original, "workspaceId": original["workspaceId"] + ".other"}
+            with self.assertRaisesRegex(stack.StackError, "not bound to the local owner workspace"):
+                stack._owner_scope_update_request(state, "media-owner", changed)
+            update_path = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
+            self.assertEqual(update, stack._load_json(update_path))
 
     def test_lifecycle_subscriber_rechecks_owner_grant_before_subscriber_grant(self):
         cases = ((True, None), (False, {"targetBindingRef": "sha256:" + "b" * 64}))
@@ -652,6 +985,66 @@ class LocalStackTest(unittest.TestCase):
         self.assertEqual(test_class, command[command.index("--tests") + 1])
         self.assertIn(":services:media:integration-tests:test", command)
         self.assertIn("--offline", command)
+
+    def test_job_recovery_selector_targets_one_browser_test_and_class_report(self):
+        selector = "job-recovery"
+        test_class = "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT"
+        test_method = "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart"
+        self.assertIn(selector, stack.TEST_SELECTORS)
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual(test_method, stack.TEST_SELECTOR_METHODS[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertEqual(test_class + "." + test_method, command[command.index("--tests") + 1])
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=runtime-integration", command)
+        self.assertIn("--offline", command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/test"
+            / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
+    def test_render_tool_environment_maps_media_paths_without_overriding_ghatana_values(self):
+        env = {
+            "PATH": "/task/bin",
+            "MEDIA_DEV_RENDER_FFMPEG": "/media/ffmpeg",
+            "MEDIA_DEV_RENDER_FFPROBE": "/media/ffprobe",
+            "GHATANA_MEDIA_FFMPEG": "/owner/ffmpeg",
+        }
+        with mock.patch.object(stack.shutil, "which") as which:
+            stack._configure_render_tool_environment(env)
+
+        which.assert_not_called()
+        self.assertEqual("/media/ffmpeg", env["MEDIA_DEV_RENDER_FFMPEG"])
+        self.assertEqual("/media/ffprobe", env["MEDIA_DEV_RENDER_FFPROBE"])
+        self.assertEqual("/owner/ffmpeg", env["GHATANA_MEDIA_FFMPEG"])
+        self.assertEqual("/media/ffprobe", env["GHATANA_MEDIA_FFPROBE"])
+
+    def test_render_tool_environment_maps_installed_tools_when_environment_is_missing(self):
+        env = {"PATH": "/task/bin"}
+        with mock.patch.object(
+                stack.shutil, "which", side_effect=["/usr/bin/ffmpeg", "/usr/bin/ffprobe"]) as which:
+            stack._configure_render_tool_environment(env)
+
+        self.assertEqual(2, which.call_count)
+        self.assertEqual("/usr/bin/ffmpeg", env["MEDIA_DEV_RENDER_FFMPEG"])
+        self.assertEqual("/usr/bin/ffprobe", env["MEDIA_DEV_RENDER_FFPROBE"])
+        self.assertEqual("/usr/bin/ffmpeg", env["GHATANA_MEDIA_FFMPEG"])
+        self.assertEqual("/usr/bin/ffprobe", env["GHATANA_MEDIA_FFPROBE"])
+
+    def test_render_tool_environment_uses_explicit_ghatana_paths_before_path_fallback(self):
+        env = {
+            "PATH": "/task/bin",
+            "GHATANA_MEDIA_FFMPEG": "/owner/ffmpeg",
+            "GHATANA_MEDIA_FFPROBE": "/owner/ffprobe",
+        }
+        with mock.patch.object(stack.shutil, "which") as which:
+            stack._configure_render_tool_environment(env)
+
+        which.assert_not_called()
+        self.assertEqual("/owner/ffmpeg", env["MEDIA_DEV_RENDER_FFMPEG"])
+        self.assertEqual("/owner/ffprobe", env["MEDIA_DEV_RENDER_FFPROBE"])
 
     def test_local_identity_api_json_uses_the_http_helper_contract(self):
         with mock.patch.object(stack, "_container_api", return_value=(200, b'{"enabled":true}')) as request:

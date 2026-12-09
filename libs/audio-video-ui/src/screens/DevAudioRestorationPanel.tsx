@@ -31,6 +31,73 @@ const defaultRequestId = (): string => {
 };
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const REQUEST_FINGERPRINT = /^sha256:[0-9a-f]{64}$/u;
+const REQUEST_ATTEMPTS_KEY = "media.dev.audio-restoration.request-attempts.v1";
+interface RequestAttempt { readonly fingerprint: string; readonly requestId: string; }
+interface RequestAttempts { readonly restore: RequestAttempt | null; readonly compare: RequestAttempt | null; }
+
+class RetryStateUnavailable extends Error {}
+
+const RETRY_STATE_FAILURE = {
+  code: "RETRY_STATE_UNAVAILABLE", tone: "unavailable" as const,
+  text: "The request was not sent because this tab could not safely save its retry ID. Free session storage and retry.",
+};
+
+const COMPARISON_RETRY_STATE_FAILURE = {
+  code: "RETRY_STATE_UNAVAILABLE", tone: "unavailable" as const,
+  text: "The comparison was not sent because this tab could not safely save its retry ID. The restoration is registered; free session storage and retry.",
+};
+
+const operationFingerprint = async (operation: unknown): Promise<string> => {
+  try {
+    const digest = new Uint8Array(await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(operation))));
+    return `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  } catch {
+    throw new RetryStateUnavailable("This browser cannot create a private retry fingerprint.");
+  }
+};
+
+const parseRequestAttempt = (value: unknown): RequestAttempt | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const attempt = value as { fingerprint?: unknown; requestId?: unknown };
+  return typeof attempt.fingerprint === "string" && REQUEST_FINGERPRINT.test(attempt.fingerprint)
+    && typeof attempt.requestId === "string" && REQUEST_ID.test(attempt.requestId)
+    ? { fingerprint: attempt.fingerprint, requestId: attempt.requestId } : null;
+};
+
+/** Keep only idempotency coordinates across the OIDC page navigation; the access token and form state stay in memory. */
+const readRequestAttempts = (): RequestAttempts => {
+  try {
+    const raw = window.sessionStorage.getItem(REQUEST_ATTEMPTS_KEY);
+    if (!raw) return { restore: null, compare: null };
+    const saved: unknown = JSON.parse(raw);
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return { restore: null, compare: null };
+    const attempts = saved as { restore?: unknown; compare?: unknown };
+    return { restore: parseRequestAttempt(attempts.restore), compare: parseRequestAttempt(attempts.compare) };
+  } catch {
+    return { restore: null, compare: null };
+  }
+};
+
+const saveRequestAttempts = (restore: RequestAttempt | null, compare: RequestAttempt | null): boolean => {
+  try {
+    window.sessionStorage.setItem(REQUEST_ATTEMPTS_KEY, JSON.stringify({ restore, compare }));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const chooseRequestAttempt = (current: RequestAttempt | null, fingerprint: string, newRequestId: () => string): RequestAttempt =>
+  current?.fingerprint === fingerprint ? current : { fingerprint, requestId: newRequestId() };
+
+const compareFingerprintInput = (request: Omit<DevAudioCompareRequest, "requestId">): unknown[] => [
+  request.source.artifactId, request.source.artifactVersionId,
+  request.restored.artifactId, request.restored.artifactVersionId,
+  request.reference?.artifactId ?? "", request.reference?.artifactVersionId ?? "", request.transcript ?? null,
+];
+
 const TONE_HEADING: Readonly<Record<AudioFailure["tone"], string>> = {
   denied: "Denied", unknown: "Outcome unknown", unavailable: "Unavailable", invalid: "Not registered", stale: "Stale version",
 };
@@ -74,8 +141,10 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
   const [run, setRun] = React.useState<Run | null>(null);
   const [pendingComparison, setPendingComparison] = React.useState<PendingComparison | null>(null);
   const [comparisonId, setComparisonId] = React.useState("");
-  const restoreAttempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
-  const compareAttempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const savedAttempts = React.useRef<RequestAttempts | null>(null);
+  if (savedAttempts.current === null) savedAttempts.current = readRequestAttempts();
+  const restoreAttempt = React.useRef<RequestAttempt | null>(savedAttempts.current.restore);
+  const compareAttempt = React.useRef<RequestAttempt | null>(savedAttempts.current.compare);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
   const sourceField = React.useRef<HTMLInputElement | null>(null);
   const alive = React.useRef(true);
@@ -90,7 +159,7 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
       if (alive.current) setStatus({ phase: "failed", failure: describeAudioFailure(error) });
     }
   }, [audio]);
-  React.useEffect(() => { void loadStatus(); }, [loadStatus]);
+  React.useEffect(() => { if (!locked) void loadStatus(); }, [locked, loadStatus]);
   React.useEffect(() => { if (run) resultHeading.current?.focus(); }, [run]);
 
   const hostStatus = status.phase === "loaded" ? status.status : null;
@@ -134,12 +203,24 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     setFormErrors(errors);
     if (errors.length > 0) { sourceField.current?.focus(); return; }
 
-    const restoreFingerprint = JSON.stringify([source, version, operations]);
-    if (!restoreAttempt.current || restoreAttempt.current.fingerprint !== restoreFingerprint) restoreAttempt.current = { fingerprint: restoreFingerprint, requestId: newRequestId() };
     setWorking("restoring"); setFailure(null);
+    let requestAttempt: RequestAttempt;
+    try {
+      const fingerprint = await operationFingerprint([source, version, operations]);
+      if (!alive.current) return;
+      requestAttempt = chooseRequestAttempt(restoreAttempt.current, fingerprint, newRequestId);
+      if (!saveRequestAttempts(requestAttempt, compareAttempt.current)) throw new RetryStateUnavailable();
+      restoreAttempt.current = requestAttempt;
+    } catch (error) {
+      if (alive.current) {
+        setFailure(error instanceof RetryStateUnavailable ? RETRY_STATE_FAILURE : describeAudioFailure(error));
+        setWorking("idle");
+      }
+      return;
+    }
     let restoration: AudioRestorationView;
     try {
-      const response = await audio.restore({ requestId: restoreAttempt.current.requestId, artifactId: source, artifactVersionId: version, operations });
+      const response = await audio.restore({ requestId: requestAttempt.requestId, artifactId: source, artifactVersionId: version, operations });
       restoration = parseAudioRestorationView(response, { artifactId: source, artifactVersionId: version });
     } catch (error) {
       if (alive.current) {
@@ -151,16 +232,20 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     if (!alive.current) return;
     setWorking("measuring");
     const transcript = diffTranscript ? { language: "en", ...(referenceText.trim() ? { referenceText: referenceText.trim() } : {}) } : undefined;
-    const compareFingerprint = JSON.stringify([source, version, restoration.artifact.artifactVersionId, refId, refVersion, transcript ?? null]);
-    if (!compareAttempt.current || compareAttempt.current.fingerprint !== compareFingerprint) compareAttempt.current = { fingerprint: compareFingerprint, requestId: newRequestId() };
-    const compareRequest: DevAudioCompareRequest = {
-      requestId: compareAttempt.current.requestId,
+    const compareRequestBase: Omit<DevAudioCompareRequest, "requestId"> = {
       source: { artifactId: source, artifactVersionId: version },
       restored: { artifactId: restoration.artifact.artifactId, artifactVersionId: restoration.artifact.artifactVersionId },
       ...(hasReference ? { reference: { artifactId: refId, artifactVersionId: refVersion } } : {}),
       ...(transcript ? { transcript } : {}),
     };
+    let compareRequest: DevAudioCompareRequest = { ...compareRequestBase, requestId: "pending-request" };
     try {
+      const fingerprint = await operationFingerprint(compareFingerprintInput(compareRequestBase));
+      if (!alive.current) return;
+      const attempt = chooseRequestAttempt(compareAttempt.current, fingerprint, newRequestId);
+      compareRequest = { ...compareRequestBase, requestId: attempt.requestId };
+      if (!saveRequestAttempts(restoreAttempt.current, attempt)) throw new RetryStateUnavailable();
+      compareAttempt.current = attempt;
       const response = await audio.compare(compareRequest);
       const report = parseBoundAudioComparison(response, { artifactId: source, artifactVersionId: version }, restoration,
         hasReference ? { artifactId: refId, artifactVersionId: refVersion } : undefined);
@@ -169,7 +254,7 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
         setPendingComparison(null);
       }
     } catch (error) {
-      const compareFailure = describeAudioFailure(error);
+      const compareFailure = error instanceof RetryStateUnavailable ? COMPARISON_RETRY_STATE_FAILURE : describeAudioFailure(error);
       if (alive.current) {
         if (isCurrentAuthRejection(error)) {
           setRun(null);
@@ -212,21 +297,29 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     const pending = pendingComparison;
     if (locked || busy || !pending) return;
     setWorking("measuring"); setFailure(null);
+    let request: DevAudioCompareRequest = pending.request;
     try {
-      const response = await audio.compare(pending.request);
-      const report = parseBoundAudioComparison(response, pending.source, pending.restoration, pending.request.reference);
+      const { requestId: _ignored, ...requestBase } = pending.request;
+      const fingerprint = await operationFingerprint(compareFingerprintInput(requestBase));
+      if (!alive.current) return;
+      const attempt = chooseRequestAttempt(compareAttempt.current, fingerprint, newRequestId);
+      request = { ...requestBase, requestId: attempt.requestId };
+      if (!saveRequestAttempts(restoreAttempt.current, attempt)) throw new RetryStateUnavailable();
+      compareAttempt.current = attempt;
+      const response = await audio.compare(request);
+      const report = parseBoundAudioComparison(response, pending.source, pending.restoration, request.reference);
       if (alive.current) {
         setRun({ restoration: pending.restoration, report, source: pending.source });
         setPendingComparison(null);
       }
     } catch (error) {
-      const compareFailure = describeAudioFailure(error);
+      const compareFailure = error instanceof RetryStateUnavailable ? COMPARISON_RETRY_STATE_FAILURE : describeAudioFailure(error);
       if (alive.current) {
         if (isCurrentAuthRejection(error)) {
           setRun(null);
           setPendingComparison(null);
           setFailure(compareFailure);
-        } else setPendingComparison({ ...pending, failure: compareFailure });
+        } else setPendingComparison({ ...pending, request, failure: compareFailure });
       }
     } finally {
       if (alive.current) setWorking("idle");
@@ -238,6 +331,7 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
 
   return <section aria-labelledby="audio-restoration-title" className="audio-restoration" data-audio-state={status.phase}>
     <h2 id="audio-restoration-title">Audio restoration A/B</h2>
+    {locked && <p role="status" data-audio-locked>Sign in to the DEV_ONLY host to continue. Audio requests are disabled while disconnected.</p>}
     <p className="audio-scope">DEV_ONLY local denoise, declip and dehum with FFmpeg. The source is never modified: a restoration is a new version. Every figure is measured by the host; no perceptual-quality, rights or approval claim.</p>
 
     <p role={status.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={status.phase === "loading"} data-audio-engine-status>

@@ -157,7 +157,7 @@ class MediaDevExplorerResumableUploadLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_RU_BROWSER_TOKEN", token);
+            env.put("MEDIA_DEV_RU_OIDC_TEST_ACCESS_TOKEN", token);
             env.put("MEDIA_DEV_RU_FILE_V1", work.resolve("browser-v1.mp4").toString());
             env.put("MEDIA_DEV_RU_FILE_V2", work.resolve("browser-v2.mp4").toString());
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));

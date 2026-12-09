@@ -8,7 +8,10 @@ import {
   type DevAudioCompareRequest, type DevAudioHostResponse, type DevAudioRestorationPort,
 } from "./devAudioRestoration";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.removeItem("media.dev.audio-restoration.request-attempts.v1");
+});
 
 const SRC_SHA = "a".repeat(64);
 const OUT_SHA = "b".repeat(64);
@@ -66,7 +69,7 @@ const ids = (): (() => string) => { let n = 0; return () => `audio-req-${++n}`; 
 
 async function mounted(port: FakePort, locked = false, digest?: (bytes: Uint8Array) => Promise<string>) {
   render(React.createElement(DevAudioRestorationPanel, { audio: asPort(port), locked, newRequestId: ids(), ...(digest ? { digest } : {}) }));
-  await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+  if (!locked) await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
 }
 const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const fillSource = () => { set("Source artifact id", "src-1"); set("Source opaque version ID", SRC_VERSION); };
@@ -282,6 +285,122 @@ describe("DevAudioRestorationPanel", () => {
     await mounted(port, true);
     expect(screen.getByRole("button", { name: "Restore and measure" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("Source artifact id").matches(":disabled")).toBe(true);
+  });
+
+  it("retains the unknown restore request id while locked and after replacing the session client", async () => {
+    const requestId = ids();
+    const firstPort = fakePort({ restore: vi.fn(() => Promise.reject(
+      new DevAudioHostError("AUDIO_RESTORATION_OUTCOME_UNKNOWN", 503, "unknown"))) });
+    const disconnectedPort = fakePort();
+    const reauthenticatedPort = fakePort();
+    const view = render(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(firstPort), locked: false, newRequestId: requestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-failure-code='AUDIO_RESTORATION_OUTCOME_UNKNOWN']")).toBeTruthy());
+
+    view.rerender(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(disconnectedPort), locked: true, newRequestId: requestId,
+    }));
+    expect(screen.getByText("Sign in to the DEV_ONLY host to continue. Audio requests are disabled while disconnected.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore and measure" }).hasAttribute("disabled")).toBe(true);
+    expect(disconnectedPort.getStatus).not.toHaveBeenCalled();
+
+    view.rerender(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(reauthenticatedPort), locked: false, newRequestId: requestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-audio-result]")).toBeTruthy());
+    expect(firstPort.restore.mock.calls[0]![0].requestId).toBe("audio-req-1");
+    expect(reauthenticatedPort.restore.mock.calls[0]![0].requestId).toBe("audio-req-1");
+  });
+
+  it("reuses only persisted operation IDs after document reload and changes ID for changed restore input", async () => {
+    const storageKey = "media.dev.audio-restoration.request-attempts.v1";
+    window.sessionStorage.removeItem(storageKey);
+    let nextId = 0;
+    const newRequestId = () => `audio-req-${++nextId}`;
+    const firstPort = fakePort({ compare: vi.fn(() => Promise.reject(
+      new DevAudioHostError("AUDIO_COMPARISON_OUTCOME_UNKNOWN", 503, "unknown"))) });
+    const firstPage = render(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(firstPort), newRequestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-comparison-pending]")).toBeTruthy());
+    expect(firstPort.restore.mock.calls[0]![0].requestId).toBe("audio-req-1");
+    expect(firstPort.compare.mock.calls[0]![0].requestId).toBe("audio-req-2");
+    const saved = JSON.parse(window.sessionStorage.getItem(storageKey)!) as Record<string, unknown>;
+    expect(Object.keys(saved).sort()).toEqual(["compare", "restore"]);
+    expect(saved.restore).toEqual({ fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u), requestId: "audio-req-1" });
+    expect(saved.compare).toEqual({ fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u), requestId: "audio-req-2" });
+    expect(JSON.stringify(saved)).not.toContain("accessToken");
+    expect(JSON.stringify(saved)).not.toContain("src-1");
+
+    firstPage.unmount(); // Model the full OIDC redirect/callback document replacement.
+    const reauthenticatedPort = fakePort();
+    render(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(reauthenticatedPort), newRequestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-audio-result]")).toBeTruthy());
+    expect(reauthenticatedPort.restore.mock.calls[0]![0].requestId).toBe("audio-req-1");
+    expect(reauthenticatedPort.compare.mock.calls[0]![0].requestId).toBe("audio-req-2");
+
+    const changedPayloadPort = fakePort({ restore: vi.fn(() => Promise.reject(
+      new DevAudioHostError("AUDIO_PARAMETERS_INVALID", 422, "changed request"))) });
+    cleanup();
+    render(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(changedPayloadPort), newRequestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    fillSource();
+    set("Remove mains hum", "60");
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-failure-code='AUDIO_PARAMETERS_INVALID']")).toBeTruthy());
+    expect(changedPayloadPort.restore.mock.calls[0]![0].requestId).toBe("audio-req-3");
+    expect(changedPayloadPort.restore.mock.calls[0]![0].requestId).not.toBe(firstPort.restore.mock.calls[0]![0].requestId);
+    expect(changedPayloadPort.compare).not.toHaveBeenCalled();
+  });
+
+  it("ignores a malformed restore entry while retaining an unrelated valid comparison ID", async () => {
+    const storageKey = "media.dev.audio-restoration.request-attempts.v1";
+    const compareInput = JSON.stringify(["src-1", SRC_VERSION, "out-1", OUT_VERSION, "", "", null]);
+    const digest = new Uint8Array(await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(compareInput)));
+    const fingerprint = `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    window.sessionStorage.setItem(storageKey, JSON.stringify({
+      restore: { fingerprint: "sha256:malformed", requestId: "bad id" },
+      compare: { fingerprint, requestId: "compare-keep" },
+    }));
+    const port = fakePort();
+    const view = render(React.createElement(DevAudioRestorationPanel, {
+      audio: asPort(port), newRequestId: () => "restore-new",
+    }));
+    await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-audio-result]")).toBeTruthy());
+    expect(port.restore.mock.calls[0]![0].requestId).toBe("restore-new");
+    expect(port.compare.mock.calls[0]![0].requestId).toBe("compare-keep");
+    expect(window.sessionStorage.getItem(storageKey)).not.toContain("bad id");
+    view.unmount();
+  });
+
+  it("does not dispatch a restoration when tab storage is unavailable", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("quota exceeded", "QuotaExceededError"); });
+    const port = fakePort();
+    await mounted(port);
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-failure-code='RETRY_STATE_UNAVAILABLE']")).toBeTruthy());
+    expect(port.restore).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-failure-code='RETRY_STATE_UNAVAILABLE']")!.textContent).toContain("request was not sent");
   });
 
   describe("A/B player", () => {
