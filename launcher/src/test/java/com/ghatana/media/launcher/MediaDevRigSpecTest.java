@@ -62,6 +62,7 @@ class MediaDevRigSpecTest {
         assertThat(rig.sourceVersions()).extracting(SpatialRigEngine.SourceVersionRef::artifactId)
                 .containsExactly("authored-rig-spec");
         assertThat(parsed.time(7)).isEqualTo(SpatialRigEngine.RationalTime.of(7, 24));
+        assertThat(rig.coordinateFrame().identity()).isEqualTo("urn:media:frame:glb@v1");
         assertThat(rig.coordinateFrame().handedness()).isEqualTo(SpatialRigEngine.Handedness.RIGHT_HANDED);
         // canonical form is order independent: a re-ordered but equal spec has the same digest
         Map<String, Object> reordered = new LinkedHashMap<>();

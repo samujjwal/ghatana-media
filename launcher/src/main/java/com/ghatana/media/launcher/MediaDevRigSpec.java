@@ -53,7 +53,7 @@ final class MediaDevRigSpec {
     static final int MAX_FLOOR_TILES = 32;
     static final long MAX_PIXELS = 33_554_432L;
     static final double MAX_COORDINATE = 1_000.0;
-    static final String FRAME_REF = "frame:media-dev-rig";
+    static final String FRAME_REF = "urn:media:frame:glb";
     static final String FRAME_VERSION = "v1";
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
