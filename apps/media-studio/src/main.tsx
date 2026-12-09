@@ -226,7 +226,7 @@ function App(): React.ReactElement {
 
   const projectProjection: FirstUseProjectProjection = { view: "find-projects", accessState: access, workspaceName: selectedWorkspaceId && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId ? context.workspaceName : undefined, selectedAuthorizedWorkspaceId: selectedWorkspaceId ?? undefined, projects: access === "resolved" ? projects?.map((project) => ({ id: project.projectId, name: project.title })) : undefined, message: projectMessage, projectNameDraft: draft };
   const requestId = React.useMemo(() => `create-${crypto.randomUUID()}`, [context?.selectedAuthorizedWorkspaceId, draft]);
-  const action = context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" ? { id: "media.action.create-project", label: "Create project", enabled: true, payload: { selectedAuthorizedWorkspaceId: context.selectedAuthorizedWorkspaceId, title: draft, requestId }, subjectRefs: [`workspace:${context.selectedAuthorizedWorkspaceId}`, `project-create:${requestId}`] } : { id: "media.action.create-project", label: "Create project", enabled: false };
+  const action = context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId ? { id: "media.action.create-project", label: "Create project", enabled: true, payload: { selectedAuthorizedWorkspaceId: context.selectedAuthorizedWorkspaceId, title: draft, requestId }, subjectRefs: [`workspace:${context.selectedAuthorizedWorkspaceId}`, `project-create:${requestId}`] } : { id: "media.action.create-project", label: "Create project", enabled: false };
   const callbackWorkspaceEpoch = workspaceRequestEpoch.current;
   const callbackProjectReadEpoch = projectReadEpoch.current;
   React.useEffect(() => {

@@ -8,17 +8,134 @@ import {
 } from "@audio-video/ui/screens";
 
 type JsonRecord = Record<string, unknown>;
+type ReviewCommentRequest = Parameters<DevProjectOutputsPort["addReviewComment"]>[1];
+type ReviewAssignRequest = Parameters<DevProjectOutputsPort["assignReviewer"]>[1];
+type ReviewRevokeRequest = Parameters<DevProjectOutputsPort["revokeReviewAssignment"]>[2];
+type ReviewDecisionRequest = Parameters<DevProjectOutputsPort["recordReviewDecision"]>[1];
 const isRecord = (value: unknown): value is JsonRecord =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const OPAQUE_ARTIFACT_VERSION = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
+const REVIEW_COMMENT_KEYS = new Set(["requestId", "expectedCaseRevision", "text", "disposition"]);
+const REVIEW_ASSIGN_KEYS = new Set([
+  "requestId", "expectedCaseRevision", "reviewerPrincipalId", "scopes", "expiresAt",
+]);
+const REVIEW_REVOKE_KEYS = new Set(["requestId", "expectedCaseRevision"]);
+const REVIEW_DECISION_KEYS = new Set([
+  "requestId", "expectedCaseRevision", "decision", "reason", "confirmed", "scope",
+]);
+const REVIEW_SCOPES = new Set(["QUALITY", "RIGHTS", "PROVENANCE", "APPROVAL"]);
 
 function pathSegment(value: string, label: string): string {
   if (!OPAQUE_ID.test(value)) {
     throw new DevOutputsHostError("INVALID_REQUEST", 400, `${label} must be a bounded opaque identifier.`);
   }
   return encodeURIComponent(value);
+}
+
+function exactReviewCommentRequest(value: ReviewCommentRequest): ReviewCommentRequest {
+  const candidate: unknown = value;
+  if (!isRecord(candidate)) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review comment requests accept only requestId, expectedCaseRevision, text, and disposition.");
+  }
+  const keys = Object.keys(candidate);
+  if (keys.length !== REVIEW_COMMENT_KEYS.size || keys.some((key) => !REVIEW_COMMENT_KEYS.has(key))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review comment requests accept only requestId, expectedCaseRevision, text, and disposition.");
+  }
+  if (typeof candidate.requestId !== "string" || !OPAQUE_ID.test(candidate.requestId)
+    || !Number.isSafeInteger(candidate.expectedCaseRevision) || Number(candidate.expectedCaseRevision) < 0
+    || typeof candidate.text !== "string"
+    || !["OPEN", "RESOLVED", "NEEDS_OWNER_RESPONSE"].includes(String(candidate.disposition))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400, "Review comment request is invalid.");
+  }
+  return {
+    requestId: candidate.requestId,
+    expectedCaseRevision: candidate.expectedCaseRevision as number,
+    text: candidate.text,
+    disposition: candidate.disposition as ReviewCommentRequest["disposition"],
+  };
+}
+
+function exactReviewDecisionRequest(value: ReviewDecisionRequest): ReviewDecisionRequest {
+  const candidate: unknown = value;
+  if (!isRecord(candidate)) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review decisions accept only requestId, expectedCaseRevision, decision, reason, confirmed, and scope.");
+  }
+  const keys = Object.keys(candidate);
+  if (keys.length !== REVIEW_DECISION_KEYS.size || keys.some((key) => !REVIEW_DECISION_KEYS.has(key))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review decisions accept only requestId, expectedCaseRevision, decision, reason, confirmed, and scope.");
+  }
+  if (typeof candidate.requestId !== "string" || !OPAQUE_ID.test(candidate.requestId)
+    || !Number.isSafeInteger(candidate.expectedCaseRevision) || Number(candidate.expectedCaseRevision) < 0
+    || !["ACCEPT", "REJECT", "REQUEST_CHANGES", "DEFER"].includes(String(candidate.decision))
+    || typeof candidate.reason !== "string" || candidate.confirmed !== true
+    || !["QUALITY", "RIGHTS", "PROVENANCE", "APPROVAL"].includes(String(candidate.scope))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400, "Review decision request is invalid.");
+  }
+  return {
+    requestId: candidate.requestId,
+    expectedCaseRevision: candidate.expectedCaseRevision as number,
+    decision: candidate.decision as ReviewDecisionRequest["decision"],
+    reason: candidate.reason,
+    confirmed: true,
+    scope: candidate.scope as ReviewDecisionRequest["scope"],
+  };
+}
+
+function exactReviewAssignRequest(value: ReviewAssignRequest): ReviewAssignRequest {
+  const candidate: unknown = value;
+  if (!isRecord(candidate)) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review assignments accept only requestId, expectedCaseRevision, reviewerPrincipalId, scopes, and expiresAt.");
+  }
+  const keys = Object.keys(candidate);
+  if (keys.length !== REVIEW_ASSIGN_KEYS.size || keys.some((key) => !REVIEW_ASSIGN_KEYS.has(key))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review assignments accept only requestId, expectedCaseRevision, reviewerPrincipalId, scopes, and expiresAt.");
+  }
+  const scopes = candidate.scopes;
+  if (typeof candidate.requestId !== "string" || !OPAQUE_ID.test(candidate.requestId)
+    || !Number.isSafeInteger(candidate.expectedCaseRevision) || Number(candidate.expectedCaseRevision) < 0
+    || typeof candidate.reviewerPrincipalId !== "string" || !OPAQUE_ID.test(candidate.reviewerPrincipalId)
+    || !Array.isArray(scopes) || scopes.length === 0 || scopes.length > REVIEW_SCOPES.size
+    || scopes.some((scope) => typeof scope !== "string" || !REVIEW_SCOPES.has(scope))
+    || new Set(scopes).size !== scopes.length
+    || typeof candidate.expiresAt !== "string" || candidate.expiresAt.trim().length === 0) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400, "Review assignment request is invalid.");
+  }
+  return {
+    requestId: candidate.requestId,
+    expectedCaseRevision: candidate.expectedCaseRevision as number,
+    reviewerPrincipalId: candidate.reviewerPrincipalId,
+    scopes: [...scopes] as ReviewAssignRequest["scopes"],
+    expiresAt: candidate.expiresAt,
+  };
+}
+
+function exactReviewRevokeRequest(value: ReviewRevokeRequest): ReviewRevokeRequest {
+  const candidate: unknown = value;
+  if (!isRecord(candidate)) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review revocations accept only requestId and expectedCaseRevision.");
+  }
+  const keys = Object.keys(candidate);
+  if (keys.length !== REVIEW_REVOKE_KEYS.size || keys.some((key) => !REVIEW_REVOKE_KEYS.has(key))) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400,
+      "Review revocations accept only requestId and expectedCaseRevision.");
+  }
+  if (typeof candidate.requestId !== "string" || !OPAQUE_ID.test(candidate.requestId)
+    || !Number.isSafeInteger(candidate.expectedCaseRevision) || Number(candidate.expectedCaseRevision) < 0) {
+    throw new DevOutputsHostError("INVALID_REQUEST", 400, "Review revocation request is invalid.");
+  }
+  return {
+    requestId: candidate.requestId,
+    expectedCaseRevision: candidate.expectedCaseRevision as number,
+  };
 }
 
 function readErrorEnvelope(payload: unknown): { code: string; message: string; details?: JsonRecord } {
@@ -172,15 +289,18 @@ export function createMediaStudioDevProjectOutputsPort(
       `/dev/v1/projects/${pathSegment(projectId, "projectId")}/renders/${pathSegment(renderId, "renderId")}`, "GET"),
     openReview: (subject) => request("/dev/v1/reviews", "POST", { subject }),
     getReview: (reviewCaseId) => request(`/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}`, "GET"),
-    addReviewComment: (reviewCaseId, payload) => request(
-      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/comments`, "POST", payload),
-    recordReviewDecision: (reviewCaseId, payload) => request(
-      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/decisions`, "POST", payload),
-    assignReviewer: (reviewCaseId, payload) => request(
-      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/assignments`, "POST", payload),
-    revokeReviewAssignment: (reviewCaseId, assignmentId, payload) => request(
+    addReviewComment: async (reviewCaseId, payload) => request(
+      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/comments`, "POST",
+      exactReviewCommentRequest(payload)),
+    recordReviewDecision: async (reviewCaseId, payload) => request(
+      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/decisions`, "POST",
+      exactReviewDecisionRequest(payload)),
+    assignReviewer: async (reviewCaseId, payload) => request(
+      `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/assignments`, "POST",
+      exactReviewAssignRequest(payload)),
+    revokeReviewAssignment: async (reviewCaseId, assignmentId, payload) => request(
       `/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}/assignments/${pathSegment(assignmentId, "assignmentId")}/revoke`,
-      "POST", payload),
+      "POST", exactReviewRevokeRequest(payload)),
     requestExport: (exportRequest: DevExportRequest) => request("/dev/v1/exports", "POST", exportRequest),
     getExport: (requestId: string) => request(`/dev/v1/exports/${pathSegment(requestId, "requestId")}`, "GET"),
     readArtifactContent,

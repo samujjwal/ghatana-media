@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaActionPort, MediaContextPort, MediaDataPort } from "@audio-video/ui/ports";
 import { createVerifiedStudioCanonicalClient } from "../src/verified-canonical-client";
@@ -59,7 +59,14 @@ describe("Media Studio canonical job lookup", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Refresh canonical status" }));
 
-    expect(await screen.findByText("Terminal status observed: COMPLETED (version 3).")).toBeTruthy();
+    expect(await screen.findByText("Terminal status observed: COMPLETED (version 3)."))
+      .toBeTruthy();
+    const canonicalStatusRegion = screen.getByRole("region", { name: "Canonical status read" });
+    const terminalStatus = within(canonicalStatusRegion).getByRole("status");
+    expect(terminalStatus.textContent).toBe("Terminal status observed: COMPLETED (version 3).");
+    expect(terminalStatus.getAttribute("aria-live")).toBe("polite");
+    expect(terminalStatus.getAttribute("aria-atomic")).toBe("true");
+    expect(terminalStatus.getAttribute("data-state")).toBe("observed");
     expect(screen.getByText("request-7")).toBeTruthy();
     const [input, init] = fetchImpl.mock.calls[0]!;
     expect(new URL(String(input)).pathname).toBe("/api/v1/jobs/job-7");
@@ -85,7 +92,15 @@ describe("Media Studio canonical job lookup", () => {
     fireEvent.change(screen.getByLabelText("Exact Media job ID"), { target: { value: "job-hidden" } });
     fireEvent.click(screen.getByRole("button", { name: "Load job status" }));
     fireEvent.click(screen.getByRole("button", { name: "Refresh canonical status" }));
-    expect(await screen.findByText("Canonical job status is unknown. Reconcile the same job before taking another action.")).toBeTruthy();
+    expect(await screen.findByText("Canonical job status is unknown. Reconcile the same job before taking another action."))
+      .toBeTruthy();
+    const canonicalStatusRegion = screen.getByRole("region", { name: "Canonical status read" });
+    const unknownStatus = within(canonicalStatusRegion).getByRole("status");
+    expect(unknownStatus.textContent)
+      .toBe("Canonical job status is unknown. Reconcile the same job before taking another action.");
+    expect(unknownStatus.getAttribute("aria-live")).toBe("polite");
+    expect(unknownStatus.getAttribute("aria-atomic")).toBe("true");
+    expect(unknownStatus.getAttribute("data-state")).toBe("unknown");
     expect(screen.queryByText("request-7")).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });

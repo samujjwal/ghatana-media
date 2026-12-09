@@ -67,6 +67,16 @@ final class MediaDevMasterRuntime {
     static final int MAX_STEM_BYTES = 8 * 1024 * 1024;
     static final long MAX_AGGREGATE_BYTES = 32L * 1024 * 1024;
     static final int MAX_DOCUMENT_BYTES = 1024 * 1024;
+    private static final String FLAC_VERIFICATION =
+            "decoded by FFmpeg and compared sample for sample with the WAV: identical";
+    private static final Set<String> MASTER_REPORT_FIELDS = Set.of(
+            "schema", "scope", "specSha256", "request", "resolvedDurationFrames", "format", "stems", "sources",
+            "target", "measurement", "outputs", "sourceClockEvidence", "rightsDecision", "engine", "claims");
+    private static final Set<String> MASTER_SHARED_EVIDENCE_FIELDS = Set.of(
+            "scope", "specSha256", "format", "stems", "sources", "target", "measurement", "rightsDecision",
+            "engine", "claims");
+    private static final Set<String> MASTER_OUTPUT_BASE_FIELDS = Set.of(
+            "artifactId", "artifactVersionId", "canonicalRef", "sha256", "bytes", "contentType");
     private static final Duration ENCODE_TIMEOUT = Duration.ofMinutes(2);
     private static final Set<String> WAV_TYPES = Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave");
     // Map keys are sorted so every digest and stored document is independent of Map implementation and JVM instance
@@ -644,7 +654,7 @@ final class MediaDevMasterRuntime {
                         "sha256", wavSha, "bytes", wav.length, "contentType", "audio/wav"),
                 "flac", Map.of("artifactId", flacArtifact.artifactId(), "artifactVersionId", flacArtifact.versionId(),
                         "sha256", flacSha, "bytes", flac.length, "contentType", "audio/flac",
-                        "verification", "decoded by FFmpeg and compared sample for sample with the WAV: identical")));
+                        "verification", FLAC_VERIFICATION)));
         Map<String, Object> clockReceipt = new LinkedHashMap<>(sourceClockEvidence);
         clockReceipt.put("source", MediaDevSourceClockEvidence.artifactRef(wavArtifact));
         document.put("sourceClockEvidence", Map.copyOf(clockReceipt));
@@ -708,11 +718,7 @@ final class MediaDevMasterRuntime {
         if (wav.isEmpty() || flac.isEmpty()) return Optional.empty();
 
         Map<String, Object> document = readDocument(tenantId, principalId, saved);
-        if (!SCHEMA_REPORT.equals(document.get("schema")) || !specSha.equals(document.get("specSha256"))
-                || !(document.get("outputs") instanceof Map<?, ?> outputs)
-                || !matchesDocumentOutput(outputs.get("wav"), wav.orElseThrow())
-                || !matchesDocumentOutput(outputs.get("flac"), flac.orElseThrow())
-                || !matchesPublishedMeasurement(document, saved, wav.orElseThrow(), flac.orElseThrow())) {
+        if (!matchesMasterReport(document, saved, wav.orElseThrow(), flac.orElseThrow(), specSha)) {
             return Optional.empty();
         }
         return Optional.of(new MasterResult(wav.orElseThrow(), flac.orElseThrow(), saved, document, true));
@@ -732,27 +738,64 @@ final class MediaDevMasterRuntime {
         if (wav.isEmpty() || flac.isEmpty()) return Optional.empty();
 
         Map<String, Object> document = readDocument(tenantId, principalId, saved);
-        if (!SCHEMA_REPORT.equals(document.get("schema")) || !specSha.equals(document.get("specSha256"))
-                || !(document.get("outputs") instanceof Map<?, ?> outputs)
-                || !matchesDocumentOutput(outputs.get("wav"), wav.orElseThrow())
-                || !matchesDocumentOutput(outputs.get("flac"), flac.orElseThrow())
-                || !matchesPublishedMeasurement(document, saved, wav.orElseThrow(), flac.orElseThrow())) {
+        if (!matchesMasterReport(document, saved, wav.orElseThrow(), flac.orElseThrow(), specSha)) {
             return Optional.empty();
         }
         return Optional.of(new MasterResult(wav.orElseThrow(), flac.orElseThrow(), saved, document, true));
     }
 
+    private static boolean matchesMasterReport(Map<String, Object> document, MediaArtifact report,
+                                               MediaArtifact wav, MediaArtifact flac, String specSha) {
+        if (!MASTER_REPORT_FIELDS.equals(document.keySet()) || !SCHEMA_REPORT.equals(document.get("schema"))
+                || !specSha.equals(document.get("specSha256"))) return false;
+
+        for (String field : MASTER_SHARED_EVIDENCE_FIELDS) {
+            Object value = document.get(field);
+            if (!jsonEquivalent(value, report.metadata().get(field))
+                    || !jsonEquivalent(value, wav.metadata().get(field))
+                    || !jsonEquivalent(value, flac.metadata().get(field))) return false;
+        }
+        if (!jsonEquivalent(document.get("sourceClockEvidence"), report.metadata().get("sourceClockEvidence"))) {
+            return false;
+        }
+
+        if (!(document.get("request") instanceof Map<?, ?> requestDocument)
+                || !(document.get("resolvedDurationFrames") instanceof Number resolvedFrames)
+                || !isExactWholeNumber(resolvedFrames)
+                || !(document.get("format") instanceof Map<?, ?> format)
+                || !(format.get("frames") instanceof Number formatFrames)
+                || !isExactWholeNumber(formatFrames)
+                || resolvedFrames.longValue() != formatFrames.longValue()) return false;
+        try {
+            Map<String, Object> requestBody = new LinkedHashMap<>();
+            requestDocument.forEach((key, value) -> {
+                if (!(key instanceof String name)) throw new IllegalArgumentException("request keys must be strings");
+                requestBody.put(name, value);
+            });
+            requestBody.put("requestId", "master-readback-validation");
+            MediaDevMasterSpec.Master parsed = MediaDevMasterSpec.parseMaster(requestBody);
+            if (!jsonEquivalent(parsed.canonical(), requestDocument)) return false;
+            Map<String, Object> canonical = parsed.canonical();
+            canonical.put("resolvedDurationFrames", resolvedFrames.intValue());
+            if (!specSha.equals(MediaDevProjectRenderRuntime.sha256Hex(json(canonical)))) return false;
+        } catch (RuntimeException invalidRequest) {
+            return false;
+        }
+
+        if (!(document.get("outputs") instanceof Map<?, ?> outputs)
+                || !Set.of("wav", "flac").equals(outputs.keySet())
+                || !matchesDocumentOutput(outputs.get("wav"), wav, false)
+                || !matchesDocumentOutput(outputs.get("flac"), flac, true)
+                || !matchesPublishedMeasurement(document, report, wav, flac)) return false;
+        return true;
+    }
+
     private static boolean matchesPublishedMeasurement(
             Map<String, Object> document, MediaArtifact report, MediaArtifact wav, MediaArtifact flac) {
-        JsonNode measurement = JSON.valueToTree(document.get("measurement"));
-        if (!measurement.isObject()) return false;
-        java.util.Comparator<JsonNode> equivalentValues = (left, right) -> {
-            if (left.isNumber() && right.isNumber()) return left.decimalValue().compareTo(right.decimalValue());
-            return left.equals(right) ? 0 : 1;
-        };
-        return measurement.equals(equivalentValues, JSON.valueToTree(report.metadata().get("measurement")))
-                && measurement.equals(equivalentValues, JSON.valueToTree(wav.metadata().get("measurement")))
-                && measurement.equals(equivalentValues, JSON.valueToTree(flac.metadata().get("measurement")));
+        return JSON.valueToTree(document.get("measurement")).isObject()
+                && jsonEquivalent(document.get("measurement"), report.metadata().get("measurement"))
+                && jsonEquivalent(document.get("measurement"), wav.metadata().get("measurement"))
+                && jsonEquivalent(document.get("measurement"), flac.metadata().get("measurement"));
     }
 
     private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind, String specSha) {
@@ -771,11 +814,35 @@ final class MediaDevMasterRuntime {
         return found;
     }
 
-    private static boolean matchesDocumentOutput(Object value, MediaArtifact artifact) {
-        return value instanceof Map<?, ?> ref && matchesArtifactReference(ref, artifact)
-                && artifact.contentType().equals(ref.get("contentType"))
-                && ref.get("bytes") instanceof Number bytes
-                && bytes.longValue() == artifact.sizeBytes() && bytes.doubleValue() == artifact.sizeBytes();
+    private static boolean matchesDocumentOutput(Object value, MediaArtifact artifact, boolean flac) {
+        if (!(value instanceof Map<?, ?> ref)) return false;
+        Set<String> expectedFields = flac ? Set.of("artifactId", "artifactVersionId", "sha256", "bytes",
+                "contentType", "verification") : MASTER_OUTPUT_BASE_FIELDS;
+        if (!expectedFields.equals(ref.keySet()) || !matchesArtifactReference(ref, artifact)
+                || !artifact.contentType().equals(ref.get("contentType"))
+                || !(ref.get("bytes") instanceof Number bytes)
+                || !isExactWholeNumber(bytes) || bytes.longValue() != artifact.sizeBytes()) return false;
+        return flac ? FLAC_VERIFICATION.equals(ref.get("verification"))
+                : MediaArtifactVersionReference.from(artifact).canonicalRef().equals(ref.get("canonicalRef"));
+    }
+
+    private static boolean isExactWholeNumber(Number value) {
+        try {
+            new java.math.BigDecimal(value.toString()).longValueExact();
+            return true;
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean jsonEquivalent(Object left, Object right) {
+        JsonNode leftNode = JSON.valueToTree(left);
+        JsonNode rightNode = JSON.valueToTree(right);
+        java.util.Comparator<JsonNode> equivalentValues = (first, second) -> {
+            if (first.isNumber() && second.isNumber()) return first.decimalValue().compareTo(second.decimalValue());
+            return first.equals(second) ? 0 : 1;
+        };
+        return leftNode.equals(equivalentValues, rightNode);
     }
 
     private static boolean matchesArtifactReference(Map<?, ?> ref, MediaArtifact artifact) {

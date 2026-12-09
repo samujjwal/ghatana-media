@@ -1,6 +1,7 @@
 package com.ghatana.media.provider.aws;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
@@ -86,6 +87,43 @@ class PostgresqlMediaJobStoreMetricsTest {
                 assertThat(restarted.countByStatus(JobStatus.OUTCOME_UNKNOWN)).isEqualTo(1);
                 assertThat(restarted.countOverdueLeases(Instant.now())).isEqualTo(1);
                 assertThat(restartedOutbox.countOverdueClaims(Instant.now())).isEqualTo(1);
+            }
+        }
+    }
+
+    @Test
+    void workloadDelegationReferencesAreAttemptBoundImmutableAndDurableAcrossStoreRecreation() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-workload-ref-" + suffix;
+        try (S3Client client = s3Client()) {
+            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        String tenant = "tenant-workload-ref-" + suffix;
+        String artifactId = "artifact-workload-ref-" + suffix;
+        String workspaceId = "workspace-workload-ref-" + suffix;
+        String jobId = "job-workload-ref-" + suffix;
+        String delegationRef = "shared-delegation-reference-" + suffix;
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(integrationEnvironment(bucket));
+             PostgresqlMediaJobStore initial = new PostgresqlMediaJobStore()) {
+            seedArtifact(tenant, artifactId, "INTERNAL");
+            ProcessingJob accepted = new ProcessingJob(
+                    jobId, "request-workload-ref-" + suffix, tenant, "principal-a", artifactId, JobType.VISION,
+                    "provider-a", JobStatus.ACCEPTED, Instant.now(), null, null, Map.of(), "", 1, "",
+                    REQUEST_FINGERPRINT);
+            initial.create(accepted, REQUEST_FINGERPRINT, null, null, null, workspaceId);
+
+            assertThat(initial.supportsWorkloadDelegationReferences()).isTrue();
+            initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
+            initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
+            assertThat(initial.workloadDelegationReference(tenant, jobId, 1)).contains(delegationRef);
+            assertThatThrownBy(() -> initial.persistWorkloadDelegationReference(
+                    tenant, jobId, 1, "different-delegation-reference-" + suffix))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("cannot change");
+            assertThat(initial.workloadDelegationReference(tenant, jobId, 2)).isEmpty();
+
+            try (PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore()) {
+                assertThat(restarted.workloadDelegationReference(tenant, jobId, 1)).contains(delegationRef);
             }
         }
     }

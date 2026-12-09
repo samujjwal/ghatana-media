@@ -28,8 +28,9 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authenticated
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -41,8 +42,10 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketRequest;
 
+import java.net.URI;
 import java.sql.DriverManager;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,18 +60,28 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /** Real PostgreSQL projection/feed coverage for the one-shot subscriber's committed-ACK/lost-response recovery. */
 @Tag("integration")
 @Testcontainers(disabledWithoutDocker = true)
 class MediaNativeLifecycleSubscriberLostAckIT {
+    private static final String S3_IMAGE =
+            "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329";
+    private static final String S3_ACCESS_KEY = "media-subscriber-test";
+    private static final String S3_SECRET_KEY = "media-subscriber-test-secret-0123456789";
+    private static final int S3_API_PORT = 9000;
+
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+    private static final GenericContainer<?> SILO = new GenericContainer<>(DockerImageName.parse(S3_IMAGE))
+            .withEnv("MINIO_ROOT_USER", S3_ACCESS_KEY)
+            .withEnv("MINIO_ROOT_PASSWORD", S3_SECRET_KEY)
+            .withCommand("server", "/data", "--console-address", ":9001")
+            .withExposedPorts(S3_API_PORT)
+            .waitingFor(Wait.forHttp("/minio/health/ready").forPort(S3_API_PORT).forStatusCode(200)
+                    .withStartupTimeout(Duration.ofSeconds(90)));
 
     private static final String SUBSCRIPTION = MediaNativeLifecycleSubscriberService.SUBSCRIPTION_ID;
     private static final String FEED_TOKEN_KEY = "native-feed-token-key-0123456789abcdef";
@@ -256,13 +269,13 @@ class MediaNativeLifecycleSubscriberLostAckIT {
         environment.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
         environment.put("MEDIA_POSTGRES_POOL_SIZE", "4");
         environment.put("MEDIA_S3_BUCKET", bucket);
-        environment.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
-        environment.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
+        environment.put("MEDIA_S3_ENDPOINT", s3Endpoint().toString());
+        environment.put("MEDIA_S3_REGION", Region.US_EAST_1.id());
         environment.put("MEDIA_S3_PATH_STYLE", "true");
         environment.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_NATIVE_S3_ACCESS");
         environment.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_NATIVE_S3_SECRET");
-        environment.put("MEDIA_NATIVE_S3_ACCESS", LOCALSTACK.getAccessKey());
-        environment.put("MEDIA_NATIVE_S3_SECRET", LOCALSTACK.getSecretKey());
+        environment.put("MEDIA_NATIVE_S3_ACCESS", S3_ACCESS_KEY);
+        environment.put("MEDIA_NATIVE_S3_SECRET", S3_SECRET_KEY);
         environment.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_NATIVE_FEED_TOKEN_KEY");
         environment.put("MEDIA_NATIVE_FEED_TOKEN_KEY", FEED_TOKEN_KEY);
         environment.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_NATIVE_REDACTION_KEY");
@@ -285,12 +298,16 @@ class MediaNativeLifecycleSubscriberLostAckIT {
     }
 
     private static S3Client s3() {
-        return S3Client.builder().endpointOverride(LOCALSTACK.getEndpointOverride(S3))
-                .region(Region.of(LOCALSTACK.getRegion()))
+        return S3Client.builder().endpointOverride(s3Endpoint())
+                .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey())))
+                        AwsBasicCredentials.create(S3_ACCESS_KEY, S3_SECRET_KEY)))
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
                 .build();
+    }
+
+    private static URI s3Endpoint() {
+        return URI.create("http://" + SILO.getHost() + ":" + SILO.getMappedPort(S3_API_PORT));
     }
 
     private static long projectionReceiptCount(String tenant, String workspace) throws Exception {

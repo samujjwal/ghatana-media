@@ -202,7 +202,7 @@ class MediaHttpStreamIdentityTest {
                     "application/json", "subject-A", false, streamToken, new byte[0]);
             assertThat(closed.status()).as(closed.body()).isEqualTo(200);
             assertThat(JSON.readTree(closed.body()).path("state").asString()).isEqualTo("CLOSED");
-            assertThat(membershipGateway.lookups()).hasSize(4);
+            assertThat(membershipGateway.lookups()).hasSize(5);
             assertThat(membershipGateway.lookups()).allSatisfy(lookup -> {
                 assertThat(lookup.workspaceId()).isEqualTo(WORKSPACE);
                 assertThat(lookup.scopes()).containsExactly(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
@@ -370,7 +370,7 @@ class MediaHttpStreamIdentityTest {
             org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never()).reserveProviderClose(
                     org.mockito.ArgumentMatchers.any());
 
-            assertThat(membershipGateway.lookups()).hasSize(6);
+            assertThat(membershipGateway.lookups()).hasSize(7);
             assertThat(membershipGateway.lookups()).allSatisfy(lookup -> {
                 assertThat(lookup.workspaceId()).isEqualTo(WORKSPACE);
                 assertThat(lookup.scopes()).containsExactly(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
@@ -380,6 +380,78 @@ class MediaHttpStreamIdentityTest {
             assertThat(membershipGateway.lookups()).allSatisfy(
                     lookup -> assertThat(lookup.bearerToken()).isEqualTo(requestBearer));
             assertThat(streamStore.find(TENANT, sessionId).orElseThrow().toString()).doesNotContain(requestBearer);
+        } finally {
+            try {
+                if (server != null) server.stop(0);
+                if (projectTimeline != null) projectTimeline.close();
+                runtime.close();
+            } finally {
+                try (var paths = Files.walk(root)) {
+                    for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                        Files.deleteIfExists(path);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void streamFrameRevocationAfterPreBodyAuthorizationStopsBeforeFrameReservation() throws Exception {
+        var root = Files.createTempDirectory("media-http-stream-body-revocation-");
+        var provider = new LocalAudioProvider();
+        var streamStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.StreamStore());
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "test", 8093, 1_024, 128, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, true, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                streamStore,
+                null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+        var membershipGateway = new StreamMembershipGateway();
+        HttpServer server = null;
+        MediaDevProjectTimelineRuntime projectTimeline = null;
+        try {
+            StreamHttpServer http = streamHttpServer(runtime, membershipGateway);
+            server = http.server();
+            projectTimeline = http.projectTimeline();
+            HttpClient client = HttpClient.newHttpClient();
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + PRINCIPAL_A + "\","
+                    + "\"correlationId\":\"stream-body-revocation\",\"streamKind\":\"AUDIO\","
+                    + "\"providerHint\":\"" + provider.providerId() + "\",\"maximumBufferedBytes\":128,"
+                    + "\"leaseDuration\":\"PT30S\",\"metadata\":{}}";
+            Response opened = send(client, base, "POST", "/api/v1/streams", "application/json",
+                    "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
+            assertThat(opened.status()).as(opened.body()).isEqualTo(201);
+            JsonNode registration = JSON.readTree(opened.body());
+            String sessionId = registration.path("session").path("sessionId").asString();
+            String streamToken = registration.path("connectionToken").asString();
+            Response connected = send(client, base, "POST", "/api/v1/streams/" + sessionId + "/connect",
+                    "application/json", "subject-A", false, streamToken, new byte[0]);
+            assertThat(connected.status()).as(connected.body()).isEqualTo(200);
+
+            var beforeFrame = streamStore.find(TENANT, sessionId).orElseThrow();
+            org.mockito.Mockito.clearInvocations(streamStore);
+            membershipGateway.allowNextLookupThenDeny();
+            Response revokedDuringBody = send(client, base, "POST",
+                    "/api/v1/streams/" + sessionId + "/frames/0", "application/octet-stream",
+                    "subject-A", false, streamToken, new byte[] {1, 2, 3});
+
+            assertThat(revokedDuringBody.status()).as(revokedDuringBody.body()).isEqualTo(403);
+            assertThat(revokedDuringBody.body()).contains("WORKSPACE_ACCESS_DENIED");
+            assertThat(membershipGateway.lookups()).hasSize(4);
+            assertThat(membershipGateway.lookups()).allSatisfy(lookup -> {
+                assertThat(lookup.workspaceId()).isEqualTo(WORKSPACE);
+                assertThat(lookup.scopes()).containsExactly(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
+                assertThat(lookup.tenantId()).isEqualTo(TENANT);
+            });
+            assertThat(streamStore.find(TENANT, sessionId).orElseThrow()).isEqualTo(beforeFrame);
+            assertThat(provider.calls()).isZero();
+            org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never()).beginFrame(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(0L),
+                    org.mockito.ArgumentMatchers.anyString());
         } finally {
             try {
                 if (server != null) server.stop(0);
@@ -531,10 +603,16 @@ class MediaHttpStreamIdentityTest {
     private static final class StreamMembershipGateway implements IdentityContinuationGateway {
         private final AtomicReference<AuthGatewayClient.MembershipDecision> decision =
                 new AtomicReference<>(AuthGatewayClient.MembershipDecision.ALLOWED);
+        private final AtomicReference<AuthGatewayClient.MembershipDecision> decisionAfterNextAllowedLookup =
+                new AtomicReference<>();
         private final AtomicBoolean unavailable = new AtomicBoolean();
         private final List<MembershipLookup> lookups = new CopyOnWriteArrayList<>();
 
         void setDecision(AuthGatewayClient.MembershipDecision next) { decision.set(next); }
+        void allowNextLookupThenDeny() {
+            decision.set(AuthGatewayClient.MembershipDecision.ALLOWED);
+            decisionAfterNextAllowedLookup.set(AuthGatewayClient.MembershipDecision.DENIED);
+        }
         void setUnavailable(boolean value) { unavailable.set(value); }
         List<MembershipLookup> lookups() { return List.copyOf(lookups); }
         @Override public boolean isEnabled() { return true; }
@@ -550,8 +628,11 @@ class MediaHttpStreamIdentityTest {
                         current, null, List.of(), null, null));
             }
             Instant now = CLOCK.instant();
-            return Optional.of(new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(
-                    current, MEMBERSHIP_REVISION, request.requestedScopes(), now, now.plusSeconds(120)));
+            var outcome = new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(
+                    current, MEMBERSHIP_REVISION, request.requestedScopes(), now, now.plusSeconds(120));
+            AuthGatewayClient.MembershipDecision next = decisionAfterNextAllowedLookup.getAndSet(null);
+            if (next != null) decision.set(next);
+            return Optional.of(outcome);
         }
 
         @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(

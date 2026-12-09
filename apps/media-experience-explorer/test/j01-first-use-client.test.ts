@@ -56,12 +56,23 @@ describe("J-01 first-use destination", () => {
     expect(() => consumeJ01ReturnTarget(storage)).toThrow(/not allowed/u);
   });
 
-  it("reads only tenant and subject assertions from a JWT payload", () => {
+  it("derives Media's canonical OIDC principal from the issuer and subject claims", async () => {
     const encode = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
-    const token = `e30.${encode({ tenant_id: TENANT, sub: PRINCIPAL })}.signature`;
-    expect(readOidcIdentityAssertion(token)).toEqual({ tenantId: TENANT, principalId: PRINCIPAL });
-    expect(readOidcIdentityAssertion("opaque-token")).toBeNull();
-    expect(readOidcIdentityAssertion(`e30.${encode({ tenant_id: TENANT })}.signature`)).toBeNull();
+    const issuer = "https://issuer.example/realms/media";
+    const token = `e30.${encode({ iss: issuer, tenant_id: TENANT, sub: PRINCIPAL })}.signature`;
+    expect(await readOidcIdentityAssertion(token)).toEqual({
+      tenantId: TENANT,
+      principalId: `oidc:8cffc0540b3641c58d9a9636:${PRINCIPAL}`,
+    });
+    const emailSubject = "principal@example.com";
+    expect(await readOidcIdentityAssertion(`e30.${encode({ iss: issuer, tenant_id: TENANT, sub: emailSubject })}.signature`))
+      .toEqual({ tenantId: TENANT, principalId: `oidc:8cffc0540b3641c58d9a9636:${emailSubject}` });
+    const nonBreakingSpaceSubject = "\u00a0principal";
+    expect(await readOidcIdentityAssertion(`e30.${encode({ iss: issuer, tenant_id: TENANT, sub: nonBreakingSpaceSubject })}.signature`))
+      .toEqual({ tenantId: TENANT, principalId: `oidc:8cffc0540b3641c58d9a9636:${nonBreakingSpaceSubject}` });
+    expect(await readOidcIdentityAssertion(`e30.${encode({ iss: issuer, tenant_id: "t".repeat(129), sub: PRINCIPAL })}.signature`)).toBeNull();
+    expect(await readOidcIdentityAssertion("opaque-token")).toBeNull();
+    expect(await readOidcIdentityAssertion(`e30.${encode({ tenant_id: TENANT, sub: PRINCIPAL })}.signature`)).toBeNull();
   });
 });
 
@@ -90,7 +101,9 @@ describe("J-01 workspace and project host routes", () => {
     const denied = new J01FirstUseClient(() => SESSION, vi.fn(async () => new Response(null, { status: 403 })), () => 1_000);
     await expect(denied.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "DENIED" });
     const unconfirmed = new J01FirstUseClient(() => SESSION, vi.fn(async () => json({}, 200)), () => 1_000);
-    await expect(unconfirmed.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "UNKNOWN" });
+    await expect(unconfirmed.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "UNKNOWN", httpStatus: 200 });
+    const unauthenticated = new J01FirstUseClient(() => SESSION, vi.fn(async () => new Response(null, { status: 401 })), () => 1_000);
+    await expect(unauthenticated.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "UNKNOWN", httpStatus: 401 });
     const unavailable = new J01FirstUseClient(() => SESSION, vi.fn(async () => { throw new Error("offline"); }), () => 1_000);
     await expect(unavailable.confirmWorkspaceSelection(WORKSPACE)).rejects.toBeInstanceOf(J01ApiError);
     await expect(unavailable.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "UNKNOWN" });

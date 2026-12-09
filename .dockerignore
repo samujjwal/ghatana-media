@@ -26,3 +26,6 @@
 !modules/intelligence/multimodal-service/build/install/
 !modules/intelligence/multimodal-service/build/install/multimodal-service/
 !modules/intelligence/multimodal-service/build/install/multimodal-service/**
+!deploy/
+!deploy/local-dev/
+!deploy/local-dev/media-dev-entrypoint.sh

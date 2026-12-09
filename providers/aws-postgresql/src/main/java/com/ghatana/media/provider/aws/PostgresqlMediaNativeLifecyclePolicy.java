@@ -140,6 +140,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         AuthenticatedPrincipal authenticated = scope.principal();
         String operation = MediaNativeLifecycleFeedContracts.Operation.PROJECTION_APPLY.operationId();
         String targetType = "MEDIA_LIFECYCLE_PROJECTION";
+        String policyTargetId = subscriptionId;
         String correlationId = UUID.randomUUID().toString();
         PrincipalIdentity principal = new PrincipalIdentity(authenticated.tenantId(), authenticated.principalId(),
                 null, Set.of(), authenticated.authenticatedAt());
@@ -148,7 +149,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                 .tenantId(authenticated.tenantId())
                 .actionClass("WRITE_REVERSIBLE")
                 .targetType(targetType)
-                .targetId(event.eventRef())
+                .targetId(policyTargetId)
                 .criticality("HIGH")
                 .reversibility("REVERSIBLE")
                 .attributes(Map.ofEntries(
@@ -161,7 +162,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                         Map.entry("membershipExpiresAt", scope.membershipExpiresAt().toString()),
                         Map.entry("operation", operation),
                         Map.entry("policyTargetType", targetType),
-                        Map.entry("policyTargetId", event.eventRef()),
+                        Map.entry("policyTargetId", policyTargetId),
                         Map.entry("targetScope", subscriptionId),
                         Map.entry("subscriptionId", subscriptionId),
                         Map.entry("eventRef", event.eventRef()),

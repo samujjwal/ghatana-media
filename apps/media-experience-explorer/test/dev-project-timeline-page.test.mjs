@@ -76,9 +76,25 @@ test("DEV_ONLY browser transport is fixed to loopback Vite proxy and never persi
   assert.match(vite, /proxy\.on\("error"/u);
   assert.match(vite, /request\.method !== "POST" \|\| response\.destroyed \|\| response\.headersSent/u);
   assert.match(vite, /code:\s*"OUTCOME_UNKNOWN"/u);
-  assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/u);
+  assert.doesNotMatch(source, /(?:localStorage|sessionStorage)\.setItem\([^,]+,[^;]*(?:bearerToken|accessToken)/u);
+  assert.doesNotMatch(source, /localStorage|indexedDB/u);
   assert.doesNotMatch(source, /fetch\s*\(/u);
   assert.match(source, /baseUrl:\s*origin/u);
+});
+
+test("unresolved project-create identity survives same-tab reload or reauthentication without a token", async () => {
+  const source = await read("src/dev-project-timeline.ts");
+  assert.match(source, /PROJECT_CREATE_RECOVERY_KEY\s*=\s*"media\.dev\.project-create-recovery\.v1"/u);
+  assert.match(source, /window\.sessionStorage\.setItem\(PROJECT_CREATE_RECOVERY_KEY, JSON\.stringify\(recovery\)\)/u);
+  assert.match(source, /const recovery: ProjectCreateRecovery\s*=\s*\{\s*version: 1,\s*tenantId: context\.tenantId,\s*principalId: context\.principalId,\s*request,/u);
+  assert.match(source, /function restoreProjectCreateRecovery\(verifiedContext: DevProjectContext\)[\s\S]*?pending\.tenantId === verifiedContext\.tenantId[\s\S]*?pending\.principalId === verifiedContext\.principalId[\s\S]*?pending\.request\.selectedAuthorizedWorkspaceId === verifiedContext\.selectedAuthorizedWorkspaceId/u);
+  assert.match(source, /if \(!hasPendingCreateRecovery\) announce\(`Connected to the local host/u);
+  assert.match(source, /if \(!writeProjectCreateRecovery\(recovery\)\)[\s\S]*?No request was sent/u);
+  assert.match(source, /if \(unresolvedProjectCreate\) \{[\s\S]*?No new create was sent[\s\S]*?const title = projectTitleInput\.value;/u);
+  assert.match(source, /unresolvedProjectCreate = reconcilingUnknownCreate \|\| createAcknowledged \|\| \(error instanceof MediaDevProjectTimelineError/u);
+  assert.match(source, /if \(!unresolvedProjectCreate\)\s*\{\s*pendingProjectCreateRecovery = null;\s*clearProjectCreateRecovery\(\);/u);
+  assert.match(source, /forgetButton\.addEventListener\("click", \(\) => \{[\s\S]*?lastCreateRequest = null;[\s\S]*?pendingProjectCreateRecovery\s*\?\s*"Disconnected\.[\s\S]*?retained for same-owner replay\./u);
+  assert.doesNotMatch(source, /sessionStorage\.setItem\([^,]+,[^;]*(?:bearerToken|accessToken)/u);
 });
 
 test("project source metadata selector is allow-listed only as a project-scoped DEV_ONLY read", async () => {

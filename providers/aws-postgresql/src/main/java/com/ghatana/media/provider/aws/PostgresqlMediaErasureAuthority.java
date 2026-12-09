@@ -351,6 +351,10 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 if (row.phase() != Phase.OBJECTS_ERASED) {
                     throw new IllegalStateException("stored objects must be erased before completion");
                 }
+                if (row.operation(true).localWork().unresolvedSpeechSpool()) {
+                    throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
+                            "exact local speech copy inventory is unavailable", Map.of());
+                }
                 Map<String, Object> manifest = new LinkedHashMap<>(row.manifest());
                 List<Map<String, Object>> local = new ArrayList<>();
                 for (ReceiptItem item : localItems) local.add(item(item.kind(), item.count(), item.digests()));

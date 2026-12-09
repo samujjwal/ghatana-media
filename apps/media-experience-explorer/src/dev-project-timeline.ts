@@ -2,6 +2,7 @@ import "./dev-project-timeline-react";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "./oidc-login";
 import {
   J01_RETURN_TARGET,
+  J01ApiError,
   J01FirstUseClient,
   applyJ01ProjectPage,
   consumeJ01ReturnTarget,
@@ -57,6 +58,73 @@ class ObservingClient extends MediaDevProjectTimelineClient {
 }
 
 type ProjectRequest = { selectedAuthorizedWorkspaceId: string; title: string; requestId: string };
+type ProjectCreateRecovery = {
+  readonly version: 1;
+  readonly tenantId: string;
+  readonly principalId: string;
+  readonly request: ProjectRequest;
+};
+const PROJECT_CREATE_RECOVERY_KEY = "media.dev.project-create-recovery.v1";
+const PROJECT_CREATE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+function isProjectRequest(value: unknown): value is ProjectRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as Record<string, unknown>;
+  const keys = Object.keys(request);
+  return keys.length === 3
+    && keys.includes("selectedAuthorizedWorkspaceId")
+    && keys.includes("title")
+    && keys.includes("requestId")
+    && typeof request.selectedAuthorizedWorkspaceId === "string"
+    && PROJECT_CREATE_ID.test(request.selectedAuthorizedWorkspaceId)
+    && typeof request.title === "string"
+    && request.title.trim().length > 0
+    && [...request.title].length <= 200
+    && typeof request.requestId === "string"
+    && PROJECT_CREATE_ID.test(request.requestId);
+}
+
+function readProjectCreateRecovery(): ProjectCreateRecovery | null {
+  try {
+    const raw = window.sessionStorage.getItem(PROJECT_CREATE_RECOVERY_KEY);
+    if (!raw) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const recovery = value as Record<string, unknown>;
+    const keys = Object.keys(recovery);
+    if (keys.length !== 4 || !keys.includes("version") || !keys.includes("tenantId")
+      || !keys.includes("principalId") || !keys.includes("request") || recovery.version !== 1
+      || typeof recovery.tenantId !== "string" || recovery.tenantId.trim().length === 0
+      || typeof recovery.principalId !== "string" || recovery.principalId.trim().length === 0
+      || !isProjectRequest(recovery.request)) {
+      window.sessionStorage.removeItem(PROJECT_CREATE_RECOVERY_KEY);
+      return null;
+    }
+    return {
+      version: 1,
+      tenantId: recovery.tenantId,
+      principalId: recovery.principalId,
+      request: recovery.request,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeProjectCreateRecovery(recovery: ProjectCreateRecovery): boolean {
+  try {
+    window.sessionStorage.setItem(PROJECT_CREATE_RECOVERY_KEY, JSON.stringify(recovery));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearProjectCreateRecovery(): void {
+  try { window.sessionStorage.removeItem(PROJECT_CREATE_RECOVERY_KEY); }
+  catch { /* retaining a resolved request only permits safe idempotent replay */ }
+}
+
 type WorkspaceDetail = { readonly client: MediaDevProjectTimelineClient; readonly project: DevProjectRead["project"]; readonly revision: DevProjectRevision; readonly outputs: DevProjectOutputsPort; readonly principalId: string };
 const origin = window.location.origin;
 const hostChip = byId<HTMLSpanElement>("host-origin");
@@ -104,6 +172,7 @@ let client: MediaDevProjectTimelineClient | null = null;
 let context: DevProjectContext | null = null;
 let lastCreateRequest: ProjectRequest | null = null;
 let unresolvedProjectCreate = false;
+let pendingProjectCreateRecovery = readProjectCreateRecovery();
 let observedProjects: DevProjectListRecord[] = [];
 let projectListSnapshotRef: string | null = null;
 let projectListObservedAt: string | null = null;
@@ -199,6 +268,7 @@ async function connectWithToken(token: string): Promise<void> {
     }
     context = verifiedContext;
     renderContext(context);
+    const hasPendingCreateRecovery = restoreProjectCreateRecovery(verifiedContext);
     setConnected(true);
     reviewerPanel.hidden = false;
     reviewerRoot.dispatchEvent(new CustomEvent<DevProjectOutputsPort | null>("media-dev-reviewer", {
@@ -206,10 +276,28 @@ async function connectWithToken(token: string): Promise<void> {
         origin, bearerToken: () => client === connectedClient ? bearerToken ?? "" : "", principalId: context.principalId,
       }),
     }));
-    announce(`Connected to the local host. Scope: ${context.scope}.`, "success");
+    if (!hasPendingCreateRecovery) announce(`Connected to the local host. Scope: ${context.scope}.`, "success");
     void loadProjectPage(true);
     projectTitleInput.focus();
   } catch (error) { if (client === connectedClient) announce(errorMessage(error), "error"); }
+}
+
+function restoreProjectCreateRecovery(verifiedContext: DevProjectContext): boolean {
+  const pending = pendingProjectCreateRecovery;
+  if (!pending) return false;
+  unresolvedProjectCreate = true;
+  const sameOwnerAndWorkspace = pending.tenantId === verifiedContext.tenantId
+    && pending.principalId === verifiedContext.principalId
+    && pending.request.selectedAuthorizedWorkspaceId === verifiedContext.selectedAuthorizedWorkspaceId;
+  if (!sameOwnerAndWorkspace) {
+    lastCreateRequest = null;
+    announce("An unresolved project create is bound to another verified owner or workspace. No new create is available in this session.", "error");
+    return true;
+  }
+  lastCreateRequest = pending.request;
+  projectTitleInput.value = pending.request.title;
+  announce("An unresolved project create was restored for this verified owner and workspace. Replay the same request to reconcile it.");
+  return true;
 }
 
 // Optional OIDC sign-in, shown only when an issuer and client id are configured at build/dev-server start.
@@ -384,9 +472,10 @@ j01WorkspaceForm.addEventListener("submit", async (event) => {
   } catch (error) {
     if (j01Session !== activeSession) return;
     const outcome = typeof error === "object" && error !== null && "outcome" in error && error.outcome === "DENIED" ? "DENIED" : "UNKNOWN";
+    const httpStatus = error instanceof J01ApiError ? error.httpStatus : null;
     j01Status.textContent = outcome === "DENIED"
       ? "DENIED: the host refused this workspace selection. Selection is not confirmed; no project data is shown."
-      : "UNKNOWN: the host did not confirm this workspace selection. No navigation or project query was made.";
+      : `UNKNOWN: the host did not confirm this workspace selection${httpStatus === null ? "" : ` (HTTP ${httpStatus})`}. No navigation or project query was made.`;
     clearJ01ProjectList(outcome === "DENIED"
       ? "DENIED: no current project observation.": "UNKNOWN: no current project observation.", outcome);
   } finally {
@@ -434,15 +523,19 @@ forgetButton.addEventListener("click", () => {
   projectResult.hidden = true;
   projectJson.textContent = "";
   setConnected(false);
-  announce("Disconnected. The in-memory token and current project context were cleared.");
+  announce(pendingProjectCreateRecovery
+    ? "Disconnected. The in-memory token and context were cleared; the unresolved project request is retained for same-owner replay."
+    : "Disconnected. The in-memory token and current project context were cleared.");
   tokenInput.focus();
 });
 
 projectForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!client || !context) return;
-  if (unresolvedProjectCreate && lastCreateRequest) {
-    announce("Project creation outcome is unknown. Replay the exact saved request before starting another create.", "error");
+  if (unresolvedProjectCreate) {
+    announce(lastCreateRequest
+      ? "Project creation outcome is unknown. Replay the exact saved request before starting another create."
+      : "A pending project create belongs to another verified owner or workspace. No new create was sent.", "error");
     return;
   }
   const title = projectTitleInput.value;
@@ -453,6 +546,17 @@ projectForm.addEventListener("submit", async (event) => {
     title,
     requestId: createRequestId(),
   };
+  const recovery: ProjectCreateRecovery = {
+    version: 1,
+    tenantId: context.tenantId,
+    principalId: context.principalId,
+    request,
+  };
+  if (!writeProjectCreateRecovery(recovery)) {
+    announce("Project create identity could not be saved for safe recovery. No request was sent.", "error");
+    return;
+  }
+  pendingProjectCreateRecovery = recovery;
   lastCreateRequest = request;
   await createProject(request, false);
 });
@@ -490,6 +594,8 @@ async function createProject(request: ProjectRequest, replay: boolean): Promise<
     const workspace = await openCreatedProjectWorkspace(activeClient, activeContext, result, exactRevision.revision);
     if (client !== activeClient) return;
     unresolvedProjectCreate = false;
+    pendingProjectCreateRecovery = null;
+    clearProjectCreateRecovery();
     renderJson(projectResult, projectJson, result);
     workspacePanel.hidden = false;
     hideReviewerPanel();
@@ -511,6 +617,10 @@ async function createProject(request: ProjectRequest, replay: boolean): Promise<
     if (client !== activeClient) return;
     unresolvedProjectCreate = reconcilingUnknownCreate || createAcknowledged || (error instanceof MediaDevProjectTimelineError
       && (error.code === "OUTCOME_UNKNOWN" || error.code === "INVALID_RESPONSE"));
+    if (!unresolvedProjectCreate) {
+      pendingProjectCreateRecovery = null;
+      clearProjectCreateRecovery();
+    }
     announce(initialRevisionVerified
       ? "The initial revision was verified, but the current project head could not be opened. Replay the same request to reconcile it."
       : createAcknowledged
@@ -712,7 +822,7 @@ function hideReviewerPanel(): void {
 }
 
 function setConnected(connected: boolean): void {
-  createProjectButton.disabled = !connected;
+  createProjectButton.disabled = !connected || unresolvedProjectCreate;
   openProjectButton.disabled = !connected;
   replayProjectButton.disabled = !connected || !lastCreateRequest;
   updateProjectListControls();

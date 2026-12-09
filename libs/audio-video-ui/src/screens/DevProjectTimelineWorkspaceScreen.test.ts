@@ -444,6 +444,73 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByRole("button", { name: "Restore as new project head" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("confirms an ambiguous edit by replaying its exact request identity", async () => {
+    let head = timelineRevision;
+    let attempts = 0;
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      editTimeline: vi.fn(async (_projectId, _timelineId, request) => {
+        attempts += 1;
+        expect(request).toEqual({ expectedHeadRevisionId: "revision-2", edits: [{ type: "addScene", sceneId: "scene-01", order: 0 }], requestId: "timeline-command-1" });
+        if (attempts === 1) {
+          head = sceneRevision;
+          throw new Error("response lost after commit");
+        }
+        return { revision: sceneRevision, scope: "DEV_ONLY" as const };
+      }),
+      restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project: { ...project, headRevisionId: timelineRevision.revisionId },
+      revision: timelineRevision, newRequestId: () => "timeline-command-1",
+    }));
+    fireEvent.change(screen.getByLabelText("New scene ID"), { target: { value: "scene-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add scene" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: addScene may have committed/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/Graph edit outcome reconciled: addScene is present in owner head revision-3/)).toBeTruthy();
+    expect(client.editTimeline).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-3");
+  });
+
+  it("does not attribute the same direct-successor graph effect to another request", async () => {
+    let head = timelineRevision;
+    let attempts = 0;
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      editTimeline: vi.fn(async (_projectId, _timelineId, request) => {
+        attempts += 1;
+        expect(request.requestId).toBe("timeline-command-1");
+        if (attempts === 1) {
+          head = sceneRevision; // Same graph effect, committed under another request identity.
+          throw new Error("response lost before this command committed");
+        }
+        throw new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "No receipt exists for this request at the advanced head.");
+      }),
+      restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project: { ...project, headRevisionId: timelineRevision.revisionId },
+      revision: timelineRevision, newRequestId: () => "timeline-command-1",
+    }));
+    fireEvent.change(screen.getByLabelText("New scene ID"), { target: { value: "scene-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add scene" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: addScene may have committed/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/matching graph effect is visible, but the exact request replay did not confirm it/)).toBeTruthy();
+    expect(screen.queryByText(/Graph edit outcome reconciled/)).toBeNull();
+    expect(client.editTimeline).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
+  });
+
   it("retries the same graph edit only after a project-head read confirms it is absent", async () => {
     let head = timelineRevision;
     let attempts = 0;
@@ -826,30 +893,43 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.queryByRole("heading", { name: "Exact revision comparison" })).toBeNull();
   });
 
-  it("does not attribute a matching timeline in a different successor to an unknown create request", async () => {
+  it("does not attribute a same-effect direct successor to another timeline create request", async () => {
     const competingRevision: DevProjectRevision = {
-      ...timelineRevision, revisionId: "revision-concurrent", parentRevisionId: "revision-other-base",
+      ...timelineRevision, revisionId: "revision-concurrent", parentRevisionId: initial.revisionId,
     };
+    let head = initial;
+    let attempts = 0;
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
-        project: { ...project, headRevisionId: competingRevision.revisionId },
-        currentRevision: competingRevision,
+        project: { ...project, headRevisionId: head.revisionId },
+        currentRevision: head,
         scope: "DEV_ONLY" as const,
       })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
-      createTimeline: vi.fn(async () => { throw new Error("response lost"); }),
+      createTimeline: vi.fn(async (_projectId, request) => {
+        attempts += 1;
+        expect(request).toEqual({ expectedHeadRevisionId: initial.revisionId, timelineId: "main-cut", requestId: "timeline-command-1" });
+        if (attempts === 1) {
+          head = competingRevision;
+          throw new Error("response lost before this request committed");
+        }
+        throw new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "No receipt exists for this request at the advanced head.");
+      }),
       editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
       restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
     };
-    render(React.createElement(MediaProductRenderer, { kind: "dev-project-timeline", client, project, revision: initial }));
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial, newRequestId: () => "timeline-command-1",
+    }));
     fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
     fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
     expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
-    expect(await screen.findByText("Owner head changed but the requested effect is not visible. No retry is enabled.")).toBeTruthy();
+    expect(await screen.findByText(/matching graph effect is visible, but the exact request replay did not confirm it/)).toBeTruthy();
     expect(screen.queryByText(/Timeline outcome reconciled/)).toBeNull();
+    expect(client.createTimeline).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
   });
 });

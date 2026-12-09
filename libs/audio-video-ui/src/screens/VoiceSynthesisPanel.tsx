@@ -38,6 +38,8 @@ const TONE_HEADING: Readonly<Record<VoiceFailure["tone"], string>> = {
  * before it can be played, and may be placed on a project timeline audio track. No voice cloning exists here.
  */
 export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
+  const idPrefix = React.useId().replace(/:/gu, "");
+  const scopedId = (value: string): string => idPrefix + "-" + value;
   const [state, setState] = React.useState<CapabilitiesState>({ phase: "loading" });
   const [selectedVoice, setSelectedVoice] = React.useState("");
   const [selectedLocale, setSelectedLocale] = React.useState("");
@@ -160,8 +162,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     }
   };
 
-  return <section aria-labelledby="voice-synthesis-title" className="voice-synthesis" data-voice-state={state.phase}>
-    <h2 id="voice-synthesis-title">Voice synthesis</h2>
+  return <section aria-labelledby={scopedId("voice-synthesis-title")} className="voice-synthesis" data-voice-state={state.phase}>
+    <h2 id={scopedId("voice-synthesis-title")}>Voice synthesis</h2>
     <p className="voice-scope">DEV_ONLY local text-to-speech with stock voices. No voice cloning; no quality, approval or delivery claim.</p>
 
     <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-capabilities-status>
@@ -172,8 +174,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     </p>
     {state.phase === "failed" && <p><button type="button" onClick={() => void loadCapabilities()}>Retry reading capabilities</button></p>}
 
-    {capabilities && <aside aria-labelledby="voice-licence-title" className="voice-licence" data-voice-licence>
-      <h3 id="voice-licence-title">Licence and attribution</h3>
+    {capabilities && <aside aria-labelledby={scopedId("voice-licence-title")} className="voice-licence" data-voice-licence>
+      <h3 id={scopedId("voice-licence-title")}>Licence and attribution</h3>
       <p>
         Model <strong>{capabilities.modelId ?? "unknown"}</strong>{capabilities.revision ? <> (revision <code>{capabilities.revision}</code>)</> : null},
         licence <strong>{capabilities.licenseSpdx ?? "unknown"}</strong>.
@@ -184,30 +186,30 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <p>Synthesized speech: disclose it as synthetic when you share it. Voice cloning is {capabilities.voiceCloning === "NOT_SUPPORTED" ? "not supported" : `reported as ${capabilities.voiceCloning ?? "unknown"}`} by this model.</p>
     </aside>}
 
-    <form onSubmit={(event) => void synthesize(event)} aria-describedby="voice-synthesis-help" noValidate>
-      <p id="voice-synthesis-help">Only voices and locales the installed model verifies are offered.</p>
+    <form onSubmit={(event) => void synthesize(event)} aria-describedby={scopedId("voice-synthesis-help")} noValidate>
+      <p id={scopedId("voice-synthesis-help")}>Only voices and locales the installed model verifies are offered.</p>
       <div className="voice-field">
-        <label htmlFor="voice-select">Voice</label>
-        <select id="voice-select" value={selectedVoice} disabled={disabled} onChange={(event) => setSelectedVoice(event.currentTarget.value)}>
+        <label htmlFor={scopedId("voice-select")}>Voice</label>
+        <select id={scopedId("voice-select")} value={selectedVoice} disabled={disabled} onChange={(event) => setSelectedVoice(event.currentTarget.value)}>
           {offeredVoices.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
       </div>
       <div className="voice-field">
-        <label htmlFor="voice-locale">Locale</label>
-        <select id="voice-locale" value={selectedLocale} disabled={disabled} onChange={(event) => chooseLocale(event.currentTarget.value)}>
+        <label htmlFor={scopedId("voice-locale")}>Locale</label>
+        <select id={scopedId("voice-locale")} value={selectedLocale} disabled={disabled} onChange={(event) => chooseLocale(event.currentTarget.value)}>
           {capabilities?.verifiedLanguages.map((tag) => <option key={tag} value={tag}>{languageLabel(tag)}</option>)}
         </select>
       </div>
       <div className="voice-field">
-        <label htmlFor="voice-text">Text to speak</label>
-        <textarea id="voice-text" ref={textField} rows={4} value={text} disabled={disabled}
-          maxLength={capabilities?.maxTextChars} aria-describedby="voice-text-count" aria-invalid={formErrors.length > 0 ? true : undefined}
+        <label htmlFor={scopedId("voice-text")}>Text to speak</label>
+        <textarea id={scopedId("voice-text")} ref={textField} rows={4} value={text} disabled={disabled}
+          maxLength={capabilities?.maxTextChars} aria-describedby={scopedId("voice-text-count")} aria-invalid={formErrors.length > 0 ? true : undefined}
           onChange={(event) => { setText(event.currentTarget.value); setFormErrors([]); }} />
-        <p id="voice-text-count" className="voice-count">{text.length} of {capabilities?.maxTextChars ?? "…"} characters</p>
+        <p id={scopedId("voice-text-count")} className="voice-count">{text.length} of {capabilities?.maxTextChars ?? "…"} characters</p>
       </div>
       <div className="voice-field">
-        <label htmlFor="voice-rate">Speaking rate (0.5 to 2.0)</label>
-        <input id="voice-rate" type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
+        <label htmlFor={scopedId("voice-rate")}>Speaking rate (0.5 to 2.0)</label>
+        <input id={scopedId("voice-rate")} type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
           onChange={(event) => { setRate(event.currentTarget.value); setFormErrors([]); }} />
       </div>
       {formErrors.length > 0 && <ul role="alert" className="voice-errors">{formErrors.map((message) => <li key={message}>{message}</li>)}</ul>}
@@ -215,8 +217,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     </form>
 
     {voice.readOutput && <form aria-label="Reopen a saved synthesis" onSubmit={(event) => void reopen(event)}>
-      <div className="voice-field"><label htmlFor="voice-output-id">Synthesis artifact ID</label>
-        <input id="voice-output-id" value={outputId} onChange={(event) => setOutputId(event.currentTarget.value)}
+      <div className="voice-field"><label htmlFor={scopedId("voice-output-id")}>Synthesis artifact ID</label>
+        <input id={scopedId("voice-output-id")} value={outputId} onChange={(event) => setOutputId(event.currentTarget.value)}
           maxLength={128} autoComplete="off" disabled={locked || pending !== null} /></div>
       <p><button type="submit" disabled={locked || pending !== null || placement.phase === "pending" || !validOutputId}>Reopen synthesis</button></p>
     </form>}
@@ -230,8 +232,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <p><code>{failure.code}</code> {failure.text}</p>
     </div>}
 
-    {shown && <section aria-labelledby="voice-result-title" className="voice-result" data-synthesis-result>
-      <h3 id="voice-result-title" ref={resultHeading} tabIndex={-1}>Synthesized clip</h3>
+    {shown && <section aria-labelledby={scopedId("voice-result-title")} className="voice-result" data-synthesis-result>
+      <h3 id={scopedId("voice-result-title")} ref={resultHeading} tabIndex={-1}>Synthesized clip</h3>
       <dl>
         <dt>Voice</dt><dd data-result-voice>{shown.view.voice}</dd>
         <dt>Locale</dt><dd>{shown.view.locale ?? "not reported"}</dd>
@@ -246,9 +248,9 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         artifact={shown.view.artifact} kind="wav" locked={locked} />
       <p>
         <button type="button" onClick={() => void addToTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"}
-          aria-describedby="voice-timeline-status">{placement.phase === "pending" ? "Adding to timeline…" : "Add to timeline"}</button>
+          aria-describedby={scopedId("voice-timeline-status")}>{placement.phase === "pending" ? "Adding to timeline…" : "Add to timeline"}</button>
       </p>
-      <p id="voice-timeline-status" role="status" aria-live="polite" aria-atomic="true" data-timeline-status={placement.phase}>
+      <p id={scopedId("voice-timeline-status")} role="status" aria-live="polite" aria-atomic="true" data-timeline-status={placement.phase}>
         {!voice.addToTimeline && "This host exposes no project timeline to this page."}
         {voice.addToTimeline && placement.phase === "idle" && "Places this exact version as an audio clip on a project timeline."}
         {placement.phase === "pending" && "Writing the audio clip to the timeline…"}

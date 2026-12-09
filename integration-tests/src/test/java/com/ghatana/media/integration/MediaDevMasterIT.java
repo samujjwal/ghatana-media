@@ -304,8 +304,127 @@ class MediaDevMasterIT {
             JsonNode reopened = get(port, tenant, token, MASTERS + "/" + master.path("masterId").asString(), 200);
             assertThat(reopened.path("report").path("measurement").path("integratedLufs").asDouble()).isEqualTo(hostLufs);
 
+            // ---- selected foley-stems-v1 pack through the durable launcher path ----
+            Path mediaRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+            while (!Files.isRegularFile(mediaRoot.resolve("scripts/media-dev-identity-token.mjs"))) {
+                mediaRoot = mediaRoot.getParent();
+                if (mediaRoot == null) throw new AssertionError("Could not locate the Media repository root");
+            }
+            Path foleyPack = mediaRoot.resolve("examples/media-reference-pack/foley-stems-v1");
+            JsonNode foleyManifest = JSON.readTree(Files.readAllBytes(foleyPack.resolve("manifest.json")));
+            assertThat(foleyManifest.path("packId").asString()).isEqualTo("foley-stems-v1");
+            assertThat(foleyManifest.path("rightsRegistration").asString()).isEqualTo("NOT_PERFORMED");
+            Map<String, Double> foleyGains = Map.of("kick.wav", 1.0, "bass.wav", 0.85,
+                    "pad.wav", 0.80, "texture.wav", 0.75);
+            List<Map<String, Object>> foleyPlacements = new ArrayList<>();
+            List<Map<String, String>> foleySourceIdentities = new ArrayList<>();
+            Map<String, byte[]> foleySourceBytesBeforeRestart = new LinkedHashMap<>();
+            for (JsonNode entry : foleyManifest.path("files")) {
+                String fileName = entry.path("filename").asString();
+                Double gain = foleyGains.get(fileName);
+                assertThat(gain).as("owner-selected gain for %s", fileName).isNotNull();
+                byte[] sourceWav = Files.readAllBytes(foleyPack.resolve(fileName));
+                assertThat(sourceWav).hasSize(entry.path("bytes").asInt());
+                assertThat(sha256(sourceWav)).isEqualTo(entry.path("sha256").asString());
+                JsonNode sourceProbe = MediaDevVoiceJourneySupport.probe(sourceWav, "wav");
+                JsonNode sourceAudio = MediaDevVoiceJourneySupport.stream(sourceProbe, "audio");
+                assertThat(sourceAudio.path("codec_name").asString()).isEqualTo("pcm_s16le");
+                assertThat(sourceAudio.path("sample_rate").asString()).isEqualTo("48000");
+                assertThat(sourceAudio.path("channels").asInt()).isEqualTo(2);
+                assertThat(sourceAudio.path("duration_ts").asLong()).isEqualTo(192_000);
+
+                String sourceId = upload(port, tenant, principal, token, "j17-foley-" + fileName + "-" + run,
+                        fileName, "audio/wav", sourceWav);
+                StoredArtifact source = storedArtifact(POSTGRES, tenant, principal, sourceId);
+                byte[] persistedSource = s3Bytes(LOCALSTACK, bucket, source);
+                assertThat(source.sha256()).isEqualTo(sha256(sourceWav));
+                assertThat(persistedSource).as("the exact selected source WAV is durably stored").isEqualTo(sourceWav);
+                JsonNode attestedSource = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of(
+                        "artifactId", sourceId, "artifactVersionId", source.versionId(),
+                        "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                        "basis", "TEST: tracked deterministic foley-stems-v1 original nonhuman fixture; its manifest "
+                                + "states rightsRegistration=NOT_PERFORMED; no owner authorization or legal determination"), 201);
+                String sourceAttestation = attestedSource.path("attestationId").asString();
+                foleySourceIdentities.add(Map.of("artifactId", sourceId,
+                        "artifactVersionId", source.versionId(), "fileName", fileName,
+                        "attestationId", sourceAttestation));
+                foleySourceBytesBeforeRestart.put(sourceId, sourceWav);
+                foleyPlacements.add(placementRef(sourceId, source.versionId(), 20.0 * Math.log10(gain),
+                        0.0, 0, 0, 0));
+            }
+            assertThat(foleyPlacements).hasSize(4);
+            JsonNode foleyPackMaster = master(port, tenant, token, "master-foley-pack-" + run,
+                    foleyPlacements, null, -16.0, -1.0, 201);
+            JsonNode foleyPackReport = foleyPackMaster.path("report");
+            assertThat(foleyPackReport.path("stems")).hasSize(4);
+            assertThat(foleyPackReport.path("target").path("integratedLufs").asDouble()).isEqualTo(-16.0);
+            assertThat(foleyPackReport.path("target").path("truePeakDbtp").asDouble()).isEqualTo(-1.0);
+            assertThat(foleyPackReport.path("measurement").path("targetMet").asBoolean()).isTrue();
+            assertThat(foleyPackReport.path("measurement").path("clippedSamples").asLong()).isZero();
+            assertThat(foleyPackReport.path("rightsDecision").path("uploadedStems").asInt()).isEqualTo(4);
+            assertThat(foleyPackReport.path("rightsDecision").path("legalClearanceClaimed").asBoolean()).isFalse();
+            assertThat(foleyPackReport.path("rightsDecision").path("productionGrant").asBoolean()).isFalse();
+            assertThat(foleyPackReport.path("rightsDecision").path("attestationIds")).hasSize(4);
+            for (int index = 0; index < foleySourceIdentities.size(); index++) {
+                Map<String, String> source = foleySourceIdentities.get(index);
+                JsonNode lineage = foleyPackReport.path("stems").get(index);
+                assertThat(lineage.path("origin").asString()).isEqualTo("UPLOADED_WITH_PROCESSING_RIGHTS");
+                assertThat(lineage.path("artifactId").asString()).isEqualTo(source.get("artifactId"));
+                assertThat(lineage.path("artifactVersionId").asString()).isEqualTo(source.get("artifactVersionId"));
+                assertThat(foleyPackReport.path("rightsDecision").path("attestationIds").toString())
+                        .contains(source.get("attestationId"));
+                assertThat(lineage.path("pcmSha256").asString()).isEqualTo(sha256(Arrays.copyOfRange(
+                        foleySourceBytesBeforeRestart.get(source.get("artifactId")), 44,
+                        foleySourceBytesBeforeRestart.get(source.get("artifactId")).length)));
+            }
+
+            String foleyMasterId = foleyPackMaster.path("masterId").asString();
+            String foleyWavId = foleyPackMaster.path("wav").path("artifactId").asString();
+            String foleyFlacId = foleyPackMaster.path("flac").path("artifactId").asString();
+            StoredArtifact foleyWavRow = storedArtifact(POSTGRES, tenant, principal, foleyWavId);
+            StoredArtifact foleyFlacRow = storedArtifact(POSTGRES, tenant, principal, foleyFlacId);
+            assertThat(foleyWavRow.versionId()).isEqualTo(foleyPackMaster.path("wav").path("artifactVersionId").asString());
+            assertThat(foleyFlacRow.versionId()).isEqualTo(foleyPackMaster.path("flac").path("artifactVersionId").asString());
+            byte[] foleyWav = s3Bytes(LOCALSTACK, bucket, foleyWavRow);
+            byte[] foleyFlac = s3Bytes(LOCALSTACK, bucket, foleyFlacRow);
+            assertThat(sha256(foleyWav)).isEqualTo(foleyPackMaster.path("wav").path("sha256").asString());
+            assertThat(sha256(foleyFlac)).isEqualTo(foleyPackMaster.path("flac").path("sha256").asString());
+            Path foleyWavFile = work.resolve("foley-stems-master.wav");
+            Path foleyFlacFile = work.resolve("foley-stems-master.flac");
+            Files.write(foleyWavFile, foleyWav);
+            Files.write(foleyFlacFile, foleyFlac);
+            JsonNode foleyWavAudio = MediaDevVoiceJourneySupport.stream(
+                    MediaDevVoiceJourneySupport.probe(foleyWav, "wav"), "audio");
+            JsonNode foleyFlacAudio = MediaDevVoiceJourneySupport.stream(
+                    MediaDevVoiceJourneySupport.probe(foleyFlac, "flac"), "audio");
+            assertThat(foleyWavAudio.path("codec_name").asString()).isEqualTo("pcm_s16le");
+            assertThat(foleyFlacAudio.path("codec_name").asString()).isEqualTo("flac");
+            assertThat(foleyWavAudio.path("channels").asInt()).isEqualTo(2);
+            assertThat(foleyFlacAudio.path("channels").asInt()).isEqualTo(2);
+            assertThat(foleyWavAudio.path("sample_rate").asString()).isEqualTo("48000");
+            assertThat(foleyFlacAudio.path("sample_rate").asString()).isEqualTo("48000");
+            assertThat(foleyWavAudio.path("duration_ts").asLong()).isEqualTo(192_000);
+            assertThat(foleyFlacAudio.path("duration_ts").asLong()).isEqualTo(192_000);
+            double[] foleyWavMeasurement = ebur128(foleyWavFile);
+            double[] foleyFlacMeasurement = ebur128(foleyFlacFile);
+            double foleyReportedLufs = foleyPackReport.path("measurement").path("integratedLufs").asDouble();
+            double foleyReportedPeak = foleyPackReport.path("measurement").path("truePeakDbtp").asDouble();
+            assertThat(foleyWavMeasurement[0]).isBetween(-16.25, -15.75);
+            assertThat(foleyWavMeasurement[1]).isLessThanOrEqualTo(-1.0);
+            assertThat(foleyWavMeasurement[0]).isCloseTo(foleyReportedLufs, org.assertj.core.data.Offset.offset(0.5));
+            assertThat(foleyWavMeasurement[1]).isCloseTo(foleyReportedPeak, org.assertj.core.data.Offset.offset(0.5));
+            assertThat(foleyFlacMeasurement).containsExactly(foleyWavMeasurement);
+            short[] foleyPcm = pcm(foleyWav);
+            byte[] foleyDecodedFlac = runBytes(ffmpeg(), "-nostdin", "-v", "error", "-i", foleyFlacFile.toString(),
+                    "-f", "s16le", "-acodec", "pcm_s16le", "-");
+            assertThat(foleyDecodedFlac).isEqualTo(Arrays.copyOfRange(foleyWav, 44, 44 + foleyPcm.length * 2));
+            JsonNode reopenedFoleyPack = get(port, tenant, token, MASTERS + "/" + foleyMasterId, 200);
+            assertThat(reopenedFoleyPack.path("wav").path("sha256").asString()).isEqualTo(sha256(foleyWav));
+            assertThat(reopenedFoleyPack.path("flac").path("sha256").asString()).isEqualTo(sha256(foleyFlac));
+
             // ---- prepare the exact single-source owner-provisioned master used by timeline attach/undo ----
             Map<String, byte[]> sourceBytesBeforeRestart = new LinkedHashMap<>();
+            sourceBytesBeforeRestart.putAll(foleySourceBytesBeforeRestart);
             for (JsonNode sourceStem : List.of(tone, kick, step, whoosh, chord)) {
                 String sourceId = id(sourceStem);
                 byte[] sourceBytes = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, sourceId));
@@ -663,6 +782,14 @@ class MediaDevMasterIT {
                         .as("source stem remains byte-identical across restart: " + source.getKey())
                         .isEqualTo(source.getValue());
             }
+            assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, foleyWavId)))
+                    .as("foley-stems-v1 master WAV remains durable across launcher restart").isEqualTo(foleyWav);
+            assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, foleyFlacId)))
+                    .as("foley-stems-v1 master FLAC remains durable across launcher restart").isEqualTo(foleyFlac);
+            JsonNode reopenedFoleyAfterRestart = get(port, tenant, token, MASTERS + "/" + foleyMasterId, 200);
+            assertThat(reopenedFoleyAfterRestart.path("masterId").asString()).isEqualTo(foleyMasterId);
+            assertThat(reopenedFoleyAfterRestart.path("wav").path("sha256").asString()).isEqualTo(sha256(foleyWav));
+            assertThat(reopenedFoleyAfterRestart.path("flac").path("sha256").asString()).isEqualTo(sha256(foleyFlac));
 
             // a master of the same content under a new requestId after the restart is byte-identical to the first
             JsonNode again = master(port, tenant, token, "master-again-" + run, placements, null, -16.0, -1.0, 201);

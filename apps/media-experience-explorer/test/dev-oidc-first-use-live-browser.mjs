@@ -191,21 +191,107 @@ try {
   const workspaceId = (await page.locator("#context-fields div").filter({ hasText: "Workspace ID" }).locator("dd").textContent()).trim();
   assert.ok(workspaceId.length > 0);
   assert.equal(new URL(page.url()).search, "", "the authorization response must be removed from the address bar");
-  const storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage }) + JSON.stringify({ ...window.localStorage }) + document.cookie);
+  let storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage }) + JSON.stringify({ ...window.localStorage }) + document.cookie);
   assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedBlob), "no access token may be written to browser storage");
   assert.ok(seen.authorizationHeaders.length > 0 && seen.authorizationHeaders.every((value) => /^Bearer eyJ/u.test(value ?? "")),
     "every host call must carry the Keycloak-issued bearer token");
 
   const title = "First-use project from Keycloak sign-in";
   await page.getByLabel("Project title").fill(title);
+  let committedProjectId = null;
+  await page.route((value) => {
+    const url = new URL(value);
+    return url.pathname === "/dev/v1/projects" && url.search === "";
+  }, async (route) => {
+    assert.equal(route.request().method(), "POST");
+    const committedResponse = await route.fetch();
+    assert.equal(committedResponse.ok(), true, `synthetic host create failed: ${committedResponse.status()}`);
+    const committed = await committedResponse.json();
+    assert.equal(committed.createdNow, true, "the first request must commit before its acknowledgment is hidden");
+    assert.equal(committed.scope, "DEV_ONLY");
+    assert.equal(committed.project.tenantId, ownerTenant);
+    assert.equal(committed.project.workspaceId, workspaceId);
+    committedProjectId = committed.project.projectId;
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "SIMULATED_ACK_LOSS", message: "Committed response deliberately withheld." } }),
+    });
+  }, { times: 1 });
+  const lostCreateResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST" && response.url().endsWith("/dev/v1/projects") && response.status() === 503);
   await page.getByRole("button", { name: "Create project", exact: true }).click();
-  await page.getByText(/Created DEV_ONLY project .* exact initial revision .* reopened\./u).waitFor();
+  await lostCreateResponse;
+  await page.locator("#status").filter({ hasText: "OUTCOME_UNKNOWN" }).waitFor();
+  assert.ok(committedProjectId, "the synthetic host must have committed the first project request");
+  const firstCreateAttempt = seen.apiRequests.find(({ method, url }) => method === "POST" && url.endsWith("/dev/v1/projects"));
+  assert.ok(firstCreateAttempt?.body, "the first create request must be observed");
+  const firstCreateBody = JSON.parse(firstCreateAttempt.body);
+  const pendingRecovery = await page.evaluate(() => JSON.parse(
+    window.sessionStorage.getItem("media.dev.project-create-recovery.v1") ?? "null"));
+  assert.deepEqual(Object.keys(pendingRecovery).sort(), ["principalId", "request", "tenantId", "version"]);
+  assert.deepEqual(Object.keys(pendingRecovery.request).sort(), ["requestId", "selectedAuthorizedWorkspaceId", "title"]);
+  assert.deepEqual(pendingRecovery.request, firstCreateBody);
+  assert.equal(pendingRecovery.tenantId, ownerTenant);
+  assert.equal(pendingRecovery.principalId, principal);
+  assert.equal(pendingRecovery.request.selectedAuthorizedWorkspaceId, workspaceId);
+  assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Replay same create request" }).isEnabled(), true);
+  storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage })
+    + JSON.stringify({ ...window.localStorage }) + document.cookie);
+  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedBlob), "the pending request must not persist a bearer token");
+
+  // Reload clears the in-memory bearer. Clearing only this disposable browser context's cookies forces PKCE login again.
+  await ownerContext.clearCookies();
+  await page.reload();
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isDisabled(), true,
+    "reload must not restore the in-memory host session");
+  storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage })
+    + JSON.stringify({ ...window.localStorage }) + document.cookie);
+  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedBlob), "reload must not persist a bearer token");
+  const verifiedContextResponse = page.waitForResponse((response) =>
+    response.request().method() === "GET" && response.url().endsWith("/dev/v1/context") && response.status() === 200);
+  await signIn(page, baseUrl, ownerUser, testPassword);
+  const verifiedContext = await (await verifiedContextResponse).json();
+  await expectText(page, ownerTenant, { exact: true });
+  await page.getByText(/^oidc:/u).waitFor();
+  const reauthenticatedPrincipal = (await page.locator("#context-fields").getByText(/^oidc:/u).textContent()).trim();
+  const reauthenticatedWorkspace = (await page.locator("#context-fields div").filter({ hasText: "Workspace ID" }).locator("dd").textContent()).trim();
+  assert.equal(verifiedContext.tenantId, ownerTenant);
+  assert.equal(verifiedContext.principalId, principal);
+  assert.equal(verifiedContext.selectedAuthorizedWorkspaceId, workspaceId);
+  assert.equal(reauthenticatedPrincipal, principal);
+  assert.equal(reauthenticatedWorkspace, workspaceId);
+  await expectText(page, "An unresolved project create was restored for this verified owner and workspace.");
+  const restoredRecovery = await page.evaluate(() => JSON.parse(
+    window.sessionStorage.getItem("media.dev.project-create-recovery.v1") ?? "null"));
+  assert.deepEqual(restoredRecovery, pendingRecovery);
+  storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage })
+    + JSON.stringify({ ...window.localStorage }) + document.cookie);
+  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedBlob), "reauthentication must not persist the bearer token");
+  assert.equal(seen.apiRequests.filter(({ method, url }) => method === "POST" && url.endsWith("/dev/v1/projects")).length, 1,
+    "restoring recovery must not automatically replay the create");
+
+  await page.getByRole("button", { name: "Replay same create request" }).click();
+  await page.getByText(/Replayed DEV_ONLY project .* exact initial revision .* reopened\./u).waitFor();
   const created = await jsonFrom(page.locator("#project-json"));
   const projectId = created.project.projectId;
   const initialRevisionId = created.initialRevision.revisionId;
+  assert.equal(created.createdNow, false, "recovery must reconcile the already committed project");
+  assert.equal(projectId, committedProjectId);
   assert.equal(created.project.tenantId, ownerTenant);
-  const createRequest = seen.apiRequests.find(({ method, url }) => method === "POST" && url.endsWith("/dev/v1/projects"));
-  const createBody = JSON.parse(createRequest.body);
+  const createAttempts = seen.apiRequests.filter(({ method, url }) => method === "POST" && url.endsWith("/dev/v1/projects"));
+  assert.equal(createAttempts.length, 2);
+  const createBody = JSON.parse(createAttempts[1].body);
+  assert.deepEqual(createBody, firstCreateBody, "replay must send the exact original body and requestId");
+  assert.equal(createAttempts[0].authorizationPresent, true);
+  assert.equal(createAttempts[1].authorizationPresent, true);
+  assert.equal(await page.evaluate(() => window.sessionStorage.getItem("media.dev.project-create-recovery.v1")), null,
+    "a reconciled create must clear its pending recovery entry");
+  emit({ event: "project-create-replayed", projectId, title, initialRevisionId,
+    requestId: createBody.requestId, workspaceId, principal });
+  await awaitLine("project-create-verified");
 
   const timelineId = `first-use-${crypto.randomUUID()}`;
   await page.getByLabel("Timeline ID").fill(timelineId);

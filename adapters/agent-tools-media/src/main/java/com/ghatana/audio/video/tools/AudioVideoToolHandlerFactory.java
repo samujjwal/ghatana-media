@@ -40,6 +40,17 @@ public final class AudioVideoToolHandlerFactory {
     public interface AuthenticatedToolHandler {
         Promise<ToolExecutionResult> handle(
                 ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated);
+
+        /**
+         * Uses host-verified user/workspace context for canonical Shared workload delegation.
+         * The default fails closed so implementations cannot silently drop this authority input.
+         */
+        default Promise<ToolExecutionResult> handleWithSubmissionContext(
+                ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated,
+                MediaJobSubmissionContext context) {
+            return Promise.ofException(new IllegalStateException(
+                    "MEDIA_JOB_SUBMISSION_CONTEXT_UNSUPPORTED"));
+        }
     }
 
     /** Canonical tool IDs exposed by the Audio-Video capability registry. */
@@ -131,11 +142,34 @@ public final class AudioVideoToolHandlerFactory {
             throw new IllegalStateException("authenticated Media tool execution requires an invocation binder");
         }
         createDelegate(toolId, null); // reject unknown tool ids eagerly
-        return (envelope, contract, authenticated) -> executionBinder.execute(
-                createDelegate(toolId, authenticated), envelope, contract, authenticated);
+        return new AuthenticatedToolHandler() {
+            @Override
+            public Promise<ToolExecutionResult> handle(
+                    ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated) {
+                return executionBinder.execute(
+                        createDelegate(toolId, authenticated), envelope, contract, authenticated);
+            }
+
+            @Override
+            public Promise<ToolExecutionResult> handleWithSubmissionContext(
+                    ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated,
+                    MediaJobSubmissionContext context) {
+                if (jobBridge == null || context == null) {
+                    return Promise.ofException(new IllegalStateException(
+                            "MEDIA_JOB_SUBMISSION_CONTEXT_UNSUPPORTED"));
+                }
+                return executionBinder.execute(
+                        createDelegate(toolId, authenticated, context), envelope, contract, authenticated);
+            }
+        };
     }
 
     private ToolHandler createDelegate(String toolId, AuthenticatedPrincipal principal) {
+        return createDelegate(toolId, principal, null);
+    }
+
+    private ToolHandler createDelegate(
+            String toolId, AuthenticatedPrincipal principal, MediaJobSubmissionContext submissionContext) {
         if (launcherDelegate != null && HANDLER_REGISTRY.containsKey(toolId)) {
             return switch (toolId) {
                 case TOOL_ID_STT       -> new SpeechToTextToolHandler(launcherDelegate, principal);
@@ -145,11 +179,13 @@ public final class AudioVideoToolHandlerFactory {
             };
         }
         if (jobBridge != null && HANDLER_REGISTRY.containsKey(toolId)) {
+            MediaToolJobBridge bridge = submissionContext == null
+                    ? jobBridge : jobBridge.withSubmissionContext(submissionContext);
             return switch (toolId) {
-                case TOOL_ID_STT       -> new SpeechToTextToolHandler(jobBridge, principal);
-                case TOOL_ID_TTS       -> new TextToSpeechToolHandler(jobBridge, principal);
-                case TOOL_ID_VISION    -> new VisionAnalysisToolHandler(jobBridge, principal);
-                default                -> new MultimodalInferenceToolHandler(jobBridge, principal);
+                case TOOL_ID_STT       -> new SpeechToTextToolHandler(bridge, principal);
+                case TOOL_ID_TTS       -> new TextToSpeechToolHandler(bridge, principal);
+                case TOOL_ID_VISION    -> new VisionAnalysisToolHandler(bridge, principal);
+                default                -> new MultimodalInferenceToolHandler(bridge, principal);
             };
         }
         return switch (toolId) {

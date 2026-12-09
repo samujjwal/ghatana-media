@@ -129,8 +129,9 @@ export function FirstUseProjectScreen({ project, onProjectNameDraftChange, actio
   const createAction = actions.find((action) => action.id === "media.action.create-project");
   const request = createProjectRequest(createAction);
   const subjectRefs = Object.freeze([...(createAction?.subjectRefs ?? [])]);
-  const createReady = project.accessState === "resolved"
-    && Boolean(project.workspaceName?.trim())
+  // Creation is separately authorized by the host for the confirmed workspace. A project-list
+  // observation can remain unknown without granting access to any project rows or blocking create.
+  const createReady = Boolean(project.workspaceName?.trim())
     && Boolean(createAction?.enabled)
     && !createAction?.payloadForSelection
     && Boolean(request)

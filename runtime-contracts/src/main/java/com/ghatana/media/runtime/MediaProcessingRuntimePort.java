@@ -41,6 +41,18 @@ public interface MediaProcessingRuntimePort {
     }
 
     /**
+     * Submits an authenticated job with the host-selected workspace and invoking user's bearer
+     * so the runtime can create a bounded Shared workload delegation. The bearer is transient
+     * authority input; implementations must not persist or log it. The default fails closed.
+     */
+    default ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated,
+            String workspaceId, String userBearerToken) {
+        throw new MediaCapabilityNotAdmittedException(
+                MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "RUNTIME_PORT",
+                "delegated authenticated Media job submission is not supported by this runtime port");
+    }
+
+    /**
      * Begins a canonical artifact upload bound to the authenticated ingress identity.
      * The request's tenant/principal must match the credential. The default fails closed.
      */

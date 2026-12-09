@@ -23,6 +23,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
 import com.ghatana.media.runtime.MediaLifecycleEventType;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedRecord;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -31,6 +32,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
@@ -103,7 +106,7 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void pxd291TranscodeCandidateIsRejectedByRenderRouteBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
+    void canonicalTranscodeRouteRejectsMissingExactSourceBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
         var root = Files.createTempDirectory("media-pxd291-submit-guard-");
         var jobs = new LocalMediaRuntimeSupport.JobStore();
         AtomicInteger jobWriteEffects = new AtomicInteger();
@@ -143,6 +146,190 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("DURABLE_STORE_UNAVAILABLE", "INTERNAL_ERROR");
             assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(jobWriteEffects).hasValue(0);
+            assertThat(providerEffects).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void canonicalTranscodeRouteForwardsVerifiedBearerAndExactSourceWorkspace() throws Exception {
+        String workspace = "workspace-source-owner";
+        String bearerToken;
+        String principalId = oidcPrincipalId();
+        RSAKey signingKey = OidcTestSupport.rsa("media-canonical-transcode-route");
+        OidcAccessTokenVerifier verifier = nativeLifecycleOidcVerifier(signingKey);
+        var permissions = new java.util.HashSet<>(nativeLifecyclePermissions());
+        permissions.add(MediaRouteManifest.requiredPermission("POST", "/api/v2/jobs"));
+        bearerToken = signedOidcJwt(permissions, signingKey);
+
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        when(runtime.ready()).thenReturn(true);
+        when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
+                4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false,
+                Files.createTempDirectory("media-canonical-transcode-route-")));
+        when(runtime.nativeLifecycleFeed()).thenReturn(mock(MediaNativeLifecycleFeedService.class));
+        var source = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                TENANT, principalId, "source-1", "source-v1", "source.wav", "audio/wav", 16,
+                "a".repeat(64), "source-object", "INTERNAL", CLOCK.instant(), CLOCK.instant().plusSeconds(600), Map.of());
+        when(runtime.artifact(org.mockito.ArgumentMatchers.eq(TENANT),
+                org.mockito.ArgumentMatchers.eq(principalId),
+                org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class)))
+                .thenReturn(Optional.of(source));
+        when(runtime.artifactWorkspaceId(TENANT, principalId, "source-1", "source-v1"))
+                .thenReturn(Optional.of(workspace));
+
+        Map<String, Object> acknowledgment = Map.of(
+                "outcome", "REQUEST_ACKNOWLEDGED",
+                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "requestId", "transcode-1",
+                "observedAt", CLOCK.instant().toString(),
+                "durableAdmissionReceipt", Map.of(
+                        "jobId", "job-transcode-1",
+                        "requestFingerprint", "sha256:" + "b".repeat(64),
+                        "snapshotSchemaVersion", MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION,
+                        "attemptNumber", 1));
+        when(runtime.submitCanonicalTranscodeJob(
+                org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(workspace),
+                org.mockito.ArgumentMatchers.eq(bearerToken))).thenReturn(acknowledgment);
+
+        var membershipGateway = new LifecycleAllowedGateway(CLOCK);
+        MediaHttpHandler mediaHandler = new MediaHttpHandler(runtime)
+                .withCanonicalProjectListAuthorities(
+                        new MediaSharedWorkspaceMembership(membershipGateway, CLOCK),
+                        new MediaSharedProjectListPolicy(null, CLOCK), CLOCK);
+        HttpHandler handler = new MediaSecurityFilter(mediaHandler, "production", jwtEnvironment(), CLOCK, verifier);
+        ExchangeResult response = request(handler, "POST", "/api/v2/jobs", false, bearerToken,
+                pxd291TranscodeCandidate(), Map.of("Content-Type", "application/json"));
+
+        assertThat(response.status()).as(response.body()).isEqualTo(202);
+        assertThat(response.responseHeaders().getFirst("Location")).isEqualTo("/api/v2/jobs/job-transcode-1");
+        assertThat(membershipGateway.resolvedRequest.workspaceId()).isEqualTo(workspace);
+        assertThat(membershipGateway.resolvedRequest.requestedScopes())
+                .containsExactly(MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
+        assertThat(membershipGateway.resolvedBearer).isEqualTo(bearerToken);
+        org.mockito.Mockito.verify(runtime).submitCanonicalTranscodeJob(
+                org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(workspace),
+                org.mockito.ArgumentMatchers.eq(bearerToken));
+    }
+
+    @Test
+    void canonicalTranscodeResponseRequiresExactAcknowledgmentAndErrorSchemas() throws Exception {
+        var request = MediaCanonicalJobSubmitRequest.parseTranscode(
+                pxd291TranscodeCandidate().getBytes(StandardCharsets.UTF_8));
+        Map<String, Object> acknowledgment = Map.of(
+                "outcome", "REQUEST_ACKNOWLEDGED",
+                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "requestId", request.requestId(),
+                "observedAt", CLOCK.instant().toString(),
+                "durableAdmissionReceipt", Map.of(
+                        "jobId", "job-transcode-1",
+                        "requestFingerprint", "sha256:" + "b".repeat(64),
+                        "snapshotSchemaVersion", MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION,
+                        "attemptNumber", 1));
+        MediaHttpHandler.validateCanonicalTranscodeAdmissionResponse(request, acknowledgment);
+
+        Map<String, Object> rejected = Map.of(
+                "outcome", "REJECTED",
+                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "requestId", request.requestId(),
+                "error", Map.of("code", "WORKLOAD_DELEGATION_DENIED", "message", "denied"));
+        MediaHttpHandler.validateCanonicalTranscodeAdmissionResponse(request, rejected);
+
+        Map<String, Object> mismatched = new java.util.LinkedHashMap<>(acknowledgment);
+        mismatched.put("requestId", "another-request");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> MediaHttpHandler.validateCanonicalTranscodeAdmissionResponse(request, mismatched))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requestId");
+        Map<String, Object> widenedError = new java.util.LinkedHashMap<>(rejected);
+        widenedError.put("debug", "unexpected");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> MediaHttpHandler.validateCanonicalTranscodeAdmissionResponse(request, widenedError))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("closed transcode response schema");
+    }
+
+    @Test
+    void canonicalJobSubmitRequiresApplicationJsonBeforeReadingTheBody() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-job-submit-content-type-");
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        when(runtime.ready()).thenReturn(true);
+        when(runtime.nativeLifecycleFeed()).thenReturn(mock(MediaNativeLifecycleFeedService.class));
+        when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
+                4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false, root));
+        MediaHttpHandler handler = new MediaHttpHandler(runtime);
+        org.mockito.Mockito.clearInvocations(runtime);
+        List<Map<String, ?>> invalidHeaders = List.of(
+                Map.of(),
+                Map.of("Content-Type", "text/plain"),
+                Map.of("Content-Type", List.of("application/json", "application/json")));
+
+        for (Map<String, ?> headers : invalidHeaders) {
+            ExchangeResult response = request(handler, "POST", "/api/v2/jobs", true, null, "{}", headers);
+            assertThat(response.status()).as(response.body()).isEqualTo(400);
+            assertThat(response.body()).contains("INVALID_REQUEST");
+        }
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).config();
+
+        ExchangeResult json = request(handler, "POST", "/api/v2/jobs", true, null, "{}",
+                Map.of("Content-Type", "application/json"));
+        assertThat(json.status()).as(json.body()).isEqualTo(400);
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.times(1)).config();
+    }
+
+    @Test
+    void submitProcessingJobRequiresApplicationJsonBeforeRuntimeEffects() throws Exception {
+        var root = Files.createTempDirectory("media-job-submit-content-type-");
+        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        MediaArtifactStore artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
+        AtomicInteger artifactLookups = new AtomicInteger();
+        MediaArtifactStore observedArtifacts = (MediaArtifactStore) Proxy.newProxyInstance(
+                MediaArtifactStore.class.getClassLoader(),
+                new Class<?>[] {MediaArtifactStore.class},
+                (proxy, method, arguments) -> {
+                    if ("artifact".equals(method.getName())) artifactLookups.incrementAndGet();
+                    try {
+                        return method.invoke(artifactStore, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        AtomicInteger providerEffects = new AtomicInteger();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 4_096, 2_048, 4_096,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                observedArtifacts, jobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(providerEffects)),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            String body = """
+                    {"requestId":"job-content-type","tenantId":"route-tenant",
+                     "principalId":"route-principal","correlationId":"job-content-type-correlation",
+                     "artifactId":"content-type-source","jobType":"VISION","parameters":{}}
+                    """;
+            List<Map<String, ?>> invalidHeaders = List.of(
+                    Map.of(),
+                    Map.of("Content-Type", "text/plain"),
+                    Map.of("Content-Type", List.of("application/json", "application/json")));
+            int artifactCallsBefore = artifactLookups.get();
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+
+            for (Map<String, ?> headers : invalidHeaders) {
+                ExchangeResult response = request(
+                        handler, "POST", "/api/v1/jobs", true, null, body, headers);
+                assertThat(response.status()).as(response.body()).isEqualTo(400);
+                assertThat(response.body()).contains("INVALID_REQUEST");
+            }
+
+            assertThat(artifactLookups).hasValue(artifactCallsBefore);
+            assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(providerEffects).hasValue(0);
         } finally {
             runtime.close();
@@ -595,6 +782,63 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
             org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).artifact(
                     org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void artifactReadReturnsOnlyAnExactTenantPrincipalAndArtifactProjection() throws Exception {
+        var root = Files.createTempDirectory("media-http-artifact-read-identity-");
+        var artifactStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                artifactStore,
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            String digest = "a".repeat(64);
+            Instant expiresAt = Instant.now().plusSeconds(600);
+            var valid = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                    TENANT, PRINCIPAL, "artifact-valid", "valid.wav", "audio/wav", 1, digest,
+                    "private://tenant/artifact-valid", "INTERNAL", Instant.now(), expiresAt, Map.of());
+            var wrongTenant = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                    "other-tenant", PRINCIPAL, "artifact-wrong-tenant", "private.wav", "audio/wav", 1, digest,
+                    "private://other-tenant/secret", "RESTRICTED", Instant.now(), expiresAt, Map.of());
+            var wrongPrincipal = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                    TENANT, "other-principal", "artifact-wrong-principal", "private.wav", "audio/wav", 1, digest,
+                    "private://tenant/secret", "RESTRICTED", Instant.now(), expiresAt, Map.of());
+            var wrongArtifact = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                    TENANT, PRINCIPAL, "artifact-other", "private.wav", "audio/wav", 1, digest,
+                    "private://tenant/secret", "RESTRICTED", Instant.now(), expiresAt, Map.of());
+            org.mockito.Mockito.doReturn(java.util.Optional.of(valid)).when(artifactStore)
+                    .artifact(TENANT, "artifact-valid");
+            org.mockito.Mockito.doReturn(java.util.Optional.of(wrongTenant)).when(artifactStore)
+                    .artifact(TENANT, "artifact-wrong-tenant");
+            org.mockito.Mockito.doReturn(java.util.Optional.of(wrongPrincipal)).when(artifactStore)
+                    .artifact(TENANT, "artifact-wrong-principal");
+            org.mockito.Mockito.doReturn(java.util.Optional.of(wrongArtifact)).when(artifactStore)
+                    .artifact(TENANT, "artifact-wrong-id");
+
+            ExchangeResult validRead = request(handler, "GET", "/api/v1/artifacts/artifact-valid", true);
+            assertThat(validRead.status()).as(validRead.body()).isEqualTo(200);
+            assertThat(validRead.body()).contains(
+                    "\"tenantId\":\"" + TENANT + "\"",
+                    "\"principalId\":\"" + PRINCIPAL + "\"",
+                    "\"artifactId\":\"artifact-valid\"")
+                    .doesNotContain("versionId");
+
+            for (String artifactId : List.of(
+                    "artifact-wrong-tenant", "artifact-wrong-principal", "artifact-wrong-id")) {
+                ExchangeResult refused = request(handler, "GET", "/api/v1/artifacts/" + artifactId, true);
+                assertThat(refused.status()).as(artifactId + ": " + refused.body()).isEqualTo(404);
+                assertThat(refused.body()).contains("ARTIFACT_NOT_FOUND")
+                        .doesNotContain("other-tenant", "other-principal", "private://", "artifact-other");
+            }
         } finally {
             runtime.close();
         }
@@ -1405,6 +1649,8 @@ class MediaHttpDeclaredRouteParityTest {
 
     private static final class LifecycleAllowedGateway implements IdentityContinuationGateway {
         private final Clock clock;
+        private AuthGatewayClient.WorkspaceMembershipResolveRequest resolvedRequest;
+        private String resolvedBearer;
 
         private LifecycleAllowedGateway(Clock clock) { this.clock = clock; }
 
@@ -1412,6 +1658,8 @@ class MediaHttpDeclaredRouteParityTest {
 
         @Override public Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
                 AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId) {
+            resolvedRequest = request;
+            resolvedBearer = bearerToken;
             Instant now = clock.instant();
             return Optional.of(new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(
                     AuthGatewayClient.MembershipDecision.ALLOWED, "membership-route-r1",

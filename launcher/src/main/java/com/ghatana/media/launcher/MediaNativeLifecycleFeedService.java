@@ -20,12 +20,14 @@ import com.ghatana.governance.PolicyEngine;
 
 import java.time.Clock;
 import java.util.Map;
+import java.util.Set;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 
 /** Request-scoped PXD-261 authorization in front of the durable local feed. */
 final class MediaNativeLifecycleFeedService implements AutoCloseable {
     private static final String GROUP = "media.lifecycle.v1";
+    private static final Set<String> TERMINAL_JOB_STATES = Set.of("COMPLETED", "FAILED", "CANCELLED");
     private final Store store;
     private final Policy policy;
     private final Clock clock;
@@ -149,6 +151,12 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         revalidate(Operation.TERMINAL_JOB_READBACK, scope);
         JobReadback readback = store.readTerminalJob(scope, aggregateRef, canonicalJobId);
         revalidate(Operation.TERMINAL_JOB_READBACK, scope);
+        if (readback == null || !aggregateRef.equals(readback.aggregateRef())) {
+            throw new FeedException(Failure.NOT_FOUND, "lifecycle reference was not found for this principal");
+        }
+        if (!readback.terminal() || !TERMINAL_JOB_STATES.contains(readback.jobState())) {
+            throw new FeedException(Failure.UNAVAILABLE, "lifecycle store returned a noncanonical terminal readback");
+        }
         return new Authorized<>(readback, authority);
     }
 

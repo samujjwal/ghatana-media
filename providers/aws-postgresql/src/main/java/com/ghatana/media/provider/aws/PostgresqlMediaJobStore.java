@@ -61,6 +61,7 @@ import com.ghatana.media.provider.aws.PostgresqlMediaReconciliationLedger.ClaimR
 import com.ghatana.media.provider.aws.PostgresqlMediaReconciliationLedger.CompletedReceipt;
 import com.ghatana.media.provider.aws.PostgresqlMediaReconciliationLedger.TerminalPackage;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -94,6 +95,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static final String SCENE_TEXT_OBSERVATION_MEDIA_TYPE =
             "application/vnd.ghatana.media.scene-text-observation+json";
     private static final long SCENE_TEXT_OBSERVATION_MAX_BYTES = 65_536L;
+    private static final String MULTIMODAL_RESULT_ARTIFACT_TYPE =
+            "source-grounded-cross-modal-result-with-provenance-and-uncertainty";
+    private static final String MULTIMODAL_RESULT_CONTENT_SCHEMA_REF =
+            "media.multimodal.result-content.cross-modal.v1";
+    private static final String MULTIMODAL_RESULT_MEDIA_TYPE = "application/json";
     private static final Set<String> VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS = Set.of(
             "media.operation.capability.media-vision-detect",
             "media.operation.capability.media-vision-classify",
@@ -4221,7 +4227,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             case SPEECH_TO_TEXT -> outputs.isEmpty() && transcriptCommitReady;
             case VISION -> validVisionArtifactManifest(terminal, outputs, persistedBinding)
                     || validTypedInlineVisionManifest(persistedBinding, outputs);
-            case MULTIMODAL -> validMultimodalArtifactManifest(outputs, persistedBinding);
+            case MULTIMODAL -> validMultimodalArtifactManifest(terminal, outputs, persistedBinding);
             case RENDER -> false; // Local render finality has a dedicated owner path; provider completion is rejected.
         };
         if (!valid) {
@@ -4231,9 +4237,77 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     }
 
     private static boolean validMultimodalArtifactManifest(
-            List<MediaArtifactVersionReference> outputs, PersistedJobOperationBinding persistedBinding) {
-        return isMappedMultimodalArtifactOutputBinding(persistedBinding) && outputs.size() == 1;
+            ProcessingJob terminal,
+            List<MediaArtifactVersionReference> outputs,
+            PersistedJobOperationBinding persistedBinding) {
+        if (!isMappedMultimodalArtifactOutputBinding(persistedBinding) || outputs.size() != 1
+                || !Objects.equals(terminal.canonicalTargetOperationRef(), persistedBinding.operationRef())
+                || !Objects.equals(terminal.canonicalTargetOperationVersion(), persistedBinding.operationVersion())) {
+            return false;
+        }
+        MultimodalArtifactOutputPointer pointer = multimodalArtifactOutputPointer(terminal);
+        if (pointer == null) return false;
+        MediaArtifactVersionReference output = outputs.getFirst();
+        return pointer.artifactId().equals(output.artifactId())
+                && pointer.versionId().equals(output.versionId());
     }
+
+    /**
+     * Reads the closed operation-defined output pointer from the terminal result. This checks identity and
+     * schema binding only; runtime finalization remains responsible for validating the stored JSON bytes.
+     */
+    private static MultimodalArtifactOutputPointer multimodalArtifactOutputPointer(ProcessingJob terminal) {
+        Object rawOutputs = terminal.result().get("outputs");
+        if (!(rawOutputs instanceof List<?> outputs) || outputs.size() != 1
+                || !(outputs.getFirst() instanceof Map<?, ?> output)
+                || !output.keySet().equals(Set.of("artifactType", "payload"))
+                || !MULTIMODAL_RESULT_ARTIFACT_TYPE.equals(output.get("artifactType"))
+                || !(output.get("payload") instanceof Map<?, ?> payload)) {
+            return null;
+        }
+        Set<String> required = Set.of("artifactId", "versionId", "contentSchemaRef");
+        Set<String> allowed = Set.of("artifactId", "versionId", "contentSchemaRef", "sourceRef",
+                "declaredMediaType", "declaredByteLength");
+        if (!payload.keySet().containsAll(required)
+                || payload.keySet().stream().anyMatch(key -> !(key instanceof String text) || !allowed.contains(text))
+                || !MULTIMODAL_RESULT_CONTENT_SCHEMA_REF.equals(payload.get("contentSchemaRef"))) {
+            return null;
+        }
+        if (!(payload.get("artifactId") instanceof String artifactId)
+                || !(payload.get("versionId") instanceof String versionId)) {
+            return null;
+        }
+        try {
+            new MediaArtifactVersionReference(artifactId, versionId);
+        } catch (IllegalArgumentException invalidReference) {
+            return null;
+        }
+        Object rawMediaType = payload.get("declaredMediaType");
+        if (rawMediaType != null && !MULTIMODAL_RESULT_MEDIA_TYPE.equals(rawMediaType)) return null;
+        Long declaredByteLength = null;
+        Object rawByteLength = payload.get("declaredByteLength");
+        if (rawByteLength != null) {
+            if (!(rawByteLength instanceof Number number)) return null;
+            long exactByteLength;
+            try {
+                exactByteLength = new BigDecimal(number.toString()).longValueExact();
+            } catch (NumberFormatException | ArithmeticException invalidByteLength) {
+                return null;
+            }
+            if (exactByteLength < 1 || exactByteLength > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+                return null;
+            }
+            declaredByteLength = exactByteLength;
+        }
+        Object rawSourceRef = payload.get("sourceRef");
+        if (rawSourceRef != null && (!(rawSourceRef instanceof String sourceRef)
+                || sourceRef.isBlank() || sourceRef.length() > 384)) {
+            return null;
+        }
+        return new MultimodalArtifactOutputPointer(artifactId, versionId, declaredByteLength);
+    }
+
+    private record MultimodalArtifactOutputPointer(String artifactId, String versionId, Long declaredByteLength) { }
 
     private static boolean isMappedMultimodalArtifactOutputBinding(PersistedJobOperationBinding binding) {
         return binding != null && binding.jobType() == JobType.MULTIMODAL
@@ -4512,6 +4586,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                             || sizeBytes < 1 || sizeBytes > SCENE_TEXT_OBSERVATION_MAX_BYTES)) {
                 throw new SQLException(
                         "scene-text observation output must match its source-defined media type and byte bound");
+            }
+            if (isMappedMultimodalArtifactOutputBinding(binding(terminal))) {
+                MultimodalArtifactOutputPointer pointer = multimodalArtifactOutputPointer(terminal);
+                if (pointer == null || !pointer.artifactId().equals(output.artifactId())
+                        || !pointer.versionId().equals(output.versionId())
+                        || !MULTIMODAL_RESULT_MEDIA_TYPE.equals(contentType)
+                        || sizeBytes < 1 || sizeBytes > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES
+                        || (pointer.declaredByteLength() != null && pointer.declaredByteLength() != sizeBytes)) {
+                    throw new SQLException(
+                            "multimodal output must match its typed JSON artifact pointer and exact version");
+                }
             }
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO media_processing_attempt_outputs "
@@ -5446,6 +5531,96 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("read Media job lifecycle workspace", failure);
+        }
+    }
+
+    @Override
+    public boolean supportsWorkloadDelegationReferences() {
+        return true;
+    }
+
+    @Override
+    public Optional<String> workloadDelegationReference(String tenantId, String jobId, int attemptNumber) {
+        ensureOpen();
+        if (attemptNumber < 1) throw new IllegalArgumentException("attemptNumber must be positive");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT delegation_ref FROM media_job_workload_delegation_refs "
+                             + "WHERE tenant_id=? AND job_id=? AND attempt_number=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            query.setInt(3, attemptNumber);
+            try (ResultSet row = query.executeQuery()) {
+                return row.next() ? Optional.of(row.getString("delegation_ref")) : Optional.empty();
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media workload delegation reference", failure);
+        }
+    }
+
+    @Override
+    public void persistWorkloadDelegationReference(
+            String tenantId, String jobId, int attemptNumber, String delegationRef) {
+        ensureOpen();
+        if (tenantId == null || tenantId.isBlank() || jobId == null || jobId.isBlank()
+                || attemptNumber < 1 || delegationRef == null
+                || !delegationRef.matches("[A-Za-z0-9._~-]{16,512}")) {
+            throw new IllegalArgumentException("Invalid Media workload delegation reference binding");
+        }
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                String workspaceId;
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT workspace_id,status FROM media_processing_jobs "
+                                + "WHERE tenant_id=? AND job_id=? FOR UPDATE")) {
+                    query.setString(1, tenantId);
+                    query.setString(2, jobId);
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next()) throw new IllegalArgumentException("Media workload job does not exist");
+                        workspaceId = row.getString("workspace_id");
+                        JobStatus status = JobStatus.valueOf(row.getString("status"));
+                        if (workspaceId == null || workspaceId.isBlank() || terminal(status)) {
+                            throw new IllegalStateException(
+                                    "Media workload delegation requires a nonterminal workspace-bound job");
+                        }
+                    }
+                }
+                try (PreparedStatement existing = connection.prepareStatement(
+                        "SELECT delegation_ref FROM media_job_workload_delegation_refs "
+                                + "WHERE tenant_id=? AND job_id=? AND attempt_number=? FOR UPDATE")) {
+                    existing.setString(1, tenantId);
+                    existing.setString(2, jobId);
+                    existing.setInt(3, attemptNumber);
+                    try (ResultSet row = existing.executeQuery()) {
+                        if (row.next()) {
+                            if (!delegationRef.equals(row.getString("delegation_ref"))) {
+                                throw new IllegalStateException(
+                                        "Media workload delegation reference cannot change for a job attempt");
+                            }
+                            connection.commit();
+                            return;
+                        }
+                    }
+                }
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "INSERT INTO media_job_workload_delegation_refs "
+                                + "(tenant_id,job_id,attempt_number,delegation_ref,created_at) VALUES (?,?,?,?,?)")) {
+                    insert.setString(1, tenantId);
+                    insert.setString(2, jobId);
+                    insert.setInt(3, attemptNumber);
+                    insert.setString(4, delegationRef);
+                    insert.setLong(5, System.currentTimeMillis());
+                    insert.executeUpdate();
+                }
+                connection.commit();
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("persist Media workload delegation reference", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open Media workload delegation transaction", failure);
         }
     }
 

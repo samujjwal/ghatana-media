@@ -78,6 +78,7 @@ public final class MediaToolJobBridge {
     private final Duration awaitTerminal;
     private final Map<JobType, MediaGovernanceContext> governance;
     private final java.util.Set<String> supportedTtsEncodings;
+    private final MediaJobSubmissionContext submissionContext;
 
     public MediaToolJobBridge(MediaJobSubmissionPort port, String deploymentProfile) {
         this(port, deploymentProfile, null, Duration.ZERO);
@@ -110,6 +111,13 @@ public final class MediaToolJobBridge {
     private MediaToolJobBridge(MediaJobSubmissionPort port, String deploymentProfile,
             SpeechProfilePin speechProfilePin, Duration awaitTerminal,
             Map<JobType, MediaGovernanceContext> governance, java.util.Set<String> supportedTtsEncodings) {
+        this(port, deploymentProfile, speechProfilePin, awaitTerminal, governance, supportedTtsEncodings, null);
+    }
+
+    private MediaToolJobBridge(MediaJobSubmissionPort port, String deploymentProfile,
+            SpeechProfilePin speechProfilePin, Duration awaitTerminal,
+            Map<JobType, MediaGovernanceContext> governance, java.util.Set<String> supportedTtsEncodings,
+            MediaJobSubmissionContext submissionContext) {
         this.supportedTtsEncodings = supportedTtsEncodings == null ? null : java.util.Set.copyOf(supportedTtsEncodings);
         this.governance = Map.copyOf(Objects.requireNonNull(governance, "governance"));
         this.port = Objects.requireNonNull(port, "port");
@@ -117,6 +125,7 @@ public final class MediaToolJobBridge {
         this.speechProfilePin = speechProfilePin;
         this.awaitTerminal = Objects.requireNonNull(awaitTerminal, "awaitTerminal");
         if (awaitTerminal.isNegative()) throw new IllegalArgumentException("awaitTerminal must not be negative");
+        this.submissionContext = submissionContext;
     }
 
     /**
@@ -128,6 +137,12 @@ public final class MediaToolJobBridge {
     public MediaToolJobBridge withSupportedTtsEncodings(java.util.Set<String> encodings) {
         return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,
                 Objects.requireNonNull(encodings, "encodings"));
+    }
+
+    /** Returns an invocation-scoped bridge carrying a host-verified user context for Shared delegation. */
+    MediaToolJobBridge withSubmissionContext(MediaJobSubmissionContext context) {
+        return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,
+                supportedTtsEncodings, Objects.requireNonNull(context, "context"));
     }
 
     /** True when no host limit is configured or the encoding is one the host's TTS profile can produce. */
@@ -227,7 +242,9 @@ public final class MediaToolJobBridge {
         }
         final ProcessingJob job;
         try {
-            job = port.submit(request, authenticated);
+            job = submissionContext == null
+                    ? port.submit(request, authenticated)
+                    : port.submit(request, authenticated, submissionContext);
         } catch (MediaCapabilityNotAdmittedException refusal) {
             return Promise.of(refusal(envelope, refusal, start));
         } catch (RuntimeException ambiguous) {

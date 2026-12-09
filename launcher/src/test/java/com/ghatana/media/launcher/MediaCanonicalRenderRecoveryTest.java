@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
@@ -123,6 +124,103 @@ class MediaCanonicalRenderRecoveryTest {
     }
 
     @Test
+    void requiredWorkloadDelegationNeedsVerifiedUserBearerBeforeDurableEffects() throws Exception {
+        AtomicInteger delegationCalls = new AtomicInteger();
+        MediaJobWorkloadDelegation delegation = new MediaJobWorkloadDelegation(
+                new WorkloadDelegationGateway() {
+                    @Override public boolean isEnabled() { return true; }
+                    @Override public Optional<Outcome> create(CreateRequest request, String userBearerToken) {
+                        delegationCalls.incrementAndGet();
+                        return Optional.empty();
+                    }
+                    @Override public Optional<Outcome> resolve(ResolveRequest request, String workerBearerToken) {
+                        delegationCalls.incrementAndGet();
+                        return Optional.empty();
+                    }
+                },
+                new MediaJobWorkloadDelegation.WorkerTokenSource() {
+                    @Override public boolean ready() { return true; }
+                    @Override public String currentToken() { return "test-worker-token"; }
+                },
+                java.time.Clock.systemUTC());
+
+        try (Scenario scenario = new Scenario(
+                tempDir.resolve("workload-required"), false, false, true, delegation)) {
+            Map<String, Object> result = scenario.runtime.submitCanonicalRenderJob(
+                    scenario.request, scenario.authenticated, scenario.projects, scenario.composite);
+
+            assertThat(result).containsEntry("outcome", "REJECTED")
+                    .extracting("error")
+                    .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
+                    .containsEntry("code", "WORKLOAD_USER_BEARER_REQUIRED");
+            assertThat(scenario.store.findByRequestCalls()).isZero();
+            assertThat(scenario.store.attemptStarts()).isZero();
+            assertThat(delegationCalls).hasValue(0);
+        }
+    }
+
+    @Test
+    void exactReplayRepairsMissingDelegationReferenceBeforeStartingRender() throws Exception {
+        AtomicInteger createCalls = new AtomicInteger();
+        AtomicInteger resolveCalls = new AtomicInteger();
+        String delegationRef = "shared-render-delegation-reference-123456";
+        MediaJobWorkloadDelegation delegation = new MediaJobWorkloadDelegation(
+                new WorkloadDelegationGateway() {
+                    @Override public boolean isEnabled() { return true; }
+                    @Override public Optional<Outcome> create(CreateRequest request, String userBearerToken) {
+                        createCalls.incrementAndGet();
+                        assertThat(userBearerToken).isEqualTo("owner-bearer-for-test");
+                        assertThat(request.operationRef()).isEqualTo(RenderSubmissionSnapshot.OPERATION_REF);
+                        assertThat(request.operationVersion()).isEqualTo(1);
+                        assertThat(request.operationScope()).isEqualTo("media.operation.action.submit-render.v1");
+                        return Optional.of(new Outcome(Decision.ALLOWED, delegationRef, request.jobId(),
+                                request.attempt(), request.operationRef(), request.operationVersion(),
+                                request.operationScope(), "membership-revision-1", Instant.now(),
+                                request.expiresAt()));
+                    }
+                    @Override public Optional<Outcome> resolve(ResolveRequest request, String workerBearerToken) {
+                        resolveCalls.incrementAndGet();
+                        assertThat(request.operationRef()).isEqualTo(RenderSubmissionSnapshot.OPERATION_REF);
+                        assertThat(request.operationScope()).isEqualTo("media.operation.action.submit-render.v1");
+                        return Optional.of(new Outcome(Decision.ALLOWED, request.delegationRef(), request.jobId(),
+                                request.attempt(), request.operationRef(), request.operationVersion(),
+                                request.operationScope(), "membership-revision-1", Instant.now(),
+                                Instant.now().plusSeconds(60)));
+                    }
+                },
+                new MediaJobWorkloadDelegation.WorkerTokenSource() {
+                    @Override public boolean ready() { return true; }
+                    @Override public String currentToken() { return "test-worker-token"; }
+                },
+                java.time.Clock.systemUTC());
+
+        try (Scenario scenario = new Scenario(
+                tempDir.resolve("workload-replay-repair"), false, false, true, delegation)) {
+            scenario.store.failNextDelegationPersist();
+            String workspaceId = scenario.projects.workspaceId(TENANT, PRINCIPAL);
+            Map<String, Object> uncertain = scenario.runtime.submitCanonicalRenderJob(
+                    scenario.request, scenario.authenticated, scenario.projects, scenario.composite,
+                    workspaceId, "owner-bearer-for-test");
+
+            assertThat(uncertain).containsEntry("outcome", "UNKNOWN_OUTCOME");
+            assertThat(scenario.store.job().status()).isEqualTo(JobStatus.ACCEPTED);
+            assertThat(scenario.store.workloadDelegationRef()).isEmpty();
+            assertThat(scenario.store.attemptStarts()).isZero();
+
+            Map<String, Object> replay = scenario.runtime.submitCanonicalRenderJob(
+                    scenario.request, scenario.authenticated, scenario.projects, scenario.composite,
+                    workspaceId, "owner-bearer-for-test");
+
+            assertThat(replay).containsEntry("outcome", "REQUEST_ACKNOWLEDGED");
+            assertThat(scenario.store.workloadDelegationRef()).contains(delegationRef);
+            assertThat(createCalls).hasValue(2);
+            assertThat(scenario.store.awaitAttemptStart()).isTrue();
+            assertThat(scenario.store.attemptStarts()).isEqualTo(1);
+            assertThat(resolveCalls.get()).isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    @Test
     void pendingLegacySnapshotCannotStartAfterHostRequestsProtectedToolchain() throws Exception {
         try (Scenario scenario = new Scenario(tempDir.resolve("protected-replay"), false)) {
             var config = scenario.composite.config();
@@ -197,6 +295,12 @@ class MediaCanonicalRenderRecoveryTest {
 
         private Scenario(Path root, boolean exposeStartupRecovery, boolean expiredUnmarkedAttempt,
                          boolean classificationProvesNoEffect) throws Exception {
+            this(root, exposeStartupRecovery, expiredUnmarkedAttempt, classificationProvesNoEffect, null);
+        }
+
+        private Scenario(Path root, boolean exposeStartupRecovery, boolean expiredUnmarkedAttempt,
+                         boolean classificationProvesNoEffect,
+                         MediaJobWorkloadDelegation workloadDelegation) throws Exception {
             Files.createDirectories(root);
             Path renderWork = Files.createDirectories(root.resolve("render-work"));
             Path fakeFfmpeg = root.resolve("fake-ffmpeg");
@@ -282,7 +386,8 @@ class MediaCanonicalRenderRecoveryTest {
                         "", "", null, AttemptExecutionKind.LOCAL_RENDER, snapshot.outputSlotId());
             }
             store = new FakeRenderJobStore(
-                    persisted, snapshot, exposeStartupRecovery, staleAttempt, classificationProvesNoEffect);
+                    persisted, snapshot, exposeStartupRecovery, staleAttempt, classificationProvesNoEffect,
+                    projects.workspaceId(TENANT, PRINCIPAL));
 
             MediaRuntimeConfig config = new MediaRuntimeConfig(
                     true, "local", 8_094, 4_096, 1_024, 2_147_483_648L,
@@ -311,7 +416,12 @@ class MediaCanonicalRenderRecoveryTest {
                     List.of(),
                     sourceAuthority(),
                     null,
-                    java.time.Clock.systemUTC());
+                    java.time.Clock.systemUTC(),
+                    null,
+                    MediaNativeLifecycleFeedService.unavailable(),
+                    null,
+                    null,
+                    workloadDelegation);
             MediaDevProjectRenderRuntime.OutputRegistrar registrar =
                     (context, upload, idempotencyKey, bytes) -> {
                         throw new AssertionError("render output registration must not be reached by this test");
@@ -353,9 +463,13 @@ class MediaCanonicalRenderRecoveryTest {
         private final boolean exposeStartupRecovery;
         private final ProcessingAttempt persistedAttempt;
         private final boolean classificationProvesNoEffect;
+        private final String workspaceId;
         private final AtomicInteger reconciliations = new AtomicInteger();
         private final AtomicInteger attemptStarts = new AtomicInteger();
+        private final AtomicInteger findByRequestCalls = new AtomicInteger();
         private final AtomicInteger noEffectClassifications = new AtomicInteger();
+        private volatile String workloadDelegationRef;
+        private volatile boolean failNextDelegationPersist;
         private volatile JobStatus classificationPriorStatus;
         private volatile CountDownLatch attemptStartGate = new CountDownLatch(0);
         private final CountDownLatch attemptStarted = new CountDownLatch(1);
@@ -368,12 +482,14 @@ class MediaCanonicalRenderRecoveryTest {
                 RenderSubmissionSnapshot snapshot,
                 boolean exposeStartupRecovery,
                 ProcessingAttempt persistedAttempt,
-                boolean classificationProvesNoEffect) {
+                boolean classificationProvesNoEffect,
+                String workspaceId) {
             this.job = persistedJob;
             this.snapshot = snapshot;
             this.exposeStartupRecovery = exposeStartupRecovery;
             this.persistedAttempt = persistedAttempt;
             this.classificationProvesNoEffect = classificationProvesNoEffect;
+            this.workspaceId = workspaceId;
         }
 
         MediaJobStore proxy() { return proxy; }
@@ -381,6 +497,7 @@ class MediaCanonicalRenderRecoveryTest {
         RenderSubmissionSnapshot snapshot() { return snapshot; }
         int reconcileCalls() { return reconciliations.get(); }
         int attemptStarts() { return attemptStarts.get(); }
+        int findByRequestCalls() { return findByRequestCalls.get(); }
         int classificationCalls() { return noEffectClassifications.get(); }
         JobStatus classificationPriorStatus() { return classificationPriorStatus; }
         boolean awaitAttemptStart() throws InterruptedException {
@@ -391,16 +508,36 @@ class MediaCanonicalRenderRecoveryTest {
         }
         void blockAttemptStart(CountDownLatch gate) { attemptStartGate = gate; }
         void releaseAttemptStart() { attemptStartGate.countDown(); }
+        void failNextDelegationPersist() { failNextDelegationPersist = true; }
+        Optional<String> workloadDelegationRef() { return Optional.ofNullable(workloadDelegationRef); }
 
         @Override
         public Object invoke(Object ignoredProxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
             return switch (method.getName()) {
                 case "durable" -> true;
+                case "supportsWorkloadDelegationReferences" -> true;
                 case "ready" -> true;
-                case "findByRequest" -> Optional.of(job);
+                case "findByRequest" -> {
+                    findByRequestCalls.incrementAndGet();
+                    yield Optional.of(job);
+                }
                 case "find" -> Optional.of(job);
                 case "findRenderSubmissionSnapshot" -> Optional.of(snapshot);
                 case "findProcessingAttempt" -> Optional.ofNullable(persistedAttempt);
+                case "lifecycleWorkspaceId" -> Optional.of(workspaceId);
+                case "workloadDelegationReference" -> Optional.ofNullable(workloadDelegationRef);
+                case "persistWorkloadDelegationReference" -> {
+                    if (failNextDelegationPersist) {
+                        failNextDelegationPersist = false;
+                        throw new IllegalStateException("injected reference persistence interruption");
+                    }
+                    String requestedRef = (String) args[3];
+                    if (workloadDelegationRef != null && !workloadDelegationRef.equals(requestedRef)) {
+                        throw new IllegalStateException("delegation reference changed for accepted attempt");
+                    }
+                    workloadDelegationRef = requestedRef;
+                    yield null;
+                }
                 case "recoverableAfter" -> {
                     RecoveryCursor cursor = (RecoveryCursor) args[1];
                     yield exposeStartupRecovery && cursor == null

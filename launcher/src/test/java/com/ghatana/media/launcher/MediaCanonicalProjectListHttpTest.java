@@ -269,6 +269,49 @@ class MediaCanonicalProjectListHttpTest {
     }
 
     @Test
+    void workspaceContextRequiresApplicationJsonBeforePreferenceOrSharedEffects(@TempDir Path directory)
+            throws Exception {
+        TestClock clock = currentClock();
+        ManagedStore store = new ManagedStore();
+        Actor actor = new Actor(TENANT, principalId());
+        store.replaceConfirmedSelection(actor, "workspace-prior");
+        MediaRuntime runtime = mediaRuntime(directory);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store);
+        AllowedGateway gateway = new AllowedGateway(clock);
+        HttpServer server = server(runtime, projectRuntime, null, gateway, clock);
+        String body = "{\"workspaceId\":\"workspace-new\"}";
+        try {
+            String base = base(server);
+            List<List<String>> invalidContentTypes = List.of(
+                    List.of(),
+                    List.of("text/plain"),
+                    List.of("application/json", "application/json"));
+            for (List<String> contentTypes : invalidContentTypes) {
+                HttpResponse<String> rejected = sendWithContentTypes(base, "PUT", "/api/v1/workspace-context",
+                        body, TENANT, clock, contentTypes);
+                assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+                assertThat(rejected.body()).contains("INVALID_REQUEST");
+            }
+            assertThat(store.selectedWorkspace(actor)).contains("workspace-prior");
+            assertThat(gateway.createCalls).isZero();
+            assertThat(gateway.completeCalls).isZero();
+            assertThat(gateway.readCalls).isZero();
+
+            HttpResponse<String> confirmed = send(base, "PUT", "/api/v1/workspace-context",
+                    body, TENANT, clock);
+            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(204);
+            assertThat(store.selectedWorkspace(actor)).contains("workspace-new");
+            assertThat(gateway.createCalls).isEqualTo(1);
+            assertThat(gateway.completeCalls).isEqualTo(1);
+            assertThat(gateway.readCalls).isEqualTo(1);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            runtime.close();
+        }
+    }
+
+    @Test
     void noMatchDenyAbortsTheWholePageWithoutRowsOrContinuation(@TempDir Path directory) throws Exception {
         TestClock clock = currentClock();
         String principalId = principalId();
@@ -445,6 +488,17 @@ class MediaCanonicalProjectListHttpTest {
         if (body != null) request.header("Content-Type", "application/json");
         request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private static HttpResponse<String> sendWithContentTypes(
+            String base, String method, String path, String body, String tenant, TestClock clock,
+            List<String> contentTypes) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + token(clock))
+                .header("X-Tenant-Id", tenant);
+        contentTypes.forEach(value -> request.header("Content-Type", value));
+        request.method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 

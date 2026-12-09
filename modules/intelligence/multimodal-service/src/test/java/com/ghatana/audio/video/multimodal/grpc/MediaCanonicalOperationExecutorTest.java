@@ -189,6 +189,24 @@ class MediaCanonicalOperationExecutorTest {
     }
 
     @Test
+    void emptyChildPlanFailsBeforeAnySourceReadUploadOrSubmission() {
+        var port = new FixturePort().withSource(Map.of());
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        CanonicalOperation<CanonicalOperationOutcome> noChildren = CanonicalOperations.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of()),
+                () -> null, outcome -> outcome);
+
+        assertThatThrownBy(() -> executor.execute(
+                binding(), MULTIMODAL_OPERATION_REF, noChildren, AUTH))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("at least one modality child");
+
+        assertThat(port.artifactReads).hasValue(0);
+        assertThat(port.uploads).isEmpty();
+        assertThat(port.submitted).isEmpty();
+    }
+
+    @Test
     void canonicalCrossModalDimensionsAreValidatedBeforeAnyArtifactReadOrUpload() {
         List<CanonicalOperationBinding> invalidBindings = List.of(
                 crossModalBinding(List.of()),

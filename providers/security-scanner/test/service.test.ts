@@ -50,8 +50,8 @@ describe('scanner HTTP service (fake clamd)', () => {
     throw new Error('scan did not finish');
   };
 
-  const startService = async () => {
-    const engine = new ClamdEngine({ endpoint: clamd.endpoint, maxBytes: 1 << 20, commandTimeoutMs: 400, connectTimeoutMs: 400, maxAttempts: 1 });
+  const startService = async (commandTimeoutMs = 400) => {
+    const engine = new ClamdEngine({ endpoint: clamd.endpoint, maxBytes: 1 << 20, commandTimeoutMs, connectTimeoutMs: commandTimeoutMs, maxAttempts: 1 });
     const provider = new SecurityScannerProvider({
       engine, source: new FilesystemQuarantineSource(root), signer, scannerRef: 'svc-scanner',
       pinnedEngineVersions: ['ClamAV 1.4.2'], maxBytes: 1 << 20, maxDefinitionsAgeMs: 3 * 86_400_000,
@@ -139,6 +139,40 @@ describe('scanner HTTP service (fake clamd)', () => {
     assert.equal(replay.body.scanId, first.body.scanId);
     assert.deepEqual(replay.body.attestation, original.body.attestation);
     assert.deepEqual(replay.body.attestationBinding, original.body.attestationBinding);
+  });
+
+  it('resumes the same active scan after service restart and fences the interrupted claim', async () => {
+    await service.close();
+    clamd.behavior = 'hang';
+    await startService(5_000);
+
+    const content = pdf('active restart');
+    put('tenant-a', 'obj-1', content);
+    const body = submitBody(content);
+    const submitted = await call('POST', '/v1/scans', { body });
+    assert.equal(submitted.status, 202);
+    const scanId = submitted.body.scanId as string;
+
+    let running = false;
+    for (let i = 0; i < 50; i++) {
+      const status = await call('GET', `/v1/scans/${scanId}`);
+      if (status.body.state === 'RUNNING') { running = true; break; }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(running, true, 'the first process must hold the durable claim before restart');
+
+    await service.close();
+    clamd.behavior = 'normal';
+    await startService();
+
+    const replay = await call('POST', '/v1/scans', { body });
+    assert.equal(replay.status, 202);
+    assert.equal(replay.body.scanId, scanId);
+    const completed = await poll(scanId);
+    assert.equal(completed.body.state, 'COMPLETED');
+    assert.equal(completed.body.attestation.verdict, 'CLEAN');
+    assert.equal(completed.body.attestation.scannedDigest.value, sha(content));
+    assert.equal(clamd.streams, 1, 'only the recovered claim completes a scan stream');
   });
 
   it('reports INFECTED for EICAR and UNKNOWN (not CLEAN) on digest mismatch or missing object', async () => {

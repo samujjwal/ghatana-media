@@ -339,9 +339,9 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
   };
 
   const effectPresent = (pending: Extract<PendingMutation, { readonly kind: "timeline" | "edit" }>, current: DevProjectRevision): boolean => {
-    // An effect visible after the base head changed is not enough to attribute
-    // it to this request. Another writer may have produced the same graph.
-    // Only the exact CAS successor can resolve an ambiguous local dispatch.
+    // A matching direct successor only tells us which request to replay. It
+    // does not prove that this request created the revision; another writer
+    // may have committed the same graph from the same base.
     if (current.revisionId === pending.baseRevisionId || current.parentRevisionId !== pending.baseRevisionId) return false;
     if (pending.kind === "timeline") return graphFor(current, pending.timelineId) !== undefined;
     const currentGraph = graphFor(current, pending.timelineId);
@@ -366,6 +366,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
       return;
     }
     setBusy("Reading the current project head to resolve the outstanding operation…");
+    let exactReplayAttempted = false;
     try {
       const current = await acceptedProjectRead();
       if (pending.kind === "reopen") {
@@ -377,11 +378,23 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
         return;
       }
       if (effectPresent(pending, current.revision)) {
-        setReadback(current.revision); setActiveTimelineId(pending.timelineId);
+        // Replay the exact command identity before claiming its outcome. A
+        // committed command returns its durable receipt; a same-effect sibling
+        // or a missing receipt conflicts against the now-advanced head.
+        exactReplayAttempted = true;
+        const result = pending.kind === "timeline"
+          ? await client.createTimeline(project.projectId, {
+            expectedHeadRevisionId: pending.baseRevisionId, timelineId: pending.timelineId, requestId: pending.requestId,
+          })
+          : await client.editTimeline(project.projectId, pending.timelineId, {
+            expectedHeadRevisionId: pending.baseRevisionId, edits: [pending.edit], requestId: pending.requestId,
+          });
+        const confirmed = await mutationResult(pending, result);
+        setReadback(confirmed.revision); setActiveTimelineId(pending.timelineId);
         recordCommittedEdit(view.revision);
-        const message = pending.kind === "timeline" ? `Timeline outcome reconciled: ${pending.timelineId} is present in owner head ${current.revision.revisionId}.`
-          : `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${current.revision.revisionId}.`;
-        setReady(current.project, current.revision, message);
+        const message = pending.kind === "timeline" ? `Timeline outcome reconciled: ${pending.timelineId} is present in owner head ${confirmed.revision.revisionId}.`
+          : `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${confirmed.revision.revisionId}.`;
+        setReady(confirmed.project, confirmed.revision, message);
       } else if (current.revision.revisionId === pending.baseRevisionId) {
         const message = pending.kind === "timeline" ? "A retry with this same ID is now available after confirming absence from the owner head."
           : "Owner head confirms this graph edit is absent. You may retry that same action.";
@@ -391,7 +404,10 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
         save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: false, message: "Owner head changed but the requested effect is not visible. No retry is enabled." });
       }
     } catch {
-      save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false, message: "The current project head is still unavailable. No retry is enabled." });
+      const message = exactReplayAttempted
+        ? "The matching graph effect is visible, but the exact request replay did not confirm it. No completion is claimed and no retry is enabled."
+        : "The current project head is still unavailable. No retry is enabled.";
+      save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false, message });
     }
   };
 

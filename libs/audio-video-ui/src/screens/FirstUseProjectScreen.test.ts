@@ -60,6 +60,20 @@ describe("FirstUseProjectScreen protected project data", () => {
     expect(html).not.toContain("create-project-confirmation");
   });
 
+  it("allows a host-authorized create action when the project list observation is unknown", () => {
+    const html = renderToStaticMarkup(React.createElement(FirstUseProjectScreen, {
+      ...baseProps,
+      actions: [{ id: "media.action.create-project", label: "Create project", enabled: true,
+        payload: { selectedAuthorizedWorkspaceId: "workspace-1", title: "Rough cut", requestId: "create-1" },
+        subjectRefs: ["workspace:workspace-1", "project-create:create-1"] }],
+      project: { view: "find-projects", accessState: "unknown", workspaceName: "Confirmed workspace",
+        selectedAuthorizedWorkspaceId: "workspace-1", projectNameDraft: "Rough cut" },
+    }));
+
+    expect(html).toContain('aria-describedby="create-project-confirmation"');
+    expect(html).not.toContain("private-project-id");
+  });
+
   it("does not evaluate accessor properties in the host create payload", () => {
     let getterCalls = 0;
     const payload: Record<string, string> = {

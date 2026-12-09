@@ -1,0 +1,85 @@
+# Private local Media DEV
+
+This package creates one isolated, persistent local Docker Compose target. It reuses the existing Media Keycloak realm and the Shared Auth Gateway Compose file, databases and migrations. It never starts a remote Compose context, publishes database ports, removes named volumes, or prints generated credentials.
+
+Private S3 storage runs [PGSTY Silo](https://github.com/pgsty/silo), a maintained MinIO-compatible fork, pinned to the multi-architecture image digest `docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329`. Silo preserves the S3 API, `MINIO_ROOT_*` configuration, and `/minio/*` routes used by this target. The previously selected MinIO community image now returns HTTP 401 from Quay.
+
+## Build once
+
+Use JDK 27 and build the existing installed distributions from their repository roots:
+
+```sh
+(cd ../ghatana-shared && ./gradlew :shared-services:auth-gateway:installDist --offline)
+./gradlew \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.compositeScope=FOCUSED \
+  -Pghatana.media.focusedModules=launcher \
+  :services:media:launcher:installDist --offline
+```
+
+## Initialize and start
+
+```sh
+python3 deploy/local-dev/stack.py init \
+  --new-local-target --shared-root ../ghatana-shared
+python3 deploy/local-dev/stack.py up --shared-root ../ghatana-shared
+python3 deploy/local-dev/stack.py owner \
+  --username media-owner --tenant media-local --shared-root ../ghatana-shared
+python3 deploy/local-dev/stack.py lifecycle-subscriber \
+  --owner-username media-owner --shared-root ../ghatana-shared
+```
+
+Initialization writes a new target beneath `~/.local/share/ghatana-media-local-dev` (override with `--state-dir` or `MEDIA_LOCAL_DEV_HOME`). Files and private directories are owner-only. Initialization is one-shot; it refuses to overwrite existing credentials, certificates, Compose project identity or database binding. `up` pins the actual PostgreSQL system identifier and DB leaf certificate in a signed local binding before Shared membership provisioning can run. If either identity changes, it fails closed. Keep the target directory with its volumes for later sessions.
+
+The local realm adds the claims asserted by Media's existing first-use path: `aud=ghatana-media`, `purpose=workspace-membership`, `tenantId`, `tenant_id`, `nbf` and Keycloak's `jti`. The `media-job-worker` confidential service account is scoped to `aud=ghatana-media-workloads`, `purpose=media-job-worker`, `tenant_id=tenantId=media-local` and realm role `media:job:execute`; startup verifies an actual client-credentials token and pins the service-account subject in private Shared configuration. Its client secret is mounted read-only at `/run/secrets/media-job-worker-client-secret` and supplied by `MEDIA_JOB_WORKLOAD_CLIENT_SECRET_FILE`. Media obtains tokens through the internal TLS proxy `https://shared-https:9443`; Shared Auth Gateway uses the same internal HTTPS endpoint for JWKS, and both JVMs trust only the generated local CA via read-only PKCS12 truststores. The TLS proxy port is not published to the host.
+
+### Local owner sign-in with PKCE
+
+After `up` and `owner` complete, run the Explorer against this target with the stack-specific Keycloak issuer and Media proxy port:
+
+```sh
+MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT=18090 \
+VITE_MEDIA_OIDC_ISSUER=http://127.0.0.1:18180/realms/ghatana-media \
+VITE_MEDIA_OIDC_CLIENT_ID=ghatana-media-explorer \
+pnpm --filter @ghatana/media-experience-explorer dev
+```
+
+Open `http://127.0.0.1:4178/dev-project-timeline.html` and sign in with the owner username and the password stored in the private credential file named by `stack.py owner`. The imported public Keycloak client is restricted to authorization-code PKCE S256, has only the loopback Explorer redirects, and disables implicit and password grants. The `MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT=18090` override is required because the Explorer's default `8093` proxy is for a separate local launcher, while this Compose target publishes Media on `18090`.
+
+The lifecycle subscriber has a separate `media-lifecycle-subscriber` client and secret. Its explicit provisioning command uses the existing owner's workspace request and the target-bound Shared membership administrator to stage exactly `media.operation.lifecycle-events.checkpoint.ack.v1`, `media.operation.lifecycle-events.checkpoint.read.v1`, `media.operation.lifecycle-events.projection.apply.v1`, and `media.operation.lifecycle-events.read.v1`. It does not grant terminal-job readback or job execution. The command validates the current owner and subscriber membership readbacks, but leaves the subscriber disabled and its workspace unset in `.env`. To configure an owner-provided policy snapshot, set `MEDIA_POLICY_SNAPSHOT_HOST_PATH` to its absolute host file path and `MEDIA_POLICY_SNAPSHOT_SHA256` to its lowercase SHA-256 in the private `.env`; `stack.py up` accepts only an existing regular non-symlink file no larger than 1 MiB whose digest matches. When configured, Compose mounts it read-only at `/run/media/owner-policy-snapshot.json` and forwards that path and digest to Media. Both values are required before the subscriber can be enabled. The existing target remains disabled by default, and runtime startup also requires a healthy durable policy-audit sink; Media's provider and V070 readiness check enforce that condition. The protected projected-token file remains an alternative, mutually exclusive token source once the policy inputs are wired.
+
+The Media runtime image is local and includes pinned Alpine FFmpeg and Socat packages. It mounts the already-built launcher distribution read-only and stores durable project/job state in PostgreSQL and S3. The DEV_ONLY timeline adapter requires a loopback PostgreSQL URL, so the Media entrypoint runs a private bridge on container loopback `127.0.0.1:15432` to the isolated Compose database; no extra host port is published. Timeline access uses a dedicated database role with `CONNECT` and `CREATE` on the Media database and a distinct random password. Its loopback TLS connection validates the private local CA; the primary Media database connection continues to validate both CA and `db` hostname.
+
+| Service | Loopback endpoint |
+| --- | --- |
+| Keycloak | `http://127.0.0.1:18180` |
+| Shared Auth Gateway | `https://127.0.0.1:18443` |
+| Media | `http://127.0.0.1:18090` |
+| Private S3 API | `http://127.0.0.1:19000` |
+
+PostgreSQL and the Silo console are not published. PostgreSQL, Keycloak and Silo use target-named persistent volumes. `down` stops containers and networking while retaining those volumes.
+
+## Run focused offline checks
+
+Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an interprocess Gradle lock, the existing source composite and `--offline`; it checks the selected JUnit report for at least one test and zero skips, failures or errors.
+
+The lock directory defaults to `~/.cache/ghatana-media`; set `GHATANA_MEDIA_GRADLE_LOCK_DIR` to a writable shared directory when the home cache is read-only.
+
+```sh
+python3 deploy/local-dev/stack.py test first-use
+python3 deploy/local-dev/stack.py test j07
+python3 deploy/local-dev/stack.py test j17
+python3 deploy/local-dev/stack.py test j12
+python3 deploy/local-dev/stack.py test j13
+python3 deploy/local-dev/stack.py test source-rights
+python3 deploy/local-dev/stack.py test events
+python3 deploy/local-dev/stack.py test workload-delegation
+```
+
+The workload-delegation selector exercises durable Shared authority across revocation, restart, and replay.
+
+The source-rights authorization path still requires the existing host-admin-installed root-owned `MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE` bound to this exact database and bucket. The package does not weaken that check or fabricate the protected allowlist. Owner setup grants only the explicitly listed project, artifact, job and source-rights route roles plus finite workspace scopes; it does not grant `media:job:reconcile` or `media-operator`.
+
+The private stack enables the existing DEV_ONLY Media rights-attestation store. A caller must still authenticate, read the exact artifact version, and submit its own statement; startup and owner provisioning do not create source-rights or `MEDIA_RIGHTS` attestations.
+
+Inspect or stop only this target with `stack.py status` and `stack.py down`. There is deliberately no volume-delete command.

@@ -1,0 +1,13 @@
+# Included only by stack.py after validating the owner-provided host file and digest.
+services:
+  media:
+    environment:
+      MEDIA_POLICY_SNAPSHOT_PATH: /run/media/owner-policy-snapshot.json
+      MEDIA_POLICY_SNAPSHOT_SHA256: ${MEDIA_POLICY_SNAPSHOT_SHA256:?owner policy snapshot SHA-256 is required}
+    volumes:
+      - type: bind
+        source: ${MEDIA_POLICY_SNAPSHOT_HOST_PATH:?owner policy snapshot path is required}
+        target: /run/media/owner-policy-snapshot.json
+        read_only: true
+        bind:
+          create_host_path: false

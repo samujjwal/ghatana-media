@@ -394,15 +394,14 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
     }
 
     /**
-     * The agent {@code av.multimodal-inference} tool with transcription AND vision enabled runs both canonical children
-     * over one source version: a real MP4 whose audio is a Kokoro-spoken sentence and whose frame is rendered text.
-     * Whisper (real) transcribes the extracted audio track, Florence-2 (real, through the loopback sidecar) reads the
-     * frame, and the parent completes with a fused result. Source rights remain required: the same call on a source
-     * with no registered rights is refused. Skipped with the reason when a runtime, FFmpeg (MEDIA_FFMPEG,
-     * MEDIA_FFPROBE) or the vision sidecar is absent.
+     * The agent {@code av.multimodal-inference} tool receives a generated MP4 with Kokoro audio and a rendered-text
+     * frame. The multimodal tool call is currently NOT_ADMITTED pending PXD-239 profile/method authority, even
+     * when the source has registered rights; neither parent nor children may be persisted. Source rights remain
+     * required: the same call on a source with no registered rights is refused. Skipped with the reason when a runtime,
+     * FFmpeg (MEDIA_FFMPEG, MEDIA_FFPROBE) or the vision sidecar is absent.
      */
     @Test
-    void agentMultimodalToolRunsRealWhisperAndFlorenceChildrenAndFusesTheirResults() throws Exception {
+    void agentMultimodalToolIsNotAdmittedEvenWhenSourceRightsAreRegistered() throws Exception {
         Map<String, String> speechEnvironment = new HashMap<>(speechEnvironment());
         String ffmpeg = System.getenv("MEDIA_FFMPEG");
         String ffprobe = System.getenv("MEDIA_FFPROBE");
@@ -512,34 +511,16 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 assertThat(denied.status()).isIn(ToolExecutionStatus.FAILED, ToolExecutionStatus.DENIED);
                 assertThat(String.valueOf(denied.failure())).contains("MEDIA_");
 
-                // ---- the registered source: transcription + vision, both real, fused ----
+                // ---- registered rights pass, but mapped multimodal work remains NOT_ADMITTED ----
                 ToolExecutionResult result = runTool(factory, caller, "av.multimodal-inference", Map.of(
                         "mediaArtifactId", source.artifactId(), "languageCode", "en-US",
                         "enableTranscription", true, "enableVisionAnalysis", true,
                         "sourceArtifactVersion", source.version().value()));
                 assertThat(result.status()).as("multimodal tool result: %s / %s", result.status(), result.failure())
-                        .isEqualTo(ToolExecutionStatus.SUCCESS);
-                @SuppressWarnings("unchecked") Map<String, Object> out = (Map<String, Object>) result.output();
-                assertThat(out).containsEntry("status", "COMPLETED").containsEntry("jobType", "MULTIMODAL");
-                String fused = String.valueOf(out.get("result"));
-                System.out.println("LOCAL_MULTIMODAL_CANONICAL_FUSED result=" + fused);
-                String normalized = fused.toLowerCase(Locale.ROOT);
-                for (String word : List.of("quick", "brown", "fox", "lazy", "dog")) {
-                    assertThat(normalized).as("fused result must carry the Whisper transcript: %s", fused)
-                            .contains(word);
-                }
-                assertThat(normalized).as("fused result must carry the Florence reading of the frame: %s", fused)
-                        .contains("ghatana");
-                // Both canonical children exist, completed, and ran under their own admitted providers.
-                var sttChild = jobStore.findByRequest(TENANT, out.get("requestId") + ":stt").orElseThrow();
-                var visionChild = jobStore.findByRequest(TENANT, out.get("requestId") + ":vision").orElseThrow();
-                assertThat(sttChild.status().name()).isEqualTo("COMPLETED");
-                assertThat(sttChild.providerId()).isEqualTo(LocalWhisperCppSttProvider.PROVIDER_ID);
-                assertThat(visionChild.status().name()).isEqualTo("COMPLETED");
-                assertThat(visionChild.providerId())
-                        .isEqualTo(com.ghatana.audio.video.vision.local.LocalOpenModelVisionProvider.PROVIDER_ID);
-                assertThat(sttChild.expectedArtifactVersion()).isEqualTo(source.version().value());
-                assertThat(visionChild.expectedArtifactVersion()).isEqualTo(source.version().value());
+                        .isEqualTo(ToolExecutionStatus.FAILED);
+                assertThat(result.failure().code()).isEqualTo("MULTIMODAL_NOT_ADMITTED");
+                assertThat(jobStore.list(TENANT, 100)).as("NOT_ADMITTED must create no parent or child jobs")
+                        .isEmpty();
             }
         }
     }

@@ -1,0 +1,1722 @@
+#!/usr/bin/env python3
+"""Private, persistent local Media development target. Secrets are never printed."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+
+MEDIA_ROOT = pathlib.Path(__file__).resolve().parents[2]
+COMPOSE_FILE = MEDIA_ROOT / "deploy/local-dev/compose.yml"
+OWNER_POLICY_COMPOSE_FILE = MEDIA_ROOT / "deploy/local-dev/compose.owner-policy-snapshot.yml"
+OWNER_POLICY_CONTAINER_PATH = "/run/media/owner-policy-snapshot.json"
+MAX_OWNER_POLICY_SNAPSHOT_BYTES = 1024 * 1024
+PROJECT_PREFIX = "media-local-"
+REALM = "ghatana-media"
+ISSUER = "http://127.0.0.1:18180/realms/ghatana-media"
+AUDIENCE = "ghatana-media"
+WORKLOAD_AUDIENCE = "ghatana-media-workloads"
+WORKLOAD_CLIENT = "media-job-worker"
+WORKLOAD_ROLE = "media:job:execute"
+WORKSPACE_PURPOSE = "workspace-membership"
+WORKLOAD_PURPOSE = "media-job-worker"
+LIFECYCLE_SUBSCRIBER_CLIENT = "media-lifecycle-subscriber"
+LIFECYCLE_SUBSCRIBER_SCOPES = [
+    "media.operation.lifecycle-events.checkpoint.ack.v1",
+    "media.operation.lifecycle-events.checkpoint.read.v1",
+    "media.operation.lifecycle-events.projection.apply.v1",
+    "media.operation.lifecycle-events.read.v1",
+]
+PROVISIONER_ROLE = "auth_gateway_workspace_provisioner"
+MAX_LIFETIME_SECONDS = 3600
+
+TEST_SELECTORS = {
+    "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
+    "j07": "com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT",
+    "j17": "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
+    "j12": "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT",
+    "j13": "com.ghatana.media.integration.MediaDevExplorerRigLiveIT",
+    "source-rights": "com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT",
+    "events": "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT",
+    "workload-delegation": "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT",
+}
+
+OWNER_SCOPES = [
+    "media.operation-slice.list-projects.v1",
+    "media.operation-slice.create-project.v1",
+    "media.operation-slice.begin-upload.v1",
+    "media.operation-slice.append-upload-chunk.v1",
+    "media.operation-slice.complete-upload.v1",
+    "media.operation-slice.submit-job.v1",
+    "media.operation.project-timeline.read.v1",
+    "media.operation.project-timeline.write.v1",
+    "media.operation.artifact.derive.v1",
+]
+
+OWNER_REALM_ROLES = [
+    "media:project:dev:create",
+    "media:project:dev:read",
+    "media:project:dev:write",
+    "media:artifact:create",
+    "media:artifact:read",
+    "media:artifact:write",
+    "media:job:create",
+    "media:job:read",
+    "media:job:cancel",
+    "media:source-rights:dev:provision",
+]
+
+class StackError(RuntimeError):
+    pass
+
+
+@contextlib.contextmanager
+def _private_umask():
+    previous = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+def default_state_dir() -> pathlib.Path:
+    return pathlib.Path(os.environ.get(
+        "MEDIA_LOCAL_DEV_HOME",
+        pathlib.Path.home() / ".local/share/ghatana-media-local-dev",
+    )).expanduser().absolute()
+
+
+def _write_private(path: pathlib.Path, data: bytes | str, mode: int = 0o600, *, exclusive: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
+    if path.is_symlink():
+        raise StackError("private target file may not be a symbolic link")
+    if not exclusive:
+        fd, temp_name = tempfile.mkstemp(prefix=".private-", dir=path.parent)
+        temp_path = pathlib.Path(temp_name)
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        temp_path = path
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data.encode("utf-8") if isinstance(data, str) else data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp_path, mode)
+        if not exclusive:
+            os.replace(temp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        if not exclusive:
+            temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _read_private(path: pathlib.Path, *, max_bytes: int = 1_000_000) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise StackError("private target input is missing or unsafe")
+    st = path.stat(follow_symlinks=False)
+    if st.st_size > max_bytes or st.st_mode & 0o077:
+        raise StackError("private target input permissions or size are unsafe")
+    return path.read_bytes()
+
+
+def _load_json(path: pathlib.Path) -> dict:
+    try:
+        value = json.loads(_read_private(path).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise StackError("private target metadata is invalid") from exc
+    if not isinstance(value, dict):
+        raise StackError("private target metadata is invalid")
+    return value
+
+
+def _run(args: list[str], *, cwd: pathlib.Path | None = None, env: dict | None = None,
+         input_bytes: bytes | None = None, timeout: int = 120, check: bool = True,
+         capture: bool = True) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(
+            args, cwd=cwd, env=env, input=input_bytes,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StackError(f"command unavailable or timed out: {pathlib.Path(args[0]).name}") from exc
+    if check and result.returncode != 0:
+        # External diagnostics can contain host paths or secret-bearing Compose values.
+        raise StackError(f"{pathlib.Path(args[0]).name} failed with exit {result.returncode}")
+    return result
+
+
+def _docker_context_endpoint() -> str:
+    shown = _run(["docker", "context", "show"], timeout=15).stdout.decode().strip()
+    if not shown or "\n" in shown:
+        raise StackError("Docker context is not a single named local context")
+    raw = _run(["docker", "context", "inspect", shown], timeout=15).stdout
+    try:
+        endpoint = json.loads(raw)[0]["Endpoints"]["docker"]["Host"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise StackError("Docker context endpoint could not be verified") from exc
+    if not isinstance(endpoint, str) or not endpoint.startswith(("unix://", "npipe://")):
+        raise StackError("remote Docker contexts are refused")
+    return endpoint
+
+
+def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
+                  owner_policy_snapshot: bool = False) -> list[str]:
+    shared_compose = shared_root / "shared-services/auth-gateway/docker-compose.yml"
+    if not shared_compose.is_file():
+        raise StackError("Shared Auth Gateway Compose file is missing")
+    args = [
+        "docker", "compose", "--project-directory", str(shared_compose.parent),
+        "--env-file", str(state / ".env"),
+        "-f", str(shared_compose), "-f", str(COMPOSE_FILE),
+        "-p", _load_json(state / "target.json")["composeProject"],
+    ]
+    if owner_policy_snapshot:
+        if not OWNER_POLICY_COMPOSE_FILE.is_file():
+            raise StackError("owner policy snapshot Compose override is unavailable")
+        project_index = args.index("-p")
+        args[project_index:project_index] = ["-f", str(OWNER_POLICY_COMPOSE_FILE)]
+    return args
+
+
+def _compose(state: pathlib.Path, shared_root: pathlib.Path, args: list[str], *,
+             input_bytes: bytes | None = None, timeout: int = 600, check: bool = True,
+             capture: bool = True) -> subprocess.CompletedProcess:
+    return _run(_compose_args(state, shared_root) + args, cwd=MEDIA_ROOT,
+                input_bytes=input_bytes, timeout=timeout, check=check, capture=capture)
+
+
+def _env_values(state: pathlib.Path) -> dict[str, str]:
+    values = {}
+    for line in _read_private(state / ".env").decode().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not re.fullmatch(r"[A-Z0-9_]+", key):
+            raise StackError("private Compose environment is invalid")
+        values[key] = value
+    return values
+
+
+def _save_env(state: pathlib.Path, values: dict[str, str], *, exclusive: bool = False) -> None:
+    text = "".join(f"{key}={value}\n" for key, value in sorted(values.items()))
+    _write_private(state / ".env", text, 0o600, exclusive=exclusive)
+
+
+def _openssl(args: list[str], *, input_bytes: bytes | None = None) -> bytes:
+    return _run(["openssl", *args], input_bytes=input_bytes, timeout=30).stdout
+
+
+def _check_path_component(path: pathlib.Path) -> None:
+    if path.exists() and path.is_symlink():
+        raise StackError("target path may not be a symbolic link")
+    parent = path.parent
+    while parent != parent.parent:
+        if parent.exists() and parent.is_symlink():
+            raise StackError("target parent may not be a symbolic link")
+        parent = parent.parent
+
+
+def _mapper(name: str, mapper: str, config: dict) -> dict:
+    return {
+        "name": name,
+        "protocol": "openid-connect",
+        "protocolMapper": mapper,
+        "consentRequired": False,
+        "config": {key: str(value).lower() if isinstance(value, bool) else str(value)
+                   for key, value in config.items()},
+    }
+
+
+def _workspace_mappers() -> list[dict]:
+    return [
+        _mapper("workspace-purpose", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "purpose", "claim.value": WORKSPACE_PURPOSE, "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("workspace-not-before", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "nbf", "claim.value": "1700000000", "jsonType.label": "long",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("workspace-tenant-id", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenantId", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-tenant-id", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenant_id", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+    ]
+
+
+def _worker_mappers() -> list[dict]:
+    return [
+        _mapper("media-workload-realm-roles", "oidc-usermodel-realm-role-mapper", {
+            "claim.name": "realm_access.roles", "jsonType.label": "String", "multivalued": True,
+            "user.attribute": "foo", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-workload-audience", "oidc-audience-mapper", {
+            "included.custom.audience": WORKLOAD_AUDIENCE, "id.token.claim": False,
+            "access.token.claim": True, "introspection.token.claim": True}),
+        _mapper("media-workload-purpose", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "purpose", "claim.value": WORKLOAD_PURPOSE, "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-workload-not-before", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "nbf", "claim.value": "1700000000", "jsonType.label": "long",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-workload-tenant-id", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenant_id", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-workload-tenantId", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenantId", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+    ]
+
+
+def _lifecycle_subscriber_mappers() -> list[dict]:
+    return [
+        *_workspace_mappers(),
+        _mapper("media-lifecycle-subscriber-audience", "oidc-audience-mapper", {
+            "included.custom.audience": AUDIENCE, "id.token.claim": False,
+            "access.token.claim": True, "introspection.token.claim": True,
+            "userinfo.token.claim": False}),
+    ]
+
+
+def _explorer_mappers() -> list[dict]:
+    return [
+        *_workspace_mappers(),
+        _mapper("media-audience", "oidc-audience-mapper", {
+            "included.custom.audience": AUDIENCE, "id.token.claim": False,
+            "access.token.claim": True, "introspection.token.claim": True}),
+        _mapper("media-explorer-realm-roles", "oidc-usermodel-realm-role-mapper", {
+            "claim.name": "realm_access.roles", "jsonType.label": "String", "multivalued": True,
+            "user.attribute": "foo", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+    ]
+
+
+def _lifecycle_subscriber_client(secret: str) -> dict:
+    return {
+        "clientId": LIFECYCLE_SUBSCRIBER_CLIENT,
+        "name": "Media local lifecycle subscriber",
+        "description": "Private lifecycle subscriber identity for the isolated local Media target",
+        "enabled": True,
+        "protocol": "openid-connect",
+        "publicClient": False,
+        "clientAuthenticatorType": "client-secret",
+        "secret": secret,
+        "defaultClientScopes": ["service_account"],
+        "standardFlowEnabled": False,
+        "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": True,
+        "authorizationServicesEnabled": False,
+        "protocolMappers": _lifecycle_subscriber_mappers(),
+    }
+
+
+def _require_local_pkce_client(client: dict) -> None:
+    attributes = client.get("attributes") or {}
+    redirect_uris = client.get("redirectUris") or []
+    web_origins = client.get("webOrigins") or []
+    loopback_redirects = {"http://127.0.0.1:4178/*", "http://localhost:4178/*"}
+    loopback_origins = {"http://127.0.0.1:4178", "http://localhost:4178"}
+    if (client.get("enabled") is not True
+            or client.get("publicClient") is not True
+            or client.get("protocol") != "openid-connect"
+            or client.get("standardFlowEnabled") is not True
+            or client.get("implicitFlowEnabled") is not False
+            or client.get("directAccessGrantsEnabled") is not False
+            or client.get("serviceAccountsEnabled") is not False
+            or client.get("secret") not in (None, "")
+            or attributes.get("pkce.code.challenge.method") != "S256"
+            or not isinstance(redirect_uris, list)
+            or not all(uri in redirect_uris for uri in loopback_redirects)
+            or not isinstance(web_origins, list)
+            or not all(origin in web_origins for origin in loopback_origins)):
+        raise StackError(
+            "existing Media Explorer client must be public authorization-code PKCE S256 for loopback port 4178")
+
+
+def _keycloak_client_field_matches(client: dict, key: str, expected: object) -> bool:
+    actual = client.get(key)
+    if key == "authorizationServicesEnabled" and key not in client and expected is False:
+        actual = False
+    return actual == expected
+
+
+def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscriber_secret: str) -> None:
+    base = MEDIA_ROOT / "deploy/keycloak/realm/ghatana-media-realm.json"
+    realm = json.loads(base.read_text(encoding="utf-8"))
+    roles = realm.setdefault("roles", {}).setdefault("realm", [])
+    if not any(role.get("name") == WORKLOAD_ROLE for role in roles):
+        roles.append({"name": WORKLOAD_ROLE,
+                      "description": "Confined local background job worker execution identity"})
+    clients = realm.setdefault("clients", [])
+    user_client = next((c for c in clients if c.get("clientId") == "ghatana-media-explorer"), None)
+    if user_client is None:
+        raise StackError("existing public Media Keycloak client is unavailable")
+    _require_local_pkce_client(user_client)
+    user_client["defaultClientScopes"] = ["web-origins", "acr", "profile", "basic", "email"]
+    user_client["optionalClientScopes"] = []
+    managed_mapper_names = {mapper["name"] for mapper in _explorer_mappers()}
+    maps = user_client.setdefault("protocolMappers", [])
+    maps[:] = [mapper for mapper in maps if mapper.get("name") not in managed_mapper_names]
+    maps.extend(_explorer_mappers())
+    worker = next((c for c in clients if c.get("clientId") == WORKLOAD_CLIENT), None)
+    if worker is not None:
+        raise StackError("base realm unexpectedly contains the private worker client")
+    clients.append({
+        "clientId": WORKLOAD_CLIENT,
+        "name": "Media local job worker",
+        "description": "Private workload identity for the isolated local Media target",
+        "enabled": True,
+        "protocol": "openid-connect",
+        "publicClient": False,
+        "clientAuthenticatorType": "client-secret",
+        "secret": worker_secret,
+        "defaultClientScopes": ["web-origins", "service_account", "acr", "profile", "basic", "email"],
+        "standardFlowEnabled": False,
+        "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": True,
+        "authorizationServicesEnabled": False,
+        "protocolMappers": _worker_mappers(),
+    })
+    if any(c.get("clientId") == LIFECYCLE_SUBSCRIBER_CLIENT for c in clients):
+        raise StackError("base realm unexpectedly contains the lifecycle subscriber client")
+    clients.append(_lifecycle_subscriber_client(lifecycle_subscriber_secret))
+    import_dir = state / "realm-import"
+    import_dir.mkdir(mode=0o700)
+    _write_private(import_dir / "ghatana-media-realm.json",
+                   json.dumps(realm, indent=2, sort_keys=True) + "\n", 0o600, exclusive=True)
+
+
+def _generate_certificates(state: pathlib.Path) -> None:
+    cert_dir = state / "certs"
+    cert_dir.mkdir(mode=0o700)
+    # Key and certificate material lives only in this operator-owned directory.
+    with _private_umask():
+        _openssl(["req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "825",
+                  "-subj", "/CN=Ghatana Media Private Local DEV CA",
+                  "-keyout", str(cert_dir / "ca.key"), "-out", str(cert_dir / "ca.crt")])
+    os.chmod(cert_dir / "ca.key", 0o600)
+    os.chmod(cert_dir / "ca.crt", 0o444)
+    for name, sans in (("db", "DNS:db"),
+                       ("shared-https", "DNS:shared-https,DNS:localhost,IP:127.0.0.1")):
+        key = cert_dir / f"{name}.key"
+        csr = cert_dir / f"{name}.csr"
+        cert = cert_dir / f"{name}.crt"
+        ext = cert_dir / f"{name}.ext"
+        with _private_umask():
+            _openssl(["req", "-new", "-newkey", "rsa:3072", "-nodes", "-subj", f"/CN={name}",
+                      "-keyout", str(key), "-out", str(csr)])
+        _write_private(ext, f"subjectAltName={sans}\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n", 0o600)
+        _openssl(["x509", "-req", "-in", str(csr), "-CA", str(cert_dir / "ca.crt"),
+                  "-CAkey", str(cert_dir / "ca.key"), "-CAcreateserial", "-days", "397",
+                  "-extfile", str(ext), "-out", str(cert)])
+        os.chmod(key, 0o600)
+        os.chmod(cert, 0o444)
+        csr.unlink(missing_ok=True)
+        ext.unlink(missing_ok=True)
+    trust_password = secrets.token_hex(24)
+    _write_private(state / "secrets/truststore-password", trust_password, 0o400, exclusive=True)
+    _run(["keytool", "-importcert", "-noprompt", "-storetype", "PKCS12", "-keystore",
+          str(cert_dir / "trust.p12"), "-storepass:file", str(state / "secrets/truststore-password"), "-alias", "media-local-ca",
+          "-file", str(cert_dir / "ca.crt")], timeout=30)
+    os.chmod(cert_dir / "trust.p12", 0o600)
+
+
+def _new_env(state: pathlib.Path, target: dict, shared_root: pathlib.Path, secrets_map: dict[str, str]) -> dict[str, str]:
+    project = target["composeProject"]
+    return {
+        "COMPOSE_PROJECT_NAME": project,
+        "MEDIA_ROOT": str(MEDIA_ROOT),
+        "MEDIA_REPO_ROOT": str(MEDIA_ROOT),
+        "MEDIA_LOCAL_DEV_ROOT": str(state),
+        "SHARED_REPO_ROOT": str(shared_root),
+        "LOCAL_UID": str(os.getuid()),
+        "LOCAL_GID": str(os.getgid()),
+        "POSTGRES_USER": "media_local_migrator",
+        "POSTGRES_PASSWORD": secrets_map["migration"],
+        "POSTGRES_DB": "auth",
+        "LOCAL_DB_ADMIN_USER": "media_local_migrator",
+        "LOCAL_DB_ADMIN_PASSWORD": secrets_map["migration"],
+        "AUTH_DB_RUNTIME_USER": "auth_gateway_runtime",
+        "AUTH_DB_RUNTIME_PASSWORD": secrets_map["auth_runtime"],
+        "AUTH_DB_URL": "jdbc:postgresql://db:5432/auth?sslmode=verify-full&sslrootcert=/run/media-local-dev-bootstrap/db-ca.crt",
+        "AUTH_GATEWAY_MEMBERSHIP_ADMIN_BOOTSTRAP_PATH": "/run/media-local-dev-bootstrap/membership-admin-bootstrap.json",
+        "PROVISIONER_DB_PASSWORD": secrets_map["provisioner"],
+        "MEDIA_DB_NAME": target["mediaDatabase"],
+        "MEDIA_DB_USER": target["mediaDatabaseUser"],
+        "MEDIA_DB_PASSWORD": secrets_map["media_runtime"],
+        "MEDIA_DEV_JWT_HMAC_SECRET": secrets_map["media_dev_jwt"],
+        "MEDIA_DB_URL": f"jdbc:postgresql://db:5432/{target['mediaDatabase']}?sslmode=verify-full&sslrootcert=/run/media/ca.crt",
+        "MEDIA_TIMELINE_DB_USER": target["mediaTimelineDatabaseUser"],
+        "MEDIA_TIMELINE_DB_PASSWORD": secrets_map["media_timeline"],
+        "MEDIA_TIMELINE_DB_URL": f"jdbc:postgresql://localhost:15432/{target['mediaDatabase']}?sslmode=verify-ca&sslrootcert=/run/media/ca.crt",
+        "MEDIA_BUCKET": target["bucket"],
+        "MINIO_ROOT_USER": "media-local-" + target["id"][:8],
+        "MINIO_ROOT_PASSWORD": secrets_map["minio"],
+        "MEDIA_S3_ACCESS_KEY": "media-local-" + target["id"][:8],
+        "MEDIA_S3_SECRET_KEY": secrets_map["minio"],
+        "KEYCLOAK_ADMIN_USERNAME": "media-local-admin",
+        "KEYCLOAK_ADMIN_PASSWORD": secrets_map["keycloak_admin"],
+        "MEDIA_JOB_WORKER_CLIENT_SECRET": secrets_map["worker_client"],
+        "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false",
+        "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID": "",
+        "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL":
+            "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+        "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID": LIFECYCLE_SUBSCRIBER_CLIENT,
+        "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE":
+            "/run/secrets/media-lifecycle-subscriber-client-secret",
+        "TRUSTSTORE_PASSWORD": _read_private(state / "secrets/truststore-password").decode().strip(),
+        "MEDIA_WORKLOAD_DELEGATION_MAX_LIFETIME_SECONDS": str(MAX_LIFETIME_SECONDS),
+        "MEDIA_LIFECYCLE_FEED_TOKEN_KEY": secrets_map["lifecycle_feed"],
+        "MEDIA_LIFECYCLE_REDACTION_KEY": secrets_map["lifecycle_redaction"],
+        "JWT_ACTIVE_KEY_ID": "media-local-auth-1",
+        "JWT_KEY_RING": "media-local-auth-1=" + secrets_map["shared_jwt"],
+        "PLATFORM_JWT_ACTIVE_KEY_ID": "media-local-platform-1",
+        "PLATFORM_JWT_KEY_RING": "media-local-platform-1=" + secrets_map["platform_jwt"],
+        "ADMIN_USERNAME": "media-local-internal-admin",
+        "ADMIN_PASSWORD": secrets_map["shared_admin"],
+        "WORKSPACE_AUTH_POLICY": "OIDC_RS256",
+        "WORKSPACE_OIDC_ISSUER": ISSUER,
+        "WORKSPACE_OIDC_JWKS_URL": "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/certs",
+        "WORKSPACE_OIDC_AUDIENCE": AUDIENCE,
+        "WORKSPACE_OIDC_PURPOSE": WORKSPACE_PURPOSE,
+        "WORKSPACE_OIDC_MAX_LIFETIME_SECONDS": "900",
+        "WORKSPACE_OIDC_CLOCK_SKEW_SECONDS": "30",
+        "WORKLOAD_OIDC_ISSUER": ISSUER,
+        "WORKLOAD_OIDC_JWKS_URL": "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/certs",
+        "WORKLOAD_OIDC_AUDIENCE": WORKLOAD_AUDIENCE,
+        "WORKLOAD_OIDC_PURPOSE": WORKLOAD_PURPOSE,
+        "WORKLOAD_OIDC_CLIENT_ID": WORKLOAD_CLIENT,
+        "WORKLOAD_OIDC_MAX_LIFETIME_SECONDS": "300",
+        "WORKLOAD_OIDC_CLOCK_SKEW_SECONDS": "30",
+        "WORKLOAD_OIDC_SUBJECT": "pending-local-keycloak-service-account",
+        "MEDIA_JOB_WORKLOAD_TOKEN_URL": "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+        "MEDIA_SHARED_HTTPS_URL": "https://shared-https:8443",
+        "MEDIA_HTTP_PORT": "8090",
+        "S3_COMPATIBLE_IMAGE": "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329",
+    }
+
+
+def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_target: bool) -> None:
+    if not new_local_target:
+        raise StackError("initialization requires the explicit --new-local-target selector")
+    if state.exists() or state.is_symlink():
+        raise StackError("target already exists; reinitialization is refused")
+    _check_path_component(state)
+    shared_root = shared_root.resolve(strict=True)
+    required = [
+        shared_root / "shared-services/auth-gateway/docker-compose.yml",
+        shared_root / "shared-services/auth-gateway/src/main/resources/db/migration/auth-gateway",
+        shared_root / "platform/java/audit/src/main/resources/db/migration/audit",
+    ]
+    if not all(path.exists() for path in required):
+        raise StackError("the existing Shared Auth Gateway Compose/migrations are incomplete")
+    _docker_context_endpoint()
+    for command in ("openssl", "keytool", "docker"):
+        if shutil.which(command) is None:
+            raise StackError(f"required local tool is missing: {command}")
+    umask_before = os.umask(0o077)
+    try:
+        state.mkdir(parents=True, mode=0o700)
+        os.chmod(state, 0o700)
+        (state / "secrets").mkdir(mode=0o700)
+        target_id = secrets.token_hex(8)
+        target = {
+            "format": "media.private-local-dev-target.v1",
+            "id": target_id,
+            "composeProject": PROJECT_PREFIX + target_id,
+            "tenant": "media-local",
+            "mediaDatabase": "media_" + target_id,
+            "mediaDatabaseUser": "media_" + target_id,
+            "mediaTimelineDatabaseUser": "timeline_" + target_id,
+            "bucket": "media-local-" + target_id,
+            "databaseSystemIdentifier": None,
+            "initializedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "mediaRoot": str(MEDIA_ROOT),
+            "sharedRoot": str(shared_root),
+        }
+        _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n", exclusive=True)
+        generated = {
+            "migration": secrets.token_hex(32),
+            "auth_runtime": secrets.token_hex(32),
+            "provisioner": secrets.token_hex(32),
+            "media_runtime": secrets.token_hex(32),
+            "media_timeline": secrets.token_hex(32),
+            "media_dev_jwt": secrets.token_hex(32),
+            "minio": secrets.token_hex(32),
+            "keycloak_admin": secrets.token_hex(32),
+            "worker_client": secrets.token_hex(32),
+            "lifecycle_subscriber_client": secrets.token_hex(32),
+            "shared_jwt": secrets.token_hex(32),
+            "platform_jwt": secrets.token_hex(32),
+            "shared_admin": secrets.token_hex(32),
+            "lifecycle_feed": secrets.token_hex(32),
+            "lifecycle_redaction": secrets.token_hex(32),
+        }
+        secret_paths = {
+            "auth-gateway-workspace-provisioner-username": PROVISIONER_ROLE,
+            "auth-gateway-workspace-provisioner-password": generated["provisioner"],
+            "media-job-worker-client-secret": generated["worker_client"],
+            "media-lifecycle-subscriber-client-secret": generated["lifecycle_subscriber_client"],
+            "keycloak-admin-password": generated["keycloak_admin"],
+            "media-runtime-db-password": generated["media_runtime"],
+            "media-timeline-db-password": generated["media_timeline"],
+            "media-dev-jwt-hmac-secret": generated["media_dev_jwt"],
+        }
+        for name, value in secret_paths.items():
+            _write_private(state / "secrets" / name, value, 0o400, exclusive=True)
+        _generate_certificates(state)
+        _generate_realm(state, generated["worker_client"], generated["lifecycle_subscriber_client"])
+        env = _new_env(state, target, shared_root, generated)
+        _save_env(state, env, exclusive=True)
+    finally:
+        os.umask(umask_before)
+    print("Initialized a new private local target. Generated credentials and keys were not displayed.")
+    print(f"Target ID: {target_id}")
+    print("Run the documented installDist commands, then `python3 deploy/local-dev/stack.py up`.")
+
+
+def _container_api(method: str, path: str, *, token: str | None = None,
+                   body: dict | None = None) -> tuple[int, bytes]:
+    url = "http://127.0.0.1:18180" + path
+    headers = {}
+    data = None
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if body is not None:
+        data = json.dumps(body, separators=(",", ":")).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            return response.status, response.read(1_000_000)
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(1_000_000)
+    except (OSError, TimeoutError) as exc:
+        raise StackError("local Keycloak API is unavailable") from exc
+
+
+def _keycloak_admin_token(env: dict[str, str]) -> str:
+    fields = urllib.parse.urlencode({
+        "grant_type": "password", "client_id": "admin-cli",
+        "username": env["KEYCLOAK_ADMIN_USERNAME"],
+        "password": env["KEYCLOAK_ADMIN_PASSWORD"],
+    }).encode()
+    req = urllib.request.Request("http://127.0.0.1:18180/realms/master/protocol/openid-connect/token",
+                                 data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            payload = json.loads(response.read())
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise StackError("local Keycloak admin authentication failed")
+        return token
+    except (OSError, TimeoutError, ValueError, urllib.error.HTTPError) as exc:
+        raise StackError("local Keycloak admin authentication failed") from exc
+
+
+def _api_json(method: str, path: str, token: str, body: dict | list | None = None) -> tuple[int, object]:
+    if isinstance(body, list):
+        request = urllib.request.Request("http://127.0.0.1:18180" + path,
+            data=json.dumps(body, separators=(",", ":")).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                status, raw = response.status, response.read(1_000_000)
+        except urllib.error.HTTPError as error:
+            status, raw = error.code, error.read(1_000_000)
+        except (OSError, TimeoutError) as exc:
+            raise StackError("local Keycloak admin API is unavailable") from exc
+    else:
+        status, raw = _container_api(method, path, token=token, body=body)
+    if not raw:
+        return status, None
+    try:
+        return status, json.loads(raw)
+    except ValueError:
+        return status, None
+
+
+def _ensure_worker_token_surface(token: str, client_id: str, client: dict) -> None:
+    default_scopes = client.get("defaultClientScopes")
+    if not isinstance(default_scopes, list) or not all(isinstance(scope, str) for scope in default_scopes):
+        raise StackError("local worker default scopes are invalid")
+    if "roles" in default_scopes:
+        status, scopes = _api_json("GET", f"/admin/realms/{REALM}/client-scopes", token)
+        roles_scope = next((scope for scope in scopes if isinstance(scope, dict)
+                            and scope.get("name") == "roles" and isinstance(scope.get("id"), str)), None) \
+            if status == 200 and isinstance(scopes, list) else None
+        if roles_scope is None:
+            raise StackError("local worker role scope is unavailable")
+        status, _ = _api_json("DELETE",
+            f"/admin/realms/{REALM}/clients/{client_id}/default-client-scopes/{roles_scope['id']}", token)
+        if status not in (200, 204):
+            raise StackError("broad local worker role scope could not be removed")
+
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", token)
+    if status != 200 or not isinstance(mappers, list):
+        raise StackError("local worker protocol mappers are unavailable")
+    for expected in _worker_mappers():
+        if expected.get("name") not in {"media-workload-realm-roles", "media-workload-tenant-id", "media-workload-tenantId"}:
+            continue
+        existing = next((mapper for mapper in mappers
+                         if isinstance(mapper, dict) and mapper.get("name") == expected["name"]), None)
+        if existing is None:
+            status, _ = _api_json(
+                "POST", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", token, expected)
+            if status not in (201, 204):
+                raise StackError("pinned local worker identity mapper could not be installed")
+        elif existing.get("protocolMapper") != expected["protocolMapper"]:
+            raise StackError("local worker identity mapper differs from the pinned contract")
+        elif existing.get("config") != expected["config"]:
+            mapper_id = existing.get("id")
+            if not isinstance(mapper_id, str):
+                raise StackError("local worker identity mapper has no stable identifier")
+            replacement = {**expected, "id": mapper_id}
+            status, _ = _api_json(
+                "PUT", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models/{mapper_id}",
+                token, replacement)
+            if status not in (200, 204):
+                raise StackError("pinned local worker identity mapper could not be updated")
+
+
+def _protocol_mapper_matches(actual: object, expected: dict) -> bool:
+    if not isinstance(actual, dict):
+        return False
+    if any(actual.get(key) != value for key, value in expected.items() if key != "config"):
+        return False
+    actual_config = actual.get("config")
+    expected_config = expected.get("config")
+    return (isinstance(actual_config, dict) and isinstance(expected_config, dict)
+            and all(actual_config.get(key) == value for key, value in expected_config.items()))
+
+
+def _ensure_protocol_mappers(token: str, client_id: str, expected_mappers: list[dict], label: str) -> None:
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", token)
+    if status != 200 or not isinstance(mappers, list):
+        raise StackError(f"{label} protocol mappers are unavailable")
+    for expected in expected_mappers:
+        existing = next((mapper for mapper in mappers
+                         if isinstance(mapper, dict) and mapper.get("name") == expected["name"]), None)
+        if existing is None:
+            status, _ = _api_json(
+                "POST", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", token, expected)
+            if status not in (201, 204):
+                raise StackError(f"{label} protocol mapper could not be installed")
+        elif not _protocol_mapper_matches(existing, expected):
+            mapper_id = existing.get("id")
+            if not isinstance(mapper_id, str):
+                raise StackError(f"{label} protocol mapper has no stable identifier")
+            status, _ = _api_json(
+                "PUT", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models/{mapper_id}",
+                token, {**expected, "id": mapper_id})
+            if status not in (200, 204):
+                raise StackError(f"{label} protocol mapper could not be updated")
+
+
+def _ensure_explorer_token_surface(token: str, client_id: str) -> None:
+    assignments = (
+        ("default-client-scopes", "default"),
+        ("optional-client-scopes", "optional"),
+    )
+    for endpoint, label in assignments:
+        status, scopes = _api_json(
+            "GET", f"/admin/realms/{REALM}/clients/{client_id}/{endpoint}", token)
+        if status != 200 or not isinstance(scopes, list):
+            raise StackError(f"local Explorer {label} scopes are invalid")
+        roles_scope = next((scope for scope in scopes if isinstance(scope, dict)
+                            and scope.get("name") == "roles" and isinstance(scope.get("id"), str)), None)
+        if roles_scope is not None:
+            status, _ = _api_json(
+                "DELETE", f"/admin/realms/{REALM}/clients/{client_id}/{endpoint}/{roles_scope['id']}", token)
+            if status not in (200, 204):
+                raise StackError(f"broad local Explorer {label} role scope could not be removed")
+
+    remaining_roles = []
+    for endpoint, label in assignments:
+        status, scopes = _api_json(
+            "GET", f"/admin/realms/{REALM}/clients/{client_id}/{endpoint}", token)
+        if status != 200 or not isinstance(scopes, list):
+            raise StackError(f"local Explorer {label} scope readback is unavailable")
+        if any(isinstance(scope, dict) and scope.get("name") == "roles" for scope in scopes):
+            remaining_roles.append(label)
+    if remaining_roles:
+        raise StackError("broad local Explorer role scope remains assigned: " + ", ".join(remaining_roles))
+
+    _ensure_protocol_mappers(token, client_id, _explorer_mappers(), "local Explorer identity")
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", token)
+    if status != 200 or not isinstance(mappers, list):
+        raise StackError("local Explorer identity mapper readback is unavailable")
+    for expected in _explorer_mappers():
+        actual = next((mapper for mapper in mappers
+                       if isinstance(mapper, dict) and mapper.get("name") == expected["name"]), None)
+        if actual is None or not _protocol_mapper_matches(actual, expected):
+            raise StackError(f"local Explorer identity mapper readback does not match {expected['name']}")
+
+
+def _ensure_worker_identity(state: pathlib.Path, env: dict[str, str]) -> str:
+    token = _keycloak_admin_token(env)
+    _, clients = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={WORKLOAD_CLIENT}", token)
+    if not isinstance(clients, list) or len(clients) != 1:
+        raise StackError("local worker client was not imported exactly once")
+    client_id = clients[0].get("id")
+    if not isinstance(client_id, str):
+        raise StackError("local worker client identity is invalid")
+    _ensure_worker_token_surface(token, client_id, clients[0])
+    status, account = _api_json("GET", f"/admin/realms/{REALM}/clients/{client_id}/service-account-user", token)
+    if status != 200 or not isinstance(account, dict) or not isinstance(account.get("id"), str):
+        raise StackError("local Keycloak service-account identity is unavailable")
+    subject = account["id"]
+    account["attributes"] = {**(account.get("attributes") or {}), "tenant_id": ["media-local"]}
+    status, _ = _api_json("PUT", f"/admin/realms/{REALM}/users/{subject}", token, account)
+    if status not in (200, 204):
+        raise StackError("local worker tenant binding could not be installed")
+    status, role = _api_json("GET", f"/admin/realms/{REALM}/roles/{urllib.parse.quote(WORKLOAD_ROLE, safe='')}", token)
+    if status != 200 or not isinstance(role, dict) or not isinstance(role.get("id"), str):
+        raise StackError("local worker role is unavailable")
+    status, _ = _api_json("POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", token, [role])
+    if status not in (200, 204):
+        raise StackError("local worker role binding could not be installed")
+    target = _load_json(state / "target.json")
+    pinned = target.get("workloadSubject")
+    if pinned is not None and pinned != subject:
+        raise StackError("local workload subject changed; target trust is not replaced")
+    target["workloadSubject"] = subject
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    env["WORKLOAD_OIDC_SUBJECT"] = subject
+    _save_env(state, env)
+    _assert_workload_token(env)
+    return subject
+
+
+def _decode_jwt_claims(token: str) -> dict:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise StackError("local identity provider issued a malformed access token")
+    try:
+        payload = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+        claims = json.loads(payload)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise StackError("local identity provider issued malformed access-token claims") from exc
+    if not isinstance(claims, dict):
+        raise StackError("local identity provider issued malformed access-token claims")
+    return claims
+
+
+def _assert_workload_token(env: dict[str, str]) -> None:
+    fields = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": WORKLOAD_CLIENT,
+        "client_secret": env["MEDIA_JOB_WORKER_CLIENT_SECRET"],
+    }).encode()
+    request = urllib.request.Request(
+        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            token = json.loads(response.read()).get("access_token")
+    except (OSError, TimeoutError, ValueError, urllib.error.HTTPError) as exc:
+        raise StackError("local worker client_credentials token could not be issued") from exc
+    claims = _decode_jwt_claims(token)
+    audience = claims.get("aud")
+    exact_audience = audience == WORKLOAD_AUDIENCE or (
+        isinstance(audience, list) and len(audience) == 1 and audience[0] == WORKLOAD_AUDIENCE)
+    roles = claims.get("realm_access", {}).get("roles", []) if isinstance(claims.get("realm_access"), dict) else []
+    now = int(time.time())
+    valid = (
+        claims.get("iss") == ISSUER and claims.get("azp") == WORKLOAD_CLIENT
+        and claims.get("sub") == env.get("WORKLOAD_OIDC_SUBJECT")
+        and exact_audience and claims.get("purpose") == WORKLOAD_PURPOSE
+        and claims.get("typ") == "Bearer" and claims.get("tenant_id") == "media-local"
+        and claims.get("tenantId") == "media-local" and WORKLOAD_ROLE in roles
+        and isinstance(claims.get("jti"), str) and bool(claims["jti"])
+        and isinstance(claims.get("iat"), int) and isinstance(claims.get("nbf"), int)
+        and isinstance(claims.get("exp"), int) and claims["nbf"] <= now < claims["exp"]
+        and claims["iat"] <= now + 30 and claims["iat"] >= now - 330
+        and claims["exp"] > claims["iat"] and claims["exp"] - claims["iat"] <= 300
+    )
+    if not valid:
+        # Never include the token or claim values in local diagnostics.
+        raise StackError("Keycloak worker access-token claim projection does not match the pinned contract")
+
+
+def _lifecycle_subscriber_claims_valid(claims: dict, subject: str, now: int) -> bool:
+    audience = claims.get("aud")
+    exact_audience = audience == AUDIENCE or (isinstance(audience, list) and audience == [AUDIENCE])
+    return (
+        claims.get("iss") == ISSUER and claims.get("azp") == LIFECYCLE_SUBSCRIBER_CLIENT
+        and claims.get("sub") == subject and exact_audience
+        and claims.get("purpose") == WORKSPACE_PURPOSE and claims.get("typ") == "Bearer"
+        and claims.get("tenant_id") == "media-local" and claims.get("tenantId") == "media-local"
+        and isinstance(claims.get("jti"), str) and bool(claims["jti"])
+        and isinstance(claims.get("iat"), int) and isinstance(claims.get("nbf"), int)
+        and isinstance(claims.get("exp"), int) and claims["nbf"] <= now < claims["exp"]
+        and claims["iat"] <= now + 30 and claims["iat"] >= now - 930
+        and claims["exp"] > claims["iat"] and claims["exp"] - claims["iat"] <= 900
+    )
+
+
+def _assert_lifecycle_subscriber_token(state: pathlib.Path, subject: str) -> None:
+    secret = _read_private(state / "secrets/media-lifecycle-subscriber-client-secret", max_bytes=4_096).decode().strip()
+    # The local provisioner talks to loopback Keycloak; the Media container uses the internal HTTPS proxy.
+    token_url = "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token"
+    fields = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": LIFECYCLE_SUBSCRIBER_CLIENT,
+        "client_secret": secret,
+    }).encode()
+    request = urllib.request.Request(token_url, data=fields,
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            token = json.loads(response.read()).get("access_token")
+    except (OSError, TimeoutError, ValueError, urllib.error.HTTPError) as exc:
+        raise StackError("local lifecycle subscriber client_credentials token could not be issued") from exc
+    if not isinstance(token, str):
+        raise StackError("local lifecycle subscriber access token is unavailable")
+    claims = _decode_jwt_claims(token)
+    if not _lifecycle_subscriber_claims_valid(claims, subject, int(time.time())):
+        raise StackError("Keycloak lifecycle subscriber access-token claim projection does not match the pinned contract")
+
+
+def _ensure_lifecycle_subscriber_identity(state: pathlib.Path, env: dict[str, str]) -> str:
+    target = _load_json(state / "target.json")
+    if not target.get("targetBindingRef") or not target.get("databaseSystemIdentifier"):
+        raise StackError("local target must be database-bound before subscriber identity provisioning")
+    admin_token = _keycloak_admin_token(env)
+    _, clients = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={LIFECYCLE_SUBSCRIBER_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) > 1:
+        raise StackError("local lifecycle subscriber client identity is ambiguous")
+    secret_path = state / "secrets/media-lifecycle-subscriber-client-secret"
+    if not secret_path.exists():
+        if clients:
+            raise StackError("lifecycle subscriber client exists without its pinned private credential file")
+        _write_private(secret_path, secrets.token_hex(32), 0o400, exclusive=True)
+    secret = _read_private(secret_path, max_bytes=4_096).decode().strip()
+    if not secret or any(ord(c) < 0x20 for c in secret):
+        raise StackError("local lifecycle subscriber credential file is invalid")
+
+    if not clients:
+        status, _ = _api_json("POST", f"/admin/realms/{REALM}/clients", admin_token,
+                              _lifecycle_subscriber_client(secret))
+        if status not in (201, 204):
+            raise StackError("local lifecycle subscriber client could not be created")
+        _, clients = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={LIFECYCLE_SUBSCRIBER_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) != 1 or not isinstance(clients[0].get("id"), str):
+        raise StackError("local lifecycle subscriber client was not installed exactly once")
+    client = clients[0]
+    client_id = client["id"]
+    expected_client = _lifecycle_subscriber_client(secret)
+    for key in ("clientId", "enabled", "protocol", "publicClient", "clientAuthenticatorType",
+                "defaultClientScopes", "standardFlowEnabled", "implicitFlowEnabled",
+                "directAccessGrantsEnabled", "serviceAccountsEnabled", "authorizationServicesEnabled"):
+        if not _keycloak_client_field_matches(client, key, expected_client[key]):
+            raise StackError("local lifecycle subscriber client differs from its pinned contract")
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", admin_token)
+    expected_mappers = {mapper["name"]: mapper for mapper in _lifecycle_subscriber_mappers()}
+    if status != 200 or not isinstance(mappers, list) or len(mappers) != len(expected_mappers):
+        raise StackError("local lifecycle subscriber protocol mappers do not match the pinned contract")
+    for mapper in mappers:
+        expected = expected_mappers.get(mapper.get("name"))
+        if expected is None or mapper.get("protocolMapper") != expected.get("protocolMapper") \
+                or mapper.get("config") != expected.get("config"):
+            raise StackError("local lifecycle subscriber protocol mapper differs from its pinned contract")
+
+    status, account = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/service-account-user", admin_token)
+    if status != 200 or not isinstance(account, dict) or not isinstance(account.get("id"), str):
+        raise StackError("local lifecycle subscriber service-account identity is unavailable")
+    subject = account["id"]
+    target_subject = target.get("lifecycleSubscriberSubject")
+    if target_subject is not None and target_subject != subject:
+        raise StackError("local lifecycle subscriber subject changed; target trust is not replaced")
+    attributes = account.get("attributes") or {}
+    if attributes.get("tenant_id") not in (None, ["media-local"]):
+        raise StackError("local lifecycle subscriber tenant binding differs from the target")
+    if attributes.get("tenant_id") != ["media-local"]:
+        account["attributes"] = {**attributes, "tenant_id": ["media-local"]}
+        status, _ = _api_json("PUT", f"/admin/realms/{REALM}/users/{subject}", admin_token, account)
+        if status not in (200, 204):
+            raise StackError("local lifecycle subscriber tenant binding could not be installed")
+    _assert_lifecycle_subscriber_token(state, subject)
+    target["lifecycleSubscriberSubject"] = subject
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    return subject
+
+
+def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", username):
+        raise StackError("owner username must be 3-64 safe characters")
+    owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
+    request_path = state / "owners" / f"{owner_stem}-membership-request.json"
+    request = _load_json(request_path)
+    principal = request.get("principalId")
+    issuer_principal_prefix = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":"
+    if not isinstance(principal, str) or not principal.startswith(issuer_principal_prefix) \
+            or not principal[len(issuer_principal_prefix):]:
+        raise StackError("saved owner membership request is not bound to the local owner workspace")
+    _validate_owner_membership_request(request, "media-local", principal)
+    return request
+
+
+def _validate_owner_membership_request(request: dict, tenant: str, principal: str) -> None:
+    issuer_principal_prefix = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":"
+    expected = {
+        "action": "grant",
+        "tenantId": tenant,
+        "workspaceId": _workspace_id(tenant, principal),
+        "principalId": principal,
+        "expectedRevision": "0",
+        "scopes": OWNER_SCOPES,
+    }
+    if (tenant != "media-local" or not principal.startswith(issuer_principal_prefix)
+            or not principal[len(issuer_principal_prefix):]
+            or any(request.get(key) != value for key, value in expected.items())):
+        raise StackError("saved owner membership request is not bound to the local owner workspace")
+    try:
+        request_id = uuid.UUID(request.get("requestId", ""))
+        expiry = dt.datetime.fromisoformat(request.get("expiresAt", "").replace("Z", "+00:00"))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise StackError("saved owner membership request is incomplete") from exc
+    if (str(request_id) != request.get("requestId") or request.get("expectedRevision") != "0"
+            or expiry.tzinfo is None or expiry <= dt.datetime.now(dt.timezone.utc)):
+        raise StackError("saved owner membership request is stale or malformed")
+
+
+def _membership_grant_readback(result: subprocess.CompletedProcess, request: dict, target: dict) -> dict:
+    target_binding_ref = target.get("targetBindingRef")
+    request_scopes = request.get("scopes")
+    if (request.get("action") != "grant" or request.get("tenantId") != "media-local"
+            or not isinstance(request.get("workspaceId"), str)
+            or not isinstance(request.get("principalId"), str)
+            or not isinstance(request_scopes, list)
+            or any(not isinstance(scope, str) for scope in request_scopes)
+            or len(request_scopes) != len(set(request_scopes))
+            or not isinstance(target_binding_ref, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", target_binding_ref)):
+        raise StackError("membership grant request or current target binding is invalid")
+    try:
+        response = json.loads(result.stdout or b"{}")
+    except (ValueError, TypeError) as exc:
+        raise StackError("Shared membership administrator returned an unreadable result") from exc
+    readback = response.get("readback") if isinstance(response, dict) else None
+    if (result.returncode != 0 or not isinstance(response, dict)
+            or response.get("status") not in ("APPLIED", "REPLAYED")
+            or not isinstance(readback, dict)
+            or readback.get("action") != "GRANT"
+            or not isinstance(readback.get("membershipRevision"), str)
+            or not readback.get("membershipRevision")
+            or readback.get("membershipState") != "ACTIVE"
+            or not _same_duplicate_free_scope_set(readback.get("scopes"), request_scopes)
+            or readback.get("targetBindingRef") != target_binding_ref):
+        raise StackError("exact target-bound membership grant was not read back")
+    # Shared's bounded safe readback intentionally omits tenant, workspace and principal IDs.
+    # The exact saved request is validated before submission; the response confirms its grant
+    # action/scopes remain ACTIVE on this immutable target binding.
+    return readback
+
+
+def _same_duplicate_free_scope_set(readback_scopes: object, request_scopes: list[str]) -> bool:
+    if not isinstance(readback_scopes, list) or any(not isinstance(scope, str) for scope in readback_scopes):
+        return False
+    return (len(readback_scopes) == len(set(readback_scopes))
+            and set(readback_scopes) == set(request_scopes))
+
+
+def _apply_membership_grant(state: pathlib.Path, shared_root: pathlib.Path,
+                            request: dict, target: dict) -> dict:
+    result = _compose(state, shared_root,
+        ["exec", "--user", "0:0", "-T", "auth-gateway", "/app/bin/auth-gateway", "--workspace-membership-admin"],
+        input_bytes=json.dumps(request, separators=(",", ":")).encode(), timeout=60, check=False)
+    return _membership_grant_readback(result, request, target)
+
+
+def _stage_lifecycle_subscriber_disabled(env: dict[str, str]) -> None:
+    env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED"] = "false"
+    env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID"] = ""
+
+
+def _owner_policy_snapshot_configuration(env: dict[str, str]) -> tuple[str, str] | None:
+    host_path_value = env.get("MEDIA_POLICY_SNAPSHOT_HOST_PATH", "")
+    expected_digest = env.get("MEDIA_POLICY_SNAPSHOT_SHA256", "")
+    if not host_path_value and not expected_digest:
+        return None
+    if not host_path_value or not expected_digest:
+        raise StackError("owner policy snapshot path and SHA-256 must be configured together")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise StackError("MEDIA_POLICY_SNAPSHOT_SHA256 must be 64 lowercase hexadecimal characters")
+    host_path = pathlib.Path(host_path_value)
+    if not host_path.is_absolute():
+        raise StackError("MEDIA_POLICY_SNAPSHOT_HOST_PATH must be absolute")
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        raise StackError("owner policy snapshot validation requires no-follow file opens")
+    try:
+        descriptor = os.open(host_path, os.O_RDONLY | nofollow
+                             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (OSError, ValueError) as exc:
+        raise StackError("owner policy snapshot must be an existing regular non-symlink file") from exc
+    try:
+        with os.fdopen(descriptor, "rb") as snapshot:
+            metadata = os.fstat(snapshot.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                raise StackError("owner policy snapshot must be an existing regular non-symlink file")
+            if metadata.st_size > MAX_OWNER_POLICY_SNAPSHOT_BYTES:
+                raise StackError("owner policy snapshot must be no larger than 1 MiB")
+            digest = hashlib.sha256()
+            total_bytes = 0
+            while chunk := snapshot.read(65536):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_OWNER_POLICY_SNAPSHOT_BYTES:
+                    raise StackError("owner policy snapshot must be no larger than 1 MiB")
+                digest.update(chunk)
+    except OSError as exc:
+        raise StackError("owner policy snapshot could not be read safely") from exc
+    if not secrets.compare_digest(digest.hexdigest(), expected_digest):
+        raise StackError("owner policy snapshot SHA-256 does not match")
+    return str(host_path.absolute()), expected_digest
+
+
+def _require_lifecycle_subscriber_policy_configuration(
+        env: dict[str, str]) -> tuple[str, str] | None:
+    snapshot = _owner_policy_snapshot_configuration(env)
+    if snapshot is not None and not OWNER_POLICY_COMPOSE_FILE.is_file():
+        raise StackError("owner policy snapshot Compose override is unavailable")
+    enabled = env.get("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED", "false")
+    if enabled == "true" and snapshot is None:
+        raise StackError(
+            "native lifecycle subscriber requires an owner policy snapshot path and SHA-256")
+    if enabled not in ("true", "false"):
+        raise StackError("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED must be exactly true or false")
+    return snapshot
+
+
+def _lifecycle_subscriber_membership_request(
+        state: pathlib.Path, target: dict, owner_request: dict, subject: str) -> dict:
+    if not target.get("targetBindingRef") or not target.get("databaseSystemIdentifier"):
+        raise StackError("local target must be database-bound before subscriber membership provisioning")
+    principal = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":" + subject
+    path = state / "secrets/media-lifecycle-subscriber-membership-request.json"
+    expected = {
+        "action": "grant",
+        "tenantId": "media-local",
+        "workspaceId": owner_request["workspaceId"],
+        "principalId": principal,
+        "expectedRevision": "0",
+        "scopes": LIFECYCLE_SUBSCRIBER_SCOPES,
+    }
+    if path.exists():
+        saved = _load_json(path)
+        if any(saved.get(key) != value for key, value in expected.items()):
+            raise StackError("saved lifecycle subscriber membership request binding changed")
+        try:
+            request_id = uuid.UUID(saved.get("requestId", ""))
+            expiry = dt.datetime.fromisoformat(saved.get("expiresAt", "").replace("Z", "+00:00"))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise StackError("saved lifecycle subscriber membership request is incomplete") from exc
+        if (str(request_id) != saved.get("requestId") or expiry.tzinfo is None
+                or expiry <= dt.datetime.now(dt.timezone.utc)):
+            raise StackError("saved lifecycle subscriber membership request is stale or malformed")
+        return saved
+    expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat().replace("+00:00", "Z")
+    request = {**expected, "requestId": str(uuid.uuid4()), "expiresAt": expires}
+    _write_private(path, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+    return request
+
+
+def lifecycle_subscriber_target(state: pathlib.Path, shared_root: pathlib.Path, owner_username: str) -> None:
+    target = _load_json(state / "target.json")
+    if (target.get("tenant") != "media-local" or target.get("databaseSystemIdentifier") is None
+            or not isinstance(target.get("targetBindingRef"), str)):
+        raise StackError("database-bound media-local target is required")
+    env = _env_values(state)
+    shared_root = shared_root.resolve(strict=True)
+    if str(shared_root) != target.get("sharedRoot"):
+        raise StackError("Shared Compose root changed from the initialized target")
+    _verify_compose_paths(state, shared_root)
+    owner_request = _owner_workspace_request(state, owner_username)
+    _apply_membership_grant(state, shared_root, owner_request, target)
+    subject = _ensure_lifecycle_subscriber_identity(state, env)
+    target = _load_json(state / "target.json")
+    request = _lifecycle_subscriber_membership_request(state, target, owner_request, subject)
+    _apply_membership_grant(state, shared_root, request, target)
+    _stage_lifecycle_subscriber_disabled(env)
+    env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL"] = (
+        "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token")
+    env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID"] = LIFECYCLE_SUBSCRIBER_CLIENT
+    env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE"] = (
+        "/run/secrets/media-lifecycle-subscriber-client-secret")
+    target["lifecycleSubscriberWorkspaceId"] = owner_request["workspaceId"]
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    _save_env(state, env)
+    print("Staged the exact lifecycle subscriber membership for the existing local owner workspace.")
+    print("The subscriber remains disabled until a real owner policy snapshot and durable audit sink are mounted and configured.")
+    print("No client credential, token, or owner credential was displayed.")
+
+
+def _verify_compose_paths(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    if not (MEDIA_ROOT / "launcher/build/install/launcher/bin/launcher").is_file():
+        raise StackError("Media installDist is missing; build the existing launcher distribution first")
+    if not (shared_root / "shared-services/auth-gateway/docker-compose.yml").is_file():
+        raise StackError("the existing Shared Auth Gateway Compose file is unavailable")
+    _docker_context_endpoint()
+
+
+def _wait_http(url: str, *, timeout: int = 90, ca_path: pathlib.Path | None = None) -> None:
+    context = ssl.create_default_context(cafile=str(ca_path)) if url.startswith("https:") and ca_path else None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2, context=context) as response:
+                if response.status < 500:
+                    return
+        except (OSError, TimeoutError, urllib.error.URLError):
+            time.sleep(1)
+    raise StackError(f"local service readiness timed out: {urllib.parse.urlsplit(url).netloc}")
+
+
+def _psql(state: pathlib.Path, shared_root: pathlib.Path, db: str, sql: str) -> bytes:
+    result = _compose(state, shared_root, ["exec", "-T", "db", "psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+                                          "-U", "media_local_migrator", "-d", db],
+                      input_bytes=sql.encode("utf-8"), timeout=30)
+    return result.stdout
+
+
+def _install_membership_admin_database_secrets(state: pathlib.Path, shared_dir: pathlib.Path) -> None:
+    for name in ("auth-gateway-workspace-provisioner-username",
+                 "auth-gateway-workspace-provisioner-password"):
+        source = state / "secrets" / name
+        destination = shared_dir / name
+        value = _read_private(source, max_bytes=4_096)
+        if destination.exists() or destination.is_symlink():
+            if _read_private(destination, max_bytes=4_096) != value:
+                raise StackError("Shared membership bootstrap secret differs from its private source")
+        else:
+            _write_private(destination, value, 0o400, exclusive=True)
+
+
+def _database_identity(state: pathlib.Path, shared_root: pathlib.Path) -> str:
+    raw = _psql(state, shared_root, "auth",
+                "SELECT system_identifier::text FROM pg_catalog.pg_control_system();\n")
+    value = raw.decode("utf-8", "strict").strip().splitlines()
+    if len(value) != 1 or not re.fullmatch(r"[1-9][0-9]{0,19}", value[0]):
+        raise StackError("local PostgreSQL system identity could not be verified")
+    return value[0]
+
+
+def _target_binding(state: pathlib.Path, shared_root: pathlib.Path, system_id: str) -> None:
+    target = _load_json(state / "target.json")
+    cert = state / "certs/db.crt"
+    der = _openssl(["x509", "-in", str(cert), "-outform", "DER"])
+    leaf_sha = hashlib.sha256(der).hexdigest()
+    payload = {
+        "format": "auth-gateway-workspace-target-binding.v1",
+        "environment": "DEVELOPMENT",
+        "tlsHostname": "db",
+        "databasePort": 5432,
+        "leafCertificateSha256": leaf_sha,
+        "serverSystemIdentifier": system_id,
+        "databaseName": "auth",
+    }
+    payload_bytes = (json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n").encode()
+    payload_path = state / "shared-bootstrap/target-binding.json"
+    sig_path = state / "shared-bootstrap/target-binding.sig"
+    pub_path = state / "shared-bootstrap/deployer-public-key.pem"
+    cert_path = state / "shared-bootstrap/db-leaf.crt"
+    shared_dir = state / "shared-bootstrap"
+    shared_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(shared_dir, 0o700)
+    existing = target.get("databaseSystemIdentifier")
+    if existing is not None:
+        if existing != system_id or _read_private(payload_path) != payload_bytes:
+            raise StackError("PostgreSQL identity or leaf trust changed; reinitialization is refused")
+        public_der = _openssl(["pkey", "-pubin", "-in", str(pub_path), "-outform", "DER"])
+        public_digest = hashlib.sha256(public_der).hexdigest()
+        public_ref = "sha256:" + public_digest
+        if target.get("deployerPublicKeySha256") not in (public_digest, public_ref):
+            raise StackError("deployer trust key changed; reinitialization is refused")
+        if hashlib.sha256(der).hexdigest() != target.get("leafCertificateSha256"):
+            raise StackError("database leaf certificate changed; reinitialization is refused")
+        _run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub_path),
+              "-sigfile", str(sig_path), "-in", str(payload_path)], timeout=15)
+        bootstrap = _load_json(shared_dir / "membership-admin-bootstrap.json")
+        if (bootstrap.get("targetBindingRef") != target.get("targetBindingRef")
+                or bootstrap.get("deployerPublicKeySha256") not in (public_digest, public_ref)):
+            raise StackError("membership bootstrap no longer matches the signed target")
+        # Normalize the legacy raw hex pin to the required sha256:<hex> ref.
+        if target.get("deployerPublicKeySha256") != public_ref:
+            target["deployerPublicKeySha256"] = public_ref
+            _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+        if bootstrap.get("deployerPublicKeySha256") != public_ref:
+            bootstrap["deployerPublicKeySha256"] = public_ref
+            _write_private(shared_dir / "membership-admin-bootstrap.json",
+                           json.dumps(bootstrap, indent=2, sort_keys=True) + "\n", 0o400)
+        _install_membership_admin_database_secrets(state, shared_dir)
+        return
+    if any(path.exists() for path in (payload_path, sig_path, pub_path, cert_path)):
+        raise StackError("incomplete target binding exists; trust is not replaced")
+    private_key = state / "secrets/deployer-ed25519-private.pem"
+    public_key = state / "secrets/deployer-ed25519-public.pem"
+    with _private_umask():
+        _run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(private_key)], timeout=15)
+        _run(["openssl", "pkey", "-in", str(private_key), "-pubout", "-out", str(public_key)], timeout=15)
+    os.chmod(private_key, 0o400)
+    os.chmod(public_key, 0o444)
+    pub_der = _openssl(["pkey", "-pubin", "-in", str(public_key), "-outform", "DER"])
+    pub_digest = "sha256:" + hashlib.sha256(pub_der).hexdigest()
+    _write_private(payload_path, payload_bytes, 0o400, exclusive=True)
+    _write_private(cert_path, cert.read_bytes(), 0o444, exclusive=True)
+    _write_private(shared_dir / "db-ca.crt", (state / "certs/ca.crt").read_bytes(), 0o444, exclusive=True)
+    _write_private(pub_path, public_key.read_bytes(), 0o444, exclusive=True)
+    with tempfile.NamedTemporaryFile(dir=state, delete=False) as payload_file:
+        temp_payload = pathlib.Path(payload_file.name)
+        payload_file.write(payload_bytes)
+    try:
+        signature = _run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(private_key),
+                          "-in", str(temp_payload)], timeout=15).stdout
+    finally:
+        temp_payload.unlink(missing_ok=True)
+    if len(signature) != 64:
+        raise StackError("target binding signature could not be created")
+    _write_private(sig_path, signature, 0o400, exclusive=True)
+    username_path = state / "secrets/auth-gateway-workspace-provisioner-username"
+    password_path = state / "secrets/auth-gateway-workspace-provisioner-password"
+    _install_membership_admin_database_secrets(state, shared_dir)
+    bootstrap = {
+        "format": "auth-gateway-membership-admin-bootstrap.v1",
+        "targetBindingRef": "sha256:" + hashlib.sha256(payload_bytes).hexdigest(),
+        "bindingPayloadPath": "/run/media-local-dev-bootstrap/target-binding.json",
+        "bindingSignaturePath": "/run/media-local-dev-bootstrap/target-binding.sig",
+        "deployerPublicKeyPath": "/run/media-local-dev-bootstrap/deployer-public-key.pem",
+        "deployerPublicKeySha256": pub_digest,
+        "leafCertificatePath": "/run/media-local-dev-bootstrap/db-leaf.crt",
+        "databaseUsernamePath": "/run/media-local-dev-bootstrap/auth-gateway-workspace-provisioner-username",
+        "databasePasswordPath": "/run/media-local-dev-bootstrap/auth-gateway-workspace-provisioner-password",
+    }
+    _write_private(state / "shared-bootstrap/membership-admin-bootstrap.json",
+                   json.dumps(bootstrap, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+    target["databaseSystemIdentifier"] = system_id
+    target["targetBindingRef"] = bootstrap["targetBindingRef"]
+    target["leafCertificateSha256"] = leaf_sha
+    target["deployerPublicKeySha256"] = pub_digest
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+
+
+def _prepare_db_roles(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str, str]) -> None:
+    target = _load_json(state / "target.json")
+    media_user = target["mediaDatabaseUser"]
+    media_db = target["mediaDatabase"]
+    auth_pw = _read_private(state / "secrets/auth-gateway-workspace-provisioner-password").decode().strip()
+    # Passwords are random hex. SQL is sent through stdin and never appears in a process list or output.
+    statements = f"""
+    ALTER ROLE auth_gateway_workspace_provisioner LOGIN PASSWORD '{auth_pw}';
+    SELECT 'CREATE ROLE {env['AUTH_DB_RUNTIME_USER']} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ''{env['AUTH_DB_RUNTIME_PASSWORD']}'''
+      WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{env['AUTH_DB_RUNTIME_USER']}')\\gexec
+    ALTER ROLE {env['AUTH_DB_RUNTIME_USER']} PASSWORD '{env['AUTH_DB_RUNTIME_PASSWORD']}';
+    GRANT CONNECT ON DATABASE auth TO {env['AUTH_DB_RUNTIME_USER']};
+    GRANT USAGE ON SCHEMA public TO {env['AUTH_DB_RUNTIME_USER']};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {env['AUTH_DB_RUNTIME_USER']};
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {env['AUTH_DB_RUNTIME_USER']};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {env['AUTH_DB_RUNTIME_USER']};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {env['AUTH_DB_RUNTIME_USER']};
+    SELECT 'CREATE ROLE {media_user} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ''{env['MEDIA_DB_PASSWORD']}'''
+      WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{media_user}')\\gexec
+    ALTER ROLE {media_user} PASSWORD '{env['MEDIA_DB_PASSWORD']}';
+    SELECT 'CREATE DATABASE {media_db} OWNER {media_user}'
+      WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '{media_db}')\\gexec
+    SELECT 'CREATE ROLE {target['mediaTimelineDatabaseUser']} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ''{env['MEDIA_TIMELINE_DB_PASSWORD']}'''
+      WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{target['mediaTimelineDatabaseUser']}')\\gexec
+    ALTER ROLE {target['mediaTimelineDatabaseUser']} PASSWORD '{env['MEDIA_TIMELINE_DB_PASSWORD']}';
+    GRANT CONNECT, CREATE ON DATABASE {media_db} TO {target['mediaTimelineDatabaseUser']};
+    """
+    _psql(state, shared_root, "auth", statements)
+
+
+def _create_bucket(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str, str], bucket: str) -> None:
+    alias = "media-local-target"
+    credentials = (env["MINIO_ROOT_USER"] + "\n" + env["MINIO_ROOT_PASSWORD"] + "\n").encode("utf-8")
+    configured = _compose(state, shared_root,
+        ["exec", "-T", "minio", "mcli", "alias", "set", alias,
+         "http://127.0.0.1:9000", "--api", "S3v4"],
+        input_bytes=credentials, timeout=30, check=False)
+    if configured.returncode != 0:
+        raise StackError("local private object-storage credentials were refused")
+    created = _compose(state, shared_root,
+        ["exec", "-T", "minio", "mcli", "mb", "--ignore-existing", alias + "/" + bucket],
+        timeout=30, check=False)
+    if created.returncode != 0:
+        raise StackError("local private object bucket creation failed")
+
+
+def _install_tls_target(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str, str]) -> None:
+    compose = _compose_args(state, shared_root)
+    # The compose call starts only the new target's infrastructure, never another project.
+    _run(compose + ["up", "-d", "db-tls-init", "keycloak-realm-init", "db", "keycloak", "minio"],
+         cwd=MEDIA_ROOT, timeout=900)
+    _wait_http(ISSUER + "/.well-known/openid-configuration", timeout=120)
+    _wait_http("http://127.0.0.1:19000/minio/health/ready", timeout=120)
+    _database_identity(state, shared_root)
+
+
+def _exec_migrations_and_bind(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str, str]) -> None:
+    compose = _compose_args(state, shared_root)
+    identity = _database_identity(state, shared_root)
+    _target_binding(state, shared_root, identity)
+    target = _load_json(state / "target.json")
+    if target.get("databaseSystemIdentifier") != identity:
+        raise StackError("target database identity changed")
+    _run(compose + ["run", "--rm", "auth-migrate"], cwd=MEDIA_ROOT, timeout=900)
+    _run(compose + ["run", "--rm", "audit-migrate"], cwd=MEDIA_ROOT, timeout=900)
+    _prepare_db_roles(state, shared_root, env)
+    _ensure_worker_identity(state, env)
+    _create_bucket(state, shared_root, env, target["bucket"])
+
+
+def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    target = _load_json(state / "target.json")
+    env = _env_values(state)
+    owner_policy_snapshot = _require_lifecycle_subscriber_policy_configuration(env)
+    shared_root = shared_root.resolve(strict=True)
+    if str(shared_root) != target.get("sharedRoot"):
+        raise StackError("Shared Compose root changed from the initialized target")
+    _verify_compose_paths(state, shared_root)
+    _run(["docker", "info", "--format", "{{.Name}}"], timeout=20)
+    # `compose up` reuses an existing image even when the Shared source has changed.
+    # Build only the source-backed Auth Gateway; Docker's layer cache keeps unchanged
+    # starts cheap and refreshes the continuation routes when their source changes.
+    _compose(state, shared_root, ["build", "auth-gateway"], timeout=1800)
+    _install_tls_target(state, shared_root, env)
+    _exec_migrations_and_bind(state, shared_root, env)
+    compose = _compose_args(state, shared_root, owner_policy_snapshot=owner_policy_snapshot is not None)
+    _run(compose + ["up", "-d", "auth-gateway", "shared-https", "media"],
+         cwd=MEDIA_ROOT, timeout=1200)
+    # Media runs the installed distribution through a bind mount, which Compose
+    # cannot fingerprint. Restart only Media so a fresh installDist takes effect.
+    _run(compose + ["restart", "media"], cwd=MEDIA_ROOT, timeout=120)
+    # Pin the generated loopback server certificate for the host-side probe.
+    # This keeps name and validity checks while avoiding dependence on platform
+    # CA handling of the private, locally generated root certificate.
+    _wait_http("https://127.0.0.1:18443/health", timeout=180,
+               ca_path=state / "certs/shared-https.crt")
+    _wait_http("http://127.0.0.1:18090/health/ready", timeout=180)
+    print("Private local stack is ready: Keycloak 18180, Shared HTTPS 18443, Media 18090.")
+    print("Generated credentials and tokens were not displayed.")
+
+
+def _ensure_owner(state: pathlib.Path, env: dict[str, str], username: str) -> tuple[str, pathlib.Path]:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", username):
+        raise StackError("owner username must be 3-64 safe characters")
+    owner_dir = state / "owners"
+    owner_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(owner_dir, 0o700)
+    owner_path = owner_dir / (hashlib.sha256(username.encode()).hexdigest()[:16] + ".json")
+    token = _keycloak_admin_token(env)
+    _, clients = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId=ghatana-media-explorer", token)
+    if not isinstance(clients, list) or len(clients) != 1 or not isinstance(clients[0].get("id"), str):
+        raise StackError("local Media owner client was not imported exactly once")
+    _ensure_explorer_token_surface(token, clients[0]["id"])
+    had_owner_record = owner_path.exists()
+    if had_owner_record:
+        owner = _load_json(owner_path)
+        if owner.get("username") != username or owner.get("tenant") != "media-local":
+            raise StackError("saved local owner identity does not match")
+        password = owner.get("password")
+        if not isinstance(password, str) or not password:
+            raise StackError("saved local owner credential record is incomplete")
+    else:
+        status, existing_users = _api_json("GET", f"/admin/realms/{REALM}/users?exact=true&username={urllib.parse.quote(username)}", token)
+        if status != 200 or not isinstance(existing_users, list):
+            raise StackError("local owner lookup failed")
+        if existing_users:
+            raise StackError("local owner already exists without its private credential record; refusing reset")
+        password = secrets.token_urlsafe(36)
+        owner = {"format": "media.private-local-dev-owner.v1", "username": username,
+                 "subject": None, "tenant": "media-local", "password": password,
+                 "createdAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                 "issuer": ISSUER, "clientId": "ghatana-media-explorer"}
+        # Persist before the remote-local Keycloak write so a lost response can retry safely.
+        _write_private(owner_path, json.dumps(owner, indent=2, sort_keys=True) + "\n", 0o600, exclusive=True)
+    status, users = _api_json("GET", f"/admin/realms/{REALM}/users?exact=true&username={urllib.parse.quote(username)}", token)
+    if status != 200 or not isinstance(users, list):
+        raise StackError("local owner lookup failed")
+    if len(users) > 1:
+        raise StackError("local owner identity is ambiguous")
+    if not users:
+        if owner.get("subject") is not None:
+            raise StackError("saved local owner no longer exists; refusing credential replacement")
+        payload = {
+            "username": username, "enabled": True, "emailVerified": False,
+            "attributes": {"tenant_id": ["media-local"]},
+            "credentials": [{"type": "password", "value": password, "temporary": False}],
+        }
+        status, _ = _api_json("POST", f"/admin/realms/{REALM}/users", token, payload)
+        if status not in (201, 204):
+            raise StackError("local owner account could not be created")
+        status, users = _api_json("GET", f"/admin/realms/{REALM}/users?exact=true&username={urllib.parse.quote(username)}", token)
+        if status != 200 or not isinstance(users, list) or len(users) != 1:
+            raise StackError("local owner account readback failed")
+    elif not had_owner_record:
+        owner_path.unlink(missing_ok=True)
+        raise StackError("local owner already exists without its private credential record; refusing reset")
+    user = users[0]
+    subject = user.get("id")
+    if not isinstance(subject, str) or not subject:
+        raise StackError("local owner identity is invalid")
+    attributes = user.get("attributes") or {}
+    if attributes.get("tenant_id") != ["media-local"]:
+        raise StackError("local owner tenant attributes do not match the target")
+    pinned_subject = owner.get("subject")
+    if pinned_subject is not None and pinned_subject != subject:
+        raise StackError("local owner subject changed; refusing identity replacement")
+    for role_name in OWNER_REALM_ROLES:
+        status, role = _api_json("GET", f"/admin/realms/{REALM}/roles/{urllib.parse.quote(role_name, safe='')}", token)
+        if status != 200 or not isinstance(role, dict):
+            raise StackError("required local owner route role is unavailable")
+        status, _ = _api_json("POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", token, [role])
+        if status not in (200, 204):
+            raise StackError("local owner route role could not be assigned")
+    owner["subject"] = subject
+    _write_private(owner_path, json.dumps(owner, indent=2, sort_keys=True) + "\n", 0o400)
+    return subject, owner_path
+
+
+def _workspace_id(tenant: str, principal: str) -> str:
+    digest = hashlib.sha256((tenant + "\0" + principal).encode()).hexdigest()[:32]
+    return "dev-workspace." + digest
+
+
+def owner_target(state: pathlib.Path, shared_root: pathlib.Path, username: str, tenant: str) -> None:
+    if tenant != "media-local":
+        raise StackError("the isolated local target only provisions tenant media-local")
+    target = _load_json(state / "target.json")
+    env = _env_values(state)
+    _verify_compose_paths(state, shared_root)
+    if (target.get("tenant") != tenant or target.get("databaseSystemIdentifier") is None
+            or not isinstance(target.get("targetBindingRef"), str)):
+        raise StackError("local target has not completed its database binding")
+    subject, owner_file = _ensure_owner(state, env, username)
+    # Shared principal mapping is exactly oidc:<first 12 bytes SHA-256(issuer)>:<Keycloak sub>.
+    principal = "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":" + subject
+    workspace = _workspace_id(tenant, principal)
+    owner_request_file = owner_file.with_name(owner_file.stem + "-membership-request.json")
+    if owner_request_file.exists():
+        request = _load_json(owner_request_file)
+    else:
+        expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat().replace("+00:00", "Z")
+        request = {
+            "action": "grant", "tenantId": tenant, "workspaceId": workspace,
+            "principalId": principal, "requestId": str(uuid.uuid4()), "expectedRevision": "0",
+            "scopes": OWNER_SCOPES, "expiresAt": expires,
+        }
+        _write_private(owner_request_file, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+    _validate_owner_membership_request(request, tenant, principal)
+    _membership_grant_readback(
+        _compose(state, shared_root,
+            ["exec", "--user", "0:0", "-T", "auth-gateway", "/app/bin/auth-gateway", "--workspace-membership-admin"],
+            input_bytes=json.dumps(request, separators=(",", ":")).encode(), timeout=60, check=False),
+        request, target)
+    print(f"Provisioned local owner {username} for tenant {tenant}.")
+    print(f"Password is saved in the private owner credential file: {owner_file}")
+    print("No credentials or tokens were displayed.")
+    print("Shared membership was durably applied and read back by its private administrator.")
+
+
+@contextlib.contextmanager
+def _gradle_lock() -> object:
+    configured_lock_dir = os.environ.get("GHATANA_MEDIA_GRADLE_LOCK_DIR", "").strip()
+    lock_dir = (pathlib.Path(configured_lock_dir).expanduser() if configured_lock_dir
+                else pathlib.Path.home() / ".cache/ghatana-media")
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = lock_dir / "integration-tests.lock"
+    with lock_path.open("a") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _is_jdk27(version_text: str) -> bool:
+    return re.search(r'"27(?:[.+-]|"|$)', version_text) is not None
+
+
+def _selector_gradle_command(selector: str) -> list[str]:
+    if selector not in TEST_SELECTORS:
+        raise StackError("test selector is not in the local runner allowlist")
+    return [
+        "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+        "-Pghatana.media.compositeScope=FOCUSED",
+        "-Pghatana.media.focusedModules=runtime-integration",
+        ":services:media:integration-tests:test", "--tests", TEST_SELECTORS[selector], "--offline",
+    ]
+
+
+def run_test(selector: str) -> None:
+    if selector not in TEST_SELECTORS:
+        raise StackError("test selector is not in the local runner allowlist")
+    jdk_root = pathlib.Path.home() / ".gradle/jdks"
+    candidates = sorted(jdk_root.glob("*/bin/java"), reverse=True)
+    java = None
+    for candidate in candidates:
+        result = _run([str(candidate), "-version"], timeout=5, check=False)
+        text = (result.stderr + result.stdout).decode(errors="replace")
+        if result.returncode == 0 and _is_jdk27(text):
+            java = candidate.resolve().parent.parent
+            break
+    if java is None:
+        current = os.environ.get("JAVA_HOME")
+        if current:
+            version = _run([str(pathlib.Path(current) / "bin/java"), "-version"], timeout=5, check=False)
+            if _is_jdk27((version.stderr + version.stdout).decode(errors="replace")):
+                java = pathlib.Path(current)
+    if java is None:
+        raise StackError("JDK 27 is required for the exact offline integration selectors")
+    env = os.environ.copy()
+    env["JAVA_HOME"] = str(java)
+    env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
+    for variable, executable in (
+        ("MEDIA_DEV_RENDER_FFMPEG", "ffmpeg"),
+        ("MEDIA_DEV_RENDER_FFPROBE", "ffprobe"),
+    ):
+        if not env.get(variable, "").strip():
+            resolved = shutil.which(executable, path=env["PATH"])
+            if resolved:
+                env[variable] = resolved
+    gradle = _selector_gradle_command(selector)
+    report = MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+    with _gradle_lock():
+        result = _run(gradle, cwd=MEDIA_ROOT, env=env, timeout=7200, capture=True, check=False)
+    if result.returncode != 0:
+        raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
+    if not report.is_file():
+        raise StackError(f"focused Gradle selector {selector} produced no JUnit XML result")
+    try:
+        root = ET.parse(report).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise StackError("focused JUnit result is unreadable") from exc
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    tests = skipped = failures = errors = 0
+    for suite in suites:
+        if suite.attrib.get("name") not in (None, TEST_SELECTORS[selector]):
+            continue
+        tests += int(suite.attrib.get("tests", "0"))
+        skipped += int(suite.attrib.get("skipped", "0"))
+        failures += int(suite.attrib.get("failures", "0"))
+        errors += int(suite.attrib.get("errors", "0"))
+    if tests < 1 or skipped or failures or errors:
+        raise StackError(f"focused JUnit result is not clean (tests={tests}, skipped={skipped}, failures={failures}, errors={errors})")
+    task_output = (result.stdout + result.stderr).decode(errors="replace")
+    outcome = "reused compatible Gradle result" if re.search(
+        r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) else "executed"
+    print(f"Selector {selector}: {outcome}; JUnit tests={tests}, skipped=0, failures=0, errors=0.")
+
+
+def down_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    _docker_context_endpoint()
+    _compose(state, shared_root, ["down"], timeout=300)
+    print("Local target containers and network stopped. Persistent volumes were preserved.")
+
+
+def status_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    _docker_context_endpoint()
+    _compose(state, shared_root, ["ps"], timeout=30, capture=False)
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Private local Media development stack")
+    p.add_argument("--state-dir", type=pathlib.Path, default=default_state_dir())
+    default_shared = pathlib.Path(os.environ.get("MEDIA_SHARED_ROOT", MEDIA_ROOT.parent / "ghatana-shared"))
+    p.add_argument("--shared-root", type=pathlib.Path, default=default_shared)
+    sub = p.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="create one new, private local target")
+    init.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    init.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    init.add_argument("--new-local-target", action="store_true", required=True)
+    up = sub.add_parser("up", help="start only the named local target")
+    up.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    up.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    owner = sub.add_parser("owner", help="create a least-privilege local owner and workspace membership")
+    owner.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    owner.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    owner.add_argument("--username", required=True)
+    owner.add_argument("--tenant", required=True)
+    subscriber = sub.add_parser("lifecycle-subscriber",
+                                help="grant the private subscriber exact lifecycle scopes in an existing owner workspace")
+    subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    subscriber.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    subscriber.add_argument("--owner-username", required=True)
+    test = sub.add_parser("test", help="run one allowlisted offline integration selector")
+    test.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    test.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    test.add_argument("selector", choices=sorted(TEST_SELECTORS))
+    down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
+    down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    down.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    status = sub.add_parser("status", help="show this target's container status")
+    status.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    status.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    state = args.state_dir.expanduser().absolute()
+    shared_root = args.shared_root.expanduser().absolute()
+    try:
+        if args.command == "init":
+            init_target(state, shared_root, new_local_target=args.new_local_target)
+        elif args.command == "test":
+            run_test(args.selector)
+        elif args.command == "up":
+            up_target(state, shared_root)
+        elif args.command == "owner":
+            owner_target(state, shared_root, args.username, args.tenant)
+        elif args.command == "lifecycle-subscriber":
+            lifecycle_subscriber_target(state, shared_root, args.owner_username)
+        elif args.command == "down":
+            down_target(state, shared_root)
+        elif args.command == "status":
+            status_target(state, shared_root)
+        return 0
+    except StackError as error:
+        print(f"local-dev: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -69,6 +69,12 @@ final class MediaDevLiveFixtures {
 
     static Map<String, String> environment(PostgreSQLContainer<?> postgres, LocalStackContainer localstack,
             String bucket, int port, String schema) {
+        return environmentWithS3Endpoint(postgres, localstack.getEndpointOverride(S3), localstack.getRegion(),
+                localstack.getAccessKey(), localstack.getSecretKey(), bucket, port, schema);
+    }
+
+    static Map<String, String> environmentWithS3Endpoint(PostgreSQLContainer<?> postgres, URI s3Endpoint,
+            String s3Region, String s3AccessKey, String s3SecretKey, String bucket, int port, String schema) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
@@ -85,14 +91,14 @@ final class MediaDevLiveFixtures {
         env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
         env.put("MEDIA_POSTGRES_POOL_SIZE", "4");
         env.put("MEDIA_S3_BUCKET", bucket);
-        env.put("MEDIA_S3_ENDPOINT", localstack.getEndpointOverride(S3).toString());
-        env.put("MEDIA_S3_REGION", localstack.getRegion());
+        env.put("MEDIA_S3_ENDPOINT", s3Endpoint.toString());
+        env.put("MEDIA_S3_REGION", s3Region);
         env.put("MEDIA_S3_PATH_STYLE", "true");
         env.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
         env.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_ACCESS");
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
-        env.put("MEDIA_LAUNCHER_ACCESS", localstack.getAccessKey());
-        env.put("MEDIA_LAUNCHER_SECRET", localstack.getSecretKey());
+        env.put("MEDIA_LAUNCHER_ACCESS", s3AccessKey);
+        env.put("MEDIA_LAUNCHER_SECRET", s3SecretKey);
         env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_DEV_LIVE_FEED_TOKEN_KEY");
         env.put("MEDIA_DEV_LIVE_FEED_TOKEN_KEY", fixtureSecret());
         env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_DEV_LIVE_REDACTION_KEY");

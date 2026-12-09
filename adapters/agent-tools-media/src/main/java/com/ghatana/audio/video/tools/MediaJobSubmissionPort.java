@@ -30,6 +30,18 @@ public interface MediaJobSubmissionPort {
     ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated);
 
     /**
+     * Submits with the trusted host's per-invocation workspace and user bearer for Shared
+     * workload delegation. Implementations without this path fail closed instead of dropping
+     * the context and attempting an unbound job.
+     */
+    default ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated,
+            MediaJobSubmissionContext context) {
+        throw new com.ghatana.media.runtime.MediaCapabilityNotAdmittedException(
+                com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                "WORKLOAD_DELEGATION", "submission port does not support delegated user context");
+    }
+
+    /**
      * Read-only lookup of the job created for a derived request id, scoped to the
      * authenticated principal. Empty means "not observable", never "no job was created".
      */

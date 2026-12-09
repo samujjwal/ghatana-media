@@ -85,7 +85,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
       : <>
         <header className="media-studio-project-workspace-header">
           <h2>{project.title}</h2>
-          <button className="media-studio-project-head-refresh" type="button" onClick={() => void refreshProjectHead()} disabled={refreshing} aria-busy={refreshing}>
+          <button className="media-studio-project-head-refresh" type="button" onClick={() => void refreshProjectHead()} disabled={refreshing} aria-busy={refreshing}
+            aria-label={`${refreshing ? "Refreshing" : "Refresh"} project head for ${project.title}`}>
             {refreshing ? "Refreshing project head…" : "Refresh project head"}
           </button>
         </header>

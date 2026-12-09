@@ -304,9 +304,27 @@ try {
     colorScheme: "light", reducedMotion: "reduce",
   });
   const observed = observeApi(contextPage);
+  let contextResponseFailure = "";
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === "/dev/v1/context");
-  const verifiedContext = await signIn(contextPage, baseUrl, contextResponse);
+    && new URL(response.url()).pathname === "/dev/v1/context", { timeout: 30_000 }).catch((error) => {
+    contextResponseFailure = error instanceof Error ? error.message : String(error);
+    return undefined;
+  });
+  let verifiedContext;
+  try {
+    verifiedContext = await signIn(contextPage, baseUrl, contextResponse);
+  } catch (error) {
+    assert.fail(`Media Studio sign-in did not receive its DEV_ONLY context: ${JSON.stringify({
+      error: error instanceof Error ? error.message : String(error),
+      contextResponseFailure,
+      viteOutput: viteOutput.slice(-8_000),
+      pagePath: new URL(contextPage.url()).pathname,
+      statuses: await contextPage.getByRole("status").allTextContents(),
+      pageErrors: observed.pageErrors,
+      apiRequests: observed.requests.map(({ method, path }) => `${method} ${path}`),
+      failedRequests: observed.failures.map(({ method, url, error: failure }) => `${method} ${new URL(url).pathname}: ${failure}`),
+    })}`);
+  }
   await assertStudioLandmarks(contextPage);
   const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
   const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
@@ -356,6 +374,23 @@ try {
   const listAfterCreateResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === "/api/v1/projects");
   await contextPage.keyboard.press("Enter");
+  await contextPage.waitForTimeout(500);
+  const createRequestObserved = observed.requests.some(({ method, path }) => method === "POST" && path === "/dev/v1/projects");
+  if (!createRequestObserved) {
+    const buttonState = await createProjectButton.evaluate((button) => ({
+      disabled: button.disabled,
+      ariaDescribedBy: button.getAttribute("aria-describedby"),
+      activeElement: document.activeElement === button,
+    }));
+    assert.fail(`The focused create action emitted no project request: ${JSON.stringify({
+      buttonState,
+      projectName: await projectName.inputValue(),
+      statuses: await contextPage.getByRole("status").allTextContents(),
+      pageErrors: observed.pageErrors,
+      apiRequests: observed.requests.map(({ method, path }) => `${method} ${path}`),
+      failedRequests: observed.failures.map(({ method, url, error }) => `${method} ${new URL(url).pathname}: ${error}`),
+    })}`);
+  }
   const created = await createResponse;
   assert.equal(created.status(), 201);
   const createdBody = await created.json();

@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
@@ -126,6 +127,56 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     @Test
+    void requiredWorkloadDelegationRejectsCanonicalTranscodeWithoutBearerOrWorkspaceBeforeStoreEffects(
+            @TempDir Path directory) throws Exception {
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = mock(MediaJobStore.class);
+        when(jobStore.durable()).thenReturn(true);
+        when(jobStore.supportsAtomicAcceptedLifecycleEvent()).thenReturn(true);
+        when(jobStore.recoverableAfter(org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.isNull())).thenReturn(List.of());
+        AtomicInteger createCalls = new AtomicInteger();
+        AtomicInteger resolveCalls = new AtomicInteger();
+        MediaJobWorkloadDelegation delegation = new MediaJobWorkloadDelegation(
+                new WorkloadDelegationGateway() {
+                    @Override public boolean isEnabled() { return true; }
+                    @Override public Optional<Outcome> create(CreateRequest request, String userBearerToken) {
+                        createCalls.incrementAndGet();
+                        return Optional.empty();
+                    }
+                    @Override public Optional<Outcome> resolve(ResolveRequest request, String workerBearerToken) {
+                        resolveCalls.incrementAndGet();
+                        return Optional.empty();
+                    }
+                },
+                new MediaJobWorkloadDelegation.WorkerTokenSource() {
+                    @Override public boolean ready() { return true; }
+                    @Override public String currentToken() { return "test-worker-token"; }
+                }, Clock.systemUTC());
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore, delegation)) {
+            var request = MediaCanonicalJobSubmitRequest.parseTranscode(JsonMapper.builder().build()
+                    .writeValueAsBytes(transcodeIntent()));
+            var response = runtime.submitCanonicalTranscodeJob(request,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-a", "principal-a", Clock.systemUTC().instant(),
+                            MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED),
+                    "workspace-a");
+
+            assertThat(response.get("outcome")).isEqualTo("REJECTED");
+            assertThat(((Map<?, ?>) response.get("error")).get("code"))
+                    .isEqualTo("WORKLOAD_USER_BEARER_REQUIRED");
+            verifyNoInteractions(artifactStore);
+            verify(jobStore, never()).findByRequest("tenant-a", "production-denial-test");
+            verify(jobStore, never()).createTranscodeJob(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+            assertThat(createCalls).hasValue(0);
+            assertThat(resolveCalls).hasValue(0);
+        }
+    }
+
+    @Test
     void oneReadyAuthorityIsSelectedAndOwnedByRuntime(@TempDir Path directory) throws Exception {
         ReadyAuthority.closeCount.set(0);
         try (var loader = serviceLoader(directory, ReadyAuthority.class)) {
@@ -235,6 +286,123 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
         }
     }
 
+    @Test
+    void delegationRequiredBlocksExistingSuccessfulTranscodeReceiptDisclosure(@TempDir Path directory) {
+        SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = transcodeReceiptStore(fixture);
+        AtomicInteger resolveCalls = new AtomicInteger();
+        MediaJobWorkloadDelegation delegation = new MediaJobWorkloadDelegation(
+                new WorkloadDelegationGateway() {
+                    @Override public boolean isEnabled() { return true; }
+                    @Override public Optional<Outcome> create(CreateRequest request, String userBearerToken) {
+                        return Optional.empty();
+                    }
+                    @Override public Optional<Outcome> resolve(ResolveRequest request, String workerBearerToken) {
+                        resolveCalls.incrementAndGet();
+                        return Optional.empty();
+                    }
+                },
+                new MediaJobWorkloadDelegation.WorkerTokenSource() {
+                    @Override public boolean ready() { return true; }
+                    @Override public String currentToken() { return "test-worker-token"; }
+                },
+                Clock.systemUTC());
+
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore, delegation)) {
+            assertThatThrownBy(() -> runtime.reconcileCanonicalTranscodeJob(
+                    fixture.request(), fixture.authenticated()))
+                    .isInstanceOf(SecurityException.class)
+                    .hasMessage("Shared has no admitted operation scope for this typed transcode route");
+
+            verify(jobStore, never()).find(fixture.job().tenantId(), fixture.job().jobId());
+            verify(jobStore, never()).findCurrentTranscodeReconciliation(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any());
+            verifyNoInteractions(artifactStore);
+            assertThat(resolveCalls).hasValue(0);
+        }
+    }
+
+    @Test
+    void existingSuccessfulTranscodeReceiptStillFastReturnsWithoutRequiredDelegation(@TempDir Path directory) {
+        SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = transcodeReceiptStore(fixture);
+
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore)) {
+            Map<String, Object> response = runtime.reconcileCanonicalTranscodeJob(
+                    fixture.request(), fixture.authenticated());
+
+            assertThat(response).containsEntry("outcome", "SUCCEEDED")
+                    .containsEntry("jobId", fixture.job().jobId());
+            assertThat(response.get("outputs")).isEqualTo(List.of(Map.of(
+                    "artifactVersionRef", fixture.receipt().outputVersionRef())));
+            verify(jobStore).findCurrentTranscodeReconciliation(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any());
+            verifyNoInteractions(artifactStore);
+        }
+    }
+
+    private static MediaJobStore transcodeReceiptStore(SuccessfulTranscodeReceipt fixture) {
+        MediaJobStore jobStore = mock(MediaJobStore.class);
+        when(jobStore.durable()).thenReturn(true);
+        when(jobStore.recoverableAfter(org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.isNull())).thenReturn(List.of());
+        when(jobStore.find(fixture.job().tenantId(), fixture.job().jobId())).thenReturn(Optional.of(fixture.job()));
+        when(jobStore.findTranscodeSubmissionSnapshot(fixture.job().tenantId(), fixture.job().jobId()))
+                .thenReturn(Optional.of(fixture.snapshot()));
+        when(jobStore.findProcessingAttempt(fixture.job().tenantId(), fixture.job().jobId(), 1))
+                .thenReturn(Optional.of(fixture.attempt()));
+        when(jobStore.findCurrentTranscodeReconciliation(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(Optional.of(fixture.receipt()));
+        return jobStore;
+    }
+
+    private static SuccessfulTranscodeReceipt successfulTranscodeReceipt() {
+        String fingerprint = "a".repeat(64);
+        Instant now = Clock.systemUTC().instant();
+        var source = new MediaArtifactVersionReference("source-1", "source-v1");
+        var inputs = new MediaTranscodeSubmissionSnapshot.Inputs("accepted-media-artifact", source, null,
+                "profile-1", "1", "destination-1", "delivery-profile-1", List.of(source.canonicalRef()));
+        var snapshot = new MediaTranscodeSubmissionSnapshot(
+                MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, "tenant-a", "principal-a", "job-a", "submit-a",
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.CAPABILITY_REF,
+                "profile-1", "1", "profile-version-1", "delivery", "delivery-purpose-1", "sha256:" + fingerprint,
+                inputs);
+        var job = new ProcessingJob("job-a", "submit-a", "tenant-a", "principal-a", source.artifactId(),
+                JobType.TRANSCODE, "provider-1", JobStatus.OUTCOME_UNKNOWN, now, now, null, Map.of(), "", 7,
+                "sha256:" + fingerprint, "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        var attempt = new ProcessingAttempt("tenant-a", "job-a", "submit-a", 1, 1, fingerprint,
+                "provider-1", "provider-operation-1", "provider-receipt-1", AttemptFinality.UNKNOWN,
+                "", "", now, AttemptExecutionKind.PROVIDER, "");
+        String manifestDigest = "sha256:" + "b".repeat(64);
+        var receipt = new TranscodeReconciliationReceipt(
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", "reconcile-a", "sha256:" + fingerprint,
+                "reconciliation-receipt-1", "accepted-snapshot-1", "sha256:" + fingerprint,
+                "attempt-1", 8, new MediaArtifactVersionReference("output-1", "output-v1").canonicalRef(),
+                "media-transcode-package-registration:v1:upload-1",
+                "media-transcode-output-manifest:v1:" + "b".repeat(64), manifestDigest,
+                "media-job/T05:fence-1", "media-job-revision:v1:job-a:8",
+                "media-job-terminal-readback:v1:" + "c".repeat(64));
+        return new SuccessfulTranscodeReceipt(job, snapshot, attempt, receipt,
+                new MediaCanonicalJobReconcileRequest("job-a", "reconcile-a", 7),
+                new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                        "tenant-a", "principal-a", now, MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED));
+    }
+
+    private record SuccessfulTranscodeReceipt(
+            ProcessingJob job,
+            MediaTranscodeSubmissionSnapshot snapshot,
+            ProcessingAttempt attempt,
+            TranscodeReconciliationReceipt receipt,
+            MediaCanonicalJobReconcileRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) { }
+
     private static URLClassLoader serviceLoader(Path root, Class<?>... providers) throws Exception {
         Path services = Files.createDirectories(root.resolve("META-INF/services"));
         if (providers.length > 0) {
@@ -274,6 +442,12 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
 
     private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment,
                                         MediaArtifactStore artifactStore, MediaJobStore jobStore) {
+        return runtime(root, authority, environment, artifactStore, jobStore, null);
+    }
+
+    private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment,
+                                        MediaArtifactStore artifactStore, MediaJobStore jobStore,
+                                        MediaJobWorkloadDelegation workloadDelegation) {
         boolean productionLike = "production".equalsIgnoreCase(environment);
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, environment, 8093, 1_024, 64, 1_024,
@@ -286,7 +460,7 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),
                 MediaLifecyclePublisher.disabled(), List.of(), List.of(), List.of(),
                 null, null, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), null,
-                authority);
+                authority, workloadDelegation);
     }
 
     private static Map<String, Object> transcodeIntent() {

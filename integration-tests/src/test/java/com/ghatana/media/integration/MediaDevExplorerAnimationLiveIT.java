@@ -2,12 +2,19 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import tools.jackson.databind.JsonNode;
 
 import javax.imageio.ImageIO;
@@ -22,11 +29,13 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -49,12 +58,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevExplorerAnimationLiveIT {
+    private static final String S3_IMAGE =
+            "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329";
+    private static final String S3_ACCESS_KEY = "j12-test-root";
+    private static final String S3_SECRET_KEY = "j12-test-root-secret-0123456789";
+    private static final String S3_KMS_SECRET_KEY = testKmsSecretKey();
+    private static final int S3_API_PORT = 9000;
+
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(LocalStackContainer.Service.S3);
+    private static final GenericContainer<?> SILO = new GenericContainer<>(DockerImageName.parse(S3_IMAGE))
+            .withEnv("MINIO_ROOT_USER", S3_ACCESS_KEY)
+            .withEnv("MINIO_ROOT_PASSWORD", S3_SECRET_KEY)
+            .withEnv("MINIO_KMS_SECRET_KEY", S3_KMS_SECRET_KEY)
+            .withCommand("server", "/data", "--console-address", ":9001")
+            .withExposedPorts(S3_API_PORT)
+            .waitingFor(Wait.forHttp("/minio/health/ready").forPort(S3_API_PORT).forStatusCode(200)
+                    .withStartupTimeout(Duration.ofSeconds(90)));
 
     @Test
     void explorerAuthorsRendersPlaysTheVerifiedMp4InChromiumAndShowsTypedRefusals() throws Exception {
@@ -74,11 +96,13 @@ class MediaDevExplorerAnimationLiveIT {
         Process browser = null;
         boolean passed = false;
         try {
-            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            try (var s3 = siloS3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
-            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            Map<String, String> environment = new HashMap<>(environmentWithS3Endpoint(
+                    POSTGRES, siloEndpoint(), "us-east-1", S3_ACCESS_KEY, S3_SECRET_KEY, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
@@ -152,7 +176,7 @@ class MediaDevExplorerAnimationLiveIT {
             assertThat(reopened.path("video").path("artifactVersionId").asString()).isEqualTo(videoVersion);
             assertThat(stored.versionId()).isEqualTo(videoVersion);
             byte[] mp4 = downloadExact(port, tenant, token, videoId, stored);
-            assertThat(mp4).isEqualTo(s3Bytes(LOCALSTACK, bucket, stored));
+            assertThat(mp4).isEqualTo(s3Bytes(bucket, stored));
             assertThat(sha256(mp4)).isEqualTo(event.path("videoSha256").asString());
             JsonNode videoProbe = probe(mp4, "mp4");
             assertThat(stream(videoProbe, "video").path("codec_name").asString()).isEqualTo("h264");
@@ -172,18 +196,50 @@ class MediaDevExplorerAnimationLiveIT {
             assertThat(reopened.path("manifestArtifact").path("artifactVersionId").asString())
                     .isEqualTo(storedManifest.versionId());
             byte[] manifestBytes = downloadExact(port, tenant, token, manifestId, storedManifest);
-            assertThat(manifestBytes).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedManifest));
+            assertThat(manifestBytes).isEqualTo(s3Bytes(bucket, storedManifest));
             assertThat(JSON.readTree(manifestBytes)).isEqualTo(reopened.path("manifest"));
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             dropSchema(POSTGRES, schema);
-            deleteBucket(LOCALSTACK, bucket);
+            deleteBucket(bucket);
             if (passed) Files.deleteIfExists(log);
             else System.err.println("Explorer animation live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static URI siloEndpoint() {
+        return URI.create("http://" + SILO.getHost() + ":" + SILO.getMappedPort(S3_API_PORT));
+    }
+
+    private static String testKmsSecretKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return "media-j12-test:" + Base64.getEncoder().encodeToString(key);
+    }
+
+    private static S3Client siloS3() {
+        return S3Client.builder().endpointOverride(siloEndpoint()).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(S3_ACCESS_KEY, S3_SECRET_KEY)))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build();
+    }
+
+    private static byte[] s3Bytes(String bucket, StoredArtifact stored) {
+        String key = stored.objectReference().substring(("s3://" + bucket + "/").length());
+        try (S3Client s3 = siloS3()) {
+            return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
+        }
+    }
+
+    private static void deleteBucket(String bucket) {
+        try (S3Client s3 = siloS3()) {
+            s3.listObjectsV2(builder -> builder.bucket(bucket)).contents().forEach(object ->
+                    s3.deleteObject(builder -> builder.bucket(bucket).key(object.key())));
+            s3.deleteBucket(builder -> builder.bucket(bucket));
+        } catch (Exception ignored) { }
     }
 
     private static byte[] downloadExact(int port, String tenant, String token, String id, StoredArtifact artifact)

@@ -2,6 +2,7 @@
 import React from "react";
 import { createHash, webcrypto } from "node:crypto";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceSynthesisPanel } from "./VoiceSynthesisPanel";
 import {
@@ -272,6 +273,26 @@ describe("VoiceSynthesisPanel", () => {
     expect(screen.getByRole("button", { name: "Synthesize" }).getAttribute("type")).toBe("submit");
     // No control relies on a click handler on a non-interactive element.
     expect(region.querySelectorAll("[onclick]").length).toBe(0);
+  });
+
+  it("keeps label and ARIA references unique across concurrent panels", () => {
+    const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(VoiceSynthesisPanel, { voice: asPort(fakePort()) }),
+      React.createElement(VoiceSynthesisPanel, { voice: asPort(fakePort()) }),
+    ));
+    const ids = [...html.matchAll(/\sid="([^"]+)"/gu)].map((match) => match[1]!);
+    const uniqueIds = new Set(ids);
+    expect(uniqueIds.size).toBe(ids.length);
+
+    const labelTargets = [...html.matchAll(/<label[^>]*\sfor="([^"]+)"/gu)].map((match) => match[1]!);
+    expect(labelTargets).toHaveLength(8);
+    expect(new Set(labelTargets).size).toBe(labelTargets.length);
+    for (const target of labelTargets) expect(uniqueIds.has(target)).toBe(true);
+
+    const ariaTargets = [...html.matchAll(/\saria-(?:labelledby|describedby)="([^"]+)"/gu)]
+      .flatMap((match) => match[1]!.split(/\s+/u));
+    expect(ariaTargets.length).toBeGreaterThan(0);
+    for (const target of ariaTargets) expect(uniqueIds.has(target)).toBe(true);
   });
 
   it("locks every control while the host is locked", async () => {

@@ -444,7 +444,7 @@ class PostgresqlMediaMultimodalSnapshotTest {
     }
 
     @Test
-    void successfulFusedResultIsCommittedOnceAndReadsBackExactlyAfterStoreRestart() throws Exception {
+    void fusedChildObservationsWithoutTypedArtifactCannotFinalizeAcrossStoreRestart() throws Exception {
         String bucket = bucket();
         String requestId = "request-mm-result-" + runId();
         MultimodalOperationSpec spec = spec(1);
@@ -529,18 +529,18 @@ class PostgresqlMediaMultimodalSnapshotTest {
                         parent.principalId(), parent.requestId(), parent.requestId(), "job", parent.jobId(),
                         completedParent.version(), "INTERNAL", observedAt,
                         Map.of("jobId", parent.jobId(), "status", "COMPLETED"));
-                store.commitFinalOutcome(parentStart.running(), receiptAttempt, completedParent,
-                        observation, completedEvent);
-
-                // Reusing the canonical request and spec resolves to the same parent identity.
-                assertThat(store.create(parent, parent.requestFingerprint(), null, snapshot(spec)).jobId())
-                        .isEqualTo(parent.jobId());
-                // The original RUNNING version cannot be finalized a second time, even with
-                // the identical fused result and receipt: finalization is compare-and-set.
                 assertThatThrownBy(() -> store.commitFinalOutcome(parentStart.running(), receiptAttempt,
                         completedParent, observation, completedEvent))
-                        .isInstanceOf(IllegalStateException.class)
-                        .hasMessage("Media attempt finality fence changed");
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("outputVersionRefs");
+                assertThat(store.find(parent.tenantId(), parent.jobId()).orElseThrow().status())
+                        .isEqualTo(JobStatus.RUNNING);
+                assertThat(store.findProcessingAttempt(parent.tenantId(), parent.jobId(), 1).orElseThrow().finality())
+                        .isEqualTo(AttemptFinality.UNKNOWN);
+
+                // Reusing the canonical request and spec still resolves to the same nonterminal parent.
+                assertThat(store.create(parent, parent.requestFingerprint(), null, snapshot(spec)).jobId())
+                        .isEqualTo(parent.jobId());
 
                 // Keep the shared Testcontainers runtime state alive while replacing the
                 // store handle; closing its final reference tears down the test database.
@@ -548,18 +548,17 @@ class PostgresqlMediaMultimodalSnapshotTest {
                 store.close();
                 try (restarted) {
                     ProcessingJob readback = restarted.findByRequest(parent.tenantId(), requestId).orElseThrow();
-                    assertThat(readback.status()).isEqualTo(JobStatus.COMPLETED);
-                    assertThat(MediaJobRequestFingerprint.canonicalJson(readback.result()))
-                            .isEqualTo(MediaJobRequestFingerprint.canonicalJson(fusedResult));
-                    // Model a client retry after parent CAS commit and response loss.
-                    // A fresh store handle must resolve the durable request key to the
-                    // exact terminal parent without creating a new attempt.
+                    assertThat(readback.status()).isEqualTo(JobStatus.RUNNING);
+                    assertThat(readback.result()).isEmpty();
+                    assertThat(restarted.findProcessingAttempt(parent.tenantId(), parent.jobId(), 1)
+                            .orElseThrow().finality()).isEqualTo(AttemptFinality.UNKNOWN);
+                    // A fresh store handle resolves the same accepted/running identity; it does not
+                    // turn inline child observations into a typed terminal result after restart.
                     ProcessingJob retryAfterLostAck = restarted.create(
                             parent, parent.requestFingerprint(), null, snapshot(spec));
                     assertThat(retryAfterLostAck.jobId()).isEqualTo(readback.jobId());
-                    assertThat(retryAfterLostAck.status()).isEqualTo(JobStatus.COMPLETED);
-                    assertThat(MediaJobRequestFingerprint.canonicalJson(retryAfterLostAck.result()))
-                            .isEqualTo(MediaJobRequestFingerprint.canonicalJson(readback.result()));
+                    assertThat(retryAfterLostAck.status()).isEqualTo(JobStatus.RUNNING);
+                    assertThat(retryAfterLostAck.result()).isEmpty();
                     assertThat(restarted.findMultimodalOperationSnapshot(parent.tenantId(), parent.jobId())
                             .orElseThrow().operationSpec()).isEqualTo(spec);
                     var attempt = restarted.findProcessingAttempt(parent.tenantId(), parent.jobId(), 1).orElseThrow();
@@ -582,8 +581,6 @@ class PostgresqlMediaMultimodalSnapshotTest {
                         assertThat(childReadback.expectedArtifactVersion())
                                 .isEqualTo(spec.children().get(index).artifactVersion());
                         assertThat(childReadback.jobType()).isEqualTo(spec.children().get(index).jobType());
-                        String retainedFusedJson = MediaJobRequestFingerprint.canonicalJson(readback.result());
-                        assertThat(retainedFusedJson).contains(childReadback.jobId(), childReadback.requestId());
                         var childAttempt = restarted.findProcessingAttempt(
                                 parent.tenantId(), childReadback.jobId(), 1).orElseThrow();
                         assertThat(childAttempt.finality()).isEqualTo(AttemptFinality.SUCCEEDED);

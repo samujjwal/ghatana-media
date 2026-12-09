@@ -1,11 +1,16 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -30,9 +35,16 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** DEV_ONLY exact-byte artifact content read (full, ranged, version-pinned, bounded) through the real HTTP host. */
 class MediaDevArtifactContentHttpTest {
@@ -118,6 +130,59 @@ class MediaDevArtifactContentHttpTest {
             assertThat(legacyOpaqueVersion.body()).isEqualTo(bytes);
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void jobOutputBytesRequireCurrentDelegationAndExactResultBinding() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-content-workload-");
+        var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
+        MediaJobStore jobStore = mock(MediaJobStore.class);
+        AtomicReference<ProcessingJob> completed = new AtomicReference<>();
+        when(jobStore.ready()).thenReturn(true);
+        when(jobStore.durable()).thenReturn(false);
+        when(jobStore.productionEligible()).thenReturn(false);
+        when(jobStore.recoverableAfter(anyInt(), any())).thenReturn(List.of());
+        when(jobStore.supportsWorkloadDelegationReferences()).thenReturn(true);
+        when(jobStore.workloadDelegationReference(TENANT, "job-content-output", 1))
+                .thenReturn(Optional.of("shared-content-delegation-reference"));
+        when(jobStore.find(TENANT, "job-content-output"))
+                .thenAnswer(ignored -> Optional.ofNullable(completed.get()));
+        AtomicBoolean current = new AtomicBoolean(true);
+        MediaRuntime runtime = runtime(root, artifactStore, jobStore, workloadDelegation(current));
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] outputBytes = "delegated-render-output".getBytes(StandardCharsets.UTF_8);
+            MediaArtifact output = upload(runtime, "derived.wav", "audio/wav", outputBytes,
+                    Map.of("jobId", "job-content-output", "derivation", "TRANSCODE"));
+            String exactRef = MediaArtifactVersionReference.from(output).canonicalRef();
+            Instant now = Instant.now();
+            completed.set(new ProcessingJob("job-content-output", "request-content-output", TENANT, PRINCIPAL,
+                    "source-content-output", JobType.TRANSCODE, "local-transcode", JobStatus.COMPLETED,
+                    now.minusSeconds(30), now.minusSeconds(29), now,
+                    Map.of("outputVersionRefs", List.of(exactRef)), "", 3, "sha256:" + "b".repeat(64),
+                    "a".repeat(64)));
+
+            HttpResponse<byte[]> allowed = get(server, pinnedPath(output), PRINCIPAL, ALL, Map.of());
+            assertThat(allowed.statusCode()).isEqualTo(200);
+            assertThat(allowed.body()).isEqualTo(outputBytes);
+
+            current.set(false);
+            HttpResponse<byte[]> revoked = get(server, pinnedPath(output), PRINCIPAL, ALL, Map.of());
+            assertThat(revoked.statusCode()).isEqualTo(404);
+            assertThat(code(revoked)).isEqualTo("ARTIFACT_NOT_FOUND");
+            assertThat(new String(revoked.body(), StandardCharsets.UTF_8)).doesNotContain("delegated-render-output");
+
+            MediaArtifact ordinary = upload(runtime, "owner-upload.wav", "audio/wav", outputBytes);
+            HttpResponse<byte[]> ordinaryRead = get(server, pinnedPath(ordinary), PRINCIPAL, ALL, Map.of());
+            assertThat(ordinaryRead.statusCode()).isEqualTo(200);
+            assertThat(ordinaryRead.body()).isEqualTo(outputBytes);
+        } finally {
+            server.stop(0);
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
         }
     }
 
@@ -308,7 +373,7 @@ class MediaDevArtifactContentHttpTest {
 
             HttpResponse<byte[]> success = get(server, base, PRINCIPAL, ALL, Map.of());
             assertThat(success.statusCode()).isEqualTo(200);
-            assertThat(success.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(success.headers().firstValue("Cache-Control")).contains("private, no-store");
             Map<String, Object> result = JSON.readValue(success.body(), new TypeReference<Map<String, Object>>() { });
             assertThat(result.keySet()).containsExactlyInAnyOrder("operationRef", "outcome", "observedAt", "outputs");
             assertThat(result).containsEntry("operationRef", "media.operation-slice.inspect-artifact-version")
@@ -558,9 +623,14 @@ class MediaDevArtifactContentHttpTest {
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
+        return upload(runtime, name, contentType, bytes, Map.of());
+    }
+
+    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                        Map<String, Object> metadata) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length);
+                digest, "INTERNAL", Duration.ofMinutes(30), metadata), "key-" + name + bytes.length);
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
             runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
@@ -582,6 +652,41 @@ class MediaDevArtifactContentHttpTest {
                 new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new NoEffectProvider()), List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
+    private static MediaRuntime runtime(Path root,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore artifactStore,
+            MediaJobStore jobStore, MediaJobWorkloadDelegation delegation) {
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                artifactStore, jobStore, new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(10)),
+                MediaLifecyclePublisher.disabled(), List.of(new NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
+                null, null, java.time.Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(),
+                null, null, delegation);
+    }
+
+    private static MediaJobWorkloadDelegation workloadDelegation(AtomicBoolean current) {
+        WorkloadDelegationGateway gateway = new WorkloadDelegationGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public Optional<Outcome> create(CreateRequest request, String userBearerToken) {
+                return Optional.empty();
+            }
+            @Override public Optional<Outcome> resolve(ResolveRequest request, String workerBearerToken) {
+                if (!current.get()) return Optional.of(Outcome.denied(Decision.DENIED));
+                Instant checkedAt = Instant.now();
+                return Optional.of(new Outcome(Decision.ALLOWED,
+                        "shared-content-delegation-reference", request.jobId(), request.attempt(),
+                        request.operationRef(), request.operationVersion(), request.operationScope(),
+                        "membership-revision-1", checkedAt, checkedAt.plusSeconds(60)));
+            }
+        };
+        return new MediaJobWorkloadDelegation(gateway, new MediaJobWorkloadDelegation.WorkerTokenSource() {
+            @Override public boolean ready() { return true; }
+            @Override public String currentToken() { return "worker-test-token"; }
+        }, java.time.Clock.systemUTC());
     }
 
     private static HttpServer server(MediaRuntime runtime, long ceiling) throws Exception {

@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Strict transport DTO for the source-defined recorder submit-render projection of job.submit.v1. */
+/** Strict transport DTOs for canonical job.submit.v1 render and PXD-291 transcode submissions. */
 public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalRequest) {
     public record ProjectRevisionRef(String tenantId, String projectId, String revisionId) { }
 
@@ -163,6 +163,14 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
         MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO.requireRequest(typed);
         validateTranscodeSubmissionControls(request);
         return new TranscodeRequest(request, typed);
+    }
+
+    /** Selects only the source-defined transcode target; the selected parser still validates the full request. */
+    static boolean targetsTranscodeOperation(byte[] body) throws IOException {
+        if (body == null) throw invalid("Job request is required");
+        Map<String, Object> request = object(
+                TRANSCODE_JSON.readValue(body, new TypeReference<Map<String, Object>>() { }), "request");
+        return MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(request.get("targetOperationRef"));
     }
 
     private static Map<String, Object> transcodeSlot(Object raw, String name, String artifactType) {

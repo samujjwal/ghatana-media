@@ -41,7 +41,19 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
 
     @Override
     public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated) {
-        ProcessingJob job = runtime.submit(request, authenticated);
+        return remember(request, authenticated, runtime.submit(request, authenticated));
+    }
+
+    @Override
+    public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated,
+            MediaJobSubmissionContext context) {
+        Objects.requireNonNull(context, "context");
+        return remember(request, authenticated,
+                runtime.submit(request, authenticated, context.workspaceId(), context.userBearerToken()));
+    }
+
+    private ProcessingJob remember(
+            ProcessingJobRequest request, AuthenticatedPrincipal authenticated, ProcessingJob job) {
         if (job != null && authenticated != null
                 && authenticated.tenantId().equals(request.tenantId())
                 && authenticated.principalId().equals(request.principalId())

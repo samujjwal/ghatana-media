@@ -96,6 +96,25 @@ final class RuntimeMediaJobSubmissionPortTest {
     }
 
     @Test
+    void delegatedSubmissionPassesWorkspaceAndUserBearerOnlyToRuntimeIngress() {
+        MediaProcessingRuntimePort runtime = mock(MediaProcessingRuntimePort.class);
+        AuthenticatedPrincipal owner = principal(TENANT, PRINCIPAL);
+        ProcessingJobRequest request = request();
+        ProcessingJob accepted = job(request, TENANT, PRINCIPAL, "job-delegated");
+        String workspaceId = "workspace-owner-1";
+        String userBearer = "test-only-user-bearer";
+        when(runtime.submit(request, owner, workspaceId, userBearer)).thenReturn(accepted);
+        RuntimeMediaJobSubmissionPort port = new RuntimeMediaJobSubmissionPort(runtime);
+        MediaJobSubmissionContext context = new MediaJobSubmissionContext(workspaceId, userBearer);
+
+        assertThat(port.submit(request, owner, context)).isEqualTo(accepted);
+        assertThat(context.toString()).doesNotContain(userBearer).doesNotContain(workspaceId).contains("<redacted>");
+
+        verify(runtime).submit(request, owner, workspaceId, userBearer);
+        verify(runtime, never()).submit(request, owner);
+    }
+
+    @Test
     void sameTenantAndRequestIdRetainIndependentPrincipalReadbacks() {
         MediaProcessingRuntimePort runtime = mock(MediaProcessingRuntimePort.class);
         AuthenticatedPrincipal owner = principal(TENANT, PRINCIPAL);

@@ -107,6 +107,13 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
     public static MediaSharedAuthGatewayFixture start(
             Path workDirectory, String jdbcUrl, String username, String password, int port,
             String issuer, String jwksUrl, String audience, String purpose) throws Exception {
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose, null);
+    }
+
+    /** Starts the real gateway with optional pinned worker OIDC trust for delegation-route journeys. */
+    public static MediaSharedAuthGatewayFixture start(
+            Path workDirectory, String jdbcUrl, String username, String password, int port,
+            String issuer, String jwksUrl, String audience, String purpose, String workloadSubject) throws Exception {
         Files.createDirectories(workDirectory);
         TlsProxy proxy = null;
         Process process = null;
@@ -139,6 +146,14 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             environment.put("WORKSPACE_OIDC_PURPOSE", purpose);
             environment.put("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS", "900");
             environment.put("WORKSPACE_OIDC_CLOCK_SKEW_SECONDS", "0");
+            if (workloadSubject != null && !workloadSubject.isBlank()) {
+                environment.put("WORKLOAD_OIDC_ISSUER", issuer);
+                environment.put("WORKLOAD_OIDC_JWKS_URL", jwksUrl);
+                environment.put("WORKLOAD_OIDC_SUBJECT", workloadSubject);
+                environment.put("WORKLOAD_OIDC_AUDIENCE", "ghatana-media-workloads");
+                environment.put("WORKLOAD_OIDC_PURPOSE", "media-job-worker");
+                environment.put("WORKLOAD_OIDC_CLIENT_ID", "media-job-worker");
+            }
 
             String classpath = System.getProperty("media.child.classpath", "");
             if (classpath.isBlank()) throw new IllegalStateException("AUTH_GATEWAY_RUNTIME_CLASSPATH_REQUIRED");
@@ -165,11 +180,20 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
     public String javaToolOptions() { return tlsProxy.javaToolOptions(); }
 
+    /** Installs this fixture's private CA as the process default for clients created inside the returned scope. */
+    public AutoCloseable installClientTrustForCurrentProcess() throws Exception {
+        return tlsProxy.installClientTrustForCurrentProcess();
+    }
+
     public int membershipResolveCount() { return tlsProxy.membershipResolveCount(); }
 
     public int membershipResolutionCount(String requestedScope, String decision, String revision) {
         return tlsProxy.membershipResolutionCount(requestedScope, decision, revision);
     }
+
+    public int workloadDelegationResolveCount() { return tlsProxy.workloadDelegationResolveCount(); }
+
+    public int workloadDelegationDeniedResolveCount() { return tlsProxy.workloadDelegationDeniedResolveCount(); }
 
     public HttpResponse<String> resolveMembership(String token, String tenant, String workspace, String scope)
             throws Exception {
@@ -226,6 +250,8 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
         private final HttpClient client;
         private final HttpsServer server;
         private final AtomicInteger membershipResolves = new AtomicInteger();
+        private final AtomicInteger workloadDelegationResolves = new AtomicInteger();
+        private final AtomicInteger workloadDelegationDeniedResolves = new AtomicInteger();
         private final Map<MembershipResolutionKey, AtomicInteger> membershipResolutions = new ConcurrentHashMap<>();
 
         private TlsProxy(Path directory, int backendPort) throws Exception {
@@ -272,12 +298,31 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                     + " -Djavax.net.ssl.trustStorePassword=" + password;
         }
 
+        private AutoCloseable installClientTrustForCurrentProcess() throws Exception {
+            SSLContext previous = SSLContext.getDefault();
+            KeyStore trust = KeyStore.getInstance("PKCS12");
+            try (var input = Files.newInputStream(trustStorePath)) {
+                trust.load(input, password.toCharArray());
+            }
+            TrustManagerFactory trustManagers = TrustManagerFactory.getInstance(
+                    TrustManagerFactory.getDefaultAlgorithm());
+            trustManagers.init(trust);
+            SSLContext clientTls = SSLContext.getInstance("TLS");
+            clientTls.init(null, trustManagers.getTrustManagers(), new SecureRandom());
+            SSLContext.setDefault(clientTls);
+            return () -> SSLContext.setDefault(previous);
+        }
+
         private int membershipResolveCount() { return membershipResolves.get(); }
 
         private int membershipResolutionCount(String requestedScope, String decision, String revision) {
             AtomicInteger count = membershipResolutions.get(new MembershipResolutionKey(requestedScope, decision, revision));
             return count == null ? 0 : count.get();
         }
+
+        private int workloadDelegationResolveCount() { return workloadDelegationResolves.get(); }
+
+        private int workloadDelegationDeniedResolveCount() { return workloadDelegationDeniedResolves.get(); }
 
         private HttpResponse<String> resolveMembership(String token, String tenant, String workspace, String scope)
                 throws Exception {
@@ -311,10 +356,21 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                         }
                     } catch (RuntimeException ignored) { }
                 }
+                String path = exchange.getRequestURI().getPath();
+                boolean workloadDelegationResolve = "POST".equals(exchange.getRequestMethod())
+                        && path.startsWith("/api/v1/auth/workload-delegations/")
+                        && path.endsWith("/resolve");
+                if (workloadDelegationResolve) {
+                    workloadDelegationResolves.incrementAndGet();
+                }
                 request.method(exchange.getRequestMethod(), body.length == 0
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
                 HttpResponse<byte[]> response = backendClient.send(
                         request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (workloadDelegationResolve && (response.statusCode() == 401 || response.statusCode() == 403
+                        || "DENIED".equals(JSON.readTree(response.body()).path("decision").asString()))) {
+                    workloadDelegationDeniedResolves.incrementAndGet();
+                }
                 if (!requestedScopes.isEmpty()) {
                     try {
                         JsonNode membership = JSON.readTree(response.body());

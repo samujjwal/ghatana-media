@@ -169,7 +169,12 @@ try {
   const result = page.locator("[data-synthesis-result]");
   await result.waitFor({ timeout: 120_000 });
   assert.equal(await result.locator("[data-result-voice]").textContent(), "am_michael");
-  await page.waitForFunction(() => document.activeElement?.id === "voice-result-title", null, { timeout: 5_000 });
+  const resultHeading = page.getByRole("heading", { name: "Synthesized clip", exact: true });
+  await resultHeading.waitFor({ timeout: 5_000 });
+  await page.waitForFunction(() => {
+    const active = document.activeElement;
+    return active?.tagName === "H3" && active.textContent?.trim() === "Synthesized clip";
+  }, null, { timeout: 5_000 });
   const reported = first.lineage.audio.durationMillis;
   assert.ok(reported > 1000, `a sentence is longer than a second, got ${reported}`);
 
@@ -219,12 +224,15 @@ try {
   await page.keyboard.press("ArrowUp");
   assert.equal(await page.getByLabel("Voice", { exact: true }).inputValue(), "af_heart");
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-locale");
+  const localeSelect = page.getByLabel("Locale", { exact: true });
+  assert.equal(await localeSelect.evaluate((element) => element === document.activeElement), true);
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-text");
-  await page.getByLabel("Text to speak").fill(TEXTS[1]);
+  const textInput = page.getByLabel("Text to speak", { exact: true });
+  assert.equal(await textInput.evaluate((element) => element === document.activeElement), true);
+  await textInput.fill(TEXTS[1]);
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-rate");
+  const rateInput = page.getByLabel(/^Speaking rate/u);
+  assert.equal(await rateInput.evaluate((element) => element === document.activeElement), true);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Synthesize");
   const focusRing = await page.evaluate(() => { const style = getComputedStyle(document.activeElement); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });

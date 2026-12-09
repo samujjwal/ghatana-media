@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -74,6 +75,11 @@ class PostgresqlMediaTerminalOutputManifestTest {
             "application/vnd.ghatana.media.scene-text-observation+json";
     private static final String MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1 =
             "media.operation.capability.media-multimodal-observe-source-grounded";
+    private static final String MULTIMODAL_RESULT_ARTIFACT_TYPE =
+            "source-grounded-cross-modal-result-with-provenance-and-uncertainty";
+    private static final String MULTIMODAL_RESULT_CONTENT_SCHEMA_REF =
+            "media.multimodal.result-content.cross-modal.v1";
+    private static final String MULTIMODAL_RESULT_MEDIA_TYPE = "application/json";
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -1019,8 +1025,10 @@ class PostgresqlMediaTerminalOutputManifestTest {
             String validOutputVersion = insertArtifact(valid.tenantId(), valid.principalId(), validOutputId,
                     sha256("multimodal-valid:" + suffix), bucket);
             String validReference = reference(validOutputId, validOutputVersion);
+            setArtifactMediaTypeAndSize(valid.tenantId(), validOutputId, MULTIMODAL_RESULT_MEDIA_TYPE, 2);
             ProcessingJob completed = terminal(valid.running(), JobStatus.COMPLETED,
-                    Map.of("outputVersionRefs", List.of(validReference)), "");
+                    multimodalResult(validReference, validOutputId, validOutputVersion, 2,
+                            MULTIMODAL_RESULT_CONTENT_SCHEMA_REF), "");
 
             ProcessingJob persisted = store.commitFinalOutcome(valid.running(), valid.attempt(), completed,
                     observation(valid), terminalEvent(completed, "media.job.completed"));
@@ -1029,6 +1037,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
             assertThat(persisted.canonicalTargetOperationRef())
                     .isEqualTo(MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1);
             assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(1L);
+            ProcessingJob durableReadback = store.find(valid.tenantId(), valid.jobId()).orElseThrow();
+            assertThat(durableReadback.result().get("outputVersionRefs")).isEqualTo(List.of(validReference));
+            assertThat(durableReadback.result().get("outputs")).isEqualTo(completed.result().get("outputs"));
             assertThat(readOutputsRecorded(valid.tenantId(), valid.jobId())).isTrue();
             assertThat(readOutputRows(valid.tenantId(), valid.jobId()))
                     .containsExactly(validOutputId + ":" + validOutputVersion);
@@ -1036,6 +1047,82 @@ class PostgresqlMediaTerminalOutputManifestTest {
             @SuppressWarnings("unchecked") Map<String, Object> eventAttributes =
                     (Map<String, Object>) readEvent(valid.tenantId(), valid.jobId()).get("attributes");
             assertThat(eventAttributes).containsEntry("outputVersionRefs", List.of(validReference));
+
+            Fixture missingTypedResult = started(store, suffix + "-missing-typed-result", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String missingTypedOutputId = "multimodal-missing-typed-output-" + suffix;
+            String missingTypedOutputVersion = insertArtifact(missingTypedResult.tenantId(),
+                    missingTypedResult.principalId(), missingTypedOutputId,
+                    sha256("multimodal-missing-typed:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(missingTypedResult.tenantId(), missingTypedOutputId,
+                    MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+            ProcessingJob missingTypedTerminal = terminal(missingTypedResult.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(reference(missingTypedOutputId, missingTypedOutputVersion))), "");
+            assertMultimodalTerminalRejected(store, missingTypedResult, missingTypedTerminal);
+
+            Fixture mismatchedTypedResult = started(store, suffix + "-mismatched-typed-result", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String mismatchedOutputId = "multimodal-mismatched-typed-output-" + suffix;
+            String mismatchedOutputVersion = insertArtifact(mismatchedTypedResult.tenantId(),
+                    mismatchedTypedResult.principalId(), mismatchedOutputId,
+                    sha256("multimodal-mismatched-typed:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(mismatchedTypedResult.tenantId(), mismatchedOutputId,
+                    MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+            String mismatchedRef = reference(mismatchedOutputId, mismatchedOutputVersion);
+            ProcessingJob mismatchedTerminal = terminal(mismatchedTypedResult.running(), JobStatus.COMPLETED,
+                    multimodalResult(mismatchedRef, mismatchedOutputId, "av1_" + "0".repeat(32), 2,
+                            MULTIMODAL_RESULT_CONTENT_SCHEMA_REF), "");
+            assertMultimodalTerminalRejected(store, mismatchedTypedResult, mismatchedTerminal);
+
+            Fixture wrongSchema = started(store, suffix + "-wrong-typed-schema", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String wrongSchemaOutputId = "multimodal-wrong-schema-output-" + suffix;
+            String wrongSchemaOutputVersion = insertArtifact(wrongSchema.tenantId(), wrongSchema.principalId(),
+                    wrongSchemaOutputId, sha256("multimodal-wrong-schema:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(wrongSchema.tenantId(), wrongSchemaOutputId,
+                    MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+            String wrongSchemaRef = reference(wrongSchemaOutputId, wrongSchemaOutputVersion);
+            ProcessingJob wrongSchemaTerminal = terminal(wrongSchema.running(), JobStatus.COMPLETED,
+                    multimodalResult(wrongSchemaRef, wrongSchemaOutputId, wrongSchemaOutputVersion, 2,
+                            "media.multimodal.result-content.cross-modal.v0"), "");
+            assertMultimodalTerminalRejected(store, wrongSchema, wrongSchemaTerminal);
+
+            Fixture wrongByteLength = started(store, suffix + "-wrong-typed-byte-length", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String wrongByteLengthOutputId = "multimodal-wrong-byte-length-output-" + suffix;
+            String wrongByteLengthOutputVersion = insertArtifact(wrongByteLength.tenantId(),
+                    wrongByteLength.principalId(), wrongByteLengthOutputId,
+                    sha256("multimodal-wrong-byte-length:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(wrongByteLength.tenantId(), wrongByteLengthOutputId,
+                    MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+            String wrongByteLengthRef = reference(wrongByteLengthOutputId, wrongByteLengthOutputVersion);
+            ProcessingJob wrongByteLengthTerminal = terminal(wrongByteLength.running(), JobStatus.COMPLETED,
+                    multimodalResult(wrongByteLengthRef, wrongByteLengthOutputId,
+                            wrongByteLengthOutputVersion, 3, MULTIMODAL_RESULT_CONTENT_SCHEMA_REF), "");
+            assertMultimodalTerminalRejected(store, wrongByteLength, wrongByteLengthTerminal);
+
+            Fixture fractionalByteLength = started(store, suffix + "-fractional-typed-byte-length", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String fractionalOutputId = "multimodal-fractional-byte-length-output-" + suffix;
+            String fractionalOutputVersion = insertArtifact(fractionalByteLength.tenantId(),
+                    fractionalByteLength.principalId(), fractionalOutputId,
+                    sha256("multimodal-fractional-byte-length:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(fractionalByteLength.tenantId(), fractionalOutputId,
+                    MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+            String fractionalRef = reference(fractionalOutputId, fractionalOutputVersion);
+            Map<String, Object> fractionalResult = multimodalResult(fractionalRef, fractionalOutputId,
+                    fractionalOutputVersion, new BigDecimal("2.0000000000000001"),
+                    MULTIMODAL_RESULT_CONTENT_SCHEMA_REF);
+            assertMultimodalTerminalRejected(store, fractionalByteLength,
+                    terminal(fractionalByteLength.running(), JobStatus.COMPLETED, fractionalResult, ""));
+
+            Fixture nonJsonOutput = started(store, suffix + "-non-json-typed-output", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String nonJsonOutputId = "multimodal-non-json-output-" + suffix;
+            String nonJsonOutputVersion = insertArtifact(nonJsonOutput.tenantId(), nonJsonOutput.principalId(),
+                    nonJsonOutputId, sha256("multimodal-non-json:" + suffix), bucket);
+            assertMultimodalRejected(store, nonJsonOutput,
+                    List.of(reference(nonJsonOutputId, nonJsonOutputVersion)));
 
             Fixture forgedBinding = started(store, suffix + "-forged-binding", true, JobType.MULTIMODAL,
                     MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
@@ -1128,6 +1215,83 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     sha256("multimodal-quarantined-output:" + suffix), bucket, "REJECTED");
             assertMultimodalRejected(store, quarantinedOutput,
                     List.of(reference(quarantinedOutputId, quarantinedOutputVersion)));
+        }
+    }
+
+    @Test
+    void mappedVisionAndMultimodalCompletionFeedExactOutputRefsAndReadBackCanonicalState() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-operation-feed-readback", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            List<OperationBinding> operations = List.of(
+                    new OperationBinding(JobType.VISION, VISION_ARTIFACT_BACKED_V1, 1L),
+                    new OperationBinding(JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L));
+            for (int index = 0; index < operations.size(); index++) {
+                OperationBinding binding = operations.get(index);
+                Fixture fixture = started(store, suffix + "-feed-" + index, true,
+                        binding.jobType(), binding.operationRef(), binding.operationVersion());
+                String outputId = "operation-feed-output-" + index + "-" + suffix;
+                String outputVersion = insertArtifact(fixture.tenantId(), fixture.principalId(), outputId,
+                        sha256("operation-feed-output:" + index + ":" + suffix), bucket);
+                String outputRef = reference(outputId, outputVersion);
+                if (binding.jobType() == JobType.MULTIMODAL) {
+                    setArtifactMediaTypeAndSize(fixture.tenantId(), outputId, MULTIMODAL_RESULT_MEDIA_TYPE, 2);
+                }
+                Map<String, Object> completedResult = binding.jobType() == JobType.MULTIMODAL
+                        ? multimodalResult(outputRef, outputId, outputVersion, 2,
+                                MULTIMODAL_RESULT_CONTENT_SCHEMA_REF)
+                        : Map.of("outputVersionRefs", List.of(outputRef));
+                ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                        completedResult, "");
+
+                ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                        emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed"));
+                assertThat(persisted.canonicalTargetOperationRef()).isEqualTo(binding.operationRef());
+                assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(binding.operationVersion());
+                assertThat(readOutputRows(fixture.tenantId(), fixture.jobId()))
+                        .containsExactly(outputId + ":" + outputVersion);
+                assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isEqualTo(1);
+
+                MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+                try {
+                    String aggregateRef = state.lifecycleIdentifierRedactor()
+                            .redact("aggregate", fixture.jobId());
+                    String outputAlias = state.lifecycleIdentifierRedactor()
+                            .redact("output-version", outputRef);
+                    try (MediaNativeLifecycleFeedContracts.Store feed =
+                                 new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                        var page = feed.pull(testLifecycleScope(fixture.tenantId(), fixture.principalId(),
+                                workspaceForTenant(fixture.tenantId()),
+                                MediaNativeLifecycleFeedContracts.Operation.FEED_READ), 10, "");
+                        var terminalRecord = page.records().stream()
+                                .map(MediaNativeLifecycleFeedContracts.FeedRecord::record)
+                                .filter(record -> "media.job.completed".equals(
+                                        record.event().eventType().wireName()))
+                                .findFirst().orElseThrow();
+                        assertThat(terminalRecord.event().aggregateRef()).isEqualTo(aggregateRef);
+                        assertThat(terminalRecord.event().aggregateVersion()).isEqualTo(persisted.version());
+                        assertThat(terminalRecord.data()).containsEntry("outputVersionRefs", List.of(outputAlias))
+                                .doesNotContainKey("operationRef");
+                        assertThat(terminalRecord.toPayload().toString())
+                                .doesNotContain(fixture.tenantId(), fixture.principalId(), fixture.jobId(),
+                                        outputId, outputVersion, binding.operationRef());
+
+                        var readback = feed.readTerminalJob(testLifecycleScope(fixture.tenantId(),
+                                fixture.principalId(), workspaceForTenant(fixture.tenantId()),
+                                MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK),
+                                aggregateRef, fixture.jobId());
+                        assertThat(readback.jobState()).isEqualTo("COMPLETED");
+                        assertThat(readback.aggregateVersion()).isEqualTo(persisted.version());
+                        assertThat(readback.terminal()).isTrue();
+                        assertThat(readback.transcodeResult()).isEmpty();
+                    }
+                } finally {
+                    state.release();
+                }
+            }
         }
     }
 
@@ -2033,8 +2197,19 @@ class PostgresqlMediaTerminalOutputManifestTest {
 
     private static void assertMultimodalRejected(
             PostgresqlMediaJobStore store, Fixture fixture, List<String> outputRefs) throws Exception {
-        ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
-                Map.of("outputVersionRefs", outputRefs), "");
+        Map<String, Object> result = new HashMap<>();
+        result.put("outputVersionRefs", outputRefs);
+        if (outputRefs.size() == 1) {
+            MediaArtifactVersionReference output = MediaArtifactVersionReference.parse(outputRefs.getFirst());
+            result.put("outputs", multimodalResult(outputRefs.getFirst(), output.artifactId(),
+                    output.versionId(), 2, MULTIMODAL_RESULT_CONTENT_SCHEMA_REF).get("outputs"));
+        }
+        ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED, result, "");
+        assertMultimodalTerminalRejected(store, fixture, completed);
+    }
+
+    private static void assertMultimodalTerminalRejected(
+            PostgresqlMediaJobStore store, Fixture fixture, ProcessingJob completed) throws Exception {
         assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
                 observation(fixture), terminalEvent(completed, "media.job.completed")))
                 .as("reject invalid multimodal manifest for %s v%s",
@@ -2042,6 +2217,20 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         fixture.running().canonicalTargetOperationVersion())
                 .isInstanceOf(RuntimeException.class);
         assertFinalizationWasRejectedWithoutWrites(store, fixture);
+    }
+
+    private static Map<String, Object> multimodalResult(
+            String outputRef, String artifactId, String versionId, Number byteLength, String contentSchemaRef) {
+        Map<String, Object> payload = Map.of(
+                "artifactId", artifactId,
+                "versionId", versionId,
+                "contentSchemaRef", contentSchemaRef,
+                "sourceRef", "media-source-version:v1:test",
+                "declaredMediaType", MULTIMODAL_RESULT_MEDIA_TYPE,
+                "declaredByteLength", byteLength);
+        return Map.of(
+                "outputVersionRefs", List.of(outputRef),
+                "outputs", List.of(Map.of("artifactType", MULTIMODAL_RESULT_ARTIFACT_TYPE, "payload", payload)));
     }
 
     private static Map<String, Object> transcodePackageResult(String artifactVersionRef) {

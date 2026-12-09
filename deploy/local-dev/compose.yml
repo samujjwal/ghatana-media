@@ -1,0 +1,244 @@
+# Layered on the existing Shared Auth Gateway Compose file. The project ID is
+# randomly generated at first initialization and persisted in the private target.
+services:
+  db-tls-init:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        install -o 70 -g 70 -m 0644 /source/ca.crt /target/ca.crt;
+        install -o 70 -g 70 -m 0644 /source/db.crt /target/server.crt;
+        install -o 70 -g 70 -m 0600 /source/db.key /target/server.key
+    volumes:
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs:/source:ro
+      - db-tls:/target
+    restart: "no"
+
+  db:
+    ports: !reset []
+    environment:
+      POSTGRES_USER: ${LOCAL_DB_ADMIN_USER:?LOCAL_DB_ADMIN_USER is required}
+      POSTGRES_PASSWORD: ${LOCAL_DB_ADMIN_PASSWORD:?LOCAL_DB_ADMIN_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-auth}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/tls/server.key
+      - -c
+      - ssl_ca_file=/var/lib/postgresql/tls/ca.crt
+    volumes: !override
+      - pgdata:/var/lib/postgresql/data
+      - db-tls:/var/lib/postgresql/tls:ro
+    depends_on:
+      db-tls-init:
+        condition: service_completed_successfully
+
+  auth-migrate:
+    environment:
+      POSTGRES_USER: ${LOCAL_DB_ADMIN_USER:?LOCAL_DB_ADMIN_USER is required}
+      POSTGRES_PASSWORD: ${LOCAL_DB_ADMIN_PASSWORD:?LOCAL_DB_ADMIN_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-auth}
+
+  audit-migrate:
+    environment:
+      POSTGRES_USER: ${LOCAL_DB_ADMIN_USER:?LOCAL_DB_ADMIN_USER is required}
+      POSTGRES_PASSWORD: ${LOCAL_DB_ADMIN_PASSWORD:?LOCAL_DB_ADMIN_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-auth}
+
+  auth-gateway:
+    ports: !reset []
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    environment:
+      LOG_LEVEL: INFO
+      JAVA_OPTS: >-
+        -XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseZGC
+        -Djavax.net.ssl.trustStore=/run/media/trust.p12
+        -Djavax.net.ssl.trustStoreType=PKCS12
+        -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PASSWORD:?truststore password is required}
+      AUTH_DB_URL: ${AUTH_DB_URL:?AUTH_DB_URL is required}
+      AUTH_DB_USER: ${AUTH_DB_RUNTIME_USER:?AUTH_DB_RUNTIME_USER is required}
+      AUTH_DB_PASSWORD: ${AUTH_DB_RUNTIME_PASSWORD:?AUTH_DB_RUNTIME_PASSWORD is required}
+      AUTH_GATEWAY_MEMBERSHIP_ADMIN_BOOTSTRAP_PATH: ${AUTH_GATEWAY_MEMBERSHIP_ADMIN_BOOTSTRAP_PATH:?membership bootstrap path is required}
+      WORKSPACE_AUTH_POLICY: ${WORKSPACE_AUTH_POLICY:?OIDC policy is required}
+      WORKSPACE_OIDC_ISSUER: ${WORKSPACE_OIDC_ISSUER:?workspace issuer is required}
+      WORKSPACE_OIDC_JWKS_URL: ${WORKSPACE_OIDC_JWKS_URL:?workspace JWKS is required}
+      WORKSPACE_OIDC_AUDIENCE: ${WORKSPACE_OIDC_AUDIENCE:?workspace audience is required}
+      WORKSPACE_OIDC_PURPOSE: ${WORKSPACE_OIDC_PURPOSE:?workspace purpose is required}
+      WORKSPACE_OIDC_MAX_LIFETIME_SECONDS: ${WORKSPACE_OIDC_MAX_LIFETIME_SECONDS:-900}
+      WORKSPACE_OIDC_CLOCK_SKEW_SECONDS: ${WORKSPACE_OIDC_CLOCK_SKEW_SECONDS:-30}
+      WORKLOAD_OIDC_ISSUER: ${WORKLOAD_OIDC_ISSUER:?workload issuer is required}
+      WORKLOAD_OIDC_JWKS_URL: ${WORKLOAD_OIDC_JWKS_URL:?workload JWKS is required}
+      WORKLOAD_OIDC_AUDIENCE: ${WORKLOAD_OIDC_AUDIENCE:?workload audience is required}
+      WORKLOAD_OIDC_PURPOSE: ${WORKLOAD_OIDC_PURPOSE:?workload purpose is required}
+      WORKLOAD_OIDC_CLIENT_ID: ${WORKLOAD_OIDC_CLIENT_ID:?workload client ID is required}
+      WORKLOAD_OIDC_MAX_LIFETIME_SECONDS: ${WORKLOAD_OIDC_MAX_LIFETIME_SECONDS:-300}
+      WORKLOAD_OIDC_CLOCK_SKEW_SECONDS: ${WORKLOAD_OIDC_CLOCK_SKEW_SECONDS:-30}
+      WORKLOAD_OIDC_SUBJECT: ${WORKLOAD_OIDC_SUBJECT:?workload subject must be pinned}
+      MEDIA_WORKLOAD_DELEGATION_MAX_LIFETIME_SECONDS: ${MEDIA_WORKLOAD_DELEGATION_MAX_LIFETIME_SECONDS:-3600}
+    volumes:
+      - ${MEDIA_LOCAL_DEV_ROOT}/shared-bootstrap:/run/media-local-dev-bootstrap:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs/trust.p12:/run/media/trust.p12:ro
+
+  shared-https:
+    image: nginx:1.29.3-alpine3.22
+    ports:
+      - "127.0.0.1:18443:8443"
+    volumes:
+      - ${MEDIA_ROOT}/deploy/local-dev/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs/shared-https.crt:/run/tls/tls.crt:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs/shared-https.key:/run/tls/tls.key:ro
+    depends_on:
+      auth-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  keycloak-realm-init:
+    image: busybox:1.37.0
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        mkdir -p /target;
+        cp /source/ghatana-media-realm.json /target/ghatana-media-realm.json;
+        chown 1000:0 /target /target/ghatana-media-realm.json;
+        chmod 0700 /target;
+        chmod 0600 /target/ghatana-media-realm.json
+    volumes:
+      - ${MEDIA_LOCAL_DEV_ROOT}/realm-import:/source:ro
+      - keycloak-import:/target
+    restart: "no"
+
+  keycloak:
+    extends:
+      file: ${MEDIA_ROOT}/deploy/keycloak/docker-compose.yml
+      service: keycloak
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?KEYCLOAK_ADMIN_USERNAME is required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD is required}
+      KC_HOSTNAME: http://127.0.0.1:18180
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: "8080"
+    ports: !override
+      - "127.0.0.1:18180:8080"
+    volumes: !override
+      - keycloak-import:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    depends_on:
+      keycloak-realm-init:
+        condition: service_completed_successfully
+
+  minio:
+    image: ${S3_COMPATIBLE_IMAGE:?a pinned S3-compatible image is required}
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    ports:
+      - "127.0.0.1:19000:9000"
+    volumes:
+      - minio-data:/data
+
+  media:
+    image: ${COMPOSE_PROJECT_NAME}-media-runtime:local
+    build:
+      context: ${MEDIA_ROOT}
+      dockerfile: deploy/local-dev/Media.Dockerfile
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    entrypoint: ["/usr/local/bin/media-dev-entrypoint"]
+    ports:
+      - "127.0.0.1:18090:8090"
+    environment:
+      MEDIA_RUNTIME_ENABLED: "true"
+      MEDIA_RUNTIME_ENVIRONMENT: dev
+      MEDIA_PROFILE: dev
+      MEDIA_DEV_IDENTITY_ENABLED: "true"
+      MEDIA_RIGHTS_DEV_ENABLED: "true"
+      MEDIA_DEV_JWT_HMAC_SECRET: ${MEDIA_DEV_JWT_HMAC_SECRET:?local dev identity secret is required}
+      MEDIA_ISOLATED_DEVELOPMENT_EXECUTION: "true"
+      MEDIA_LOCAL_PROVIDER_ENABLED: "true"
+      MEDIA_DEV_RENDER_FFMPEG: /usr/bin/ffmpeg
+      MEDIA_DEV_RENDER_FFPROBE: /usr/bin/ffprobe
+      MEDIA_HTTP_PORT: ${MEDIA_HTTP_PORT:-8090}
+      MEDIA_OIDC_REQUIRED: "true"
+      MEDIA_OIDC_ISSUER: ${WORKSPACE_OIDC_ISSUER}
+      MEDIA_OIDC_JWKS_URI: https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/certs
+      MEDIA_OIDC_AUDIENCE: ${WORKSPACE_OIDC_AUDIENCE}
+      MEDIA_OIDC_TENANT_CLAIM: tenant_id
+      MEDIA_OIDC_PERMISSION_CLAIMS: realm_access.roles
+      MEDIA_OIDC_CLOCK_SKEW_SECONDS: "0"
+      AUTH_GATEWAY_URL: ${MEDIA_SHARED_HTTPS_URL:?Shared HTTPS endpoint is required}
+      MEDIA_POSTGRES_JDBC_URL: ${MEDIA_DB_URL:?Media database URL is required}
+      MEDIA_POSTGRES_USER: ${MEDIA_DB_USER:?Media database user is required}
+      MEDIA_POSTGRES_PASSWORD_REFERENCE: secret:env:MEDIA_DB_PASSWORD
+      MEDIA_DB_PASSWORD: ${MEDIA_DB_PASSWORD:?Media database password is required}
+      MEDIA_POSTGRES_DRIVER: org.postgresql.Driver
+      MEDIA_POSTGRES_POOL_SIZE: "8"
+      MEDIA_S3_BUCKET: ${MEDIA_BUCKET:?Media bucket is required}
+      MEDIA_S3_ENDPOINT: http://minio:9000
+      MEDIA_S3_REGION: us-east-1
+      MEDIA_S3_PATH_STYLE: "true"
+      MEDIA_S3_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      MEDIA_S3_ACCESS_KEY_REFERENCE: secret:env:MEDIA_S3_ACCESS_KEY
+      MEDIA_S3_SECRET_KEY_REFERENCE: secret:env:MEDIA_S3_SECRET_KEY
+      MEDIA_S3_ACCESS_KEY: ${MEDIA_S3_ACCESS_KEY:?S3 access key is required}
+      MEDIA_S3_SECRET_KEY: ${MEDIA_S3_SECRET_KEY:?S3 secret key is required}
+      MEDIA_PROJECT_TIMELINE_DEV_ENABLED: "true"
+      MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL: ${MEDIA_TIMELINE_DB_URL:?project timeline JDBC URL is required}
+      MEDIA_PROJECT_TIMELINE_SCHEMA: media_dev_timeline
+      MEDIA_PROJECT_TIMELINE_POSTGRES_USER: ${MEDIA_TIMELINE_DB_USER:?project timeline database user is required}
+      MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE: secret:env:MEDIA_TIMELINE_DB_PASSWORD
+      MEDIA_TIMELINE_DB_PASSWORD: ${MEDIA_TIMELINE_DB_PASSWORD:?project timeline database password is required}
+      MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE: secret:env:MEDIA_LIFECYCLE_FEED_TOKEN_KEY
+      MEDIA_LIFECYCLE_FEED_TOKEN_KEY: ${MEDIA_LIFECYCLE_FEED_TOKEN_KEY:?lifecycle feed key is required}
+      MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE: secret:env:MEDIA_LIFECYCLE_REDACTION_KEY
+      MEDIA_LIFECYCLE_REDACTION_KEY: ${MEDIA_LIFECYCLE_REDACTION_KEY:?lifecycle redaction key is required}
+      MEDIA_JOB_DELEGATION_REQUIRED: "true"
+      MEDIA_JOB_WORKLOAD_TOKEN_URL: ${MEDIA_JOB_WORKLOAD_TOKEN_URL:?workload token URL is required}
+      MEDIA_JOB_WORKLOAD_CLIENT_ID: media-job-worker
+      MEDIA_JOB_WORKLOAD_CLIENT_SECRET_FILE: /run/secrets/media-job-worker-client-secret
+      MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED:-false}
+      MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID:-}
+      MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL:-https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token}
+      MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID:-media-lifecycle-subscriber}
+      MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE: /run/secrets/media-lifecycle-subscriber-client-secret
+      JAVA_OPTS: -Djavax.net.ssl.trustStore=/run/media/trust.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PASSWORD:?truststore password is required}
+    volumes:
+      - ${MEDIA_ROOT}/launcher/build/install/launcher:/opt/media:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-job-worker-client-secret:/run/secrets/media-job-worker-client-secret:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-lifecycle-subscriber-client-secret:/run/secrets/media-lifecycle-subscriber-client-secret:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs/trust.p12:/run/media/trust.p12:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/certs/ca.crt:/run/media/ca.crt:ro
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      keycloak:
+        condition: service_started
+      shared-https:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    name: ${COMPOSE_PROJECT_NAME}-auth-pgdata
+  db-tls:
+    name: ${COMPOSE_PROJECT_NAME}-db-tls
+  keycloak-data:
+    name: ${COMPOSE_PROJECT_NAME}-keycloak-data
+  keycloak-import:
+    name: ${COMPOSE_PROJECT_NAME}-keycloak-import
+  minio-data:
+    name: ${COMPOSE_PROJECT_NAME}-minio-data

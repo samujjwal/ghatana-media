@@ -398,6 +398,36 @@ class MultimodalOperationSpecTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void persistedSourceClockTicksMustBeExactSigned64BitIntegers() {
+        var binding = new MultimodalOperationSpec.SourceClockBinding(
+                "evidence-1", 48_000, 0, "clock-1", 96_000);
+        Map<String, Object> encoded = new java.util.LinkedHashMap<>(clockedSpec(binding).toParametersValue());
+        Map<String, Object> baseClock = (Map<String, Object>) encoded.get("sourceClock");
+
+        for (String field : List.of("ticksPerSecond", "epochOffsetTicks", "durationTicks")) {
+            for (Number invalid : List.of(
+                    new java.math.BigDecimal("1.5"),
+                    new java.math.BigDecimal("18446744073709551617"))) {
+                Map<String, Object> malformed = new java.util.LinkedHashMap<>(encoded);
+                Map<String, Object> malformedClock = new java.util.LinkedHashMap<>(baseClock);
+                malformedClock.put(field, invalid);
+                malformed.put("sourceClock", malformedClock);
+
+                assertThatThrownBy(() -> MultimodalOperationSpec.fromParameterValue(malformed))
+                        .as("source clock %s = %s", field, invalid)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining(field);
+            }
+        }
+
+        var maximumTicks = new MultimodalOperationSpec.SourceClockBinding(
+                "evidence-1", 48_000, Long.MAX_VALUE, "clock-1", Long.MAX_VALUE);
+        assertThat(MultimodalOperationSpec.fromParameterValue(
+                clockedSpec(maximumTicks).toParametersValue()).sourceClock()).isEqualTo(maximumTicks);
+    }
+
+    @Test
     void fusedResultGroundsTimedObservationsOnTheBoundSourceClock() {
         var binding = new MultimodalOperationSpec.SourceClockBinding(
                 "ev-1", 48_000, 9_600, "src-clock", 96_000);

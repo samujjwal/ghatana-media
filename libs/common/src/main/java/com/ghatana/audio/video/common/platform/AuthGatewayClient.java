@@ -24,6 +24,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -50,7 +51,7 @@ import java.util.Set;
  * @doc.layer platform
  * @doc.pattern Singleton
  */
-public final class AuthGatewayClient implements IdentityContinuationGateway {
+public final class AuthGatewayClient implements IdentityContinuationGateway, WorkloadDelegationGateway {
 
     private static final Logger LOG = LoggerFactory.getLogger(AuthGatewayClient.class);
     private static volatile AuthGatewayClient INSTANCE;
@@ -226,6 +227,12 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
             }
         }
         return INSTANCE;
+    }
+
+    /** Creates an isolated client from one explicit process environment snapshot. */
+    public static AuthGatewayClient fromEnvironment(Map<String, String> environment) {
+        if (environment == null) throw new IllegalArgumentException("environment is required");
+        return new AuthGatewayClient(environment.get("AUTH_GATEWAY_URL"));
     }
 
     /** Returns {@code true} when the client is configured and can make real calls. */
@@ -408,6 +415,98 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
         }
     }
 
+    @Override
+    public Optional<WorkloadDelegationGateway.Outcome> create(
+            WorkloadDelegationGateway.CreateRequest delegationRequest, String userBearerToken) {
+        if (!enabled || delegationRequest == null || !usableToken(userBearerToken)) return Optional.empty();
+        try {
+            ObjectNode body = JSON_MAPPER.createObjectNode();
+            body.put("expectedTenantId", delegationRequest.expectedTenantId());
+            body.put("expectedPrincipalId", delegationRequest.expectedPrincipalId());
+            body.put("workspaceId", delegationRequest.workspaceId());
+            body.put("operationRef", delegationRequest.operationRef());
+            body.put("operationVersion", delegationRequest.operationVersion());
+            body.put("operationScope", delegationRequest.operationScope());
+            body.put("jobId", delegationRequest.jobId());
+            body.put("attempt", delegationRequest.attempt());
+            body.put("expiresAt", delegationRequest.expiresAt().toString());
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v1/auth/workload-delegations"))
+                    .header("Authorization", "Bearer " + userBearerToken)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .timeout(Duration.ofSeconds(3))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
+                    .build();
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream stream = response.body()) {
+                if (!isNoStore(response)) return Optional.empty();
+                if (response.statusCode() == 401 || response.statusCode() == 403) {
+                    return Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                            WorkloadDelegationGateway.Decision.DENIED));
+                }
+                if (response.statusCode() == 409) {
+                    return parseDelegationDenial(readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES));
+                }
+                if (response.statusCode() != 200 && response.statusCode() != 201) return Optional.empty();
+                return parseCreatedDelegation(
+                        readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), delegationRequest);
+            }
+        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.warn("Auth Gateway workload delegation create unavailable ({})",
+                    failure.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public Optional<WorkloadDelegationGateway.Outcome> resolve(
+            WorkloadDelegationGateway.ResolveRequest delegationRequest, String workerBearerToken) {
+        if (!enabled || delegationRequest == null || !usableToken(workerBearerToken)) return Optional.empty();
+        try {
+            ObjectNode body = JSON_MAPPER.createObjectNode();
+            body.put("expectedTenantId", delegationRequest.expectedTenantId());
+            body.put("expectedPrincipalId", delegationRequest.expectedPrincipalId());
+            body.put("expectedWorkspaceId", delegationRequest.expectedWorkspaceId());
+            body.put("jobId", delegationRequest.jobId());
+            body.put("attempt", delegationRequest.attempt());
+            body.put("operationRef", delegationRequest.operationRef());
+            body.put("operationVersion", delegationRequest.operationVersion());
+            body.put("operationScope", delegationRequest.operationScope());
+            String ref = URLEncoder.encode(delegationRequest.delegationRef(), StandardCharsets.UTF_8)
+                    .replace("+", "%20");
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v1/auth/workload-delegations/" + ref + "/resolve"))
+                    .header("Authorization", "Bearer " + workerBearerToken)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .timeout(Duration.ofSeconds(3))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
+                    .build();
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream stream = response.body()) {
+                if (!isNoStore(response)) return Optional.empty();
+                if (response.statusCode() == 200) {
+                    return parseResolvedDelegation(
+                            readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), delegationRequest);
+                }
+                if (response.statusCode() == 401 || response.statusCode() == 403) {
+                    return Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                            WorkloadDelegationGateway.Decision.DENIED));
+                }
+                return Optional.empty();
+            }
+        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.warn("Auth Gateway workload delegation resolve unavailable ({})",
+                    failure.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
     private Optional<ContinuationOutcome> sendOutcome(HttpRequest request)
             throws IOException, InterruptedException {
         HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -503,6 +602,75 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
         } catch (IllegalArgumentException malformed) {
             return Optional.empty();
         }
+    }
+
+    private static Optional<WorkloadDelegationGateway.Outcome> parseCreatedDelegation(
+            byte[] json, WorkloadDelegationGateway.CreateRequest request) {
+        JsonNode root = parseObject(json, MAX_CONTINUATION_RESPONSE_BYTES);
+        if (root == null) return Optional.empty();
+        try {
+            String decision = textField(root.get("decision"));
+            if ("DENIED".equals(decision)) return parseDelegationDenial(json);
+            if (!"ALLOWED".equals(decision) || !hasExactFields(root, Set.of("decision", "delegationRef", "jobId",
+                    "attempt", "operationRef", "operationVersion", "operationScope", "membershipRevision",
+                    "checkedAt", "expiresAt"))) return Optional.empty();
+            WorkloadDelegationGateway.Outcome outcome = delegationOutcome(root);
+            return outcome.matches(request) ? Optional.of(outcome) : Optional.empty();
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<WorkloadDelegationGateway.Outcome> parseResolvedDelegation(
+            byte[] json, WorkloadDelegationGateway.ResolveRequest request) {
+        JsonNode root = parseObject(json, MAX_CONTINUATION_RESPONSE_BYTES);
+        if (root == null) return Optional.empty();
+        try {
+            String decision = textField(root.get("decision"));
+            if ("DENIED".equals(decision)) return parseDelegationDenial(json);
+            if (!"ALLOWED".equals(decision) || !hasExactFields(root, Set.of("decision", "delegationRef", "jobId",
+                    "attempt", "operationRef", "operationVersion", "operationScope", "membershipRevision",
+                    "checkedAt", "expiresAt"))) return Optional.empty();
+            WorkloadDelegationGateway.Outcome outcome = delegationOutcome(root);
+            return outcome.matches(request) ? Optional.of(outcome) : Optional.empty();
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<WorkloadDelegationGateway.Outcome> parseDelegationDenial(byte[] json) {
+        JsonNode root = parseObject(json, MAX_CONTINUATION_RESPONSE_BYTES);
+        if (root == null || !hasExactFields(root, Set.of("decision"))) return Optional.empty();
+        try {
+            return switch (textField(root.get("decision"))) {
+                case "DENIED" -> Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                        WorkloadDelegationGateway.Decision.DENIED));
+                case "CONFLICT" -> Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                        WorkloadDelegationGateway.Decision.CONFLICT));
+                case "EXPIRED" -> Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                        WorkloadDelegationGateway.Decision.EXPIRED));
+                default -> Optional.empty();
+            };
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
+    private static WorkloadDelegationGateway.Outcome delegationOutcome(JsonNode root) {
+        return new WorkloadDelegationGateway.Outcome(
+                WorkloadDelegationGateway.Decision.valueOf(textField(root.get("decision"))),
+                textField(root.get("delegationRef")), textField(root.get("jobId")),
+                integerField(root.get("attempt")), textField(root.get("operationRef")),
+                integerField(root.get("operationVersion")), textField(root.get("operationScope")),
+                textField(root.get("membershipRevision")), instantField(root.get("checkedAt")),
+                instantField(root.get("expiresAt")));
+    }
+
+    private static int integerField(JsonNode node) {
+        if (node == null || !node.isIntegralNumber() || !node.canConvertToInt()) {
+            throw new IllegalArgumentException("integer response field is invalid");
+        }
+        return node.intValue();
     }
 
     private static boolean hasExactFields(JsonNode object, Set<String> expected) {

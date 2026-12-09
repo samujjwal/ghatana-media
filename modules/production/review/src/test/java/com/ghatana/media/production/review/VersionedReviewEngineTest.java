@@ -355,6 +355,27 @@ class VersionedReviewEngineTest {
     }
 
     @Test
+    void retentionExpiryDuringAppendIsCaughtByFreshEffectBoundaryCheck() {
+        AtomicInteger authorizationChecks = new AtomicInteger();
+        InMemoryReviewStore store = new InMemoryReviewStore(List.of(CASE));
+        VersionedReviewEngine engine = engine(store, (actor, reviewCase, operation, now) -> {
+            RetentionStatus retention = authorizationChecks.incrementAndGet() == 1
+                    ? RetentionStatus.ACTIVE
+                    : RetentionStatus.EXPIRED;
+            return new AuthorizationDecision(AuthorizationStatus.ALLOW, actor.tenantId(), actor.principalId(),
+                    reviewCase.reviewCaseId(), reviewCase.exactTargetRef(), reviewCase.scopeRef(),
+                    "authority-v1", NOW.plusSeconds(60), V1.reference(), retention);
+        });
+        AppendRequest request = new AppendRequest(CASE, 0, "authority-v1", "req-retention-expiry-race",
+                new Confirmation("media.operation.action.record-version-review-decision", V1.reference(), true),
+                new DecisionRecord(Decision.ACCEPT, "reviewed"));
+
+        assertThatThrownBy(() -> engine.append(REVIEWER, request)).isInstanceOf(ReviewDeniedException.class);
+        assertThat(store.read(REVIEWER, CASE)).isEmpty();
+        assertThat(authorizationChecks).hasValue(2);
+    }
+
+    @Test
     void reviewerAuthorityVersionUsesRequestCasAndIsRecheckedAtEffectBoundary() {
         Fixture staleRequest = new Fixture(AuthorizationStatus.ALLOW, RetentionStatus.ACTIVE, V1.reference());
         AppendRequest prepared = staleRequest.request(0, "req-role-stale", new Comment("safe", CommentDisposition.OPEN, null));

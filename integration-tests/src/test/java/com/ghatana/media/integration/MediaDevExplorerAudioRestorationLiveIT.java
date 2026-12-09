@@ -2,12 +2,19 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
@@ -20,7 +27,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,11 +42,10 @@ import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
  * Real Chromium drives the Explorer "Audio restoration A/B" page against a real launcher process (PostgreSQL + S3)
- * with deterministic synthetic WAV fixtures, known degradations and real FFmpeg restoration. The browser checks the
+ * with the checked-in J07 nonhuman reference pack and real FFmpeg restoration. The browser checks the
  * host's numbers on screen, plays verified source and restored clips through one player that switches at the same
  * position (mouse, then keyboard only), and checks focus, labels and the phone layout. The Java side then re-derives the
  * improvement and restarts the launcher to verify the exact stored artifacts and receipts. The principal and statements
@@ -46,12 +54,25 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevExplorerAudioRestorationLiveIT {
+    private static final String S3_IMAGE =
+            "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329";
+    private static final String S3_ACCESS_KEY = "j07-test-root";
+    private static final String S3_SECRET_KEY = "j07-test-root-secret-0123456789";
+    private static final String S3_KMS_SECRET_KEY = testKmsSecretKey();
+    private static final int S3_API_PORT = 9000;
+
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+    private static final GenericContainer<?> SILO = new GenericContainer<>(DockerImageName.parse(S3_IMAGE))
+            .withEnv("MINIO_ROOT_USER", S3_ACCESS_KEY)
+            .withEnv("MINIO_ROOT_PASSWORD", S3_SECRET_KEY)
+            .withEnv("MINIO_KMS_SECRET_KEY", S3_KMS_SECRET_KEY)
+            .withCommand("server", "/data", "--console-address", ":9001")
+            .withExposedPorts(S3_API_PORT)
+            .waitingFor(Wait.forHttp("/minio/health/ready").forPort(S3_API_PORT).forStatusCode(200)
+                    .withStartupTimeout(Duration.ofSeconds(90)));
 
     @Test
     void explorerRestoresMeasuresAndSwitchesAbPlaybackOverVerifiedBytes() throws Exception {
@@ -69,12 +90,13 @@ class MediaDevExplorerAudioRestorationLiveIT {
         Process browser = null;
         boolean passed = false;
         try {
-            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            try (var s3 = siloS3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            Map<String, String> environment = new HashMap<>(environmentWithS3Endpoint(
+                    POSTGRES, siloEndpoint(), "us-east-1", S3_ACCESS_KEY, S3_SECRET_KEY, bucket, port, schema));
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
@@ -83,19 +105,25 @@ class MediaDevExplorerAudioRestorationLiveIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
-            // Deterministic multi-tone TEST reference and seeded degradation, registered through the real upload route.
+            // Use the exact checked-in J07 pack, verifying provenance hashes and TEST/DEV-only boundary before upload.
+            Path repoRoot = findMediaRepoRoot();
+            Path referencePack = repoRoot.resolve("examples/media-reference-pack/j07-nonhuman-audio-v1");
+            byte[] cleanBytes = referencePackFile(referencePack, "clean-reference.wav");
+            byte[] degradedBytes = referencePackFile(referencePack, "degraded-source.wav");
             int sampleRate = 24_000;
-            short[] cleanSamples = deterministicReference(sampleRate, 8);
-            byte[] cleanFixtureBytes = wav(sampleRate, cleanSamples);
+            Wav clean = decodeWithFfmpeg(cleanBytes);
+            Wav degradedInput = decodeWithFfmpeg(degradedBytes);
+            assertThat(clean.sampleRate()).isEqualTo(sampleRate);
+            assertThat(clean.samples()).hasSize(sampleRate * 8);
+            assertThat(degradedInput.sampleRate()).isEqualTo(sampleRate);
+            assertThat(degradedInput.samples()).hasSize(sampleRate * 8);
+            assertThat(snrDb(degradedInput.samples(), clean.samples())).isCloseTo(11.702,
+                    org.assertj.core.data.Offset.offset(0.01));
+            assertThat(clippedSamples(degradedInput.samples())).isEqualTo(3_183);
             String cleanId = upload(port, tenant, principal, token, "j07-ui-reference-" + run,
-                    "reference.wav", "audio/wav", cleanFixtureBytes);
+                    "clean-reference.wav", "audio/wav", cleanBytes);
             var cleanArtifact = storedArtifact(POSTGRES, tenant, principal, cleanId);
             String cleanVersion = cleanArtifact.versionId();
-            byte[] cleanBytes = s3Bytes(LOCALSTACK, bucket, cleanArtifact);
-            Wav clean = decodeWithFfmpeg(cleanBytes);
-            assertThat(clean.sampleRate()).isEqualTo(sampleRate);
-            assertThat(clean.samples()).containsExactly(cleanSamples);
-            byte[] degradedBytes = wav(clean.sampleRate(), degrade(clean.samples(), clean.sampleRate(), 12.0, 330.0, 0.6, 20261114L));
             String sourceId = upload(port, tenant, principal, token, "j07-ui-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
             var sourceArtifact = storedArtifact(POSTGRES, tenant, principal, sourceId);
             String sourceVersion = sourceArtifact.versionId();
@@ -108,7 +136,6 @@ class MediaDevExplorerAudioRestorationLiveIT {
                 attestations.put(target[0], attestation.path("attestationId").asString());
             }
 
-            Path repoRoot = findMediaRepoRoot();
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-audio-restoration-live-browser.mjs");
             assertThat(Files.isRegularFile(script)).isTrue();
             Path viteBinary = findViteBinary(repoRoot);
@@ -149,7 +176,7 @@ class MediaDevExplorerAudioRestorationLiveIT {
             var restoredArtifact = storedArtifact(POSTGRES, tenant, principal, restoredId);
             assertThat(restoredArtifact.versionId()).isEqualTo(event.path("restored").path("artifactVersionId").asString());
             assertThat(restoredArtifact.sha256()).isEqualTo(event.path("restored").path("sha256").asString());
-            byte[] restoredBytes = s3Bytes(LOCALSTACK, bucket, restoredArtifact);
+            byte[] restoredBytes = s3Bytes(bucket, restoredArtifact);
             assertThat(sha256(restoredBytes)).isEqualTo(restoredArtifact.sha256());
             Wav restored = decodeWithFfmpeg(restoredBytes);
             Wav degraded = decodeWithFfmpeg(degradedBytes);
@@ -187,7 +214,7 @@ class MediaDevExplorerAudioRestorationLiveIT {
                     .timeout(Duration.ofSeconds(20)).GET().build();
             var download = HttpClient.newHttpClient().send(exactReport, HttpResponse.BodyHandlers.ofByteArray());
             assertThat(download.statusCode()).isEqualTo(200);
-            assertThat(download.body()).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedReport));
+            assertThat(download.body()).isEqualTo(s3Bytes(bucket, storedReport));
             assertThat(sha256(download.body())).isEqualTo(storedReport.sha256());
             assertThat(JSON.readTree(download.body())).isEqualTo(report);
 
@@ -228,25 +255,68 @@ class MediaDevExplorerAudioRestorationLiveIT {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             dropSchema(POSTGRES, schema);
-            deleteBucket(LOCALSTACK, bucket);
+            deleteBucket(bucket);
             if (passed) Files.deleteIfExists(log);
             else System.err.println("Explorer audio restoration live failure log retained at " + log);
             deleteTree(services);
         }
     }
 
-    private static short[] deterministicReference(int sampleRate, int seconds) {
-        short[] samples = new short[sampleRate * seconds];
-        for (int i = 0; i < samples.length; i++) {
-            double t = i / (double) sampleRate;
-            double envelope = 0.62 + 0.24 * Math.sin(2 * Math.PI * 0.41 * t)
-                    + 0.1 * Math.sin(2 * Math.PI * 0.17 * t);
-            double signal = 7_800 * Math.sin(2 * Math.PI * 223 * t)
-                    + 3_200 * Math.sin(2 * Math.PI * 617 * t)
-                    + 1_400 * Math.sin(2 * Math.PI * 1_319 * t);
-            samples[i] = (short) Math.round(envelope * signal);
+    private static URI siloEndpoint() {
+        return URI.create("http://" + SILO.getHost() + ":" + SILO.getMappedPort(S3_API_PORT));
+    }
+
+    private static String testKmsSecretKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return "media-j07-test:" + Base64.getEncoder().encodeToString(key);
+    }
+
+    private static S3Client siloS3() {
+        return S3Client.builder().endpointOverride(siloEndpoint()).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(S3_ACCESS_KEY, S3_SECRET_KEY)))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+                .build();
+    }
+
+    private static byte[] s3Bytes(String bucket, MediaDevLiveFixtures.StoredArtifact stored) {
+        String key = stored.objectReference().substring(("s3://" + bucket + "/").length());
+        try (S3Client s3 = siloS3()) {
+            return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
         }
-        return samples;
+    }
+
+    private static void deleteBucket(String bucket) {
+        try (S3Client s3 = siloS3()) {
+            s3.listObjectsV2(builder -> builder.bucket(bucket)).contents().forEach(object ->
+                    s3.deleteObject(builder -> builder.bucket(bucket).key(object.key())));
+            s3.deleteBucket(builder -> builder.bucket(bucket));
+        } catch (Exception ignored) { }
+    }
+
+    private static byte[] referencePackFile(Path packRoot, String filename) throws Exception {
+        JsonNode manifest = JSON.readTree(Files.readAllBytes(packRoot.resolve("manifest.json")));
+        assertThat(manifest.path("schemaVersion").asString())
+                .isEqualTo("ghatana.media.reference-pack.j07-nonhuman-audio.v1");
+        assertThat(manifest.path("scope").asString()).isEqualTo("LOCAL_TEST_AND_DEV_ONLY_INPUTS");
+        assertThat(manifest.path("sourceRightsStatus").asString()).isEqualTo("NOT_PROVISIONED");
+        assertThat(manifest.path("rightsRegistration").asString()).isEqualTo("NOT_PERFORMED");
+        JsonNode declared = null;
+        for (JsonNode entry : manifest.path("files")) {
+            if (filename.equals(entry.path("path").asString())) {
+                declared = entry;
+                break;
+            }
+        }
+        assertThat(declared).as("manifest entry for %s", filename).isNotNull();
+        byte[] bytes = Files.readAllBytes(packRoot.resolve(filename));
+        assertThat(bytes).hasSize(declared.path("bytes").asInt());
+        assertThat(sha256(bytes)).isEqualTo(declared.path("sha256").asString());
+        assertThat(declared.path("sampleRateHz").asInt()).isEqualTo(24_000);
+        assertThat(declared.path("channels").asInt()).isEqualTo(1);
+        assertThat(declared.path("durationSeconds").asInt()).isEqualTo(8);
+        return bytes;
     }
 
     private static void assertReportArtifact(JsonNode reference, String artifactId, StoredArtifact expected) {
@@ -259,7 +329,7 @@ class MediaDevExplorerAudioRestorationLiveIT {
             StoredArtifact expected, byte[] expectedBytes) throws Exception {
         var stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
         assertThat(stored).as("stored identity for %s", artifactId).isEqualTo(expected);
-        assertThat(s3Bytes(LOCALSTACK, bucket, stored)).as("stored bytes for %s", artifactId).isEqualTo(expectedBytes);
+        assertThat(s3Bytes(bucket, stored)).as("stored bytes for %s", artifactId).isEqualTo(expectedBytes);
     }
 
     private static void stopProcessTree(Process process) throws InterruptedException {

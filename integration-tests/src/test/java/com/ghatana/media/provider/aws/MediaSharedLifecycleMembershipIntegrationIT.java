@@ -187,6 +187,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
 
             String membershipRef = UUID.randomUUID().toString();
             Instant now = Instant.now();
+            resetMembershipHistory(principalId, workspaceId);
             insertMembershipRevision(principalId, workspaceId, membershipRef, 1,
                     "ACTIVE", now.minusSeconds(1), now.plusSeconds(600), null, SHARED_WORKSPACE_SCOPES);
             authGatewayFixture = MediaSharedAuthGatewayFixture.start(
@@ -391,6 +392,27 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             assertThat(openedRegistration.path("session").path("state").asString()).isEqualTo("OPEN");
             assertStreamStateUnchanged(runtimeSchema, TENANT, principalId, workspaceId, streamSessionId);
 
+            HttpResponse<String> openedStreamFeed = mediaRequest(mediaPort, TENANT, rotatedToken,
+                    "GET", "/api/v1/lifecycle-events", null);
+            assertThat(openedStreamFeed.statusCode()).as(openedStreamFeed.body()).isEqualTo(200);
+            JsonNode openedStreamPage = JSON.readTree(openedStreamFeed.body());
+            assertThat(openedStreamPage.path("checkpointVersion").asLong()).isEqualTo(2);
+            assertThat(openedStreamPage.path("records").size()).isEqualTo(1);
+            JsonNode openedStreamEvent = openedStreamPage.path("records").get(0).path("event");
+            HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                    mediaEnvironment.get("MEDIA_DEV_LIVE_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+            String streamEventId = "media:media.stream.opened:" + streamSessionId + ":1";
+            String streamAggregateRef = redactor.redact("aggregate", streamSessionId);
+            assertThat(openedStreamEvent.path("eventRef").asString())
+                    .isEqualTo(redactor.redact("event", streamEventId));
+            assertThat(openedStreamEvent.path("eventType").asString()).isEqualTo("media.stream.opened");
+            assertThat(openedStreamEvent.path("aggregateType").asString()).isEqualTo("stream");
+            assertThat(openedStreamEvent.path("aggregateRef").asString()).isEqualTo(streamAggregateRef);
+            assertThat(openedStreamEvent.path("aggregateVersion").asLong()).isEqualTo(1);
+            assertThat(openedStreamPage.path("records").get(0).path("data").path("streamSessionId").asString())
+                    .isEqualTo(streamAggregateRef);
+            assertThat(openedStreamFeed.body()).doesNotContain(TENANT, principalId, streamSessionId, streamEventId);
+
             Instant streamRevokedAt = Instant.now();
             insertMembershipRevision(principalId, workspaceId, membershipRef, 8,
                     "REVOKED", streamRevokedAt.minusSeconds(1), streamRevokedAt.plusSeconds(600),
@@ -468,6 +490,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, principalId);
             String membershipRef = UUID.randomUUID().toString();
             Instant now = Instant.now();
+            resetMembershipHistory(principalId, workspaceId);
             insertMembershipRevision(principalId, workspaceId, membershipRef, 1,
                     "ACTIVE", now.minusSeconds(1), now.plusSeconds(600), null, SHARED_WORKSPACE_SCOPES);
 
@@ -494,12 +517,8 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_POLL_INTERVAL_MS", "1000");
             mediaEnvironment.put("MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_FILE", tokenFile.toAbsolutePath().toString());
             String sessionId = "shared-it-session-" + run;
-            String eventId = "media:media.stream.opened:" + sessionId + ":1";
-            String publicEventRef = new HmacMediaLifecycleIdentifierRedactor(
-                    mediaEnvironment.get("MEDIA_DEV_LIVE_REDACTION_KEY").getBytes(StandardCharsets.UTF_8))
-                    .redact("event", eventId);
             writeLifecyclePolicy(policySnapshot, TENANT, principalId, workspaceId,
-                    "unused-test-target", publicEventRef);
+                    "unused-test-target");
             mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
             mediaEnvironment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             installProcessingProvider(services);
@@ -774,12 +793,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static void writeLifecyclePolicy(
             Path path, String tenant, String principal, String workspace, String terminalAggregateRef)
             throws Exception {
-        writeLifecyclePolicy(path, tenant, principal, workspace, terminalAggregateRef, "media.lifecycle.v1");
-    }
-
-    private static void writeLifecyclePolicy(
-            Path path, String tenant, String principal, String workspace, String terminalAggregateRef,
-            String projectionEventRef) throws Exception {
         List<Map<String, Object>> rules = new ArrayList<>();
         int index = 0;
         for (Operation operation : List.of(Operation.FEED_READ, Operation.CHECKPOINT_READ,
@@ -792,11 +805,8 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             };
             String action = operation == Operation.CHECKPOINT_ACK || operation == Operation.PROJECTION_APPLY
                     ? "WRITE_REVERSIBLE" : "READ";
-            String policyTargetId = switch (operation) {
-                case TERMINAL_JOB_READBACK -> terminalAggregateRef;
-                case PROJECTION_APPLY -> projectionEventRef;
-                default -> "media.lifecycle.v1";
-            };
+            String policyTargetId = operation == Operation.TERMINAL_JOB_READBACK
+                    ? terminalAggregateRef : "media.lifecycle.v1";
             Map<String, String> conditions = new LinkedHashMap<>(Map.of(
                     "actorPrincipalId", principal,
                     "workspaceId", workspace,
@@ -893,6 +903,30 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         MediaSharedAuthGatewayFixture.insertMembershipRevision(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword(), TENANT, principal, workspace,
                 membershipRef, revision, state, issuedAt, expiresAt, revokedAt, scopes);
+    }
+
+    private static void resetMembershipHistory(String principal, String workspace) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            try (PreparedStatement deleteScopes = connection.prepareStatement("""
+                    DELETE FROM auth_workspace_membership_scope
+                    WHERE tenant_id = ? AND principal_id = ? AND workspace_id = ?
+                    """)) {
+                deleteScopes.setString(1, TENANT);
+                deleteScopes.setString(2, principal);
+                deleteScopes.setString(3, workspace);
+                deleteScopes.executeUpdate();
+            }
+            try (PreparedStatement deleteRevisions = connection.prepareStatement("""
+                    DELETE FROM auth_workspace_membership_revision
+                    WHERE tenant_id = ? AND principal_id = ? AND workspace_id = ?
+                    """)) {
+                deleteRevisions.setString(1, TENANT);
+                deleteRevisions.setString(2, principal);
+                deleteRevisions.setString(3, workspace);
+                deleteRevisions.executeUpdate();
+            }
+        }
     }
 
     private static void persistWorkspaceSelection(String schema, String tenant, String principal, String workspace)

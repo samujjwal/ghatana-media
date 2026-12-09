@@ -407,6 +407,43 @@ class MediaRuntimeCanonicalStreamFramePortTest {
     }
 
     @Test
+    void audioSequenceGapHasNoProviderOrDurableAckEffect() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-audio-sequence-gap-");
+        var provider = new LocalStreamingProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+
+        try {
+            var registration = runtime.openStream(request(provider, "audio-sequence-gap"));
+            runtime.connectStream("tenant-a", registration.session().sessionId(), registration.connectionToken());
+            var port = runtime.audioStreamFramePort(
+                    "tenant-a", "principal-a", registration.session().sessionId(), registration.connectionToken());
+            var initial = port.currentBinding(
+                    "tenant-a", registration.session().sessionId(), "principal-a").orElseThrow();
+            assertThat(port.offer(initial, frame(0))).isEqualTo(CanonicalStreamFramePort.Result.acknowledged(0));
+
+            var next = port.currentBinding(
+                    "tenant-a", registration.session().sessionId(), "principal-a").orElseThrow();
+            var beforeGap = runtime.stream("tenant-a", registration.session().sessionId()).orElseThrow();
+            assertThat(port.offer(next, frame(2)).disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
+            assertThat(provider.calls()).isEqualTo(1);
+            assertThat(runtime.stream("tenant-a", registration.session().sessionId()).orElseThrow())
+                    .isEqualTo(beforeGap);
+
+            assertThat(port.offer(next, frame(1))).isEqualTo(CanonicalStreamFramePort.Result.acknowledged(1));
+            assertThat(provider.calls()).isEqualTo(2);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void sourceCheckpointCommitsWithAckAndMismatchOrMissingPositionStopsBeforeProvider() throws Exception {
         var root = Files.createTempDirectory("media-canonical-audio-source-checkpoint-");
         var provider = new LocalStreamingProvider();

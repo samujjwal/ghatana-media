@@ -427,6 +427,52 @@ class MediaJobReconciliationReadTest {
     }
 
     @Test
+    void jobReadReturnsTypedNotFoundForMismatchedStoreIdentity() throws Exception {
+        var root = Files.createTempDirectory("media-job-read-identity-mismatch-");
+        var jobs = Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
+        var providerCalls = new AtomicInteger();
+        jobs.create(new ProcessingJob(
+                "foreign-principal-job", "request-foreign", "tenant-a", "principal-b", "artifact-secret",
+                JobType.VISION, "provider-secret", JobStatus.OUTCOME_UNKNOWN,
+                Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
+                Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN", 3));
+        Mockito.doReturn(java.util.Optional.of(new ProcessingJob(
+                "tenant-mismatch-job", "request-tenant-secret", "tenant-b", "principal-a", "artifact-secret",
+                JobType.VISION, "provider-secret", JobStatus.OUTCOME_UNKNOWN,
+                Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
+                Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN", 3)))
+                .when(jobs).find("tenant-a", "tenant-mismatch-job");
+        Mockito.doReturn(java.util.Optional.of(new ProcessingJob(
+                "different-job-id", "request-id-secret", "tenant-a", "principal-a", "artifact-secret",
+                JobType.VISION, "provider-secret", JobStatus.OUTCOME_UNKNOWN,
+                Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
+                Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN", 3)))
+                .when(jobs).find("tenant-a", "requested-job-id");
+
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(processingProvider(providerCalls)),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            for (String requestedJobId : List.of(
+                    "foreign-principal-job", "tenant-mismatch-job", "requested-job-id")) {
+                ExchangeResult response = request(handler, "/api/v1/jobs/" + requestedJobId);
+                assertThat(response.status()).as(requestedJobId + ": " + response.body()).isEqualTo(404);
+                assertThat(response.body()).contains("JOB_NOT_FOUND")
+                        .doesNotContain("request-foreign", "request-tenant-secret", "request-id-secret",
+                                "artifact-secret", "provider-secret", "different-job-id", "tenant-b", "principal-b");
+            }
+            assertThat(providerCalls).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void canonicalJobReadWithholdsRenderResultUntilCurrentRightsReadbackExists() throws Exception {
         var root = Files.createTempDirectory("media-canonical-job-readback-");
         var jobs = new LocalMediaRuntimeSupport.JobStore();

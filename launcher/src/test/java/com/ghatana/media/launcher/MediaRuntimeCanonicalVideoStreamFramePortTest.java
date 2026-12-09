@@ -169,6 +169,38 @@ class MediaRuntimeCanonicalVideoStreamFramePortTest {
     }
 
     @Test
+    void videoSequenceGapHasNoProviderOrDurableAckEffect() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-video-sequence-gap-");
+        var provider = new VideoStreamingProvider();
+        var runtime = runtime(root, provider, Duration.ofSeconds(2));
+
+        try {
+            var registration = runtime.openStream(request(provider, StreamKind.VIDEO, "video-sequence-gap"));
+            runtime.connectStream("tenant-video", registration.session().sessionId(), registration.connectionToken());
+            var port = runtime.videoStreamFramePort(
+                    "tenant-video", "principal-video", registration.session().sessionId(), registration.connectionToken());
+            var initial = port.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            assertThat(port.offer(initial, frame(0))).isEqualTo(CanonicalVideoStreamFramePort.Result.acknowledged(0));
+
+            var next = port.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            var beforeGap = runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow();
+            assertThat(port.offer(next, frame(2)).disposition())
+                    .isEqualTo(CanonicalVideoStreamFramePort.Disposition.NOT_ADMITTED);
+            assertThat(provider.calls()).isEqualTo(1);
+            assertThat(runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow()).isEqualTo(beforeGap);
+
+            assertThat(port.offer(next, frame(1))).isEqualTo(CanonicalVideoStreamFramePort.Result.acknowledged(1));
+            assertThat(provider.calls()).isEqualTo(2);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void duplicateAndStaleVideoBindingsNeverRedispatch() throws Exception {
         var root = Files.createTempDirectory("media-canonical-video-stream-duplicate-");
         var provider = new VideoStreamingProvider();

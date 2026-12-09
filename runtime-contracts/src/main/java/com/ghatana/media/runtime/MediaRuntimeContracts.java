@@ -1626,23 +1626,28 @@ public final class MediaRuntimeContracts {
             static SourceClockBinding fromParameterValue(Map<?, ?> value) {
                 Object ticks = value.get("ticksPerSecond");
                 Object offset = value.get("epochOffsetTicks");
-                if (!(ticks instanceof Number ticksNumber)
-                        || !(offset instanceof Number offsetNumber)) {
-                    throw new IllegalArgumentException("sourceClock fields must be numeric");
-                }
                 Object clockId = value.get("clockId");
                 if (clockId != null && !(clockId instanceof String)) {
                     throw new IllegalArgumentException("sourceClock clockId must be a string");
                 }
                 Object duration = value.get("durationTicks");
-                if (duration != null && !(duration instanceof Number)) {
-                    throw new IllegalArgumentException("sourceClock durationTicks must be numeric");
-                }
                 return new SourceClockBinding(
                         stringField(value, "evidenceRef"),
-                        ticksNumber.longValue(), offsetNumber.longValue(),
+                        exactLong(ticks, "ticksPerSecond"), exactLong(offset, "epochOffsetTicks"),
                         clockId == null ? "" : (String) clockId,
-                        duration == null ? 0 : ((Number) duration).longValue());
+                        duration == null ? 0 : exactLong(duration, "durationTicks"));
+            }
+
+            private static long exactLong(Object value, String field) {
+                if (!(value instanceof Number number)) {
+                    throw new IllegalArgumentException("sourceClock " + field + " must be an integer");
+                }
+                try {
+                    return new java.math.BigDecimal(number.toString()).longValueExact();
+                } catch (NumberFormatException | ArithmeticException invalidNumber) {
+                    throw new IllegalArgumentException(
+                            "sourceClock " + field + " must be an exact signed 64-bit integer", invalidNumber);
+                }
             }
         }
 
@@ -3408,6 +3413,17 @@ public final class MediaRuntimeContracts {
         }
         /** Reads the persisted immutable source-owner workspace; absent for legacy or unscoped jobs. */
         default Optional<String> lifecycleWorkspaceId(String tenantId, String jobId) { return Optional.empty(); }
+        /** Whether this store durably binds opaque Shared workload-delegation refs to canonical job attempts. */
+        default boolean supportsWorkloadDelegationReferences() { return false; }
+        /** Reads only the opaque Shared reference for one exact job attempt. */
+        default Optional<String> workloadDelegationReference(String tenantId, String jobId, int attemptNumber) {
+            return Optional.empty();
+        }
+        /** Persists the same opaque reference idempotently; a changed ref for the tuple must fail. */
+        default void persistWorkloadDelegationReference(
+                String tenantId, String jobId, int attemptNumber, String delegationRef) {
+            throw new UnsupportedOperationException("durable workload delegation references are not supported");
+        }
         /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
         default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
             return Optional.empty();

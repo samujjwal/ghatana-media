@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
+import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
@@ -174,6 +175,41 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntimePort {
     /** A consent lookup must be current for the effect; older decisions fail closed. */
     private static final Duration MAX_CONSENT_DECISION_AGE = Duration.ofSeconds(30);
+    private static final String WORKLOAD_SUBMIT_OPERATION_REF = "media.operation.job.submit.v1";
+    private static final int WORKLOAD_SUBMIT_OPERATION_VERSION = 1;
+    private static final String WORKLOAD_SUBMIT_OPERATION_SCOPE = MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE;
+    private static final Set<String> WORKLOAD_VISION_V1_TARGET_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-vision-detect",
+            "media.operation.capability.media-vision-classify",
+            "media.operation.capability.media-vision-segment-image",
+            "media.operation.capability.media-vision-segment-video",
+            "media.operation.capability.media-vision-track-object",
+            "media.operation.capability.media-vision-track-point",
+            "media.operation.capability.media-vision-estimate-optical-flow",
+            "media.operation.capability.media-vision-estimate-depth",
+            "media.operation.capability.media-vision-estimate-surface-normals",
+            "media.operation.capability.media-vision-estimate-human-pose",
+            "media.operation.capability.media-vision-estimate-hand-pose",
+            "media.operation.capability.media-vision-estimate-face-landmarks",
+            "media.operation.capability.media-vision-analyze-expression",
+            "media.operation.capability.media-vision-analyze-gaze",
+            "media.operation.capability.media-vision-matte-foreground-background",
+            "media.operation.capability.media-vision-segment-motion",
+            "media.operation.capability.media-vision-estimate-saliency",
+            "media.operation.capability.media-vision-classify-scene",
+            "media.operation.capability.media-vision-detect-shot-boundary",
+            "media.operation.capability.media-vision-estimate-camera-motion",
+            "media.operation.capability.media-vision-scene-text-region-track",
+            "media.operation.capability.media-vision-scene-text-observation-create");
+    private static final Set<String> WORKLOAD_MULTIMODAL_V1_TARGET_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-multimodal-analyze-cross-modal",
+            "media.operation.capability.media-multimodal-describe",
+            "media.operation.capability.media-multimodal-summarize",
+            "media.operation.capability.media-multimodal-extract-structured",
+            "media.operation.capability.media-multimodal-associate-speaker-face",
+            "media.operation.capability.media-multimodal-relate-scene-audio",
+            "media.operation.capability.media-multimodal-observe-source-grounded");
+    private static final Duration MAX_WORKLOAD_DELEGATION_LIFETIME = Duration.ofMinutes(55);
     private static final String JOB_CANCELLATION_OPERATION = "media.operation-slice.cancel-job";
     private static final String DEV_ONLY_JOB_CANCELLATION_OPERATION = "media.operation-slice.cancel-job";
     private static final Logger log = LoggerFactory.getLogger(MediaRuntime.class);
@@ -259,6 +295,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final PrometheusMeterRegistry metricsRegistry;
     private final MediaDevRenderAdmission devAdmission;
     private final MediaWorkflowMetrics workflowMetrics;
+    /** Optional Shared user-issued delegation; configured only for an explicitly required workload lane. */
+    private final MediaJobWorkloadDelegation workloadDelegation;
 
     /** Exact source-use decision held from the pre-read boundary through output registration. */
     record WorkspaceBoundSourceUse(MediaSourceAuthorizationContracts.Request request,
@@ -278,6 +316,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final List<MediaProcessingProvider> processingProviders;
     private final List<MediaStreamingProvider> streamingProviders;
     private final ConcurrentMap<String, JobControl> activeJobs = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Object> workloadAdmissionLocks = new ConcurrentHashMap<>();
     private final Set<String> activeRecorderRenderJobs = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, StreamControl> activeStreams = new ConcurrentHashMap<>();
     /** Serializes provider dispatch and persisted cursor updates for each stream session. */
@@ -478,6 +517,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaNativeLifecycleFeedService nativeLifecycleFeed,
             MediaSharedPolicyRuntime sharedPolicyRuntime,
             com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority) {
+        this(config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
+                lifecyclePublisher, processingProviders, streamingProviders, lifecycleOutboxSources,
+                sourceAuthorizationAuthority, transcriptStore, clock, rightsConsentAdministration,
+                nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority, null);
+    }
+
+    MediaRuntime(
+            MediaRuntimeConfig config,
+            MediaArtifactStore artifactStore,
+            MediaJobStore jobStore,
+            MediaStreamSessionStore streamStore,
+            MediaConsentAuthority consentAuthority,
+            MediaSemanticRedactionRuntime semanticRedaction,
+            MediaLifecycleEventPublisher lifecyclePublisher,
+            List<MediaProcessingProvider> processingProviders,
+            List<MediaStreamingProvider> streamingProviders,
+            List<MediaLifecycleOutboxSource> lifecycleOutboxSources,
+            MediaSourceAuthorizationContracts.Authority sourceAuthorizationAuthority,
+            MediaTranscriptStore transcriptStore,
+            Clock clock,
+            com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration,
+            MediaNativeLifecycleFeedService nativeLifecycleFeed,
+            MediaSharedPolicyRuntime sharedPolicyRuntime,
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority,
+            MediaJobWorkloadDelegation workloadDelegation) {
         this.nativeLifecycleFeed = java.util.Objects.requireNonNull(nativeLifecycleFeed, "nativeLifecycleFeed");
         this.sharedPolicyRuntime = sharedPolicyRuntime;
         this.rightsConsentAdministration = rightsConsentAdministration;
@@ -488,6 +552,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         this.consentAuthority = consentAuthority;
         this.sourceAuthorizationAuthority = sourceAuthorizationAuthority;
         this.transcodeProfileAuthority = transcodeProfileAuthority;
+        this.workloadDelegation = workloadDelegation;
         this.transcriptStore = transcriptStore;
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
         this.semanticRedaction = java.util.Objects.requireNonNull(semanticRedaction, "semanticRedaction");
@@ -608,6 +673,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         MediaLifecyclePublisher lifecyclePublisher = null;
         MediaNativeLifecycleFeedService nativeLifecycleFeed = null;
         MediaSharedPolicyRuntime sharedPolicyRuntime = null;
+        MediaJobWorkloadDelegation workloadDelegation = null;
         MediaRuntime runtime = null;
         List<MediaProcessingProvider> processing = new ArrayList<>();
         List<MediaStreamingProvider> streaming = new ArrayList<>();
@@ -658,6 +724,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             artifactStore = selectStore(artifactStores, config.artifactStoreId(),
                     config.productionLike(), "artifact");
             jobStore = selectStore(jobStores, config.jobStoreId(), config.productionLike(), "job");
+            if (MediaJobWorkloadDelegation.required(environment)) {
+                workloadDelegation = MediaJobWorkloadDelegation.compose(
+                        environment, AuthGatewayClient.fromEnvironment(environment), Clock.systemUTC()).orElseThrow();
+            }
+            if (workloadDelegation != null
+                    && (!jobStore.durable() || !jobStore.supportsWorkloadDelegationReferences())) {
+                throw new IllegalStateException(
+                        "required Shared workload delegation needs a durable job store with attempt-reference support");
+            }
             String streamStoreId = canonicalOptional(environment.getOrDefault("MEDIA_STREAM_STORE_ID", ""));
             streamStore = selectStore(streamStores, streamStoreId, config.productionLike(), "stream");
 
@@ -720,7 +795,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
                     lifecyclePublisher, processing, streaming, lifecycleOutboxSources,
                     sourceAuthorizationAuthority, transcriptStore, Clock.systemUTC(), rightsConsentAdministration,
-                    nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority);
+                    nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority, workloadDelegation);
             requireCoreExecutionReadiness(runtime);
             runtime.configureNativeLifecycleSubscriber(environment);
             return runtime;
@@ -1086,7 +1161,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.artifact(tenantId, artifactId)
-                .filter(value -> value.principalId().equals(principalId))
+                .filter(value -> value.tenantId().equals(tenantId)
+                        && value.principalId().equals(principalId)
+                        && value.artifactId().equals(artifactId))
                 .filter(this::recorderOutputPublished);
     }
 
@@ -1237,6 +1314,39 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         return readRecorderRenderResult(jobId, reader).result()
                 .filter(result -> recorderResultContains(result, artifact)).isPresent();
+    }
+
+    /**
+     * DEV_ONLY byte reads for a job-produced artifact must be bound to the exact completed job result
+     * whenever Shared workload delegation is required. Owner uploads without job-output metadata retain
+     * the existing artifact-read path; they are not implicitly treated as delegated job output.
+     */
+    boolean workloadDelegatedOutputReadable(MediaArtifact artifact, AuthenticatedPrincipal reader) {
+        if (workloadDelegation == null) return true;
+        if (artifact == null || reader == null || !reader.tenantId().equals(artifact.tenantId())
+                || !reader.principalId().equals(artifact.principalId())) return false;
+
+        if (isRecorderOutput(artifact)) return recorderOutputReadable(artifact, reader);
+
+        Object derivation = artifact.metadata().get("derivation");
+        boolean derivedOutput = "TEXT_TO_SPEECH".equals(derivation) || "TRANSCODE".equals(derivation);
+        boolean hasJobBinding = artifact.metadata().containsKey("jobId");
+        if (!derivedOutput && !hasJobBinding) return true;
+        if (!(artifact.metadata().get("jobId") instanceof String jobId) || jobId.isBlank()) return false;
+
+        try {
+            ProcessingJob job = jobStore.find(reader.tenantId(), jobId).orElse(null);
+            if (job == null || !job.tenantId().equals(reader.tenantId())
+                    || !job.principalId().equals(reader.principalId())
+                    || job.status() != JobStatus.COMPLETED || job.completedAt() == null) return false;
+            requireCurrentWorkloadDelegation(job, 1);
+            Object rawOutputRefs = job.result().get("outputVersionRefs");
+            if (!(rawOutputRefs instanceof List<?> outputRefs)) return false;
+            String exactOutputRef = MediaArtifactVersionReference.from(artifact).canonicalRef();
+            return outputRefs.stream().anyMatch(exactOutputRef::equals);
+        } catch (RuntimeException unavailableOrDenied) {
+            return false;
+        }
     }
 
     private static boolean recorderResultContains(RecorderRenderResult result, MediaArtifact artifact) {
@@ -1872,13 +1982,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     Map<String, Object> submitCanonicalTranscodeJob(
             MediaCanonicalJobSubmitRequest.TranscodeRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
-        return submitCanonicalTranscodeJob(request, authenticated, null);
+        return submitCanonicalTranscodeJob(request, authenticated, null, null);
     }
 
     Map<String, Object> submitCanonicalTranscodeJob(
             MediaCanonicalJobSubmitRequest.TranscodeRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             String workspaceId) {
+        return submitCanonicalTranscodeJob(request, authenticated, workspaceId, null);
+    }
+
+    Map<String, Object> submitCanonicalTranscodeJob(
+            MediaCanonicalJobSubmitRequest.TranscodeRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId,
+            String userBearerToken) {
         ensureOpen();
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
@@ -1888,6 +2006,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (config.productionLike()) {
                 return canonicalTranscodeRejection(requestId, "NOT_ADMITTED",
                         "the PXD-291 profile remains DEV_ONLY and is not admitted in production-like runtime");
+            }
+            if (workloadDelegation != null && (userBearerToken == null || userBearerToken.isBlank())) {
+                return canonicalTranscodeRejection(requestId, "WORKLOAD_USER_BEARER_REQUIRED",
+                        "a verified user bearer is required to delegate canonical transcode work");
+            }
+            if (workloadDelegation != null && (workspaceId == null || workspaceId.isBlank())) {
+                return canonicalTranscodeRejection(requestId, "WORKSPACE_CONTEXT_REQUIRED",
+                        "a current workspace context is required to delegate canonical transcode work");
             }
             if (!jobStore.durable() || !jobStore.supportsAtomicAcceptedLifecycleEvent()) {
                 return canonicalTranscodeRejection(requestId, "DURABLE_STORE_UNAVAILABLE",
@@ -2059,6 +2185,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 return canonicalTranscodeRejection(requestId, "IDEMPOTENCY_CONFLICT",
                         "requestId is already bound to a different lifecycle workspace");
             }
+            if (accepted.status() == JobStatus.ACCEPTED && workloadDelegation != null) {
+                try {
+                    ensureWorkloadDelegation(accepted, workspaceId, userBearerToken);
+                    requireCurrentWorkloadDelegation(accepted, 1);
+                } catch (WorkloadDelegationDeniedException denied) {
+                    markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_DENIED");
+                    return canonicalTranscodeRejection(requestId, "WORKLOAD_DELEGATION_DENIED",
+                            "current workspace membership denied this canonical transcode attempt");
+                } catch (WorkloadDelegationConflictException conflict) {
+                    markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_CONFLICT");
+                    return canonicalTranscodeRejection(requestId, "WORKLOAD_DELEGATION_CONFLICT",
+                            "canonical transcode delegation binding conflicts with the accepted attempt");
+                } catch (RuntimeException unavailable) {
+                    return canonicalTranscodeUnknown(requestId,
+                            "current Shared workload authority could not be verified before dispatch");
+                }
+            }
             if (accepted.status() == JobStatus.ACCEPTED && activeJobs.get(accepted.jobId()) == null) {
                 String acceptedJobId = accepted.jobId();
                 List<MediaProcessingProvider> selected = List.of(provider);
@@ -2117,6 +2260,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
         if (config.productionLike()) throw new SecurityException("production reconciliation is not admitted");
+        if (workloadDelegation != null) {
+            throw new SecurityException("Shared has no admitted operation scope for this typed transcode route");
+        }
         if (!jobStore.durable()) throw new IllegalStateException("durable reconciliation is unavailable");
         ProcessingJob job = jobStore.find(authenticated.tenantId(), request.jobId()).orElse(null);
         if (job == null || !job.principalId().equals(authenticated.principalId())) {
@@ -2561,6 +2707,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaDevProjectTimelineRuntime projectTimelineOwner,
             MediaDevCompositeRenderRuntime compositeRenderOwner,
             String workspaceId) {
+        return submitCanonicalRenderJob(request, authenticated, projectTimelineOwner,
+                compositeRenderOwner, workspaceId, null);
+    }
+
+    public Map<String, Object> submitCanonicalRenderJob(
+            MediaCanonicalJobSubmitRequest request,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            MediaDevCompositeRenderRuntime compositeRenderOwner,
+            String workspaceId,
+            String userBearerToken) {
         ensureOpen();
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
@@ -2581,6 +2738,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (!jobStore.durable()) {
             return canonicalRenderRejection(request, transportFingerprint, "DURABLE_STORE_UNAVAILABLE",
                     "submit-render requires the existing durable Media job store");
+        }
+        if (workloadDelegation != null && (userBearerToken == null || userBearerToken.isBlank())) {
+            return canonicalRenderRejection(request, transportFingerprint, "WORKLOAD_USER_BEARER_REQUIRED",
+                    "a verified user bearer is required to delegate canonical render work");
         }
         String rawFingerprint = transportFingerprint.substring("sha256:".length());
         final Optional<ProcessingJob> prior;
@@ -2606,7 +2767,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
                     existing, storedSnapshot, request, rawFingerprint, transportFingerprint,
-                    authenticated, projectTimelineOwner, compositeRenderOwner);
+                    authenticated, projectTimelineOwner, compositeRenderOwner, userBearerToken);
             if (replayFailure != null) return replayFailure;
             return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, storedSnapshot, existing,
                     "SAME_REQUEST_REPLAY");
@@ -2792,7 +2953,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 }
                 Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
                         existing, stored, request, rawFingerprint, transportFingerprint,
-                        authenticated, projectTimelineOwner, compositeRenderOwner);
+                        authenticated, projectTimelineOwner, compositeRenderOwner, userBearerToken);
                 if (replayFailure != null) return replayFailure;
                 return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, stored, existing,
                         "SAME_REQUEST_REPLAY");
@@ -2820,12 +2981,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
                     accepted, stored, request, rawFingerprint, transportFingerprint,
-                    authenticated, projectTimelineOwner, compositeRenderOwner);
+                    authenticated, projectTimelineOwner, compositeRenderOwner, userBearerToken);
             if (replayFailure != null) return replayFailure;
             return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, stored, accepted,
                     "SAME_REQUEST_REPLAY");
         }
 
+        Map<String, Object> delegationFailure = prepareCanonicalWorkloadDelegation(
+                accepted, resolved.workspaceId(), userBearerToken, request, transportFingerprint);
+        if (delegationFailure != null) {
+            permit.close();
+            return delegationFailure;
+        }
         if (activeRecorderRenderJobs.add(accepted.jobId())) {
             scheduleCanonicalRender(accepted, snapshot, resolved.rendererRequest(), authenticated,
                     compositeRenderOwner, sourceArtifacts, rightsReferences, permit);
@@ -2856,7 +3023,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             String transportFingerprint,
             AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner,
-            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+            MediaDevCompositeRenderRuntime compositeRenderOwner,
+            String userBearerToken) {
         if (projectTimelineOwner == null || compositeRenderOwner == null) {
             return canonicalRenderUnknown(request, transportFingerprint,
                     "the original render receipt cannot be replayed without its current plan and render owners");
@@ -2888,6 +3056,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 return compositeRenderOwner.rendererProviderVersion();
             });
             requireCurrentRenderReplayRights(storedSnapshot, sourceArtifacts, authenticated, providerVersion);
+            Map<String, Object> workloadFailure = prepareCanonicalWorkloadDelegation(
+                    existing, resolved.workspaceId(), userBearerToken, request, transportFingerprint);
+            if (workloadFailure != null) return workloadFailure;
             if (existing.status() == JobStatus.ACCEPTED) {
                 scheduleAcceptedCanonicalRender(existing, resolved.rendererRequest(), authenticated,
                         compositeRenderOwner);
@@ -2955,6 +3126,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             AuthenticatedPrincipal authenticated,
             MediaDevCompositeRenderRuntime compositeRenderOwner) {
         if (unknown.status() != JobStatus.OUTCOME_UNKNOWN || !activeRecorderRenderJobs.add(unknown.jobId())) return;
+        if (workloadDelegation != null) {
+            try {
+                ProcessingAttempt attempt = jobStore.findProcessingAttempt(
+                        unknown.tenantId(), unknown.jobId(), 1).orElse(null);
+                if (attempt == null || !workloadDelegationCurrent(unknown, attempt)) {
+                    activeRecorderRenderJobs.remove(unknown.jobId());
+                    return;
+                }
+            } catch (RuntimeException unavailable) {
+                activeRecorderRenderJobs.remove(unknown.jobId());
+                return;
+            }
+        }
         final MediaDevRenderAdmission.Permit permit;
         try {
             // Reconciliation performs bounded exact-byte reads and a full decode, so it shares the render bulkhead.
@@ -3773,6 +3957,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !accepted.requestFingerprint().equals(snapshot.requestFingerprint())) {
             return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
         }
+        if (workloadDelegation != null) {
+            try {
+                requireCurrentWorkloadDelegation(accepted, 1);
+            } catch (WorkloadDelegationDeniedException denied) {
+                markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_DENIED");
+                return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            } catch (RuntimeException unavailable) {
+                return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            }
+        }
         try {
             requireCurrentRecorderToolchain(snapshot, rendererRequest, compositeRenderOwner);
         } catch (RuntimeException unavailable) {
@@ -3793,6 +3987,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         if (lease == null) return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
 
+        if (workloadDelegation != null) {
+            try {
+                requireCurrentWorkloadDelegation(accepted, 1);
+            } catch (WorkloadDelegationDeniedException denied) {
+                jobStore.release(lease);
+                markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_DENIED");
+                return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            } catch (RuntimeException unavailable) {
+                jobStore.release(lease);
+                return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            }
+        }
+
         Instant startedAt = clock.instant();
         ProcessingJob runningCandidate = new ProcessingJob(
                 accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(), "",
@@ -3810,9 +4017,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ProcessingJob running = claim.running();
         ProcessingAttempt attempt = claim.attempt();
         java.util.function.BooleanSupplier currentRenderFence = () -> jobStore.leaseValid(lease)
-                && clock.instant().isBefore(renderDeadline);
+                && clock.instant().isBefore(renderDeadline)
+                && workloadDelegationCurrent(running, attempt);
         List<SourceRightsDecisionRef> rights = acceptedRights.isEmpty()
                 ? decodeSourceRightsDecisionRefs(snapshot) : List.copyOf(acceptedRights);
+
+        if (workloadDelegation != null) {
+            try {
+                requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
+            } catch (WorkloadDelegationDeniedException denied) {
+                return markRenderPreDispatchNoEffect(running, attempt, lease,
+                        "WORKLOAD_DELEGATION_DENIED");
+            } catch (RuntimeException unavailable) {
+                return markRenderOutcomeUnknown(running, attempt, lease, unavailable);
+            }
+        }
 
         if (!currentRenderFence.getAsBoolean()) {
             return markRenderPreDispatchNoEffect(running, attempt, lease,
@@ -3841,7 +4060,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                              claim, snapshot, rendererRequest,
                              currentRenderFence,
                              () -> currentRenderRightsReadback(running, attempt, snapshot, authenticated, rights),
-                             () -> jobStore.markRenderDispatched(running, attempt, lease), authenticated)) {
+                             () -> {
+                                 if (workloadDelegation != null) {
+                                     requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
+                                 }
+                                 jobStore.markRenderDispatched(running, attempt, lease);
+                             }, authenticated)) {
             if (!currentRenderFence.getAsBoolean()) {
                 throw new IllegalStateException("recorder render lease fence was superseded");
             }
@@ -3898,6 +4122,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         RenderSubmissionSnapshot.OPERATION_REF,
                         "source rights expired before recorder finalization");
             }
+            if (workloadDelegation != null) {
+                requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
+            }
             Object independentDecode = output.verification().get("independentDecodePassed");
             Object profileProbe = output.verification().get("profileProbePassed");
             if (!Boolean.TRUE.equals(independentDecode) || !Boolean.TRUE.equals(profileProbe)) {
@@ -3933,6 +4160,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new IllegalStateException("recorder render deadline expired before durable finalization");
             }
             jobStore.commitRecorderRenderFinalOutcome(running, attempt, lease, finalization, completedEvent);
+            if (workloadDelegation != null) {
+                requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
+            }
             ProcessingJob committed = jobStore.find(running.tenantId(), running.jobId()).orElseThrow(
                     () -> new IllegalStateException("completed recorder render job could not be read back"));
             Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
@@ -4000,6 +4230,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || !snapshot.renderProfile().equals(resolved.profile().version())) {
                 return current;
             }
+            if (workloadDelegation != null) {
+                requireCurrentWorkloadDelegation(current, attempt.attemptNumber());
+            }
             requireCurrentRecorderToolchain(snapshot, resolved.rendererRequest(), compositeRenderOwner);
         } catch (RuntimeException unavailable) {
             audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_INPUT_UNAVAILABLE tenantId={} jobId={} failureType={}",
@@ -4037,7 +4270,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         java.util.function.BooleanSupplier currentReconciliationFence = () ->
                 jobStore.unknownRecorderRenderReconciliationLeaseValid(reconciliationLease)
-                        && clock.instant().isBefore(renderDeadline);
+                        && clock.instant().isBefore(renderDeadline)
+                        && workloadDelegationCurrent(current, attempt);
 
         Path stagedMp4 = null;
         Path stagedCaption = null;
@@ -4908,20 +5142,34 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     public ProcessingJob submit(
             ProcessingJobRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
-        return submit(request, authenticated, null);
+        return submit(request, authenticated, null, null);
     }
 
     ProcessingJob submit(
             ProcessingJobRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             String workspaceId) {
+        return submit(request, authenticated, workspaceId, null);
+    }
+
+    @Override
+    public ProcessingJob submit(
+            ProcessingJobRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId,
+            String userBearerToken) {
         ensureOpen();
+        if (workloadDelegation != null && (workspaceId == null || workspaceId.isBlank()
+                || userBearerToken == null || userBearerToken.isBlank())) {
+            throw new WorkloadDelegationUnavailableException();
+        }
         if (!authenticated.tenantId().equals(request.tenantId())
                 || !authenticated.principalId().equals(request.principalId())) {
             throw new SecurityException(
                     "Media job request does not match the authenticated principal");
         }
         rejectGenericRenderSubmission(request);
+        rejectUnadmittedMultimodalTypedResult(request);
         if (request.jobType() == JobType.TRANSCODE
                 && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(request.canonicalTargetOperationRef())) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
@@ -5034,24 +5282,286 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } finally {
             workflowMetrics.stopTimer(jobSample, MediaWorkflowMetrics.Stage.JOB);
         }
-        if (!accepted.jobId().equals(jobId)) {
+        boolean replay = !accepted.jobId().equals(jobId);
+        if (replay) {
             audit.info("MEDIA_JOB_IDEMPOTENT_REPLAY tenantId={} requestId={} jobId={} status={}",
                     request.tenantId(), request.requestId(), accepted.jobId(), accepted.status());
-            return accepted;
         }
-        Cancellation cancellation = new Cancellation();
-        CompletableFuture<?> future = startJob(
-                accepted, request, providers, cancellation, sourceAuthorization, authenticated);
-        JobControl control = new JobControl(cancellation, future);
-        activeJobs.put(jobId, control);
-        future.whenComplete((result, failure) -> activeJobs.remove(jobId, control));
-        // A local provider may complete synchronously before the control is registered. Do not
-        // leave such an already-terminal job in the active set.
-        if (future.isDone()) activeJobs.remove(jobId, control);
-        audit.info("MEDIA_JOB_ACCEPTED tenantId={} requestId={} jobId={} artifactId={} type={} provider={} consentAuthority={} semanticPromotionRequested={}",
-                request.tenantId(), request.requestId(), jobId, request.artifactId(), request.jobType(),
-                provider.providerId(), "verified-at-dispatch", MediaSemanticRedactionRuntime.promotionRequested(request));
+        if (accepted.status() == JobStatus.ACCEPTED && workloadDelegation != null) {
+            launchDelegatedAcceptedJob(accepted, request, providers, sourceAuthorization, authenticated,
+                    workspaceId, userBearerToken);
+        } else if (!replay && accepted.status() == JobStatus.ACCEPTED) {
+            Cancellation cancellation = new Cancellation();
+            CompletableFuture<?> future = startJob(
+                    accepted, request, providers, cancellation, sourceAuthorization, authenticated);
+            JobControl control = new JobControl(cancellation, future);
+            activeJobs.put(jobId, control);
+            future.whenComplete((result, failure) -> activeJobs.remove(jobId, control));
+            // A local provider may complete synchronously before the control is registered. Do not
+            // leave such an already-terminal job in the active set.
+            if (future.isDone()) activeJobs.remove(jobId, control);
+            audit.info("MEDIA_JOB_ACCEPTED tenantId={} requestId={} jobId={} artifactId={} type={} provider={} consentAuthority={} semanticPromotionRequested={}",
+                    request.tenantId(), request.requestId(), jobId, request.artifactId(), request.jobType(),
+                    provider.providerId(), "verified-at-dispatch", MediaSemanticRedactionRuntime.promotionRequested(request));
+        }
+        if (replay && accepted.status() == JobStatus.COMPLETED && workloadDelegation != null) {
+            ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            requireWorkloadDelegationForDisclosure(latest);
+        }
         return accepted;
+    }
+
+    /**
+     * Keeps every mapped PDP-1 v1 MULTIMODAL result operation closed before source reads,
+     * provider selection, job creation or attempts. PXD-239 claims can only be emitted after
+     * current profile/method resolution; that owner authority is not composed in Media yet.
+     */
+    private static void rejectUnadmittedMultimodalTypedResult(ProcessingJobRequest request) {
+        if (request.jobType() != JobType.MULTIMODAL) return;
+
+        final com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec spec;
+        try {
+            spec = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.from(request);
+        } catch (RuntimeException malformed) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                    "multimodal operation spec is missing or malformed");
+        }
+        if (spec == null) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                    "multimodal operation spec is missing or malformed");
+        }
+        if (!spec.operationRef().equals(request.canonicalTargetOperationRef())
+                || !Long.valueOf(spec.operationVersion()).equals(request.canonicalTargetOperationVersion())) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                    "canonical target operation binding is missing or differs from the validated multimodal operation");
+        }
+        throw new MediaCapabilityNotAdmittedException(
+                MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                "PXD-239 profile and method resolution is unavailable; MULTIMODAL results remain NOT_ADMITTED");
+    }
+
+    private void launchDelegatedAcceptedJob(
+            ProcessingJob accepted,
+            ProcessingJobRequest request,
+            List<MediaProcessingProvider> providers,
+            MediaSourceAuthorizationContracts.Evidence sourceAuthorization,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String requestedWorkspaceId,
+            String userBearerToken) {
+        Object lock = workloadAdmissionLocks.computeIfAbsent(accepted.jobId(), ignored -> new Object());
+        try {
+            synchronized (lock) {
+                ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+                if (latest.status() != JobStatus.ACCEPTED || activeJobs.containsKey(latest.jobId())) return;
+                ensureWorkloadDelegation(latest, requestedWorkspaceId, userBearerToken);
+                try {
+                    requireCurrentWorkloadDelegation(latest, 1);
+                } catch (WorkloadDelegationDeniedException denied) {
+                    // The durable job and delegation reference already exist, but provider handoff
+                    // has not started. Record the definitive Shared denial as a no-effect failure.
+                    markWorkloadDelegationNoEffect(latest, "WORKLOAD_DELEGATION_DENIED");
+                    throw denied;
+                }
+                Cancellation cancellation = new Cancellation();
+                CompletableFuture<?> future = startJob(
+                        latest, request, providers, cancellation, sourceAuthorization, authenticated);
+                JobControl control = new JobControl(cancellation, future);
+                activeJobs.put(latest.jobId(), control);
+                future.whenComplete((ignored, failure) -> activeJobs.remove(latest.jobId(), control));
+                if (future.isDone()) activeJobs.remove(latest.jobId(), control);
+                audit.info("MEDIA_JOB_ACCEPTED tenantId={} requestId={} jobId={} artifactId={} type={} provider={} workloadDelegationRequired=true",
+                        request.tenantId(), request.requestId(), latest.jobId(), request.artifactId(),
+                        request.jobType(), providers.getFirst().providerId());
+            }
+        } finally {
+            if (!activeJobs.containsKey(accepted.jobId())) workloadAdmissionLocks.remove(accepted.jobId(), lock);
+        }
+    }
+
+    private void ensureWorkloadDelegation(
+            ProcessingJob job, String requestedWorkspaceId, String userBearerToken) {
+        if (workloadDelegation == null) return;
+        if (userBearerToken == null || userBearerToken.isBlank()) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_USER_BEARER_REQUIRED");
+            throw new SecurityException("A verified OIDC user bearer is required to delegate Media job work");
+        }
+        if (!jobStore.durable() || !jobStore.supportsWorkloadDelegationReferences()) {
+            throw new WorkloadDelegationUnavailableException();
+        }
+        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+        if (workspaceId == null || workspaceId.isBlank()) throw new WorkloadDelegationUnavailableException();
+        if (requestedWorkspaceId != null && !requestedWorkspaceId.equals(workspaceId)) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_WORKSPACE_BINDING_CONFLICT");
+            throw new WorkloadDelegationConflictException();
+        }
+        Instant expiresAt = job.createdAt().plus(MAX_WORKLOAD_DELEGATION_LIFETIME);
+        WorkloadDelegationOperation operation = workloadDelegationOperation(job);
+        WorkloadDelegationGateway.CreateRequest create = new WorkloadDelegationGateway.CreateRequest(
+                job.tenantId(), job.principalId(), workspaceId,
+                operation.operationRef(), operation.operationVersion(),
+                operation.operationScope(), job.jobId(), 1, expiresAt);
+        Optional<WorkloadDelegationGateway.Outcome> result = workloadDelegation.create(create, userBearerToken);
+        if (result.isEmpty()) throw new WorkloadDelegationUnavailableException();
+        WorkloadDelegationGateway.Outcome outcome = result.orElseThrow();
+        if (outcome.decision() == WorkloadDelegationGateway.Decision.DENIED) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_DENIED");
+            throw new WorkloadDelegationDeniedException();
+        }
+        if (outcome.decision() != WorkloadDelegationGateway.Decision.ALLOWED) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_" + outcome.decision().name());
+            throw new WorkloadDelegationConflictException();
+        }
+        jobStore.persistWorkloadDelegationReference(
+                job.tenantId(), job.jobId(), 1, outcome.delegationRef());
+        String persisted = jobStore.workloadDelegationReference(job.tenantId(), job.jobId(), 1).orElse(null);
+        if (!outcome.delegationRef().equals(persisted)) throw new WorkloadDelegationUnavailableException();
+    }
+
+    private Map<String, Object> prepareCanonicalWorkloadDelegation(
+            ProcessingJob job,
+            String workspaceId,
+            String userBearerToken,
+            MediaCanonicalJobSubmitRequest request,
+            String transportFingerprint) {
+        if (workloadDelegation == null) return null;
+        try {
+            ensureWorkloadDelegation(job, workspaceId, userBearerToken);
+            requireCurrentWorkloadDelegation(job, 1);
+            return null;
+        } catch (WorkloadDelegationDeniedException denied) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_DENIED");
+            return canonicalRenderRejection(request, transportFingerprint, "WORKLOAD_DELEGATION_DENIED",
+                    "current workspace membership denied this canonical render attempt");
+        } catch (WorkloadDelegationConflictException conflict) {
+            markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_CONFLICT");
+            return canonicalRenderRejection(request, transportFingerprint, "WORKLOAD_DELEGATION_CONFLICT",
+                    "canonical render delegation binding conflicts with the accepted attempt");
+        } catch (RuntimeException unavailable) {
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "current Shared workload authority could not be verified before dispatch");
+        }
+    }
+
+    private WorkloadDelegationGateway.Outcome requireCurrentWorkloadDelegation(ProcessingJob job, int attempt) {
+        if (workloadDelegation == null) return null;
+        if (attempt < 1 || !jobStore.supportsWorkloadDelegationReferences()) {
+            throw new WorkloadDelegationUnavailableException();
+        }
+        String ref = jobStore.workloadDelegationReference(job.tenantId(), job.jobId(), attempt).orElse(null);
+        if (ref == null) throw new WorkloadDelegationUnavailableException();
+        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+        if (workspaceId == null || workspaceId.isBlank()) throw new WorkloadDelegationUnavailableException();
+        WorkloadDelegationOperation operation = workloadDelegationOperation(job);
+        WorkloadDelegationGateway.ResolveRequest request = new WorkloadDelegationGateway.ResolveRequest(
+                job.tenantId(), job.principalId(), workspaceId,
+                ref, job.jobId(), attempt, operation.operationRef(),
+                operation.operationVersion(), operation.operationScope());
+        Optional<WorkloadDelegationGateway.Outcome> result = workloadDelegation.resolve(request);
+        if (result.isEmpty()) throw new WorkloadDelegationUnavailableException();
+        WorkloadDelegationGateway.Outcome outcome = result.orElseThrow();
+        if (outcome.decision() == WorkloadDelegationGateway.Decision.DENIED) {
+            throw new WorkloadDelegationDeniedException();
+        }
+        if (outcome.decision() != WorkloadDelegationGateway.Decision.ALLOWED) {
+            throw new WorkloadDelegationConflictException();
+        }
+        return outcome;
+    }
+
+    private record WorkloadDelegationOperation(String operationRef, int operationVersion, String operationScope) { }
+
+    private static WorkloadDelegationOperation workloadDelegationOperation(ProcessingJob job) {
+        if (job.jobType() == JobType.RENDER) {
+            if (!RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                    || !Long.valueOf(1).equals(job.canonicalTargetOperationVersion())) {
+                throw new WorkloadDelegationUnavailableException();
+            }
+            return new WorkloadDelegationOperation(RenderSubmissionSnapshot.OPERATION_REF, 1,
+                    MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
+        }
+        if (job.jobType() == JobType.TRANSCODE) {
+            if (!MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                    || !Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                            .equals(job.canonicalTargetOperationVersion())) {
+                throw new WorkloadDelegationUnavailableException();
+            }
+            return new WorkloadDelegationOperation(job.canonicalTargetOperationRef(),
+                    Math.toIntExact(job.canonicalTargetOperationVersion()),
+                    MediaSharedWorkspaceMembership.CANONICAL_JOB_SUBMIT_SCOPE);
+        }
+        if (job.canonicalTargetOperationRef() != null) {
+            if (!Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())) {
+                throw new WorkloadDelegationUnavailableException();
+            }
+            String operationScope = switch (job.jobType()) {
+                case VISION -> {
+                    if (!WORKLOAD_VISION_V1_TARGET_OPERATION_REFS.contains(job.canonicalTargetOperationRef())) {
+                        throw new WorkloadDelegationUnavailableException();
+                    }
+                    yield MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE;
+                }
+                case MULTIMODAL -> {
+                    if (!WORKLOAD_MULTIMODAL_V1_TARGET_OPERATION_REFS.contains(
+                            job.canonicalTargetOperationRef())) {
+                        throw new WorkloadDelegationUnavailableException();
+                    }
+                    yield MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE;
+                }
+                default -> throw new WorkloadDelegationUnavailableException();
+            };
+            return new WorkloadDelegationOperation(job.canonicalTargetOperationRef(),
+                    Math.toIntExact(job.canonicalTargetOperationVersion()), operationScope);
+        }
+        return new WorkloadDelegationOperation(WORKLOAD_SUBMIT_OPERATION_REF,
+                WORKLOAD_SUBMIT_OPERATION_VERSION, WORKLOAD_SUBMIT_OPERATION_SCOPE);
+    }
+
+    private void requireWorkloadDelegationForDisclosure(ProcessingJob job) {
+        if (workloadDelegation != null && job.status() == JobStatus.COMPLETED) {
+            requireCurrentWorkloadDelegation(job, 1);
+        }
+    }
+
+    private boolean workloadDelegationCurrent(ProcessingJob job, ProcessingAttempt attempt) {
+        if (workloadDelegation == null) return true;
+        if (attempt == null) return false;
+        try {
+            requireCurrentWorkloadDelegation(job, attempt.attemptNumber());
+            return true;
+        } catch (RuntimeException unavailableOrDenied) {
+            return false;
+        }
+    }
+
+    private void requireCurrentWorkloadDelegationBeforeArtifactEffect(
+            ProcessingJob job, ProcessingAttempt attempt) {
+        if (workloadDelegation != null && !workloadDelegationCurrent(job, attempt)) {
+            throw new WorkloadDelegationLostBeforeArtifactEffectException();
+        }
+    }
+
+    private ProcessingJob jobForWorkloadAttempt(ProcessingAttempt attempt) {
+        if (attempt == null) throw new WorkloadDelegationUnavailableException();
+        return jobStore.find(attempt.tenantId(), attempt.jobId())
+                .orElseThrow(WorkloadDelegationUnavailableException::new);
+    }
+
+    private void markWorkloadDelegationNoEffect(ProcessingJob job, String failureCode) {
+        if (!jobStore.durable()) return;
+        try {
+            ProcessingJob latest = jobStore.find(job.tenantId(), job.jobId()).orElse(job);
+            if (latest.status() == JobStatus.ACCEPTED) {
+                jobStore.failUnclaimedJob(latest, transition(latest, JobStatus.FAILED,
+                        Map.of("providerOutcome", "NO_EFFECT_PROVEN", "workloadAuthorization", "DENIED"),
+                        failureCode));
+            }
+        } catch (RuntimeException failure) {
+            audit.error("MEDIA_WORKLOAD_DELEGATION_NO_EFFECT_PERSIST_FAILED tenantId={} jobId={} failureType={}",
+                    job.tenantId(), job.jobId(), failure.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -5562,9 +6072,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     public Optional<ProcessingJob> job(String tenantId, String principalId, String jobId) {
         ensureOpen();
         requirePrincipal(principalId);
-        return jobStore.find(tenantId, jobId)
+        Optional<ProcessingJob> owned = jobStore.find(tenantId, jobId)
                 .filter(value -> value.tenantId().equals(tenantId) && value.jobId().equals(jobId)
                         && value.principalId().equals(principalId));
+        owned.ifPresent(this::requireWorkloadDelegationForDisclosure);
+        return owned;
     }
 
     /**
@@ -5578,10 +6090,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         String tenantId = authenticated.tenantId();
         String principalId = authenticated.principalId();
-        return jobStore.findByRequest(tenantId, requestId)
+        Optional<ProcessingJob> owned = jobStore.findByRequest(tenantId, requestId)
                 .filter(value -> value.tenantId().equals(tenantId)
                         && value.principalId().equals(principalId)
                         && value.requestId().equals(requestId));
+        owned.ifPresent(this::requireWorkloadDelegationForDisclosure);
+        return owned;
     }
 
     /** @deprecated A tenant-scoped list is insufficient where jobs belong to principals. */
@@ -5595,6 +6109,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         requirePrincipal(principalId);
         return jobStore.list(tenantId, Math.max(1, Math.min(limit, 1_000))).stream()
                 .filter(value -> value.principalId().equals(principalId))
+                .map(value -> workloadDelegation == null ? value : withResultAtSameRevision(value, Map.of()))
                 .toList();
     }
 
@@ -5624,12 +6139,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         || !principalId.equals(job.principalId()))) {
             return JobListSnapshot.unknown();
         }
-        return snapshot;
+        if (workloadDelegation == null) return snapshot;
+        return new JobListSnapshot(snapshot.jobs().stream()
+                .map(value -> withResultAtSameRevision(value, Map.of())).toList(),
+                snapshot.readVersion(), snapshot.observedAt());
     }
 
     /** Projects only from the row in the list snapshot. */
     public MediaJobView projectJobListView(ProcessingJob job) {
-        return projectJobView(job);
+        return projectJobView(workloadDelegation == null ? job : withResultAtSameRevision(job, Map.of()));
     }
 
     /**
@@ -5751,6 +6269,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (job.status() != JobStatus.COMPLETED || job.completedAt() == null) {
             return recorderRenderReadback(
                     RecorderRenderReadbackDisposition.NOT_TERMINAL, Optional.empty(), Optional.of(job));
+        }
+        if (workloadDelegation != null) {
+            try {
+                requireCurrentWorkloadDelegation(job, 1);
+            } catch (WorkloadDelegationDeniedException | WorkloadDelegationConflictException denied) {
+                return recorderRenderReadback(
+                        RecorderRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                        Optional.empty(), Optional.of(job));
+            } catch (RuntimeException unavailable) {
+                return recorderRenderReadback(
+                        RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+            }
         }
 
         final Optional<RecorderRenderResult> storedResult;
@@ -8407,6 +8937,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 Throwable denialCause = cause.getCause();
                 boolean policyDenied = false;
                 boolean deadlineExpiredBeforeProvider = denialCause instanceof PreDispatchDeadlineExceededException;
+                boolean workloadDenied = denialCause instanceof WorkloadDelegationDeniedException;
+                boolean workloadConflict = denialCause instanceof WorkloadDelegationConflictException;
+                if (workloadDenied || workloadConflict) {
+                    denial.put("workloadAuthorization", workloadDenied ? "DENIED"
+                            : "CONFLICT_OR_EXPIRED");
+                }
                 if (deadlineExpiredBeforeProvider) {
                     denial.put("deadlineOutcome", "EXPIRED_BEFORE_PROVIDER_HANDOFF");
                 } else if (denialCause instanceof MediaAuthorizationDeniedException denied) {
@@ -8427,12 +8963,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     workflowMetrics.record(MediaWorkflowMetrics.Event.DENIED);
                     terminal = transition(value, JobStatus.FAILED,
                             denial,
-                            deadlineExpiredBeforeProvider ? "PROCESSING_DEADLINE_EXCEEDED_BEFORE_PROVIDER"
+                            workloadDenied ? "WORKLOAD_DELEGATION_DENIED"
+                                    : workloadConflict ? "WORKLOAD_DELEGATION_CONFLICT_OR_EXPIRED"
+                                    : deadlineExpiredBeforeProvider ? "PROCESSING_DEADLINE_EXCEEDED_BEFORE_PROVIDER"
                                     : policyDenied ? "MEDIA_POLICY_DENIED"
                                     : denialCause instanceof MediaCapabilityNotAdmittedException
                                             ? "MEDIA_CAPABILITY_NOT_ADMITTED"
                                             : "PROCESSING_BLOCKED_BEFORE_PROVIDER");
                 }
+            } else if (!workloadDelegationCurrent(value, dispatchAttempt)) {
+                terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                        Map.of("providerOutcome", "UNKNOWN", "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                        "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
             } else if (cause != null) {
                 // The provider call was dispatched. Network errors, malformed replies and local
                 // cancellation cannot establish that the remote side had no effect.
@@ -8459,6 +9001,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                         Map.of("providerFinality", outcome.submission().finality().name()),
                                         outcome.submission().finality() == AttemptFinality.NO_EFFECT_PROVEN
                                                 ? "PROVIDER_NO_EFFECT_PROVEN" : "PROVIDER_FINAL_FAILURE");
+                    } else if (!workloadDelegationCurrent(value, dispatchAttempt)) {
+                        terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                                Map.of("providerOutcome", "SUCCEEDED",
+                                        "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                     } else {
                     Map<String, Object> providerResult = dispatchAttempt == null ? outcome.result() : outcome.submission().result();
                     providerResult = withoutOutputVersionRefs(providerResult);
@@ -8490,6 +9037,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     terminal = transition(value, outcome.provider().providerId(),
                             JobStatus.COMPLETED, governedResult, "");
                     }
+                } catch (WorkloadDelegationLostBeforeArtifactEffectException authorityLost) {
+                    terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                            Map.of("providerOutcome", "SUCCEEDED",
+                                    "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                            "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                 } catch (RuntimeException redactionFailure) {
                     boolean providerSucceeded = dispatchAttempt != null && outcome != null
                             && outcome.submission() != null
@@ -8507,6 +9059,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             request.tenantId(), request.requestId(), value.jobId(), value.providerId(),
                             semanticRedaction.providerId(), redactionFailure.getClass().getSimpleName());
                 }
+            }
+            if (terminal.status() == JobStatus.COMPLETED
+                    && !workloadDelegationCurrent(value, dispatchAttempt)) {
+                // The provider completed, but a fresh Shared decision is required before the
+                // durable Media job can expose or commit that result.
+                terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                        Map.of("providerOutcome", "SUCCEEDED",
+                                "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                        "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
             }
             ProviderSubmission submission = outcome == null ? null : outcome.submission();
             try {
@@ -8526,6 +9087,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             "RESULT_GOVERNANCE_FAILED".equals(terminal.failureCode())
                                     || TTS_OUTPUT_REGISTRATION_FAILED.equals(terminal.failureCode())
                                     || DELIVERY_PACKAGE_REGISTRATION_FAILED.equals(terminal.failureCode())
+                                    || "WORKLOAD_DELEGATION_NO_LONGER_CURRENT".equals(terminal.failureCode())
                                     ? Map.of()
                                     : observationResult(submission.result(), registeredResult.get()),
                             submission.provenanceDigest(), submission.observedAt());
@@ -8550,7 +9112,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         Map.Entry<com.ghatana.media.runtime.MediaTranscriptContracts.TranscriptDraft, String>
                                 transcript = speechTranscriptFinalization(request, dispatchArtifact, value,
                                         submission, providers.getFirst(), sourceAuthorization, authenticated);
-                        if (successFinalizationFenceLost(cancellation, jobBudget, true)) {
+                        if (!workloadDelegationCurrent(value, dispatchAttempt)) {
+                            terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                                    Map.of("providerOutcome", "SUCCEEDED",
+                                            "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                    "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
+                            terminal = jobStore.recordProviderSuccessWithUnknownJob(value, recorded, terminal,
+                                    new ProviderAttemptObservation(recorded.query(), submission.finality(), receiptId,
+                                            Map.of(), submission.provenanceDigest(), submission.observedAt()),
+                                    unknownOutcomeEvent(terminal, dispatchArtifact.classification(),
+                                            request.correlationId()));
+                        } else if (successFinalizationFenceLost(cancellation, jobBudget, true)) {
                             terminal = unknownAfterSuccessfulFinalization(value, cancellation);
                             terminal = jobStore.recordProviderSuccessWithUnknownJob(value, recorded, terminal,
                                     observation,
@@ -8577,8 +9149,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                     unknownOutcomeEvent(terminal, dispatchArtifact.classification(),
                                             request.correlationId()));
                         } else if (terminal.status() == JobStatus.COMPLETED) {
-                            jobStore.commitFinalOutcome(value, recorded, terminal, observation, finalEvent,
-                                    jobBudget);
+                            if (!workloadDelegationCurrent(value, dispatchAttempt)) {
+                                terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
+                                        Map.of("providerOutcome", "SUCCEEDED",
+                                                "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                        "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
+                                terminal = jobStore.recordProviderSuccessWithUnknownJob(value, recorded, terminal,
+                                        new ProviderAttemptObservation(recorded.query(), submission.finality(), receiptId,
+                                                Map.of(), submission.provenanceDigest(), submission.observedAt()),
+                                        unknownOutcomeEvent(terminal, dispatchArtifact.classification(),
+                                                request.correlationId()));
+                            } else {
+                                jobStore.commitFinalOutcome(value, recorded, terminal, observation, finalEvent,
+                                        jobBudget);
+                            }
                         } else {
                             // Known provider failures and governance refusals remain final when the
                             // processing budget elapsed; the deadline fences late success only.
@@ -8915,6 +9499,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             String idempotencyKey = "tts-output:" + sha256Hex(
                     request.tenantId() + "\u0000" + request.principalId() + "\u0000" + job.jobId());
             String workspaceId = jobStore.lifecycleWorkspaceId(request.tenantId(), job.jobId()).orElse(null);
+            requireCurrentWorkloadDelegationBeforeArtifactEffect(job, attempt);
             UploadSession session = beginUploadInternal(
                     upload, idempotencyKey, request.correlationId(), false, workspaceId);
             if (session.status() == UploadStatus.OPEN) {
@@ -8925,6 +9510,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     appendChunkInternal(request.tenantId(), request.principalId(), session.uploadId(), index, part);
                 }
             }
+            requireCurrentWorkloadDelegationBeforeArtifactEffect(job, attempt);
             MediaArtifact registered = completeUploadInternal(request.tenantId(), request.principalId(),
                     session.uploadId());
             if (!registered.sha256().equals(sha256)) {
@@ -8938,6 +9524,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             result.put("audioArtifactVersionId", registered.versionId());
             result.put("audioArtifactSha256", registered.sha256());
             return new SynthesizedAudioRegistration(Map.copyOf(result), registered);
+        } catch (WorkloadDelegationLostBeforeArtifactEffectException authorityLost) {
+            throw authorityLost;
         } catch (RuntimeException failure) {
             throw new SynthesizedAudioRegistrationException(
                     "synthesized audio could not be registered as an artifact", failure);
@@ -9093,6 +9681,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (transcodeExecution != null) {
                 requireCurrentTranscodeProfileForOutput(job, transcodeExecution, authenticated);
             }
+            requireCurrentWorkloadDelegationBeforeArtifactEffect(job, attempt);
             String idempotencyKey = "transcode-output:" + sha256Hex(attemptId);
             String workspaceId = jobStore.lifecycleWorkspaceId(request.tenantId(), job.jobId()).orElse(null);
             outputBegin = beginUploadInternalWithDisposition(
@@ -9119,6 +9708,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (transcodeExecution != null) {
                 requireCurrentTranscodeProfileForOutput(job, transcodeExecution, authenticated);
             }
+            requireCurrentWorkloadDelegationBeforeArtifactEffect(job, attempt);
             MediaArtifact registered = completeUploadInternal(
                     request.tenantId(), request.principalId(), session.uploadId());
             if (!registered.tenantId().equals(request.tenantId())
@@ -9135,6 +9725,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } catch (DeliveryPackageRegistrationException failure) {
             abortFailedDeliveryUpload(request, attemptId, outputBegin, job.jobId(), failure);
             throw failure;
+        } catch (WorkloadDelegationLostBeforeArtifactEffectException authorityLost) {
+            abortFailedDeliveryUpload(request, attemptId, outputBegin, job.jobId(), authorityLost);
+            throw authorityLost;
         } catch (Exception failure) {
             abortFailedDeliveryUpload(request, attemptId, outputBegin, job.jobId(), failure);
             throw new DeliveryPackageRegistrationException(
@@ -9347,6 +9940,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         artifact.classification(), requestsBiometricProcessing(request.parameters()));
             }
             MediaArtifactContentReader sourceContentReader = (target, maxBytes) -> {
+                if (workloadDelegation != null) {
+                    requireCurrentWorkloadDelegation(jobForWorkloadAttempt(attempt), attempt.attemptNumber());
+                }
                 if (WAVE2_SOURCE_RIGHTS_JOB_TYPES.contains(request.jobType())) {
                     requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization,
                             authenticated);
@@ -9391,6 +9987,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     authenticated);
             if (jobBudget.expired()) {
                 throw new PreDispatchDeadlineExceededException();
+            }
+            if (workloadDelegation != null) {
+                requireCurrentWorkloadDelegation(jobForWorkloadAttempt(attempt), attempt.attemptNumber());
             }
             providerHandoffStarted = true;
             if (attempt == null) {
@@ -9803,6 +10402,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             && preserveAcceptedCanonicalRenderForAuthenticatedReplay(job)) {
                         continue;
                     }
+                    if (job.status() == JobStatus.ACCEPTED
+                            && preserveAcceptedCanonicalTranscodeForDelegationReplay(job)) {
+                        continue;
+                    }
                     // A multimodal parent mid-dispatch at crash time may be fully
                     // reconstructible: its outcome is a pure function of the persisted
                     // operation spec and the durable child terminal states.
@@ -9860,6 +10463,35 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
         }
         audit.warn("MEDIA_JOB_RECONCILIATION_PASS_LIMIT reached={}", maximumJobsPerPass);
+    }
+
+    /**
+     * A canonical PXD-291 job accepted before its required Shared reference was durably recorded is not dispatchable
+     * after restart. Keep that exact accepted request replayable so authenticated resubmission can recreate and
+     * persist current delegation before any provider attempt starts.
+     */
+    private boolean preserveAcceptedCanonicalTranscodeForDelegationReplay(ProcessingJob job) {
+        if (!startupCanonicalTranscodeDelegationRequired(job)) return false;
+        try {
+            if (jobStore.workloadDelegationReference(job.tenantId(), job.jobId(), 1).isPresent()) return false;
+            audit.info("MEDIA_CANONICAL_TRANSCODE_AWAITING_DELEGATION_REPLAY_AFTER_RESTART tenantId={} jobId={}",
+                    job.tenantId(), job.jobId());
+            return true;
+        } catch (RuntimeException unavailable) {
+            // An unavailable reference read cannot prove a safe dispatch binding. Preserve the accepted request
+            // for authenticated replay; the replay path must read/write the durable reference before dispatch.
+            audit.warn("MEDIA_CANONICAL_TRANSCODE_DELEGATION_REFERENCE_UNAVAILABLE_AFTER_RESTART tenantId={} jobId={} failureType={}",
+                    job.tenantId(), job.jobId(), unavailable.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    private boolean startupCanonicalTranscodeDelegationRequired(ProcessingJob job) {
+        return workloadDelegation != null && job != null
+                && job.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                && Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                        .equals(job.canonicalTargetOperationVersion());
     }
 
     /**
@@ -9969,6 +10601,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (attempt == null || !attempt.tenantId().equals(job.tenantId())
                     || !attempt.jobId().equals(job.jobId()) || !attempt.requestId().equals(job.requestId())
                     || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()) return false;
+            if (workloadDelegation != null && !workloadDelegationCurrent(job, attempt)) return false;
             MediaProcessingProvider provider = processingProviders.stream()
                     .filter(candidate -> candidate.providerId().equals(attempt.providerId()))
                     .filter(candidate -> candidate.capabilities().contains(job.jobType()))
@@ -10021,6 +10654,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 }
                 default -> { return false; }
             }
+            if (workloadDelegation != null && !workloadDelegationCurrent(job, attempt)) return false;
             jobStore.resolveExpiredAttempt(job, attempt, terminal, observation, lifecycleEvent(job, terminal, "INTERNAL"));
             audit.warn("MEDIA_JOB_RESOLVED_AFTER_RESTART tenantId={} jobId={} finality={} status={}",
                     job.tenantId(), job.jobId(), observation.finality(), terminal.status());
@@ -10550,7 +11184,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private static boolean isPreDispatchNoEffect(Throwable failure) {
         return failure instanceof MediaAuthorizationDeniedException
                 || failure instanceof MediaCapabilityNotAdmittedException
-                || failure instanceof PreDispatchDeadlineExceededException;
+                || failure instanceof PreDispatchDeadlineExceededException
+                || failure instanceof WorkloadDelegationDeniedException
+                || failure instanceof WorkloadDelegationConflictException;
     }
 
     private static boolean isProviderTimeout(Throwable failure) {
@@ -11196,6 +11832,34 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
         private PreDispatchDeadlineExceededException() {
             super("Media job deadline expired before provider handoff");
+        }
+    }
+
+    static final class WorkloadDelegationDeniedException extends SecurityException {
+        private static final long serialVersionUID = 1L;
+        WorkloadDelegationDeniedException() {
+            super("Shared denied the exact current Media job delegation");
+        }
+    }
+
+    static final class WorkloadDelegationConflictException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        WorkloadDelegationConflictException() {
+            super("Shared workload delegation is expired or conflicts with the persisted job attempt");
+        }
+    }
+
+    static final class WorkloadDelegationUnavailableException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        WorkloadDelegationUnavailableException() {
+            super("Shared workload delegation is unavailable");
+        }
+    }
+
+    private static final class WorkloadDelegationLostBeforeArtifactEffectException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private WorkloadDelegationLostBeforeArtifactEffectException() {
+            super("Shared workload delegation is no longer current before artifact registration");
         }
     }
 

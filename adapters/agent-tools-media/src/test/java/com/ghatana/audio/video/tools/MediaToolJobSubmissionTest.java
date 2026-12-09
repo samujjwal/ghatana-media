@@ -52,6 +52,7 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
     private static final class TestOnlyPort implements MediaJobSubmissionPort {
         final List<ProcessingJobRequest> submitted = new ArrayList<>();
         final List<AuthenticatedPrincipal> principals = new ArrayList<>();
+        final List<MediaJobSubmissionContext> submissionContexts = new ArrayList<>();
         final Map<String, ProcessingJob> byRequest = new HashMap<>();
         Function<ProcessingJobRequest, ProcessingJob> behavior;
 
@@ -59,6 +60,11 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
             submitted.add(request);
             principals.add(authenticated);
             return behavior.apply(request);
+        }
+        @Override public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated,
+                MediaJobSubmissionContext context) {
+            submissionContexts.add(context);
+            return submit(request, authenticated);
         }
         @Override public Optional<ProcessingJob> findByRequestId(AuthenticatedPrincipal authenticated, String requestId) {
             if (authenticated == null) return Optional.empty();
@@ -202,6 +208,30 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
                     .containsEntry("sourceArtifactVersion", VERSION);
             assertThat(out.get("result")).isEqualTo(Map.of("audioArtifactRef", "urn:out", "text", "t"));
         }
+    }
+
+    @Test
+    void authenticatedHostSubmissionCarriesEphemeralWorkspaceAndUserBearerToSharedPort() {
+        Case c = jobCases().get(0);
+        TestOnlyPort port = new TestOnlyPort();
+        port.behavior = r -> job(r, JobStatus.COMPLETED, Map.of("audioArtifactRef", "urn:out"), "");
+        MediaToolJobBridge bridge = new MediaToolJobBridge(port, "dev");
+        var factory = new AudioVideoToolHandlerFactory(binder(new TestLedger(), bridge), bridge);
+        ToolExecutionEnvelope envelope = envelope(c, c.input());
+        AuthenticatedPrincipal owner = principal();
+        String userBearer = "test-only-user-bearer";
+        MediaJobSubmissionContext context = new MediaJobSubmissionContext("workspace-owner-1", userBearer);
+
+        ToolExecutionResult result = runPromise(() -> factory.createAuthenticated(c.toolId())
+                .handleWithSubmissionContext(envelope, contract(envelope), owner, context));
+
+        assertThat(result.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+        assertThat(port.submissionContexts).containsExactly(context);
+        assertThat(port.principals).containsExactly(owner);
+        assertThat(port.submitted).hasSize(1);
+        assertThat(port.submitted.getFirst().parameters()).doesNotContainValue(userBearer);
+        assertThat(context.toString()).doesNotContain(userBearer)
+                .doesNotContain(context.workspaceId()).contains("<redacted>");
     }
 
     @Test

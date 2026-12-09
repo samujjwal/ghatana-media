@@ -16,7 +16,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 /** Reads the current projected OIDC workload token without retaining it between subscriber cycles. */
-final class MediaNativeLifecycleSubscriberAccessTokenSource {
+final class MediaNativeLifecycleSubscriberAccessTokenSource implements MediaJobWorkloadDelegation.WorkerTokenSource {
     static final String TOKEN_FILE_ENV = "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_FILE";
 
     // Keep this aligned with OidcAccessTokenVerifier.MAX_TOKEN_CHARS. The verifier's constant is package-private.
@@ -44,12 +44,12 @@ final class MediaNativeLifecycleSubscriberAccessTokenSource {
         }
     }
 
-    boolean ready() {
+    @Override public boolean ready() {
         return Files.isRegularFile(tokenFile) && Files.isReadable(tokenFile);
     }
 
     /** Reads the rotated projected token on every invocation; the returned value is caller-scoped only. */
-    String currentToken() {
+    @Override public String currentToken() {
         try (InputStream input = Files.newInputStream(tokenFile)) {
             byte[] bytes = input.readNBytes(MAX_TOKEN_FILE_BYTES + 1);
             if (bytes.length > MAX_TOKEN_FILE_BYTES || input.read() != -1) {

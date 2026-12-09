@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+
 /**
  * Narrow client for the source-defined first-use workspace and project-list routes.
  * This page only asserts token context; the Media host verifies identity and authority.
@@ -8,6 +10,23 @@ const RETURN_TARGET_KEY = "media.j01.return-target";
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const OPAQUE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,2047}$/u;
 const QUERY_FINGERPRINT = /^sha256:[a-f0-9]{64}$/u;
+const IDENTITY_CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+
+function isJavaWhitespace(codePoint: number): boolean {
+  return (codePoint >= 0x09 && codePoint <= 0x0d)
+    || (codePoint >= 0x1c && codePoint <= 0x20)
+    || codePoint === 0x1680
+    || (codePoint >= 0x2000 && codePoint <= 0x2006)
+    || (codePoint >= 0x2008 && codePoint <= 0x200a)
+    || codePoint === 0x2028 || codePoint === 0x2029 || codePoint === 0x205f || codePoint === 0x3000;
+}
+
+function isBoundedIdentityClaim(value: unknown, maxLength: number): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > maxLength || IDENTITY_CONTROL.test(value)) return false;
+  const codePoints = [...value];
+  return !isJavaWhitespace(codePoints[0].codePointAt(0)!)
+    && !isJavaWhitespace(codePoints.at(-1)!.codePointAt(0)!);
+}
 
 export interface J01IdentityAssertion {
   readonly tenantId: string;
@@ -75,7 +94,7 @@ export const EMPTY_J01_PAGE: J01PageState = Object.freeze({
 });
 
 export class J01ApiError extends Error {
-  constructor(readonly outcome: "DENIED" | "UNKNOWN", message: string) {
+  constructor(readonly outcome: "DENIED" | "UNKNOWN", message: string, readonly httpStatus: number | null = null) {
     super(message);
     this.name = "J01ApiError";
   }
@@ -96,8 +115,9 @@ export function consumeJ01ReturnTarget(storage: Pick<Storage, "getItem" | "remov
 }
 
 /**
- * Reads only the standard tenant_id and sub claims needed for request assertions. The host
- * independently verifies the signed token and requires the tenant header to match its claim.
+ * Reads the standard tenant_id, issuer, and subject claims needed for request assertions. The
+ * host independently verifies the signed token and requires the tenant header to match its claim.
+ * The expected principal uses the same issuer-derived ID as Media's verified-identity contract.
  */
 export function readOidcIdentityAssertion(accessToken: string): J01IdentityAssertion | null {
   try {
@@ -106,10 +126,14 @@ export function readOidcIdentityAssertion(accessToken: string): J01IdentityAsser
     const base64 = pieces[1].replace(/-/gu, "+").replace(/_/gu, "/");
     const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
     const payload = JSON.parse(atob(padded)) as Record<string, unknown>;
+    const issuer = payload.iss;
     const tenantId = payload.tenant_id;
-    const principalId = payload.sub;
-    if (typeof tenantId !== "string" || !OPAQUE_ID.test(tenantId)
-      || typeof principalId !== "string" || !OPAQUE_ID.test(principalId)) return null;
+    const subject = payload.sub;
+    if (!isBoundedIdentityClaim(issuer, 255) || !isBoundedIdentityClaim(tenantId, 128)
+      || !isBoundedIdentityClaim(subject, 255)) return null;
+    const issuerHashPrefix = Array.from(sha256(new TextEncoder().encode(issuer)).subarray(0, 12),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const principalId = `oidc:${issuerHashPrefix}:${subject}`;
     return { tenantId, principalId };
   } catch {
     return null;
@@ -186,8 +210,8 @@ export class J01FirstUseClient {
       throw new J01ApiError("UNKNOWN", "The host did not confirm this workspace selection.");
     }
     if (response.status === 204) return;
-    if (response.status === 403) throw new J01ApiError("DENIED", "Access to this workspace was denied.");
-    throw new J01ApiError("UNKNOWN", "The host did not confirm this workspace selection.");
+    if (response.status === 403) throw new J01ApiError("DENIED", "Access to this workspace was denied.", response.status);
+    throw new J01ApiError("UNKNOWN", "The host did not confirm this workspace selection.", response.status);
   }
 
   async listProjects(workspaceId: string, pageToken?: string): Promise<J01ProjectPage> {

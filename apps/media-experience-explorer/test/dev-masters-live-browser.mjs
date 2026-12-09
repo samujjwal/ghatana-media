@@ -67,6 +67,8 @@ const deniedId = requiredEnv("MEDIA_DEV_MASTER_DENIED_ID");
 const deniedVersion = requiredEnv("MEDIA_DEV_MASTER_DENIED_VERSION");
 const silentId = requiredEnv("MEDIA_DEV_MASTER_SILENT_ID");
 const silentVersion = requiredEnv("MEDIA_DEV_MASTER_SILENT_VERSION");
+const largeId = requiredEnv("MEDIA_DEV_MASTER_LARGE_ID");
+const largeVersion = requiredEnv("MEDIA_DEV_MASTER_LARGE_VERSION");
 // A unique Vite port in 5400-5499 (derived from a free port, then verified free); never the Explorer's own 4178.
 const vitePort = await new Promise((resolvePort, rejectPort) => {
   const probe = createServer();
@@ -299,7 +301,27 @@ try {
   assert.equal(await page.locator("[data-master-result]").count(), 0);
   await page.getByRole("button", { name: "Remove stem 1 from the mix" }).click();
 
-  // 8. Re-add the three original stems with the same placements and master for real.
+  // 8. A deterministic 61-second upload exceeds the host frame budget, with no partial master.
+  await page.getByRole("button", { name: "Add an uploaded stem to the mix" }).click();
+  await page.locator("#master-placement-0-artifact").fill(largeId);
+  await page.locator("#master-placement-0-version").fill(largeVersion);
+  const largePost = masterPost();
+  await page.getByRole("button", { name: "Mix and master", exact: true }).click();
+  const largeResponse = await largePost;
+  assert.equal(largeResponse.status(), 422, await largeResponse.text());
+  const largeBody = await largeResponse.json();
+  assert.equal(largeBody.error.code, "MASTER_BUDGET_EXCEEDED");
+  assert.equal(largeBody.error.details.path, "$.stems[0].artifactId");
+  assert.equal(largeBody.error.details.limit, "stem frames");
+  assert.ok(largeBody.error.details.requested > largeBody.error.details.ceiling);
+  const largeFailure = page.locator('[data-failure-code="MASTER_BUDGET_EXCEEDED"]');
+  await largeFailure.waitFor({ timeout: 15_000 });
+  assert.equal(await largeFailure.getAttribute("data-failure-tone"), "budget");
+  assert.ok((await largeFailure.textContent()).includes("Nothing was processed"));
+  assert.equal(await page.locator("[data-master-result]").count(), 0);
+  await page.getByRole("button", { name: "Remove stem 1 from the mix" }).click();
+
+  // 9. Re-add the three original stems with the same placements and master for real.
   await page.getByRole("button", { name: `Add TONE ${tone.artifact.artifactId} to the mix` }).click();
   await page.getByRole("button", { name: `Add DRUM ${kick.artifact.artifactId} to the mix` }).click();
   await page.getByRole("button", { name: `Add FOLEY ${step.artifact.artifactId} to the mix` }).click();
@@ -337,7 +359,7 @@ try {
   const summary = await result.locator("[data-master-summary]").textContent();
   assert.ok(summary.includes(`${created.report.format.frames} samples`), summary);
 
-  // 9. Verified playback in a real <audio>: the bytes are hashed against the registered digest before the element exists.
+  // 10. Verified playback in a real <audio>: the bytes are hashed against the registered digest before the element exists.
   assert.equal(await result.locator("audio").count(), 0, "no audio before verification");
   assert.equal(await result.getByRole("link", { name: /^Download verified/u }).count(), 0, "no downloads before verification");
   await result.getByRole("button", { name: /^Load the WAV master/u }).click();
@@ -413,7 +435,7 @@ try {
   assert.ok(Math.abs(peakDbfs - m.samplePeakDbfs) < 0.01, `browser sample peak ${peakDbfs} dBFS vs host ${m.samplePeakDbfs}`);
   assert.ok(peakDbfs <= -1, "no sample above the ceiling");
 
-  // 10. The same request again is a replay under the same request identifier: no second master.
+  // 11. The same request again is a replay under the same request identifier: no second master.
   const replayPost = masterPost();
   await page.getByRole("button", { name: "Mix and master", exact: true }).click();
   const replayResponse = await replayPost;
@@ -424,7 +446,7 @@ try {
   assert.equal(JSON.parse(replayResponse.request().postData()).requestId, sent.requestId);
   await result.getByText(/Replayed: the same request identifier/u).waitFor({ timeout: 15_000 });
 
-  // 11. Accessibility structure.
+  // 12. Accessibility structure.
   const audit = await page.evaluate(() => {
     const unlabelled = [...document.querySelectorAll("input:not([type=hidden]), select, textarea")].filter((element) => {
       const labelled = element.labels?.length > 0 || element.getAttribute("aria-label") || element.getAttribute("aria-labelledby");
@@ -451,7 +473,7 @@ try {
   const focusRing = await page.evaluate(() => { document.querySelector("#master-stem-duration").focus(); const style = getComputedStyle(document.activeElement); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });
   assert.ok(focusRing.style !== "none" && focusRing.width >= 2, `visible focus indicator: ${JSON.stringify(focusRing)}`);
 
-  // 12. Responsive: a phone viewport has no horizontal page scroll and comfortable touch targets.
+  // 13. Responsive: a phone viewport has no horizontal page scroll and comfortable touch targets.
   await page.setViewportSize({ width: 375, height: 812 });
   const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflowX <= 1, `no horizontal page scroll at 375px, overflow ${overflowX}`);

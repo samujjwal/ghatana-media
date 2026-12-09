@@ -413,6 +413,20 @@ class GrpcVideoSourceCaptureTest {
     }
 
     @Test
+    void initialReadbackFailureReturnsUnknownWithoutFetchingOrOfferingFrames() {
+        FakePort port = new FakePort();
+        FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(List.of(frame(10, 0, "video@v3", 20)), false));
+        source.throwReadbackCall = 1;
+
+        var result = new GrpcVideoSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcVideoSourceCapture.Disposition.UNKNOWN);
+        assertThat(source.readbackCalls).isEqualTo(1);
+        assertThat(source.batchReads).isZero();
+        assertThat(port.offeredSequences).isEmpty();
+    }
+
+    @Test
     void explicitRevocationHasADistinctDisposition() {
         FakePort port = new FakePort();
         FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(List.of(frame(10, 0, "video@v3", 20)), false));
@@ -718,6 +732,7 @@ class GrpcVideoSourceCaptureTest {
         private final GrpcVideoSourceCapture.Batch batch;
         private GrpcVideoSourceCapture.Authorization authorization = GrpcVideoSourceCapture.Authorization.AUTHORIZED;
         private int denyReadbackCall = -1;
+        private int throwReadbackCall = -1;
         private int readbackCalls;
         private int batchReads;
         private GrpcVideoSourceCapture.Request lastRequest;
@@ -731,6 +746,7 @@ class GrpcVideoSourceCaptureTest {
             readbackCalls++;
             lastRequest = request;
             requestedSourceCursors.add(cursor);
+            if (readbackCalls == throwReadbackCall) throw new IllegalStateException("readback unavailable");
             var status = readbackCalls == denyReadbackCall ? GrpcVideoSourceCapture.Authorization.REVOKED : authorization;
             return new GrpcVideoSourceCapture.Readback(status,
                     status == GrpcVideoSourceCapture.Authorization.AUTHORIZED ? request.sourceVersion() : null,

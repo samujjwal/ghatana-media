@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
-/** Opt-in native lifecycle subscriber using a rotated OIDC workload token and current Shared membership. */
+/** Opt-in native lifecycle subscriber using an allowlisted OIDC service client or protected token file. */
 final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
     static final String ENABLED_ENV = "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED";
     static final String WORKSPACE_ENV = "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID";
@@ -34,7 +34,7 @@ final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
 
     private final MediaNativeLifecycleFeedService feed;
     private final MediaNativeLifecycleSubscriberService subscriber;
-    private final MediaNativeLifecycleSubscriberAccessTokenSource tokenSource;
+    private final MediaJobWorkloadDelegation.WorkerTokenSource tokenSource;
     private final MediaNativeLifecycleWorkloadScopes workloadScopes;
     private final String workspaceId;
     private final int pageSize;
@@ -45,7 +45,7 @@ final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
     MediaNativeLifecycleSubscriberWorker(
             MediaNativeLifecycleFeedService feed,
             MediaNativeLifecycleSubscriberService subscriber,
-            MediaNativeLifecycleSubscriberAccessTokenSource tokenSource,
+            MediaJobWorkloadDelegation.WorkerTokenSource tokenSource,
             MediaNativeLifecycleWorkloadScopes workloadScopes,
             String workspaceId,
             int pageSize,
@@ -71,16 +71,15 @@ final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
         int pageSize = boundedInt(environment, PAGE_SIZE_ENV, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
         long pollMillis = boundedLong(environment, POLL_INTERVAL_ENV, DEFAULT_POLL_INTERVAL_MILLIS,
                 MIN_POLL_INTERVAL_MILLIS, MAX_POLL_INTERVAL_MILLIS);
-        MediaNativeLifecycleSubscriberAccessTokenSource tokenSource =
-                MediaNativeLifecycleSubscriberAccessTokenSource.fromEnvironment(environment)
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                ENABLED_ENV + " requires "
-                                        + MediaNativeLifecycleSubscriberAccessTokenSource.TOKEN_FILE_ENV));
+        MediaJobWorkloadDelegation.WorkerTokenSource tokenSource = tokenSourceFromEnvironment(environment)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        ENABLED_ENV + " requires a client-credentials source or "
+                                + MediaNativeLifecycleSubscriberAccessTokenSource.TOKEN_FILE_ENV));
         OidcAccessTokenVerifier verifier = OidcAccessTokenVerifier.fromEnvironment(environment, Clock.systemUTC())
                 .orElseThrow(() -> new IllegalArgumentException(
                         ENABLED_ENV + " requires configured Media OIDC verification"));
         if (gateway == null || !safeEnabled(gateway) || !tokenSource.ready()) {
-            throw new IllegalStateException("enabled lifecycle subscriber requires Shared auth and a readable token file");
+            throw new IllegalStateException("enabled lifecycle subscriber requires Shared auth and a ready token source");
         }
         MediaNativeLifecycleWorkloadScopes scopes =
                 new MediaNativeLifecycleWorkloadScopes(gateway, verifier, Clock.systemUTC());
@@ -99,6 +98,19 @@ final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
             throw new IllegalStateException("enabled lifecycle subscriber feed or projection store is unavailable");
         }
         return Optional.of(worker);
+    }
+
+    static Optional<MediaJobWorkloadDelegation.WorkerTokenSource> tokenSourceFromEnvironment(
+            Map<String, String> environment) {
+        Optional<MediaNativeLifecycleSubscriberAccessTokenSource> projected =
+                MediaNativeLifecycleSubscriberAccessTokenSource.fromEnvironment(environment);
+        Optional<MediaJobWorkloadAccessTokenSource> clientCredentials =
+                MediaJobWorkloadAccessTokenSource.lifecycleSubscriberFromEnvironment(environment);
+        if (projected.isPresent() && clientCredentials.isPresent()) {
+            throw new IllegalArgumentException("lifecycle subscriber token sources are mutually exclusive");
+        }
+        return projected.<MediaJobWorkloadDelegation.WorkerTokenSource>map(source -> source)
+                .or(() -> clientCredentials.map(source -> source));
     }
 
     private static boolean enabled(Map<String, String> environment) {
@@ -179,7 +191,7 @@ final class MediaNativeLifecycleSubscriberWorker implements AutoCloseable {
 
     private MediaNativeLifecycleWorkloadScopes.ResolvedScope resolveScope(
             Operation operation, MediaNativeLifecycleWorkloadScopes.WorkloadIdentity expectedIdentity) {
-        // Read the projected file for every boundary so token rotation is honored without retaining bearer text.
+        // Resolve the current token at every boundary so rotation is honored without retaining bearer text.
         MediaNativeLifecycleWorkloadScopes.ResolvedScope resolved = workloadScopes.resolve(
                 tokenSource.currentToken(), workspaceId, operation);
         if (expectedIdentity != null && !expectedIdentity.equals(resolved.identity())) {

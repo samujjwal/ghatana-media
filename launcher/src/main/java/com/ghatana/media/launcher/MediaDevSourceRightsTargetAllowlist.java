@@ -24,6 +24,8 @@ final class MediaDevSourceRightsTargetAllowlist {
     static final String FILE_ENV = "MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE";
     static final String SCHEMA = "media.dev.source-rights-target-allowlist.v1";
     private static final long MAX_FILE_BYTES = 16 * 1024;
+    private static final String VERIFIED_TLS_JDBC_QUERY =
+            "sslmode=verify-full&sslrootcert=/run/media/ca.crt";
     private static final Set<String> ROOT_KEYS = Set.of("schema", "targets");
     private static final Set<String> TARGET_KEYS = Set.of("environment",
             "postgresHost", "postgresPort", "postgresDatabase", "s3Endpoint", "s3Bucket", "s3Prefix");
@@ -100,16 +102,19 @@ final class MediaDevSourceRightsTargetAllowlist {
         String endpoint = required(environment.get("MEDIA_S3_ENDPOINT"));
         final URI postgres;
         try {
-            if (!jdbc.startsWith("jdbc:") || jdbc.indexOf('?') >= 0 || jdbc.indexOf('#') >= 0) {
-                throw new IllegalArgumentException("PostgreSQL URL options are not admitted by target binding");
-            }
+            if (!jdbc.startsWith("jdbc:") || jdbc.indexOf('#') >= 0)
+                throw new IllegalArgumentException("PostgreSQL URL fragment is not admitted by target binding");
             postgres = URI.create(jdbc.substring("jdbc:".length()));
         } catch (RuntimeException malformed) {
             throw new TargetGuardException("DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_REQUIRED");
         }
+        String query = postgres.getRawQuery();
+        if (query != null && !VERIFIED_TLS_JDBC_QUERY.equals(query)) {
+            throw new TargetGuardException("DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_REQUIRED");
+        }
         if (!"postgresql".equalsIgnoreCase(postgres.getScheme()) || postgres.getHost() == null
                 || postgres.getUserInfo() != null || postgres.getPort() < -1
-                || postgres.getRawQuery() != null || postgres.getRawFragment() != null) {
+                || postgres.getRawFragment() != null) {
             throw new TargetGuardException("DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_REQUIRED");
         }
         String path = postgres.getPath();
@@ -149,13 +154,14 @@ final class MediaDevSourceRightsTargetAllowlist {
         URI uri = URI.create(value);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
         String host = normalizeHost(uri.getHost());
+        int port = uri.getPort();
         if (!Set.of("http", "https").contains(scheme) || uri.getUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || port == 0 || port > 65_535) {
             throw new TargetGuardException("DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_INVALID");
         }
         int defaultPort = "https".equals(scheme) ? 443 : 80;
-        String authority = uri.getPort() == -1 || uri.getPort() == defaultPort
-                ? host : host + ":" + uri.getPort();
+        String authority = port == -1 || port == defaultPort ? host : host + ":" + port;
         String path = uri.getRawPath() == null || "/".equals(uri.getRawPath()) ? "" : uri.normalize().getRawPath();
         return scheme + "://" + authority + path;
     }

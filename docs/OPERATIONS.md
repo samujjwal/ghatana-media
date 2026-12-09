@@ -48,7 +48,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Consent/admin | MEDIA_CONSENT_ADMINISTRATION_ID, MEDIA_PRIVACY_MAINTENANCE_ID, MEDIA_PRIVACY_MAINTENANCE_INTERVAL_SECONDS, MEDIA_PRIVACY_PURGE_BATCH_SIZE | Consent authority and privacy maintenance must be selected for durable operation; maintenance interval default is one day |
 | Retention | MEDIA_JOB_RETENTION_DAYS, MEDIA_STREAM_RETENTION_DAYS | Configure according to approved retention policy; maintenance must remove physical data, not only metadata |
 | Native lifecycle feed | PostgreSQL native store and policy providers | Persistent hosts require atomic native lifecycle writes for core execution; full-product readiness also requires the feed store, policy engine, and workspace authorization. Protected operations remain unavailable without request-scoped workspace authority. |
-| Native lifecycle subscriber | MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED, _WORKSPACE_ID, _TOKEN_FILE, _PAGE_SIZE, _POLL_INTERVAL_MS | Disabled by default. Opt-in requires an exact workspace, protected rotated OIDC token file, Shared Auth Gateway, and current membership for the four subscriber operations. Page size defaults to 100 (1–100); fixed-delay poll interval defaults to 5000 ms (1000–300000). |
+| Native lifecycle subscriber | MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED, _WORKSPACE_ID, _TOKEN_FILE or _TOKEN_URL / _CLIENT_ID / _CLIENT_SECRET_FILE, _PAGE_SIZE, _POLL_INTERVAL_MS | Disabled by default. Opt-in requires an exact workspace, exactly one supported token source, configured Media/Shared OIDC trust, a ready policy runtime with owner snapshot and healthy durable audit sink, and current membership for the four subscriber operations. Client credentials are limited to `media-lifecycle-subscriber`. Page size defaults to 100 (1–100); fixed-delay poll interval defaults to 5000 ms (1000–300000). |
 | Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
 | Redaction | MEDIA_SEMANTIC_REDACTION_PROVIDER_ID | Required when a request demands semantic de-identification |
 | Auth | MEDIA_API_KEY, bootstrap API-key settings, MEDIA_JWT_HMAC_SECRET_REFERENCE, MEDIA_JWT_ISSUER, MEDIA_JWT_AUDIENCE | Business routes require tenant/principal identity and permission; use typed secret references |
@@ -62,9 +62,16 @@ or incident ticket.
 
 The native lifecycle subscriber starts only when
 `MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED=true`. Set the exact
-`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID` and mount the rotated bearer at
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID` and configure exactly one token
+source. For a protected rotated bearer file, set
 `MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_FILE`; the worker rereads the file at
-each authorization boundary. Configure Media's OIDC verifier and Shared Auth Gateway for the same
+each authorization boundary. For client credentials, set
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL`, fixed
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID=media-lifecycle-subscriber`, and
+`MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE` pointing to a protected
+secret file. The source obtains and refreshes short-lived OIDC tokens; do not put
+the secret value in environment variables. The two token sources are mutually
+exclusive. Configure Media's OIDC verifier and Shared Auth Gateway for the same
 trusted RS256 issuer, JWKS, and audience. Set Media's
 `MEDIA_OIDC_ISSUER`, `MEDIA_OIDC_JWKS_URI`, and `MEDIA_OIDC_AUDIENCE` to those
 values and set `MEDIA_OIDC_TENANT_CLAIM=tenantId`; Shared requires that exact
@@ -73,6 +80,11 @@ claim. Set
 `WORKSPACE_OIDC_ISSUER`, `WORKSPACE_OIDC_JWKS_URL`,
 `WORKSPACE_OIDC_AUDIENCE`, and `WORKSPACE_OIDC_PURPOSE`; its default HS256
 policy will reject this bearer.
+The Media policy runtime must load the owner-authored snapshot using
+`MEDIA_POLICY_SNAPSHOT_PATH` and its pinned
+`MEDIA_POLICY_SNAPSHOT_SHA256`, and its durable policy-audit sink must be
+healthy. The subscriber does not start when these policy inputs, audit
+readiness, Shared auth, or workspace authorization are unavailable.
 The access token must carry the matching `sub`, `tenantId`, configured `purpose`,
 `typ=Bearer`, `iat`, `nbf`, `exp`, and `jti` claims. Provision current membership
 for exactly these scopes:
@@ -81,6 +93,11 @@ for exactly these scopes:
 - `media.operation.lifecycle-events.checkpoint.read.v1`
 - `media.operation.lifecycle-events.projection.apply.v1`
 - `media.operation.lifecycle-events.checkpoint.ack.v1`
+
+Bind the owner-authored policy rules to the exact subscriber principal and
+workspace. Projection policy targets the exact `media.lifecycle.v1` subscription;
+the event's `eventRef` remains present in the decision attributes for audit.
+Do not use wildcard targets.
 
 The worker does not use terminal-job readback. It resolves Shared membership
 before checkpoint read, feed-page read, each individual projection effect, and

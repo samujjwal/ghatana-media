@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import tools.jackson.databind.node.ObjectNode;
 
 import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
@@ -270,6 +271,109 @@ class MediaDevAnimationIT {
             assertThat(goldenMismatchPixels).as("independent golden raster agrees with the renderer except edge pixels")
                     .isLessThan((long) FRAMES * W * H / 200);
 
+            // ---- selected geometry-animation-v1 input through the durable launcher path ----
+            Path mediaRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+            while (!Files.isRegularFile(mediaRoot.resolve("scripts/media-dev-identity-token.mjs"))) {
+                mediaRoot = mediaRoot.getParent();
+                if (mediaRoot == null) throw new AssertionError("Could not locate the Media repository root");
+            }
+            Path geometryPack = mediaRoot.resolve("examples/media-reference-pack/geometry-animation-v1");
+            JsonNode geometryManifest = JSON.readTree(Files.readAllBytes(geometryPack.resolve("manifest.json")));
+            assertThat(geometryManifest.path("provenance").path("sourceRightsStatus").asString())
+                    .isEqualTo("NOT_PROVISIONED");
+            JsonNode observatoryEntry = geometryManifest.path("artifacts").get(0);
+            assertThat(observatoryEntry.path("path").asString()).isEqualTo("j12-observatory-scene.png");
+            byte[] observatoryPng = Files.readAllBytes(geometryPack.resolve("j12-observatory-scene.png"));
+            assertThat(observatoryPng).hasSize(observatoryEntry.path("bytes").asInt());
+            String observatorySha = sha256(observatoryPng);
+            assertThat(observatorySha).isEqualTo(observatoryEntry.path("sha256").asString());
+            BufferedImage observatoryImage = ImageIO.read(new ByteArrayInputStream(observatoryPng));
+            assertThat(observatoryImage).isNotNull();
+
+            String observatoryAssetId = upload(port, tenant, principal, token, run + "-geometry-pack",
+                    "j12-observatory-scene.png", "image/png", observatoryPng);
+            MediaDevLiveFixtures.StoredArtifact observatorySource = storedArtifact(
+                    POSTGRES, tenant, principal, observatoryAssetId);
+            assertThat(observatorySource.sha256()).isEqualTo(observatorySha);
+            assertThat(s3Bytes(LOCALSTACK, bucket, observatorySource)).as("exact pack PNG durably stored")
+                    .isEqualTo(observatoryPng);
+
+            ObjectNode geometryRequest = (ObjectNode) JSON.readTree(
+                    Files.readAllBytes(geometryPack.resolve("j12-animation-request.template.json")));
+            String geometryRequestId = "geometry-pack-" + run;
+            geometryRequest.put("requestId", geometryRequestId);
+            ObjectNode geometrySpec = (ObjectNode) geometryRequest.path("spec");
+            ObjectNode geometryAsset = (ObjectNode) geometrySpec.path("assets").get(0);
+            assertThat(geometryAsset.path("artifactId").asString())
+                    .isEqualTo("REPLACE_WITH_OWNER_REGISTERED_ARTIFACT_ID");
+            geometryAsset.put("artifactId", observatoryAssetId);
+            geometryAsset.put("artifactVersionId", observatorySource.versionId());
+            String geometryRequestBody = JSON.writeValueAsString(geometryRequest);
+            JsonNode missingPackRights = expect(port, tenant, token, geometryRequestBody, 403, "RIGHTS_NOT_ADMITTED");
+            assertThat(missingPackRights.path("error").path("details").path("artifactId").asString())
+                    .isEqualTo(observatoryAssetId);
+            assertThat(rows(tenant, principal, geometryRequestId)).isZero();
+            JsonNode packAttestation = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of(
+                    "artifactId", observatoryAssetId, "artifactVersionId", observatorySource.versionId(),
+                    "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                    "basis", "TEST: geometry-animation-v1 tracked PNG candidate; its manifest states "
+                            + "sourceRightsStatus=NOT_PROVISIONED; isolated test decision only, no owner authorization or legal determination"), 201);
+            String geometryAttestationId = packAttestation.path("attestationId").asString();
+            JsonNode geometryRender = render(port, tenant, token, geometryRequestBody, 201);
+            String geometryRenderId = geometryRender.path("renderId").asString();
+            String geometryVideoId = geometryRender.path("video").path("artifactId").asString();
+            JsonNode geometryRenderManifest = geometryRender.path("manifest");
+            assertThat(geometryRenderManifest.path("frames")).hasSize(FRAMES);
+            assertThat(geometryRenderManifest.path("assets")).hasSize(1);
+            JsonNode geometryManifestAsset = geometryRenderManifest.path("assets").get(0);
+            assertThat(geometryManifestAsset.path("artifactId").asString()).isEqualTo(observatoryAssetId);
+            assertThat(geometryManifestAsset.path("artifactVersionId").asString()).isEqualTo(observatorySource.versionId());
+            assertThat(geometryManifestAsset.path("sha256").asString()).isEqualTo(observatorySha);
+            assertThat(geometryManifestAsset.path("rights").path("verdict").asString()).isEqualTo("ADMITTED");
+            assertThat(geometryManifestAsset.path("rights").path("attestationIds").toString())
+                    .contains(geometryAttestationId);
+            assertThat(geometryRenderManifest.path("rightsDecision").path("productionGrant").asBoolean()).isFalse();
+            assertThat(geometryRender.path("videoLineage").path("sources")).hasSize(1);
+            assertThat(geometryRender.path("videoLineage").path("sources").get(0).path("artifactId").asString())
+                    .isEqualTo(observatoryAssetId);
+            assertThat(geometryRender.path("videoLineage").path("sources").get(0).path("artifactVersionId").asString())
+                    .isEqualTo(observatorySource.versionId());
+            assertThat(geometryRender.path("videoLineage").path("sources").get(0).path("sha256").asString())
+                    .isEqualTo(observatorySha);
+            assertThat(geometryRender.path("videoLineage").path("parent").path("artifactId").asString())
+                    .isEqualTo(observatoryAssetId);
+            assertThat(geometryRender.path("videoLineage").path("parent").path("artifactVersionId").asString())
+                    .isEqualTo(observatorySource.versionId());
+            assertThat(geometryRender.path("videoLineage").path("parent").path("sha256").asString())
+                    .isEqualTo(observatorySha);
+
+            MediaDevLiveFixtures.StoredArtifact geometryVideoRow = storedArtifact(
+                    POSTGRES, tenant, principal, geometryVideoId);
+            assertThat(geometryVideoRow.versionId()).isEqualTo(geometryRender.path("video").path("artifactVersionId").asString());
+            assertThat(geometryVideoRow.sha256()).isEqualTo(geometryRender.path("video").path("sha256").asString());
+            byte[] geometryVideo = s3Bytes(LOCALSTACK, bucket, geometryVideoRow);
+            assertThat(sha256(geometryVideo)).isEqualTo(geometryRender.path("video").path("sha256").asString());
+            Path geometryVideoFile = work.resolve("geometry-animation-pack.mp4");
+            Files.write(geometryVideoFile, geometryVideo);
+            Probe geometryProbe = probe(geometryVideoFile);
+            assertThat(geometryProbe.codec).isEqualTo("h264");
+            assertThat(geometryProbe.width).isEqualTo(W);
+            assertThat(geometryProbe.height).isEqualTo(H);
+            assertThat(geometryProbe.avgFrameRate).isEqualTo("24/1");
+            assertThat(geometryProbe.pts).hasSize(FRAMES);
+            for (int frame = 0; frame < FRAMES; frame++) assertThat(geometryProbe.pts.get(frame)).isEqualTo(frame * 534L);
+            assertThat(geometryProbe.readFrames).isEqualTo(FRAMES);
+            assertThat(decodeRgb(geometryVideoFile)).hasSize(FRAMES * W * H * 3);
+            MediaDevLiveFixtures.StoredArtifact geometryManifestRow = storedArtifact(POSTGRES, tenant, principal,
+                    geometryRender.path("manifestArtifact").path("artifactId").asString());
+            byte[] geometryManifestBytes = s3Bytes(LOCALSTACK, bucket, geometryManifestRow);
+            assertThat(geometryManifestRow.versionId())
+                    .isEqualTo(geometryRender.path("manifestArtifact").path("artifactVersionId").asString());
+            assertThat(geometryManifestRow.sha256())
+                    .isEqualTo(geometryRender.path("manifestArtifact").path("sha256").asString());
+            assertThat(JSON.readTree(geometryManifestBytes)).isEqualTo(geometryRenderManifest);
+            assertThat(rows(tenant, principal, geometryRequestId)).isEqualTo(2);
+
             // ---- determinism: the same spec under a new requestId has an identical pre-encode frame set ----
             JsonNode second = render(port, tenant, token, request("golden-b-" + run, goldenWithA, 14), 201);
             assertThat(second.path("manifest").path("frameSetSha256").asString()).isEqualTo(manifest.path("frameSetSha256").asString());
@@ -410,6 +514,34 @@ class MediaDevAnimationIT {
             assertThat(reopenedCrashManifest.sha256()).isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
             assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashManifest)))
                     .isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
+
+            // The selected source pack's real launcher output and exact input remain readable after this restart.
+            JsonNode geometryReplayAfterRestart = render(port, tenant, token, geometryRequestBody, 200);
+            assertThat(geometryReplayAfterRestart.path("replayed").asBoolean()).isTrue();
+            assertThat(geometryReplayAfterRestart.path("renderId").asString()).isEqualTo(geometryRenderId);
+            assertThat(geometryReplayAfterRestart.path("video")).isEqualTo(geometryRender.path("video"));
+            assertThat(geometryReplayAfterRestart.path("manifestArtifact"))
+                    .isEqualTo(geometryRender.path("manifestArtifact"));
+            assertThat(geometryReplayAfterRestart.path("videoLineage"))
+                    .isEqualTo(geometryRender.path("videoLineage"));
+            JsonNode geometryReopenAfterRestart = get(port, tenant, token, RENDERS + "/" + geometryRenderId, 200);
+            assertThat(geometryReopenAfterRestart.path("manifest")).isEqualTo(geometryRenderManifest);
+            MediaDevLiveFixtures.StoredArtifact geometrySourceAfterRestart = storedArtifact(
+                    POSTGRES, tenant, principal, observatoryAssetId);
+            assertThat(geometrySourceAfterRestart.versionId()).isEqualTo(observatorySource.versionId());
+            assertThat(geometrySourceAfterRestart.sha256()).isEqualTo(observatorySha);
+            assertThat(s3Bytes(LOCALSTACK, bucket, geometrySourceAfterRestart)).isEqualTo(observatoryPng);
+            MediaDevLiveFixtures.StoredArtifact geometryVideoAfterRestart = storedArtifact(
+                    POSTGRES, tenant, principal, geometryVideoId);
+            assertThat(geometryVideoAfterRestart.versionId()).isEqualTo(geometryVideoRow.versionId());
+            assertThat(geometryVideoAfterRestart.sha256()).isEqualTo(geometryVideoRow.sha256());
+            assertThat(s3Bytes(LOCALSTACK, bucket, geometryVideoAfterRestart)).isEqualTo(geometryVideo);
+            MediaDevLiveFixtures.StoredArtifact geometryManifestAfterRestart = storedArtifact(
+                    POSTGRES, tenant, principal, geometryRender.path("manifestArtifact").path("artifactId").asString());
+            assertThat(geometryManifestAfterRestart.versionId()).isEqualTo(geometryManifestRow.versionId());
+            assertThat(geometryManifestAfterRestart.sha256()).isEqualTo(geometryManifestRow.sha256());
+            assertThat(s3Bytes(LOCALSTACK, bucket, geometryManifestAfterRestart)).isEqualTo(geometryManifestBytes);
+            assertThat(rows(tenant, principal, geometryRequestId)).isEqualTo(2);
 
             // ---- restart: replay of the first render and determinism across the restart ----
             JsonNode replayAfterRestart = render(port, tenant, token, request("kill-encoder-" + run, killSpec, 14), 200);

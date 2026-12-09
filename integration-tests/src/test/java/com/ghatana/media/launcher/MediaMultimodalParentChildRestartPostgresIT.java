@@ -54,10 +54,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
-/**
- * W2-R03: real PostgreSQL multimodal parent + canonical child fencing, mixed finality,
- * runtime reconstruction with an empty in-memory registry, and idempotent replay.
- */
+/** PostgreSQL and gRPC no-effect coverage for mapped multimodal requests rejected at admission. */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaMultimodalParentChildRestartPostgresIT {
@@ -71,43 +68,53 @@ class MediaMultimodalParentChildRestartPostgresIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
-    void lostGrpcAcknowledgementRetriesSameParentKeyAndReadsBackCommittedOutcome() throws Exception {
+    void grpcMappedMultimodalWithoutSourceRightsIsRejectedBeforeEffects() throws Exception {
+        assertGrpcMultimodalRejectedBeforeEffects();
+    }
+
+    @Test
+    void mappedMultimodalWithDurableChildrenIsRejectedBeforeAnyEffect() throws Exception {
+        assertDirectMultimodalRejectedBeforeEffects("durable-children", true);
+    }
+
+    @Test
+    void mappedMultimodalWithPendingChildIsRejectedBeforeAnyEffect() throws Exception {
+        assertDirectMultimodalRejectedBeforeEffects("pending-child", true);
+    }
+
+    @Test
+    void mappedMultimodalWithFailedAndCancelledChildrenIsRejectedBeforeAnyEffect() throws Exception {
+        assertDirectMultimodalRejectedBeforeEffects("failed-cancelled-children", true);
+    }
+
+    @Test
+    void mappedMultimodalParentCancellationIsRejectedBeforeAnyEffect() throws Exception {
+        assertDirectMultimodalRejectedBeforeEffects("parent-cancellation", false);
+    }
+
+    private static void assertGrpcMultimodalRejectedBeforeEffects() throws Exception {
         String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-mm-lost-ack-" + runId;
+        String bucket = "media-mm-not-admitted-" + runId;
         try (S3Client s3 = s3()) {
             s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
         }
         var installed = TestAwsStateInstall.install(environment(bucket));
-        var lifecycleKeeper = new PostgresqlMediaJobStore();
-        String previousJwtSecret = System.getProperty("AV_JWT_SECRET");
-        try {
-            var effects = new AtomicInteger();
-            String jwtSecret = "media-mm-lost-ack-test-secret-" + runId;
+        try (PostgresqlMediaJobStore stateKeeper = new PostgresqlMediaJobStore()) {
+            String previousJwtSecret = System.getProperty("AV_JWT_SECRET");
+            String jwtSecret = "media-mm-not-admitted-test-secret-" + runId;
             System.setProperty("AV_JWT_SECRET", jwtSecret);
             String tenant = "tenant-" + runId;
             String principal = UUID.randomUUID().toString();
-            String requestId = "request-lost-ack-" + runId;
+            String requestId = "request-not-admitted-" + runId;
+            var mmEffects = new AtomicInteger();
+            var visionEffects = new AtomicInteger();
             byte[] image = validPng(0xff00ff00);
-            var root = Files.createTempDirectory("media-mm-lost-ack-");
-            ProcessingJob committed;
-            String committedParentReceipt;
-            MediaArtifact source;
-            com.ghatana.audio.video.multimodal.grpc.proto.MultimodalRequest request;
-            var headers = new io.grpc.Metadata();
-            headers.put(io.grpc.Metadata.Key.of(
-                    "authorization", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
-                    "Bearer " + signedJwt(jwtSecret, tenant, principal));
+            var root = Files.createTempDirectory("media-mm-not-admitted-");
             try (MediaRuntime runtime = runtimeWithS3Artifacts(root, List.of(
-                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
-                    visionProvider(effects)))) {
-                String imageSha = HexFormat.of().formatHex(
-                        MessageDigest.getInstance("SHA-256").digest(image));
-                var sourceUpload = runtime.beginUpload(new UploadRequest(
-                        tenant, principal, "vision-source", "image/png", image.length, imageSha,
-                        "CONFIDENTIAL", Duration.ofDays(2),
-                        Map.of("purpose", "multimodal-operation-ingest")), "source-" + runId);
-                runtime.appendChunk(tenant, principal, sourceUpload.uploadId(), 0, image);
-                source = runtime.completeUpload(tenant, principal, sourceUpload.uploadId());
+                    countingProvider(new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
+                            mmEffects), visionProvider(visionEffects)))) {
+                MediaArtifact source = syntheticArtifact(tenant, principal, "source-" + runId, "image/png");
+                int artifactCountBefore = countArtifacts(tenant);
                 var binding = com.ghatana.audio.video.multimodal.grpc.proto.CanonicalOperationBinding.newBuilder()
                         .setOperationVersion(1)
                         .setCapabilityRef("media.multimodal.observe.source-grounded")
@@ -117,365 +124,127 @@ class MediaMultimodalParentChildRestartPostgresIT {
                         .setSourceVersionId(source.version().value())
                         .setPurpose("observe")
                         .build();
-                request = com.ghatana.audio.video.multimodal.grpc.proto.MultimodalRequest.newBuilder()
+                var request = com.ghatana.audio.video.multimodal.grpc.proto.MultimodalRequest.newBuilder()
                         .setImageData(com.google.protobuf.ByteString.copyFrom(image))
                         .setOperationBinding(binding)
                         .build();
-
+                var headers = new io.grpc.Metadata();
+                headers.put(io.grpc.Metadata.Key.of(
+                        "authorization", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                        "Bearer " + signedJwt(jwtSecret, tenant, principal));
                 try (var server = new com.ghatana.audio.video.multimodal.grpc.MultimodalGrpcServer(
-                        0, com.ghatana.audio.video.common.AudioVideoGrpcServerBase.TransportSecurity.plaintext(), runtime)) {
+                        0, com.ghatana.audio.video.common.AudioVideoGrpcServerBase.TransportSecurity.plaintext(),
+                        runtime)) {
                     server.start();
                     var channel = io.grpc.ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort())
                             .usePlaintext().build();
                     try {
-                        var droppedResponses = new AtomicInteger();
-                        io.grpc.Channel lossyChannel = io.grpc.ClientInterceptors.intercept(channel,
-                                io.grpc.stub.MetadataUtils.newAttachHeadersInterceptor(headers),
-                                dropFirstGrpcResponse(droppedResponses));
-
-                        io.grpc.StatusRuntimeException firstFailure;
-                        try {
-                            com.ghatana.audio.video.multimodal.grpc.proto.MultimodalServiceGrpc
-                                    .newBlockingStub(lossyChannel).processMultimodal(request);
-                            throw new AssertionError("lossy client unexpectedly received the first response");
-                        } catch (io.grpc.StatusRuntimeException failure) {
-                            firstFailure = failure;
-                        }
-                        assertThat(firstFailure.getStatus().getCode())
-                                .as("first call failure: %s", firstFailure.getStatus().getDescription())
-                                .isEqualTo(io.grpc.Status.Code.UNAVAILABLE);
-                        assertThat(droppedResponses).hasValue(1);
+                        var authenticatedChannel = io.grpc.ClientInterceptors.intercept(channel,
+                                io.grpc.stub.MetadataUtils.newAttachHeadersInterceptor(headers));
+                        io.grpc.StatusRuntimeException failure = org.assertj.core.api.Assertions
+                                .catchThrowableOfType(() -> com.ghatana.audio.video.multimodal.grpc.proto
+                                        .MultimodalServiceGrpc.newBlockingStub(authenticatedChannel)
+                                        .processMultimodal(request), io.grpc.StatusRuntimeException.class);
+                        assertThat(failure).isNotNull();
+                        assertThat(failure.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.PERMISSION_DENIED);
+                        assertThat(failure.getStatus().getDescription())
+                                .contains("Source authorization denied this multimodal operation");
                     } finally {
                         channel.shutdownNow();
                     }
                 }
+                assertNoMultimodalEffects(tenant, requestId, List.of(requestId + ":vision"),
+                        artifactCountBefore, mmEffects, new AtomicInteger(), visionEffects);
+            } finally {
+                if (previousJwtSecret == null) System.clearProperty("AV_JWT_SECRET");
+                else System.setProperty("AV_JWT_SECRET", previousJwtSecret);
             }
+        } finally {
+            installed.close();
+        }
+    }
 
-            // The original server/runtime are closed before replay. Read the committed
-            // parent and child from PostgreSQL, then reconstruct both over the same
-            // durable state and artifact root before making the exact same-key call.
-            try (PostgresqlMediaJobStore readback = new PostgresqlMediaJobStore()) {
-                committed = readback.findByRequest(tenant, requestId).orElseThrow();
-                assertThat(committed.status()).isEqualTo(JobStatus.COMPLETED);
-                var committedAttempt = readback.findProcessingAttempt(tenant, committed.jobId(), 1)
-                        .orElseThrow();
-                assertThat(committedAttempt.finality())
-                        .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality.SUCCEEDED);
-                committedParentReceipt = committedAttempt.providerReceiptId();
-                assertThat(committedParentReceipt).isNotBlank();
-                assertThat(readback.findByRequest(tenant, requestId + ":vision")
-                        .orElseThrow().status()).isEqualTo(JobStatus.COMPLETED);
+    private static void assertDirectMultimodalRejectedBeforeEffects(String suffix, boolean includeVision)
+            throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "mmg-" + runId;
+        try (S3Client s3 = s3()) {
+            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        var installed = TestAwsStateInstall.install(environment(bucket));
+        try (PostgresqlMediaJobStore stateKeeper = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + runId;
+            String principal = "principal-" + runId;
+            String requestId = "request-" + suffix + "-" + runId;
+            var mmEffects = new AtomicInteger();
+            var sttEffects = new AtomicInteger();
+            var visionEffects = new AtomicInteger();
+            var root = Files.createTempDirectory("media-mm-guard-");
+            try (MediaRuntime runtime = runtimeWithS3Artifacts(root, List.of(
+                    countingProvider(new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
+                            mmEffects),
+                    sttProvider(sttEffects), visionProvider(visionEffects)))) {
+                MediaArtifact source = syntheticArtifact(tenant, principal, "mm-parent-" + runId, "image/png");
+                MediaArtifact sttChild = syntheticArtifact(tenant, principal, "stt-child-" + runId, "audio/wav");
+                MediaArtifact visionChild = includeVision
+                        ? syntheticArtifact(tenant, principal, "vision-child-" + runId, "image/png") : null;
+                var children = includeVision
+                        ? List.of(child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()),
+                                child("vision", JobType.VISION, visionChild, Map.of()))
+                        : List.of(child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()));
+                var operation = spec(source, children);
+                int artifactCountBefore = countArtifacts(tenant);
+                var request = mmRequest(requestId, tenant, principal, source, operation);
+                Throwable failure = org.assertj.core.api.Assertions.catchThrowable(
+                        () -> runtime.submit(request, authenticated(tenant, principal)));
+                assertThat(failure).isInstanceOfSatisfying(
+                        com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class,
+                        denied -> assertThat(denied.reason()).isEqualTo(
+                                com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED));
+                List<String> childRequestIds = includeVision
+                        ? List.of(requestId + ":stt", requestId + ":vision") : List.of(requestId + ":stt");
+                assertNoMultimodalEffects(tenant, requestId, childRequestIds, artifactCountBefore,
+                        mmEffects, sttEffects, visionEffects);
             }
-            assertThat(effects).hasValue(1);
+        } finally {
+            installed.close();
+        }
+    }
 
-            try (MediaRuntime restarted = runtimeWithS3Artifacts(root, List.of(
-                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
-                    visionProvider(effects)));
-                 var server = new com.ghatana.audio.video.multimodal.grpc.MultimodalGrpcServer(
-                         0, com.ghatana.audio.video.common.AudioVideoGrpcServerBase.TransportSecurity.plaintext(),
-                         restarted)) {
-                server.start();
-                var retryChannel = io.grpc.ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort())
-                        .usePlaintext().build();
-                try {
-                    var retryChannelWithHeaders = io.grpc.ClientInterceptors.intercept(retryChannel,
-                            io.grpc.stub.MetadataUtils.newAttachHeadersInterceptor(headers));
-                    var replay = com.ghatana.audio.video.multimodal.grpc.proto.MultimodalServiceGrpc
-                            .newBlockingStub(retryChannelWithHeaders).processMultimodal(request);
-                    assertThat(replay.hasVisualAnalysis()).isTrue();
-                    assertThat(effects).hasValue(1);
-                    try (PostgresqlMediaJobStore readback = new PostgresqlMediaJobStore()) {
-                        ProcessingJob recovered = readback.findByRequest(tenant, requestId).orElseThrow();
-                        assertThat(recovered.jobId()).isEqualTo(committed.jobId());
-                        assertThat(recovered.status()).isEqualTo(JobStatus.COMPLETED);
-                        assertThat(recovered.result()).isEqualTo(committed.result());
-                        assertThat(readback.findProcessingAttempt(tenant, committed.jobId(), 1)
-                                .orElseThrow().providerReceiptId()).isEqualTo(committedParentReceipt);
-                        assertThat(readback.findProcessingAttempt(tenant, committed.jobId(), 2)).isEmpty();
+    private static void assertNoMultimodalEffects(
+            String tenant, String requestId, List<String> childRequestIds, int artifactCountBefore,
+            AtomicInteger mmEffects, AtomicInteger sttEffects, AtomicInteger visionEffects) throws Exception {
+        assertThat(countJobs(tenant, requestId)).isZero();
+        for (String childRequestId : childRequestIds) assertThat(countJobs(tenant, childRequestId)).isZero();
+        assertThat(countAttempts(tenant)).isZero();
+        assertThat(countLifecycleEvents(tenant)).isZero();
+        assertThat(countArtifacts(tenant)).isEqualTo(artifactCountBefore);
+        assertThat(mmEffects).hasValue(0);
+        assertThat(sttEffects).hasValue(0);
+        assertThat(visionEffects).hasValue(0);
+    }
+
+    private static MediaArtifact syntheticArtifact(
+            String tenant, String principal, String artifactId, String contentType) {
+        return new MediaArtifact(tenant, principal, artifactId, MediaArtifact.issueVersionId(),
+                artifactId + ".bin", contentType, 1, "a".repeat(64), "fixture:unread-source", "CONFIDENTIAL",
+                Instant.now(), Instant.now().plusSeconds(600), Map.of());
+    }
+
+    private static MediaProcessingProvider countingProvider(
+            MediaProcessingProvider delegate, AtomicInteger effects) {
+        return (MediaProcessingProvider) java.lang.reflect.Proxy.newProxyInstance(
+                MediaProcessingProvider.class.getClassLoader(), new Class<?>[] {MediaProcessingProvider.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("process") || method.getName().equals("processAttempt")) {
+                        effects.incrementAndGet();
                     }
-                } finally {
-                    retryChannel.shutdownNow();
-                }
-            }
-        } finally {
-            lifecycleKeeper.close();
-            if (previousJwtSecret == null) System.clearProperty("AV_JWT_SECRET");
-            else System.setProperty("AV_JWT_SECRET", previousJwtSecret);
-            installed.close();
-        }
-    }
-
-    @Test
-    void unknownParentAndDurableChildrenSurviveRuntimeReconstructionWithoutRedispatch() throws Exception {
-        String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-mm-restart-" + runId;
-        try (S3Client s3 = s3()) {
-            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-        }
-        var installed = TestAwsStateInstall.install(environment(bucket));
-        AtomicInteger sttEffects = new AtomicInteger();
-        AtomicInteger visionEffects = new AtomicInteger();
-        var root = Files.createTempDirectory("media-mm-restart-");
-        try (PostgresqlMediaJobStore stateKeeper = new PostgresqlMediaJobStore()) {
-            String tenant = "tenant-" + runId;
-            String principal = "principal-" + runId;
-            ProcessingJob accepted;
-            MediaArtifact source;
-            MediaArtifact sttChild;
-            MediaArtifact visionChild;
-            Map<String, Object> unknownResult;
-            try (MediaRuntime firstRuntime = runtime(root, sttEffects, visionEffects)) {
-                source = upload(firstRuntime, tenant, principal, "mm-parent-" + runId);
-                sttChild = upload(firstRuntime, tenant, principal, "stt-child-" + runId);
-                visionChild = upload(firstRuntime, tenant, principal, "vision-child-" + runId);
-                var spec = spec(source, List.of(
-                        child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()),
-                        child("vision", JobType.VISION, visionChild, Map.of())));
-                accepted = firstRuntime.submit(
-                        mmRequest("request-" + runId, tenant, principal, source, spec),
-                        authenticated(tenant, principal));
-                ProcessingJob terminal = awaitTerminal(
-                        firstRuntime, tenant, principal, accepted.jobId());
-                assertThat(terminal.status())
-                        .as("parent terminal state; failureCode=%s result=%s jobs=%s attempts=%s",
-                                terminal.failureCode(), terminal.result(), dumpJobs(tenant),
-                                dumpAttempts(tenant))
-                        .isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-                assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
-                assertThat(terminal.result()).containsEntry("providerOutcome", "UNKNOWN");
-                unknownResult = terminal.result();
-                // The deterministic STT fixture omits the canonical transcript-version
-                // projection required for atomic transcript finalization. Preserve its
-                // successful attempt receipt without claiming a completed STT job.
-                assertThat(jobState(tenant, "request-" + runId + ":stt")).isEqualTo("OUTCOME_UNKNOWN");
-                assertThat(jobState(tenant, "request-" + runId + ":vision")).isEqualTo("COMPLETED");
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-                // The durable operation snapshot is reconstructible from the store alone.
-                assertThat(snapshotOperationRef(tenant, accepted.jobId())).isPresent();
-            }
-
-            try (MediaRuntime restarted = runtime(root, sttEffects, visionEffects)) {
-                ProcessingJob recovered = restarted.job(
-                        tenant, principal, accepted.jobId()).orElseThrow();
-                assertThat(recovered.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-                assertThat(recovered.result())
-                        .as("durable unknown parent result must survive runtime reconstruction unchanged")
-                        .isEqualTo(unknownResult);
-                assertThat(jobState(tenant, "request-" + runId + ":stt")).isEqualTo("OUTCOME_UNKNOWN");
-                assertThat(jobState(tenant, "request-" + runId + ":vision")).isEqualTo("COMPLETED");
-                // Restart must not redispatch any child or parent effect.
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-                // Idempotent replay of the same parent request — same request id and the
-                // same durable spec fingerprint — resolves to the same job, not a new one.
-                var replay = restarted.submit(mmRequest("request-" + runId, tenant, principal,
-                        source, spec(source, List.of(
-                                child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()),
-                                child("vision", JobType.VISION, visionChild, Map.of())))),
-                        authenticated(tenant, principal));
-                assertThat(replay.jobId()).isEqualTo(accepted.jobId());
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-            }
-        } finally {
-            installed.close();
-        }
-    }
-
-    @Test
-    void pendingChildAtShutdownKeepsParentHonestAcrossRestartWithoutRedispatch() throws Exception {
-        String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-mm-unknown-" + runId;
-        try (S3Client s3 = s3()) {
-            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-        }
-        var installed = TestAwsStateInstall.install(environment(bucket));
-        AtomicInteger sttEffects = new AtomicInteger();
-        AtomicInteger visionEffects = new AtomicInteger();
-        var root = Files.createTempDirectory("media-mm-unknown-");
-        try (PostgresqlMediaJobStore stateKeeper = new PostgresqlMediaJobStore()) {
-            String tenant = "tenant-" + runId;
-            String principal = "principal-" + runId;
-            MediaArtifact source;
-            try (MediaRuntime firstRuntime = runtimePendingStt(root, sttEffects, visionEffects)) {
-                source = upload(firstRuntime, tenant, principal, "mm-parent-" + runId);
-                var sttChild = upload(firstRuntime, tenant, principal, "stt-pending-" + runId);
-                var visionChild = upload(firstRuntime, tenant, principal, "vision-done-" + runId);
-                var spec = spec(source, List.of(
-                        child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()),
-                        child("vision", JobType.VISION, visionChild, Map.of())));
-                var accepted = firstRuntime.submit(
-                        mmRequest("request-" + runId, tenant, principal, source, spec),
-                        authenticated(tenant, principal));
-                // Wait until the vision sibling completes; STT stays in flight, then the
-                // runtime is torn down — losing the in-memory completion registry.
-                awaitJobState(tenant, "request-" + runId + ":vision", "COMPLETED");
-                assertThat(visionEffects).hasValue(1);
-            }
-
-            try (MediaRuntime restarted = runtimePendingStt(root, sttEffects, visionEffects)) {
-                // The new runtime owns an empty in-memory registry and must reconcile the
-                // parent only from durable child state — no redispatch, no fabricated success.
-                awaitParentTerminal(tenant, readJobId(tenant, "request-" + runId));
-                String parentState = jobState(tenant, "request-" + runId);
-                assertThat(parentState).isIn("OUTCOME_UNKNOWN", "FAILED", "CANCELLED");
-                assertThat(parentState).isNotEqualTo("COMPLETED");
-                assertThat(jobState(tenant, "request-" + runId + ":vision")).isEqualTo("COMPLETED");
-                // Exactly one durable child of each kind — no duplicate fanout.
-                assertThat(countJobs(tenant, "request-" + runId + ":stt")).isEqualTo(1);
-                assertThat(countJobs(tenant, "request-" + runId + ":vision")).isEqualTo(1);
-                assertThat(visionEffects).hasValue(1);
-            }
-        } finally {
-            installed.close();
-        }
-    }
-
-    @Test
-    void failedAndCancelledChildrenKeepParentUnknownAcrossPostgresRestartWithoutRedispatch() throws Exception {
-        String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-mm-cancelled-child-" + runId;
-        try (S3Client s3 = s3()) {
-            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-        }
-        var installed = TestAwsStateInstall.install(environment(bucket));
-        AtomicInteger sttEffects = new AtomicInteger();
-        AtomicInteger visionEffects = new AtomicInteger();
-        var root = Files.createTempDirectory("media-mm-cancelled-child-");
-        try (PostgresqlMediaJobStore stateKeeper = new PostgresqlMediaJobStore()) {
-            String tenant = "tenant-" + runId;
-            String principal = "principal-" + runId;
-            String requestId = "request-" + runId;
-            ProcessingJob parent;
-            MediaArtifact source;
-            MediaArtifact sttChild;
-            MediaArtifact visionChild;
-            MultimodalOperationSpec operationSpec;
-            try (MediaRuntime firstRuntime = runtimeWithProviders(root, List.of(
-                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
-                    failedSttProvider(sttEffects), pendingVisionProvider(visionEffects)))) {
-                source = upload(firstRuntime, tenant, principal, "mm-parent-" + runId);
-                sttChild = upload(firstRuntime, tenant, principal, "stt-child-" + runId);
-                visionChild = upload(firstRuntime, tenant, principal, "vision-child-" + runId);
-                operationSpec = spec(source, List.of(
-                        child("stt", JobType.SPEECH_TO_TEXT, sttChild, sttParameters()),
-                        child("vision", JobType.VISION, visionChild, Map.of())));
-                parent = firstRuntime.submit(mmRequest(requestId, tenant, principal, source, operationSpec),
-                        authenticated(tenant, principal));
-
-                awaitJobState(tenant, requestId + ":stt", "FAILED");
-                awaitJobState(tenant, requestId + ":vision", "RUNNING");
-                var vision = firstRuntime.job(tenant, principal,
-                        readJobId(tenant, requestId + ":vision")).orElseThrow();
-                assertThat(firstRuntime.cancel(tenant, principal, vision.jobId()).status())
-                        .isEqualTo(JobStatus.CANCELLED);
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-            }
-
-            // Reconstruct from PostgreSQL after the failed sibling and confirmed child
-            // cancellation. The cancelled effect is not proof that the parent had no
-            // effect, even though its sibling has a definitive failure receipt.
-            try (MediaRuntime restarted = runtimeWithProviders(root, List.of(
-                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
-                    failedSttProvider(sttEffects), pendingVisionProvider(visionEffects)))) {
-                awaitParentTerminal(tenant, parent.jobId());
-                ProcessingJob recovered = restarted.job(tenant, principal, parent.jobId()).orElseThrow();
-                assertThat(recovered.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-                assertThat(recovered.result()).containsEntry("providerOutcome", "UNKNOWN");
-                assertThat(jobState(tenant, requestId + ":stt")).isEqualTo("FAILED");
-                assertThat(jobState(tenant, requestId + ":vision")).isEqualTo("CANCELLED");
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-
-                var replay = restarted.submit(mmRequest(requestId, tenant, principal, source, operationSpec),
-                        authenticated(tenant, principal));
-                assertThat(replay.jobId()).isEqualTo(parent.jobId());
-                assertThat(replay.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-                assertThat(sttEffects).hasValue(1);
-                assertThat(visionEffects).hasValue(1);
-            }
-        } finally {
-            installed.close();
-        }
-    }
-
-    @Test
-    void parentCancellationCommitsCausalChildRequestOnceAcrossPostgresRestart() throws Exception {
-        String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-mm-parent-cancel-" + runId;
-        try (S3Client s3 = s3()) {
-            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-        }
-        var installed = TestAwsStateInstall.install(environment(bucket));
-        var lifecycleKeeper = new PostgresqlMediaJobStore();
-        var root = Files.createTempDirectory("media-mm-parent-cancel-");
-        AtomicInteger childEffects = new AtomicInteger();
-        String tenant = "tenant-" + runId;
-        String principal = "principal-" + runId;
-        String parentRequestId = "request-parent-cancel-" + runId;
-        String parentCancellationRequestId = "cancel-parent-" + runId;
-        ProcessingJob parent;
-        String childJobId;
-        try {
-            var mm = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider();
-            var stt = sttLikeProvider("stt-parent-cancel", childEffects, false);
-            try (MediaRuntime runtime = runtimeWithS3Artifacts(root, List.of(mm, stt))) {
-                MediaArtifact source = upload(runtime, tenant, principal, "parent-cancel-source-" + runId);
-                MediaArtifact childArtifact = uploadWav(runtime, tenant, principal,
-                        "parent-cancel-child-" + runId);
-                MultimodalOperationSpec operationSpec = spec(source, List.of(
-                        child("stt", JobType.SPEECH_TO_TEXT, childArtifact, sttParameters())));
-                parent = runtime.submit(mmRequest(parentRequestId, tenant, principal, source, operationSpec),
-                        authenticated(tenant, principal));
-                awaitJobState(tenant, parentRequestId + ":stt", "RUNNING");
-                childJobId = readJobId(tenant, parentRequestId + ":stt");
-                ProcessingJob beforeCancellation = runtime.job(tenant, principal, parent.jobId()).orElseThrow();
-
-                var cancellation = runtime.requestJobCancellation(tenant, principal, parent.jobId(),
-                        parentCancellationRequestId, beforeCancellation.version(), "USER_REQUEST");
-                assertThat(cancellation.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
-                awaitLifecycleEvent(tenant, parent.jobId(), "media.job.cancel_requested", 1);
-                awaitLifecycleEvent(tenant, childJobId, "media.job.cancel_requested", 1);
-
-                var parentEvent = lifecycleRows(tenant, parent.jobId(), "media.job.cancel_requested").getFirst();
-                var childEvent = lifecycleRows(tenant, childJobId, "media.job.cancel_requested").getFirst();
-                ProcessingJob childAfterRequest = runtime.job(tenant, principal, childJobId).orElseThrow();
-                @SuppressWarnings("unchecked")
-                Map<String, Object> childCancellation = (Map<String, Object>)
-                        childAfterRequest.result().get("cancellationRequest");
-                String childCancellationRequestId = (String) childCancellation.get("requestId");
-                assertThat(childCancellationRequestId).matches("media-child-cancel-v1-[0-9a-f]{64}");
-                assertThat(childEvent.eventId()).isNotBlank();
-                assertThat(childEvent.payloadJson()).contains("\"causationId\":\"" + parentEvent.eventId() + "\"")
-                        .contains("\"cancellationRequestId\":\"" + childCancellationRequestId + "\"");
-                assertThat(childAfterRequest.status()).isEqualTo(JobStatus.RUNNING);
-                Map<?, ?> parentCause = (Map<?, ?>) childCancellation.get("parentCancellationCause");
-                assertThat(parentCause.get("parentJobId")).isEqualTo(parent.jobId());
-                assertThat(parentCause.get("parentCancellationRequestId")).isEqualTo(parentCancellationRequestId);
-                assertThat(parentCause.get("parentCancellationEventId")).isEqualTo(parentEvent.eventId());
-
-                var replay = runtime.requestJobCancellation(tenant, principal, parent.jobId(),
-                        parentCancellationRequestId, beforeCancellation.version(), "USER_REQUEST");
-                assertThat(replay.replayed()).isTrue();
-                assertThat(lifecycleRows(tenant, childJobId, "media.job.cancel_requested")).hasSize(1);
-            }
-
-            try (MediaRuntime restarted = runtimeWithS3Artifacts(root, List.of(
-                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
-                    sttLikeProvider("stt-parent-cancel", childEffects, false)))) {
-                ProcessingJob parentAfterRestart = restarted.job(tenant, principal, parent.jobId()).orElseThrow();
-                ProcessingJob childAfterRestart = restarted.job(tenant, principal, childJobId).orElseThrow();
-                assertThat(parentAfterRestart.result().get("cancellationRequest")).isNotNull();
-                assertThat(childAfterRestart.result().get("cancellationRequest")).isNotNull();
-                assertThat(lifecycleRows(tenant, childJobId, "media.job.cancel_requested")).hasSize(1);
-                assertThat(childEffects).hasValue(1);
-            }
-        } finally {
-            lifecycleKeeper.close();
-            installed.close();
-        }
+                    try {
+                        return method.invoke(delegate, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
     }
 
     // ── Wiring ──────────────────────────────────────────────────────────────
@@ -805,7 +574,8 @@ class MediaMultimodalParentChildRestartPostgresIT {
                 Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
                 new MediaGovernanceContext("consent-mm", "mm-observe", DataClassification.CONFIDENTIAL,
                         "us", Set.of("us"), true, "short-lived-media", false, false, "",
-                        BiometricSensitivity.NONE, AutomationRisk.ASSISTIVE));
+                        BiometricSensitivity.NONE, AutomationRisk.ASSISTIVE),
+                spec.operationRef(), (long) spec.operationVersion());
     }
 
     private static MediaArtifact upload(
@@ -1064,6 +834,45 @@ class MediaMultimodalParentChildRestartPostgresIT {
                      "SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?")) {
             statement.setString(1, tenant);
             statement.setString(2, requestId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    private static int countAttempts(String tenant) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=?")) {
+            statement.setString(1, tenant);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    private static int countLifecycleEvents(String tenant) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=?")) {
+            statement.setString(1, tenant);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    private static int countArtifacts(String tenant) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?")) {
+            statement.setString(1, tenant);
             try (var rows = statement.executeQuery()) {
                 assertThat(rows.next()).isTrue();
                 return rows.getInt(1);

@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -48,8 +47,8 @@ import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import static com.ghatana.media.integration.MediaDevLiveFixtures.environmentWithS3Endpoint;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
  * J-01: a first-time user signs in through a real, self-hosted Keycloak (authorization code + PKCE, driven in
@@ -70,7 +69,12 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Tag("integration")
 class MediaDevOidcFirstUseJourneyIT {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String DEV_SECRET = "media-dev-oidc-first-use-secret-0123456789abcdef";
+    private static final String S3_IMAGE =
+            "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329";
+    private static final String S3_ACCESS_KEY = "j01-test-root";
+    private static final String S3_SECRET_KEY = "j01-test-root-secret-0123456789";
+    private static final String S3_KMS_SECRET_KEY = testKmsSecretKey();
+    private static final int S3_API_PORT = 9000;
     private static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
     private static final String REALM = "ghatana-media-test";
     private static final String AUDIENCE = "ghatana-media";
@@ -89,8 +93,14 @@ class MediaDevOidcFirstUseJourneyIT {
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+    private static final GenericContainer<?> SILO = new GenericContainer<>(DockerImageName.parse(S3_IMAGE))
+            .withEnv("MINIO_ROOT_USER", S3_ACCESS_KEY)
+            .withEnv("MINIO_ROOT_PASSWORD", S3_SECRET_KEY)
+            .withEnv("MINIO_KMS_SECRET_KEY", S3_KMS_SECRET_KEY)
+            .withCommand("server", "/data", "--console-address", ":9001")
+            .withExposedPorts(S3_API_PORT)
+            .waitingFor(Wait.forHttp("/minio/health/ready").forPort(S3_API_PORT).forStatusCode(200)
+                    .withStartupTimeout(Duration.ofSeconds(90)));
     @Container
     private static final GenericContainer<?> KEYCLOAK = new GenericContainer<>(DockerImageName.parse(KEYCLOAK_IMAGE))
             .withEnv("KC_BOOTSTRAP_ADMIN_USERNAME", "it-admin")
@@ -149,6 +159,8 @@ class MediaDevOidcFirstUseJourneyIT {
         Path repoRoot = findMediaRepoRoot();
         Path studioNodeModules = repoRoot.resolve("apps/media-studio/node_modules");
         boolean temporaryStudioDependencyLink = false;
+        List<Path> temporaryStudioPackageLinks = new ArrayList<>();
+        List<Path> temporaryStudioPackageDirectories = new ArrayList<>();
         Process launcher = null;
         Process browser = null;
         MediaSharedAuthGatewayFixture sharedAuthGateway = null;
@@ -164,7 +176,15 @@ class MediaDevOidcFirstUseJourneyIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = new HashMap<>(environment(bucket, port, schema));
+            Map<String, String> environment = new HashMap<>(environmentWithS3Endpoint(
+                    POSTGRES, siloEndpoint(), "us-east-1", S3_ACCESS_KEY, S3_SECRET_KEY, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg"));
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"));
+            environment.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY");
+            environment.put("MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY", "media-oidc-first-use-feed-token-key-" + schema);
+            environment.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_REDACTION_KEY");
+            environment.put("MEDIA_OIDC_FIRST_USE_REDACTION_KEY", "media-oidc-first-use-redaction-key-" + schema);
             environment.put("MEDIA_OIDC_ISSUER", issuer);
             environment.put("MEDIA_OIDC_AUDIENCE", AUDIENCE);
             environment.put("MEDIA_OIDC_TENANT_CLAIM", "media_tenant");
@@ -273,12 +293,28 @@ class MediaDevOidcFirstUseJourneyIT {
                     BufferedWriter in = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
 
                 // ---- 1. Browser: real sign-in, workspace, project, first revisions ----
+                JsonNode recoveredCreate = readBrowserEvent(browser, out, "project-create-replayed", browserLog);
+                String recoveredProjectId = recoveredCreate.path("projectId").asString();
+                String recoveredTitle = recoveredCreate.path("title").asString();
+                assertThat(recoveredCreate.path("principal").asString()).isEqualTo(fixturePrincipal);
+                assertThat(recoveredCreate.path("workspaceId").asString()).isEqualTo(fixtureWorkspace);
+                assertThat(projectRows(schema, ownerTenant, recoveredTitle))
+                        .as("lost acknowledgment replay creates exactly one fixture project")
+                        .isEqualTo(1);
+                assertThat(revisionRows(schema, ownerTenant, recoveredProjectId))
+                        .as("lost acknowledgment replay leaves exactly its one initial revision")
+                        .isEqualTo(1);
+                in.write("project-create-verified\n");
+                in.flush();
+
                 JsonNode created = readBrowserEvent(browser, out, "created", browserLog);
                 String projectId = created.path("projectId").asString();
                 String principal = created.path("principal").asString();
                 String workspaceId = created.path("workspaceId").asString();
                 String headRevisionId = created.path("headRevisionId").asString();
                 String title = created.path("title").asString();
+                assertThat(projectId).isEqualTo(recoveredProjectId);
+                assertThat(title).isEqualTo(recoveredTitle);
                 firstProjectId = projectId;
                 firstHeadRevisionId = headRevisionId;
                 firstProjectTitle = title;
@@ -507,6 +543,8 @@ class MediaDevOidcFirstUseJourneyIT {
                                 repoRoot.resolve("apps/media-experience-explorer/node_modules")));
                 temporaryStudioDependencyLink = true;
             }
+            linkAvailableStudioDependencies(repoRoot, studioNodeModules, viteVersion,
+                    temporaryStudioPackageLinks, temporaryStudioPackageDirectories);
             browser = studioBuilder.start();
             try (BufferedReader studioOut = new BufferedReader(
                     new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
@@ -607,6 +645,20 @@ class MediaDevOidcFirstUseJourneyIT {
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            for (int index = temporaryStudioPackageLinks.size() - 1; index >= 0; index--) {
+                try { Files.deleteIfExists(temporaryStudioPackageLinks.get(index)); }
+                catch (Exception cleanupFailure) {
+                    System.err.println("Could not remove a temporary Studio dependency link: " + cleanupFailure);
+                }
+            }
+            for (int index = temporaryStudioPackageDirectories.size() - 1; index >= 0; index--) {
+                try { Files.deleteIfExists(temporaryStudioPackageDirectories.get(index)); }
+                catch (java.nio.file.DirectoryNotEmptyException ignored) {
+                    // Keep a directory if another installed package uses the shared scope.
+                } catch (Exception cleanupFailure) {
+                    System.err.println("Could not remove a temporary Studio dependency directory: " + cleanupFailure);
+                }
+            }
             if (temporaryStudioDependencyLink) {
                 try { Files.deleteIfExists(studioNodeModules); }
                 catch (Exception cleanupFailure) {
@@ -875,6 +927,39 @@ class MediaDevOidcFirstUseJourneyIT {
         return repoRoot;
     }
 
+    private static void linkAvailableStudioDependencies(
+            Path repoRoot,
+            Path studioNodeModules,
+            String expectedViteVersion,
+            List<Path> temporaryLinks,
+            List<Path> temporaryDirectories) throws Exception {
+        Path manifestPath = repoRoot.resolve("apps/media-studio/package.json");
+        JsonNode manifest = JSON.readTree(Files.readString(manifestPath));
+        Path explorerNodeModules = repoRoot.resolve("apps/media-experience-explorer/node_modules");
+        for (String section : List.of("dependencies", "devDependencies")) {
+            JsonNode packages = manifest.path(section);
+            if (!packages.isObject()) continue;
+            for (String packageName : packages.propertyNames()) {
+                Path studioPackage = studioNodeModules.resolve(packageName);
+                if (Files.exists(studioPackage) || Files.isSymbolicLink(studioPackage)) continue;
+                Path explorerPackage = explorerNodeModules.resolve(packageName);
+                if (!Files.exists(explorerPackage)) continue;
+                if (packageName.equals("vite")) {
+                    assertThat(packageVersion(explorerPackage.resolve("bin/vite.js")))
+                            .as("temporary Studio Vite alias uses the installed workspace pin")
+                            .isEqualTo(expectedViteVersion);
+                }
+                Path parent = studioPackage.getParent();
+                if (!Files.exists(parent)) {
+                    Files.createDirectories(parent);
+                    temporaryDirectories.add(parent);
+                }
+                Files.createSymbolicLink(studioPackage, parent.relativize(explorerPackage));
+                temporaryLinks.add(studioPackage);
+            }
+        }
+    }
+
     private static Path findViteBinary(Path repoRoot) throws Exception {
         Path local = repoRoot.resolve("apps/media-experience-explorer/node_modules/vite/bin/vite.js");
         if (Files.isRegularFile(local)) {
@@ -935,47 +1020,6 @@ class MediaDevOidcFirstUseJourneyIT {
     }
 
 
-    private static Map<String, String> environment(String bucket, int port, String schema) {
-        Map<String, String> env = new HashMap<>();
-        env.put("MEDIA_RUNTIME_ENABLED", "true");
-        env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
-        env.put("MEDIA_PROFILE", "dev");
-        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
-        env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
-        env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
-        env.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg"));
-        env.put("MEDIA_DEV_RENDER_FFPROBE", System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"));
-        env.put("MEDIA_HTTP_PORT", Integer.toString(port));
-        env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
-        env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
-        env.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
-        env.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_LAUNCHER_DB_PASSWORD");
-        env.put("MEDIA_LAUNCHER_DB_PASSWORD", POSTGRES.getPassword());
-        env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
-        env.put("MEDIA_POSTGRES_POOL_SIZE", "4");
-        env.put("MEDIA_S3_BUCKET", bucket);
-        env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
-        env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
-        env.put("MEDIA_S3_PATH_STYLE", "true");
-        env.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
-        env.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_ACCESS");
-        env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
-        env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
-        env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
-        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY");
-        env.put("MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY", "media-oidc-first-use-feed-token-key-" + schema);
-        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_REDACTION_KEY");
-        env.put("MEDIA_OIDC_FIRST_USE_REDACTION_KEY", "media-oidc-first-use-redaction-key-" + schema);
-        env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
-        env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
-                "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
-        env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
-        return env;
-    }
-
     private static void installDescriptors(Path root) throws Exception {
         Path services = root.resolve("META-INF/services");
         Files.createDirectories(services);
@@ -987,11 +1031,21 @@ class MediaDevOidcFirstUseJourneyIT {
     }
 
 
+    private static URI siloEndpoint() {
+        return URI.create("http://" + SILO.getHost() + ":" + SILO.getMappedPort(S3_API_PORT));
+    }
+
+    private static String testKmsSecretKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return "media-j01-test:" + Base64.getEncoder().encodeToString(key);
+    }
+
     private static S3Client s3() {
-        return S3Client.builder().endpointOverride(LOCALSTACK.getEndpointOverride(S3))
-                .region(Region.of(LOCALSTACK.getRegion()))
+        return S3Client.builder().endpointOverride(siloEndpoint())
+                .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey())))
+                        AwsBasicCredentials.create(S3_ACCESS_KEY, S3_SECRET_KEY)))
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build();
     }
 

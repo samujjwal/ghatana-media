@@ -299,6 +299,62 @@ globalThis.fetch = async (input, init = {}) => {
     expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
   });
 
+  it('keeps a dispatched job UNKNOWN when the owner readback schema is malformed', async () => {
+    const plan = await writePlan('malformed-readback.json', [batchItem('request-malformed', 5_000)]);
+    const fixture = join(directory, 'malformed-readback-fetch.mjs');
+    const requestsPath = join(directory, 'malformed-readback-requests.jsonl');
+    await writeFile(fixture, `
+import { appendFileSync } from 'node:fs';
+const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const createdAt = '2026-11-29T12:00:00.000Z';
+const job = (request, status) => ({
+  jobId: 'job-malformed', requestId: request.requestId, tenantId: request.tenantId,
+  principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType,
+  providerId: null, status, createdAt, startedAt: status === 'ACCEPTED' ? null : createdAt,
+  completedAt: status === 'COMPLETED' ? createdAt : null, result: {}, failureCode: null,
+  version: status === 'ACCEPTED' ? 1 : 2, expectedArtifactVersion: '',
+  requestFingerprint: 'sha256:' + 'e'.repeat(64),
+});
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  appendFileSync(process.env.MALFORMED_READBACK_LOG, JSON.stringify({ method, path: url.pathname }) + '\\n');
+  if (method === 'POST' && url.pathname === '/api/v1/jobs') {
+    return json(job(JSON.parse(String(init.body)), 'ACCEPTED'), 202);
+  }
+  if (method === 'GET' && url.pathname === '/api/v1/jobs/job-malformed') {
+    const malformed = job({
+      tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a',
+      requestId: 'request-malformed', jobType: 'TRANSCODE',
+    }, 'COMPLETED');
+    delete malformed.requestFingerprint;
+    return json(malformed, 200);
+  }
+  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected', retryable: false } }, 500);
+};
+`);
+    const result = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
+      MALFORMED_READBACK_LOG: requestsPath,
+    });
+
+    expect(result.status).toBe(10);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      schemaVersion: 'media.cli-batch-result.v1',
+      commandId: 'media.cli.local-development.batch.run',
+      items: [{
+        id: 'item-a', requestId: 'request-malformed', status: 'OUTCOME_UNKNOWN',
+        finality: 'UNKNOWN', exitCode: 10, jobId: 'job-malformed',
+      }],
+      summary: { succeeded: 0, failed: 0, outcomeUnknown: 1, notRun: 0, success: false },
+    });
+    const requests = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests).toEqual([
+      { method: 'POST', path: '/api/v1/jobs' },
+      { method: 'GET', path: '/api/v1/jobs/job-malformed' },
+    ]);
+  });
+
   it('retains the accepted owner job on SIGINT and leaves later items unsubmitted', async () => {
     const plan = await writePlan('interrupted-batch.json', [
       batchItem('request-interrupted', 5_000),

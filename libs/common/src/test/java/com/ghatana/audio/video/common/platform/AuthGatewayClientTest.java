@@ -176,6 +176,118 @@ class AuthGatewayClientTest {
     }
 
     @Test
+    void workloadDelegationUsesSeparateUserAndWorkerBearerCallsWithExactBindings() throws Exception {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        String ref = "opaque-delegation-reference-123456";
+        String allowed = "{\"decision\":\"ALLOWED\",\"delegationRef\":\"" + ref
+                + "\",\"jobId\":\"job-123\",\"attempt\":1,"
+                + "\"operationRef\":\"media.operation.job.submit.v1\",\"operationVersion\":1,"
+                + "\"operationScope\":\"media.operation-slice.submit-job.v1\","
+                + "\"membershipRevision\":\"membership-revision-9\",\"checkedAt\":\"" + now
+                + "\",\"expiresAt\":\"" + now.plusSeconds(600) + "\"}";
+        AtomicReference<String> createBody = new AtomicReference<>();
+        AtomicReference<String> createAuthorization = new AtomicReference<>();
+        AtomicReference<String> createTenant = new AtomicReference<>();
+        AtomicReference<String> createCacheControl = new AtomicReference<>();
+        AtomicReference<String> resolvePath = new AtomicReference<>();
+        AtomicReference<String> resolveBody = new AtomicReference<>();
+        AtomicReference<String> resolveAuthorization = new AtomicReference<>();
+        AtomicReference<String> resolveTenant = new AtomicReference<>();
+        AtomicReference<String> resolveCacheControl = new AtomicReference<>();
+        AtomicReference<String> responseBody = new AtomicReference<>(allowed);
+        AtomicReference<Integer> responseStatus = new AtomicReference<>(201);
+        AtomicReference<String> responseCacheControl = new AtomicReference<>("no-store");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/auth/workload-delegations", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if (path.endsWith("/resolve")) {
+                resolvePath.set(path);
+                resolveBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                resolveAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                resolveTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant-ID"));
+                resolveCacheControl.set(exchange.getRequestHeaders().getFirst("Cache-Control"));
+                respond(exchange, responseStatus.get(), responseBody.get(), responseCacheControl.get());
+                return;
+            }
+            createBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            createAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            createTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant-ID"));
+            createCacheControl.set(exchange.getRequestHeaders().getFirst("Cache-Control"));
+            respond(exchange, responseStatus.get(), responseBody.get(), responseCacheControl.get());
+        });
+        server.start();
+        try {
+            AuthGatewayClient client = new AuthGatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), true);
+            var create = new WorkloadDelegationGateway.CreateRequest("tenant-a", "principal-a", "workspace-a",
+                    "media.operation.job.submit.v1", 1, "media.operation-slice.submit-job.v1",
+                    "job-123", 1, now.plusSeconds(900));
+            var issued = client.create(create, "signed-user-token");
+            assertThat(issued).isPresent();
+            assertThat(issued.orElseThrow().decision()).isEqualTo(WorkloadDelegationGateway.Decision.ALLOWED);
+            assertThat(issued.orElseThrow().matches(create)).isTrue();
+            assertThat(createBody.get()).isEqualTo("{\"expectedTenantId\":\"tenant-a\","
+                    + "\"expectedPrincipalId\":\"principal-a\",\"workspaceId\":\"workspace-a\","
+                    + "\"operationRef\":\"media.operation.job.submit.v1\",\"operationVersion\":1,"
+                    + "\"operationScope\":\"media.operation-slice.submit-job.v1\","
+                    + "\"jobId\":\"job-123\",\"attempt\":1,\"expiresAt\":\"" + now.plusSeconds(900) + "\"}");
+            assertThat(createAuthorization.get()).isEqualTo("Bearer signed-user-token");
+            assertThat(createTenant.get()).isNull();
+            assertThat(createCacheControl.get()).isEqualTo("no-store");
+
+            responseStatus.set(200);
+            var resolve = new WorkloadDelegationGateway.ResolveRequest("tenant-a", "principal-a", "workspace-a",
+                    ref, "job-123", 1,
+                    "media.operation.job.submit.v1", 1, "media.operation-slice.submit-job.v1");
+            var resolved = client.resolve(resolve, "worker-access-token");
+            assertThat(resolved).isPresent();
+            assertThat(resolved.orElseThrow().matches(resolve)).isTrue();
+            assertThat(resolvePath.get()).isEqualTo("/api/v1/auth/workload-delegations/" + ref + "/resolve");
+            assertThat(resolveBody.get()).isEqualTo("{\"expectedTenantId\":\"tenant-a\","
+                    + "\"expectedPrincipalId\":\"principal-a\",\"expectedWorkspaceId\":\"workspace-a\","
+                    + "\"jobId\":\"job-123\",\"attempt\":1,"
+                    + "\"operationRef\":\"media.operation.job.submit.v1\",\"operationVersion\":1,"
+                    + "\"operationScope\":\"media.operation-slice.submit-job.v1\"}");
+            assertThat(resolveAuthorization.get()).isEqualTo("Bearer worker-access-token");
+            assertThat(resolveTenant.get()).isNull();
+            assertThat(resolveCacheControl.get()).isEqualTo("no-store");
+
+            responseStatus.set(200);
+            responseBody.set("{\"decision\":\"DENIED\"}");
+            assertThat(client.resolve(resolve, "worker-access-token").orElseThrow().decision())
+                    .isEqualTo(WorkloadDelegationGateway.Decision.DENIED);
+            responseStatus.set(409);
+            responseBody.set("{\"decision\":\"EXPIRED\"}");
+            assertThat(client.create(create, "signed-user-token").orElseThrow().decision())
+                    .isEqualTo(WorkloadDelegationGateway.Decision.EXPIRED);
+            responseStatus.set(503);
+            assertThat(client.resolve(resolve, "worker-access-token")).isEmpty();
+            responseStatus.set(200);
+            responseBody.set(allowed.replace("job-123", "other-job"));
+            assertThat(client.resolve(resolve, "worker-access-token")).isEmpty();
+            responseBody.set(allowed);
+            responseCacheControl.set("private, max-age=1");
+            assertThat(client.resolve(resolve, "worker-access-token")).isEmpty();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void workloadDelegationRequestsRejectUnboundedOrMismatchedIdentityFields() {
+        assertThatThrownBy(() -> new WorkloadDelegationGateway.CreateRequest("tenant-a", "principal-a",
+                "workspace-a", "wrong.operation", 1,
+                "media.operation-slice.submit-job.v1", "job-123", 1, Instant.now().plusSeconds(60)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkloadDelegationGateway.ResolveRequest("tenant-a", "principal-a",
+                "workspace-a", "short", "job-123", 0,
+                "media.operation.job.submit.v1", 1, "media.operation-slice.submit-job.v1"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(WorkloadDelegationGateway.Outcome.denied(WorkloadDelegationGateway.Decision.DENIED).decision())
+                .isEqualTo(WorkloadDelegationGateway.Decision.DENIED);
+    }
+
+    @Test
     void parsesEscapedFieldsFromOneWellFormedValidationObject() {
         byte[] response = "{\"valid\":true,\"userId\":\"user\\\"-1\",\"email\":\"a\\\\b@example.test\",\"tenantId\":\"tenant-1\"}"
                 .getBytes(StandardCharsets.UTF_8);

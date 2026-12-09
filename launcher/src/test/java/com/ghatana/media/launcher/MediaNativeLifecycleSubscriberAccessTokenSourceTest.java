@@ -70,6 +70,39 @@ class MediaNativeLifecycleSubscriberAccessTokenSourceTest {
                 .hasMessageContaining(MediaNativeLifecycleSubscriberAccessTokenSource.TOKEN_FILE_ENV);
     }
 
+    @Test
+    void subscriberAcceptsExactlyOneTokenSourceAndRejectsMixedOrPartialCredentials() throws IOException {
+        Path projectedToken = Files.writeString(tempDir.resolve("projected-token"), "token");
+        Path clientSecret = Files.writeString(tempDir.resolve("subscriber-client-secret"), "secret");
+        Map<String, String> fileConfig = Map.of(
+                MediaNativeLifecycleSubscriberAccessTokenSource.TOKEN_FILE_ENV, projectedToken.toString());
+        Map<String, String> clientConfig = Map.of(
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_TOKEN_URL_ENV,
+                "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_CLIENT_ID_ENV,
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_CLIENT_ID,
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE_ENV,
+                clientSecret.toString());
+
+        assertThat(MediaNativeLifecycleSubscriberWorker.tokenSourceFromEnvironment(Map.of())).isEmpty();
+        assertThat(MediaNativeLifecycleSubscriberWorker.tokenSourceFromEnvironment(fileConfig))
+                .get().isInstanceOf(MediaNativeLifecycleSubscriberAccessTokenSource.class);
+        assertThat(MediaNativeLifecycleSubscriberWorker.tokenSourceFromEnvironment(clientConfig))
+                .get().isInstanceOf(MediaJobWorkloadAccessTokenSource.class);
+
+        Map<String, String> mixed = new java.util.HashMap<>(clientConfig);
+        mixed.putAll(fileConfig);
+        assertThatThrownBy(() -> MediaNativeLifecycleSubscriberWorker.tokenSourceFromEnvironment(mixed))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("lifecycle subscriber token sources are mutually exclusive");
+
+        Map<String, String> partial = Map.of(
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_CLIENT_ID_ENV,
+                MediaJobWorkloadAccessTokenSource.LIFECYCLE_SUBSCRIBER_CLIENT_ID);
+        assertThatThrownBy(() -> MediaNativeLifecycleSubscriberWorker.tokenSourceFromEnvironment(partial))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static MediaNativeLifecycleSubscriberAccessTokenSource source(Path path) {
         return MediaNativeLifecycleSubscriberAccessTokenSource.fromEnvironment(Map.of(
                 MediaNativeLifecycleSubscriberAccessTokenSource.TOKEN_FILE_ENV, path.toString())).orElseThrow();

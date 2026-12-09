@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaErasureContracts.HoldState;
 import com.ghatana.media.runtime.MediaErasureContracts.LegalHold;
 import com.ghatana.media.runtime.MediaErasureContracts.Phase;
 import com.ghatana.media.runtime.MediaErasureContracts.ReceiptItem;
+import com.ghatana.media.runtime.MediaErasureContracts.SpeechSpoolRef;
 import com.ghatana.media.runtime.MediaErasureContracts.TreeNode;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Erased;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Key;
@@ -306,6 +307,55 @@ class PostgresqlMediaErasureAuthorityTest {
                             e -> assertThat(e.code()).isEqualTo("ARTIFACT_NOT_FOUND"));
             assertThat(authority.incomplete()).isEmpty();
             for (String key : keys) admin.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+        } finally {
+            deleteBucket(bucket);
+        }
+    }
+
+    @Test
+    void completionRefusesAnUnresolvedExactSpeechSpoolInventoryAndKeepsTheErasureOpen() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-erasure-spool-" + run;
+        String bucket = "media-erasure-spool-" + run;
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore();
+             PostgresqlMediaErasureAuthority authority = new PostgresqlMediaErasureAuthority(
+                     MediaAwsPostgresqlRuntimeState.acquire(), null, Clock.systemUTC(), false);
+             PostgresqlMediaRequestLedger ledger = new PostgresqlMediaRequestLedger()) {
+            MediaArtifact synthesizedAudio = register(store, tenant, OWNER, "speech-without-spool-ref-" + run,
+                    Map.of("kind", "LOCAL_TTS_AUDIO"));
+            ErasureOperation operation = authority.begin(tenant, OWNER, "erase-unresolved-spool",
+                    synthesizedAudio.artifactId(), AssuranceSource.DEV_ISSUED);
+            assertThat(operation.localWork().unresolvedSpeechSpool()).isTrue();
+
+            ErasureOperation objectsErased = authority.eraseObjects(operation);
+            assertThatThrownBy(() -> authority.complete(objectsErased, List.of()))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class, e -> {
+                        assertThat(e.status()).isEqualTo(409);
+                        assertThat(e.code()).isEqualTo("LOCAL_COPY_INVENTORY_UNRESOLVED");
+                    });
+            assertThat(authority.receipt(tenant, OWNER, operation.erasureId()).orElseThrow().phase())
+                    .isEqualTo(Phase.OBJECTS_ERASED);
+            ErasureOperation pending = authority.incomplete().stream()
+                    .filter(candidate -> candidate.erasureId().equals(operation.erasureId())).findFirst().orElseThrow();
+            assertThat(pending.localWork().unresolvedSpeechSpool()).isTrue();
+
+            MediaArtifact mappedAudio = register(store, tenant, OWNER, "speech-with-exact-spool-ref-" + run,
+                    Map.of("kind", "LOCAL_TTS_AUDIO"));
+            Key mappedKey = new Key(tenant, OWNER, "speech.synthesize", "mapped-request-" + run);
+            ledger.claim(mappedKey, "c".repeat(64), "worker", Duration.ofMinutes(5));
+            assertThat(ledger.complete(mappedKey, 1, List.of(new OutputRef("audio", mappedAudio.artifactId(),
+                    mappedAudio.versionId())))).isTrue();
+            ErasureOperation mapped = authority.begin(tenant, OWNER, "erase-mapped-spool",
+                    mappedAudio.artifactId(), AssuranceSource.DEV_ISSUED);
+            assertThat(mapped.localWork().unresolvedSpeechSpool()).isFalse();
+            assertThat(mapped.localWork().speechSpoolRefs()).containsExactly(
+                    new SpeechSpoolRef(OWNER, mappedKey.requestId(), mappedAudio.sha256()));
+            ErasureOperation mappedObjectsErased = authority.eraseObjects(mapped);
+            assertThat(authority.complete(mappedObjectsErased, List.of(
+                    new ReceiptItem("LOCAL_SPOOL_ENTRY", 1, List.of(mappedAudio.sha256())))).phase())
+                    .isEqualTo(Phase.COMPLETED);
         } finally {
             deleteBucket(bucket);
         }

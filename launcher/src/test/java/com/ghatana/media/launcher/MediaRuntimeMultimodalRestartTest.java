@@ -18,8 +18,11 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
+import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -32,11 +35,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** M5: restart recovery of a crashed multimodal parent from durable spec + child states. */
+/** M5: multimodal admission gating and persisted restart-binding checks. */
 class MediaRuntimeMultimodalRestartTest {
 
     private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
@@ -243,225 +247,162 @@ class MediaRuntimeMultimodalRestartTest {
     }
 
     @Test
-    void crashedParentWithCompletedChildrenRemainsUnknownWithoutFreshAuthority() throws Exception {
+    void multimodalSubmitIsRejectedBeforeRestartRecoveryCanBegin() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var runtime1 = runtime(root, jobStore,
-                blockingMmProvider(submitted, Map.of("text", "grounded")),
-                sttProvider(Map.of("text", "grounded",
-                        "timedObservations", List.of(Map.of(
-                                "startTick", 0L, "endTick", 48_000L,
-                                "sourceClockId", "src-clock", "ticksPerSecond", 48_000L)))));
-        var source = artifact(runtime1);
-        var childArtifact = artifact(runtime1);
-        runtime1.submit(mmRequest(source, spec(source, childArtifact)), authenticatedPrincipal());
-        assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-        awaitStatus(jobStore, "req-mm:stt", JobStatus.COMPLETED);
-        runtime1.close(); // parent attempt thread dies mid-dispatch; job stays RUNNING
-
-        var restartDispatch = new CountDownLatch(1);
-        var runtime2 = runtime(root, jobStore,
-                blockingMmProvider(restartDispatch, Map.of()),
-                sttProvider(Map.of()));
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of("text", "grounded")), providerCalls),
+                countProviderCalls(sttProvider(Map.of("text", "grounded")), providerCalls)));
         try {
-            var parentId = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow().jobId();
-            var parent = runtime2.job("tenant-a", "principal-a", parentId).orElseThrow();
-            assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(parent.result()).doesNotContainKey("observations");
-            assertThat(parent.result()).containsEntry("providerOutcome", "UNKNOWN");
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:stt")
-                    .orElseThrow().status()).isEqualTo(JobStatus.COMPLETED);
-
-            // No current authenticated principal or full prior Evidence is available at
-            // startup, so even completed child rows must not be replayed as parent success.
-            var replay = runtime2.submit(mmRequest(source, spec(source, childArtifact)),
-                    authenticatedPrincipal());
-            assertThat(replay.jobId()).isEqualTo(parentId);
-            assertThat(replay.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(restartDispatch.getCount()).isEqualTo(1);
+            var source = artifact(runtime);
+            var childArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, spec(source, childArtifact)), providerStarted, providerCalls, "req-mm:stt");
         } finally {
-            runtime2.close();
+            runtime.close();
         }
     }
 
     @Test
-    void oversizedCompletedChildCannotCompleteParentWithoutFreshAuthority() throws Exception {
+    void oversizedChildScenarioIsRejectedBeforeProviderDispatch() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-oversized-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var runtime1 = runtime(root, jobStore,
-                blockingMmProvider(submitted, Map.of()),
-                sttProvider(Map.of("text", "x".repeat(8_192))));
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of()), providerCalls),
+                countProviderCalls(sttProvider(Map.of("text", "x".repeat(8_192))), providerCalls)));
         try {
-            var source = artifact(runtime1);
-            var childArtifact = artifact(runtime1);
-            runtime1.submit(mmRequest(source, spec(source, childArtifact)), authenticatedPrincipal());
-            assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-            awaitStatus(jobStore, "req-mm:stt", JobStatus.COMPLETED);
-            runtime1.close(); // parent attempt thread dies while the durable child has a result
-
-            var runtime2 = runtime(root, jobStore,
-                    blockingMmProvider(new CountDownLatch(1), Map.of()),
-                    sttProvider(Map.of()));
-            try {
-                // Startup refuses completed-child composition before projection because it
-                // has no fresh authenticated principal or current authority evidence. The
-                // live oversized-projection path is exercised by
-                // DelegatingMultimodalProviderTest instead.
-                var parentId = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow().jobId();
-                var parent = runtime2.job("tenant-a", "principal-a", parentId).orElseThrow();
-                assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-                assertThat(parent.result()).doesNotContainKey("observations");
-                assertThat(parent.result()).containsEntry("providerOutcome", "UNKNOWN");
-            } finally {
-                runtime2.close();
-            }
+            var source = artifact(runtime);
+            var childArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, spec(source, childArtifact)), providerStarted, providerCalls, "req-mm:stt");
         } finally {
-            runtime1.close();
+            runtime.close();
         }
     }
 
     @Test
-    void crashedParentWithUnknownChildPreservesOutcomeUnknown() throws Exception {
+    void unknownChildScenarioIsRejectedBeforeProviderDispatch() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-fail-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var runtime1 = runtime(root, jobStore,
-                blockingMmProvider(submitted, Map.of()),
-                failingSttProvider());
-        var source = artifact(runtime1);
-        var childArtifact = artifact(runtime1);
-        runtime1.submit(mmRequest(source, spec(source, childArtifact)), authenticatedPrincipal());
-        assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-        awaitStatus(jobStore, "req-mm:stt", JobStatus.OUTCOME_UNKNOWN);
-        runtime1.close();
-
-        var runtime2 = runtime(root, jobStore,
-                blockingMmProvider(new CountDownLatch(1), Map.of()),
-                failingSttProvider());
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of()), providerCalls),
+                countProviderCalls(failingSttProvider(), providerCalls)));
         try {
-            var parent = runtime2.job("tenant-a", "principal-a",
-                    jobStore.findByRequest("tenant-a", "req-mm").orElseThrow().jobId()).orElseThrow();
-            // An ambiguous child outcome can never be relabeled success or fabricated
-            // failure: the parent honestly remains OUTCOME_UNKNOWN.
-            assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            var source = artifact(runtime);
+            var childArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, spec(source, childArtifact)), providerStarted, providerCalls, "req-mm:stt");
         } finally {
-            runtime2.close();
+            runtime.close();
         }
     }
 
     @Test
-    void crashedParentWithFailedChildAndUnresolvedSiblingPreservesOutcomeUnknown() throws Exception {
+    void failedChildSiblingScenarioIsRejectedBeforeChildDispatch() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-sibling-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var providers = List.of(
-                blockingMmProvider(submitted, Map.of()), failedSttProvider(), blockingVisionProvider());
-        var runtime1 = runtime(root, jobStore, providers);
-        var source = artifact(runtime1);
-        var sttArtifact = artifact(runtime1);
-        var visionArtifact = artifact(runtime1);
-        var operation = specWithVision(source, sttArtifact, visionArtifact);
-        runtime1.submit(mmRequest(source, operation), authenticatedPrincipal());
-        assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-        awaitStatus(jobStore, "req-mm:stt", JobStatus.FAILED);
-        awaitStatus(jobStore, "req-mm:vision", JobStatus.RUNNING);
-        assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow().status())
-                .isEqualTo(JobStatus.RUNNING);
-        runtime1.close();
-
-        var runtime2 = runtime(root, jobStore, providers);
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of()), providerCalls),
+                countProviderCalls(failedSttProvider(), providerCalls),
+                countProviderCalls(blockingVisionProvider(), providerCalls)));
         try {
-            var parent = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow();
-            // A failed child cannot finalize the parent while its sibling is still
-            // nonterminal, but RUNNING alone does not prove a live owner after restart.
-            assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:stt").orElseThrow().status())
-                    .isEqualTo(JobStatus.FAILED);
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow().status())
-                    .isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            var source = artifact(runtime);
+            var sttArtifact = artifact(runtime);
+            var visionArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, specWithVision(source, sttArtifact, visionArtifact)),
+                    providerStarted, providerCalls, "req-mm:stt", "req-mm:vision");
         } finally {
-            runtime2.close();
+            runtime.close();
         }
     }
 
     @Test
-    void crashedParentWithFailedAndUnconfirmedCancellationDoesNotClaimNoEffect() throws Exception {
+    void unconfirmedCancellationScenarioIsRejectedBeforeChildDispatch() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-cancelled-child-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var providers = List.of(
-                blockingMmProvider(submitted, Map.of()), failedSttProvider(), cancellableBlockingVisionProvider());
-        var runtime1 = runtime(root, jobStore, providers);
-        var source = artifact(runtime1);
-        var sttArtifact = artifact(runtime1);
-        var visionArtifact = artifact(runtime1);
-        runtime1.submit(mmRequest(source, specWithVision(source, sttArtifact, visionArtifact)),
-                authenticatedPrincipal());
-        assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-        awaitStatus(jobStore, "req-mm:stt", JobStatus.FAILED);
-        awaitStatus(jobStore, "req-mm:vision", JobStatus.RUNNING);
-        var vision = jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow();
-        var cancellation = runtime1.requestJobCancellation(
-                "tenant-a", "principal-a", vision.jobId(), "cancel-vision-restart",
-                vision.version(), "USER_REQUEST");
-        assertThat(cancellation.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
-        var afterStopAcknowledgement = jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow();
-        assertThat(afterStopAcknowledgement.status()).isEqualTo(JobStatus.RUNNING);
-        assertThat(((Map<?, ?>) afterStopAcknowledgement.result().get("cancellationRequest"))
-                .get("providerOutcome")).isEqualTo("CONFIRMED");
-        runtime1.close();
-
-        var runtime2 = runtime(root, jobStore, providers);
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of()), providerCalls),
+                countProviderCalls(failedSttProvider(), providerCalls),
+                countProviderCalls(cancellableBlockingVisionProvider(), providerCalls)));
         try {
-            awaitStatus(jobStore, "req-mm:vision", JobStatus.OUTCOME_UNKNOWN);
-            var parent = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow();
-            assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(parent.result()).containsEntry("providerOutcome", "UNKNOWN");
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow().status())
-                    .isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            var source = artifact(runtime);
+            var sttArtifact = artifact(runtime);
+            var visionArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, specWithVision(source, sttArtifact, visionArtifact)),
+                    providerStarted, providerCalls, "req-mm:stt", "req-mm:vision");
         } finally {
-            runtime2.close();
+            runtime.close();
         }
     }
 
     @Test
-    void crashedParentWithCompletedAndFailedChildrenPreservesUnknownFinality() throws Exception {
+    void completedAndFailedChildScenarioIsRejectedBeforeChildDispatch() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-mixed-terminal-");
         var jobStore = crashRecoveryJobStore();
-        var submitted = new CountDownLatch(1);
-        var providers = List.of(
-                blockingMmProvider(submitted, Map.of()), failedSttProvider(),
-                completedVisionProvider());
-        var runtime1 = runtime(root, jobStore, providers);
-        var source = artifact(runtime1);
-        var sttArtifact = artifact(runtime1);
-        var visionArtifact = artifact(runtime1);
-        runtime1.submit(mmRequest(source, specWithVision(source, sttArtifact, visionArtifact)),
-                authenticatedPrincipal());
-        assertThat(submitted.await(10, TimeUnit.SECONDS)).isTrue();
-        awaitStatus(jobStore, "req-mm:stt", JobStatus.FAILED);
-        awaitStatus(jobStore, "req-mm:vision", JobStatus.COMPLETED);
-        runtime1.close();
-
-        var runtime2 = runtime(root, jobStore, providers);
+        var providerStarted = new CountDownLatch(1);
+        var providerCalls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(
+                countProviderCalls(blockingMmProvider(providerStarted, Map.of()), providerCalls),
+                countProviderCalls(failedSttProvider(), providerCalls),
+                countProviderCalls(completedVisionProvider(), providerCalls)));
         try {
-            var parent = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow();
-            // A completed child proves an effect. With no declared partial-result contract,
-            // restart must not claim the parent failed with NO_EFFECT_PROVEN.
-            assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(parent.result()).containsEntry("providerOutcome", "UNKNOWN");
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:stt").orElseThrow().status())
-                    .isEqualTo(JobStatus.FAILED);
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow().status())
-                    .isEqualTo(JobStatus.COMPLETED);
+            var source = artifact(runtime);
+            var sttArtifact = artifact(runtime);
+            var visionArtifact = artifact(runtime);
+            assertMultimodalSubmitNotAdmitted(runtime, jobStore,
+                    mmRequest(source, specWithVision(source, sttArtifact, visionArtifact)),
+                    providerStarted, providerCalls, "req-mm:stt", "req-mm:vision");
         } finally {
-            runtime2.close();
+            runtime.close();
         }
     }
 
     // ── Fixtures ────────────────────────────────────────────────────────────
+
+    private static void assertMultimodalSubmitNotAdmitted(
+            MediaRuntime runtime, LocalMediaRuntimeSupport.JobStore jobStore, ProcessingJobRequest request,
+            CountDownLatch providerStarted, AtomicInteger providerCalls, String... childRequestIds) {
+        assertThatThrownBy(() -> runtime.submit(request, authenticatedPrincipal()))
+                .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                        .isEqualTo(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED))
+                .hasMessageContaining("PXD-239");
+        assertThat(jobStore.list("tenant-a", 100)).isEmpty();
+        assertThat(jobStore.findByRequest("tenant-a", "req-mm")).isEmpty();
+        for (String childRequestId : childRequestIds) {
+            assertThat(jobStore.findByRequest("tenant-a", childRequestId)).isEmpty();
+        }
+        assertThat(providerStarted.getCount()).isEqualTo(1);
+        assertThat(providerCalls).hasValue(0);
+    }
+
+    private static MediaProcessingProvider countProviderCalls(
+            MediaProcessingProvider delegate, AtomicInteger calls) {
+        return (MediaProcessingProvider) Proxy.newProxyInstance(
+                MediaProcessingProvider.class.getClassLoader(), new Class<?>[] {MediaProcessingProvider.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("process") || method.getName().equals("processAttempt")) {
+                        calls.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(delegate, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
 
     private static MediaRuntime runtime(
             java.nio.file.Path root, LocalMediaRuntimeSupport.JobStore jobStore,
@@ -788,14 +729,4 @@ class MediaRuntimeMultimodalRestartTest {
         return runtime.completeUpload("tenant-a", "principal-a", upload.uploadId());
     }
 
-    private static void awaitStatus(
-            LocalMediaRuntimeSupport.JobStore store, String requestId, JobStatus status)
-            throws InterruptedException {
-        for (int i = 0; i < 400; i++) {
-            var job = store.findByRequest("tenant-a", requestId);
-            if (job.isPresent() && job.orElseThrow().status() == status) return;
-            Thread.sleep(25);
-        }
-        throw new AssertionError("child job did not reach " + status);
-    }
 }

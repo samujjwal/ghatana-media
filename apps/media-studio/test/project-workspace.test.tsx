@@ -80,7 +80,7 @@ describe("Media Studio selected project workspace", () => {
       project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
-    const refresh = within(workspace).getByRole("button", { name: "Refresh project head" });
+    const refresh = within(workspace).getByRole("button", { name: "Refresh project head for First cut" });
     expect(refresh.tagName).toBe("BUTTON");
     expect(refresh.getAttribute("type")).toBe("button");
     refresh.focus();
@@ -124,7 +124,11 @@ describe("Media Studio selected project workspace", () => {
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
     onRevisionObserved.mockClear();
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head for First cut" }));
+    const pendingRefresh = screen.getByRole("button", { name: "Refreshing project head for First cut" });
+    expect(pendingRefresh.textContent).toBe("Refreshing project head…");
+    expect(pendingRefresh.getAttribute("aria-busy")).toBe("true");
+    expect(pendingRefresh.hasAttribute("disabled")).toBe(true);
     rerender(<MediaStudioProjectWorkspace client={client} accessToken={null}
       tenantId={null} principalId={null} project={nextProject} revision={nextRevision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
@@ -139,7 +143,7 @@ describe("Media Studio selected project workspace", () => {
     expect(screen.getByRole("heading", { name: "Second cut" })).toBeTruthy();
     expect(screen.getByText("Current head: revision-b")).toBeTruthy();
     expect(screen.queryByText("Current project access was denied. Cached project data is hidden.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Refresh project head" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Refresh project head for Second cut" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("does not publish a pending refresh after the project workspace unmounts", async () => {
@@ -159,7 +163,7 @@ describe("Media Studio selected project workspace", () => {
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
     onRevisionObserved.mockClear();
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh project head" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head for First cut" }));
     unmount();
     await act(async () => {
       pendingProject.resolve({ scope: "DEV_ONLY", project, currentRevision: revision });
@@ -188,7 +192,7 @@ describe("Media Studio selected project workspace", () => {
       project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
     onRevisionObserved.mockClear();
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
-    fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head" }));
+    fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head for First cut" }));
 
     await waitFor(() => expect(within(workspace)
       .getByText("The current project head is unknown. Refresh before making further changes.", { exact: true })
@@ -212,7 +216,7 @@ describe("Media Studio selected project workspace", () => {
       project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={onAccessDenied} />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
-    fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head" }));
+    fireEvent.click(within(workspace).getByRole("button", { name: "Refresh project head for First cut" }));
 
     await waitFor(() => expect(onAccessDenied).toHaveBeenCalledOnce());
     expect(onAccessDenied).toHaveBeenCalledWith(project);

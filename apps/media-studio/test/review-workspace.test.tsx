@@ -111,6 +111,117 @@ describe("Media Studio DEV project outputs adapter", () => {
     }
   });
 
+  it("preserves exact review subject and closed comment fields without forwarding annotation data", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push({ input, init });
+      return fetchResponse(201, { scope: "DEV_ONLY" });
+    };
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", "principal-9", fetchImpl);
+    const subject = {
+      kind: "ARTIFACT_VERSION" as const,
+      artifactId: "render-artifact-1",
+      artifactVersionId: "artifact-version-4",
+    };
+    const comment = {
+      requestId: "comment-request-1",
+      expectedCaseRevision: 4,
+      text: "Keep the exact frame timing.",
+      disposition: "OPEN" as const,
+    };
+
+    await outputs.openReview(subject);
+    await outputs.addReviewComment("review.case-1", comment);
+
+    expect(calls[0]?.input).toBe("/dev/v1/reviews");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ subject });
+    expect(calls[1]?.input).toBe("/dev/v1/reviews/review.case-1/comments");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual(comment);
+    for (const call of calls) {
+      const init = call.init;
+      expect(init?.credentials).toBe("omit");
+      expect(init?.cache).toBe("no-store");
+      expect(init?.redirect).toBe("error");
+      expect(init?.mode).toBe("same-origin");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer host-bearer-token");
+      expect(headers.get("X-Tenant-ID")).toBe("tenant-3");
+      expect(headers.has("X-Principal-Id")).toBe(false);
+    }
+
+    const withUnsupportedAnnotation = { ...comment, annotation: { secret: "must not be forwarded" } };
+    await expect(outputs.addReviewComment("review.case-1", withUnsupportedAnnotation))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_REQUEST", status: 400 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("preserves the closed review decision body and rejects caller-supplied reviewer identity before fetch", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push({ input, init });
+      return fetchResponse(201, { scope: "DEV_ONLY" });
+    };
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", "principal-9", fetchImpl);
+    const decision = {
+      requestId: "decision-request-1",
+      expectedCaseRevision: 4,
+      decision: "REQUEST_CHANGES" as const,
+      scope: "QUALITY" as const,
+      reason: "Clarify the transition timing.",
+      confirmed: true as const,
+    };
+
+    await outputs.recordReviewDecision("review.case-1", decision);
+
+    expect(calls[0]?.input).toBe("/dev/v1/reviews/review.case-1/decisions");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual(decision);
+    const headers = new Headers(calls[0]?.init?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer host-bearer-token");
+    expect(headers.get("X-Tenant-ID")).toBe("tenant-3");
+    expect(headers.has("X-Principal-Id")).toBe(false);
+
+    const withCallerSuppliedReviewer = { ...decision, reviewerPrincipalId: "forged-reviewer" };
+    await expect(outputs.recordReviewDecision("review.case-1", withCallerSuppliedReviewer))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_REQUEST", status: 400 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("sends exact assignment and revocation bodies and rejects unsupported actor fields before fetch", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push({ input, init });
+      return fetchResponse(201, { scope: "DEV_ONLY" });
+    };
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", "principal-9", fetchImpl);
+    const assignment = {
+      requestId: "assignment-request-1",
+      expectedCaseRevision: 4,
+      reviewerPrincipalId: "reviewer-4",
+      scopes: ["QUALITY", "PROVENANCE"] as const,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const revocation = { requestId: "revoke-request-1", expectedCaseRevision: 5 };
+
+    await outputs.assignReviewer("review.case-1", assignment);
+    await outputs.revokeReviewAssignment("review.case-1", "assignment-4", revocation);
+
+    expect(calls[0]?.input).toBe("/dev/v1/reviews/review.case-1/assignments");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual(assignment);
+    expect(calls[1]?.input).toBe("/dev/v1/reviews/review.case-1/assignments/assignment-4/revoke");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual(revocation);
+
+    const withCallerActor = { ...assignment, actorPrincipalId: "forged-actor" };
+    await expect(outputs.assignReviewer("review.case-1", withCallerActor))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_REQUEST", status: 400 });
+    const withCallerIdentity = { ...revocation, principalId: "forged-principal" };
+    await expect(outputs.revokeReviewAssignment("review.case-1", "assignment-4", withCallerIdentity))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_REQUEST", status: 400 });
+    expect(calls).toHaveLength(2);
+  });
+
   it("reads bounded exact artifact bytes with versionId and If-Match, without sending principal identity", async () => {
     const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
     const bytes = new Uint8Array([1, 2, 3]);

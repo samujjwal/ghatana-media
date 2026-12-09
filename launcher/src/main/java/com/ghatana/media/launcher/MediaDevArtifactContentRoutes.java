@@ -140,6 +140,12 @@ final class MediaDevArtifactContentRoutes {
                     "The artifact's SHA-256 ETag does not match the expected digest", Map.of());
             return;
         }
+        if (!runtime.workloadDelegatedOutputReadable(
+                artifact, MediaSecurityFilter.authenticatedPrincipal(exchange))) {
+            out.error(exchange, 404, "ARTIFACT_NOT_FOUND",
+                    "Artifact is not available in this tenant and owner scope", Map.of());
+            return;
+        }
         ArtifactVersion exactDigest = artifact.version();
         long total = artifact.sizeBytes();
         String rangeHeader = exchange.getRequestHeaders().getFirst("Range");

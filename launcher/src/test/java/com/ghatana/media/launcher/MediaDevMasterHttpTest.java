@@ -557,6 +557,16 @@ class MediaDevMasterHttpTest {
                     null, OWNER, PERMISSIONS);
             assertThat(refusedMetadata.statusCode()).as(refusedMetadata.body()).isEqualTo(404);
 
+            // The registered report metadata is exact, but its document must also agree with that receipt. A
+            // same-owner upload can copy the receipt metadata; changed claims must not reopen as a real master.
+            report = new LinkedHashMap<>(object(view.get("report")));
+            report.put("claims", "A different quality claim not present in the registered master receipt");
+            MediaArtifact forgedReport = upload(runtime, "different-master-claims.json", "application/json",
+                    JSON.writeValueAsBytes(report), exactReport.metadata());
+            HttpResponse<String> refusedReport = send(base, "GET", MASTERS + "/" + forgedReport.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(refusedReport.statusCode()).as(refusedReport.body()).isEqualTo(404);
+
             // Matching output IDs and copied metadata do not authorize different measured loudness.
             report = new LinkedHashMap<>(object(view.get("report")));
             Map<String, Object> alteredMeasurement = new LinkedHashMap<>(object(report.get("measurement")));

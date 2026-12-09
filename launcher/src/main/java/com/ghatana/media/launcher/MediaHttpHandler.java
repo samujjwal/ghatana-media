@@ -106,6 +106,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern ARTIFACT_PATH = Pattern.compile("^/api/v1/artifacts/([^/]+)$");
     private static final Pattern OPAQUE_ARTIFACT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern CANONICAL_SHA256 = Pattern.compile("^sha256:[a-f0-9]{64}$");
+    private static final Pattern CANONICAL_ERROR_CODE = Pattern.compile("^[A-Z][A-Z0-9_]{0,63}$");
     private static final String INSPECT_JOB_OPERATION = "media.operation-slice.inspect-job";
     private static final String INSPECT_JOB_READ_AUTHORITY_REF =
             ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
@@ -675,7 +676,7 @@ public final class MediaHttpHandler implements HttpHandler {
             }
             if ("/api/v2/jobs".equals(path)) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
-                submitCanonicalRenderJob(exchange, tenantId);
+                submitCanonicalJob(exchange, tenantId);
                 return;
             }
             Matcher canonicalJob = CANONICAL_JOB_PATH.matcher(path);
@@ -766,6 +767,16 @@ public final class MediaHttpHandler implements HttpHandler {
         } catch (WorkspaceProducerAuthorityUnavailableException unavailable) {
             error(exchange, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE",
                     "Current workspace authorization and canonical source ownership are unavailable");
+        } catch (MediaRuntime.WorkloadDelegationDeniedException denied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "WORKLOAD_AUTHORITY_DENIED",
+                    "Current workload authorization no longer permits this job disclosure");
+        } catch (MediaRuntime.WorkloadDelegationUnavailableException unavailable) {
+            error(exchange, 503, "WORKLOAD_AUTHORITY_UNAVAILABLE",
+                    "Current workload authorization could not be verified; inspect the job before retrying");
+        } catch (MediaRuntime.WorkloadDelegationConflictException conflict) {
+            error(exchange, 409, "WORKLOAD_AUTHORITY_CONFLICT",
+                    "The workload authorization is expired or conflicts with the durable job attempt");
         } catch (MediaStreamOutcomeUnknownException failure) {
             error(exchange, 503, "UNKNOWN_OUTCOME",
                     "Media stream operation outcome is uncertain; inspect the session before retrying",
@@ -1797,6 +1808,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void submit(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        requireJsonRequest(exchange);
         rejectQuery(exchange);
         ProcessingJobRequest request;
         try {
@@ -1824,24 +1836,39 @@ public final class MediaHttpHandler implements HttpHandler {
             workspaceId = requireCurrentWorkspaceProducerAuthority(
                     exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
         }
-        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange), workspaceId);
+        MediaSecurityFilter.VerifiedOidcBearer userBearer = MediaSecurityFilter.verifiedOidcBearer(exchange);
+        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange), workspaceId,
+                userBearer == null ? null : userBearer.token());
         operationStatusHeaders(exchange, "/api/v1/jobs/" + submitted.jobId());
         json(exchange, 202, runtime.projectJobView(submitted));
     }
 
-    private void submitCanonicalRenderJob(HttpExchange exchange, String tenantId) throws IOException {
+    private void submitCanonicalJob(HttpExchange exchange, String tenantId) throws IOException {
+        requireJsonRequest(exchange);
         rejectQuery(exchange);
         byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        boolean transcodeTarget;
+        try {
+            transcodeTarget = MediaCanonicalJobSubmitRequest.targetsTranscodeOperation(body);
+        } catch (Exception invalidSelector) {
+            throw new IllegalArgumentException("Canonical job request body is invalid", invalidSelector);
+        }
+        if (transcodeTarget) {
+            submitCanonicalTranscodeJob(exchange, tenantId, principal, body);
+            return;
+        }
         MediaCanonicalJobSubmitRequest request;
         try {
             request = MediaCanonicalJobSubmitRequest.parse(body, mapper, tenantId);
         } catch (Exception invalidBody) {
             throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
         }
+        MediaSecurityFilter.VerifiedOidcBearer userBearer = MediaSecurityFilter.verifiedOidcBearer(exchange);
         Map<String, Object> response = runtime.submitCanonicalRenderJob(
                 request, principal, devProjectTimeline, devCompositeRuntime,
-                selectedWorkspacePreference(tenantId, principal.principalId()));
+                selectedWorkspacePreference(tenantId, principal.principalId()),
+                userBearer == null ? null : userBearer.token());
         if (response == null || !(response.get("outcome") instanceof String outcome)) {
             throw new IllegalStateException("Canonical job submit returned no outcome");
         }
@@ -1861,6 +1888,154 @@ public final class MediaHttpHandler implements HttpHandler {
             operationStatusHeaders(exchange, "/api/v2/jobs/" + jobId);
         }
         json(exchange, status, response);
+    }
+
+    private void submitCanonicalTranscodeJob(
+            HttpExchange exchange,
+            String tenantId,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal,
+            byte[] body) throws IOException {
+        MediaCanonicalJobSubmitRequest.TranscodeRequest request;
+        try {
+            request = MediaCanonicalJobSubmitRequest.parseTranscode(body);
+        } catch (Exception invalidBody) {
+            throw new IllegalArgumentException("Canonical transcode request body is invalid", invalidBody);
+        }
+        if (principal == null || !tenantId.equals(principal.tenantId())) {
+            throw new SecurityException("Canonical job tenant does not match authenticated tenant");
+        }
+
+        var sourceReference = request.inputs().source();
+        MediaArtifact source = runtime.artifact(tenantId, principal.principalId(), sourceReference)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Canonical transcode source artifact version is unavailable"));
+        String sourceWorkspace = runtime.artifactWorkspaceId(
+                        tenantId, principal.principalId(), source.artifactId(), source.versionId())
+                .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+        String workspaceId = requireCurrentWorkspaceProducerAuthority(
+                exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
+        MediaSecurityFilter.VerifiedOidcBearer userBearer = MediaSecurityFilter.verifiedOidcBearer(exchange);
+        Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
+                request, principal, workspaceId, userBearer == null ? null : userBearer.token());
+        validateCanonicalTranscodeAdmissionResponse(request, response);
+
+        String outcome = (String) response.get("outcome");
+        int status = switch (outcome) {
+            case "REQUEST_ACKNOWLEDGED" -> 202;
+            case "UNKNOWN_OUTCOME" -> 503;
+            case "REJECTED" -> 422;
+            default -> throw new IllegalStateException("Canonical transcode submit returned an unsupported outcome");
+        };
+        if ("REQUEST_ACKNOWLEDGED".equals(outcome)) {
+            Map<?, ?> receipt = (Map<?, ?>) response.get("durableAdmissionReceipt");
+            String jobId = (String) receipt.get("jobId");
+            operationStatusHeaders(exchange, "/api/v2/jobs/" + jobId);
+        }
+        json(exchange, status, response);
+    }
+
+    static void validateCanonicalTranscodeAdmissionResponse(
+            MediaCanonicalJobSubmitRequest.TranscodeRequest request,
+            Map<String, Object> response) {
+        if (request == null || response == null) {
+            throw invalidCanonicalTranscodeResponse("request or response is missing");
+        }
+        requireTranscodeResponseConstant(response, "operationRef",
+                com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.OPERATION_REF);
+        requireTranscodeResponseInteger(response, "operationVersion",
+                com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        requireTranscodeResponseEqual(response.get("requestId"), request.requestId(), "requestId");
+
+        Object outcomeValue = response.get("outcome");
+        if (!(outcomeValue instanceof String outcome)) {
+            throw invalidCanonicalTranscodeResponse("outcome is missing");
+        }
+        switch (outcome) {
+            case "REQUEST_ACKNOWLEDGED" -> {
+                requireTranscodeResponseKeys(response, Set.of("outcome", "operationRef", "operationVersion",
+                        "requestId", "observedAt", "durableAdmissionReceipt"), "acknowledgment");
+                requireTranscodeResponseTimestamp(response.get("observedAt"), "observedAt");
+                Map<?, ?> receipt = transcodeResponseObject(
+                        response.get("durableAdmissionReceipt"), "durableAdmissionReceipt");
+                requireTranscodeResponseKeys(receipt, Set.of(
+                        "jobId", "requestFingerprint", "snapshotSchemaVersion", "attemptNumber"),
+                        "durableAdmissionReceipt");
+                transcodeResponseText(receipt.get("jobId"), "durableAdmissionReceipt.jobId",
+                        OPAQUE_ARTIFACT_ID, 128);
+                transcodeResponseText(receipt.get("requestFingerprint"),
+                        "durableAdmissionReceipt.requestFingerprint", CANONICAL_SHA256, 71);
+                requireTranscodeResponseConstant(receipt, "snapshotSchemaVersion",
+                        com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION);
+                requireTranscodeResponseInteger(receipt, "attemptNumber", 1);
+            }
+            case "REJECTED", "UNKNOWN_OUTCOME" -> {
+                requireTranscodeResponseKeys(response, Set.of(
+                        "outcome", "operationRef", "operationVersion", "requestId", "error"), "error result");
+                Map<?, ?> error = transcodeResponseObject(response.get("error"), "error");
+                requireTranscodeResponseKeys(error, Set.of("code", "message"), "error");
+                String code = transcodeResponseText(error.get("code"), "error.code",
+                        CANONICAL_ERROR_CODE, 64);
+                if ("UNKNOWN_OUTCOME".equals(outcome) != "UNKNOWN_OUTCOME".equals(code)) {
+                    throw invalidCanonicalTranscodeResponse("error.code does not match outcome");
+                }
+                transcodeResponseText(error.get("message"), "error.message", null, 512);
+            }
+            default -> throw invalidCanonicalTranscodeResponse("outcome is unsupported");
+        }
+    }
+
+    private static void requireTranscodeResponseKeys(Map<?, ?> value, Set<String> expected, String field) {
+        if (!expected.equals(value.keySet())) {
+            throw invalidCanonicalTranscodeResponse(field + " fields do not match the closed transcode response schema");
+        }
+    }
+
+    private static Map<?, ?> transcodeResponseObject(Object value, String field) {
+        if (!(value instanceof Map<?, ?> object)) {
+            throw invalidCanonicalTranscodeResponse(field + " must be an object");
+        }
+        return object;
+    }
+
+    private static void requireTranscodeResponseConstant(Map<?, ?> value, String field, String expected) {
+        requireTranscodeResponseEqual(value.get(field), expected, field);
+    }
+
+    private static void requireTranscodeResponseInteger(Map<?, ?> value, String field, long expected) {
+        Object actual = value.get(field);
+        if (!(actual instanceof Number number) || !Long.toString(expected).equals(number.toString())) {
+            throw invalidCanonicalTranscodeResponse(field + " must equal " + expected);
+        }
+    }
+
+    private static void requireTranscodeResponseEqual(Object actual, Object expected, String field) {
+        if (!expected.equals(actual)) {
+            throw invalidCanonicalTranscodeResponse(field + " does not join to the submitted request");
+        }
+    }
+
+    private static String transcodeResponseText(Object value, String field, Pattern pattern, int maximumLength) {
+        if (!(value instanceof String text) || text.isEmpty() || text.length() > maximumLength
+                || !text.equals(text.trim()) || text.codePoints().anyMatch(Character::isISOControl)
+                || (pattern != null && !pattern.matcher(text).matches())) {
+            throw invalidCanonicalTranscodeResponse(field + " is invalid");
+        }
+        return text;
+    }
+
+    private static void requireTranscodeResponseTimestamp(Object value, String field) {
+        if (!(value instanceof String timestamp)) {
+            throw invalidCanonicalTranscodeResponse(field + " must be a date-time");
+        }
+        try {
+            java.time.OffsetDateTime.parse(timestamp);
+        } catch (java.time.DateTimeException invalid) {
+            throw invalidCanonicalTranscodeResponse(field + " must be a date-time");
+        }
+    }
+
+    private static IllegalStateException invalidCanonicalTranscodeResponse(String detail) {
+        return new IllegalStateException("Canonical transcode admission response is invalid: " + detail);
     }
 
     /**
@@ -2404,6 +2579,10 @@ public final class MediaHttpHandler implements HttpHandler {
         requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         boolean end = booleanHeader(exchange, "X-End-Of-Stream", false);
         byte[] payload = boundedBody(exchange, runtime.config().maximumChunkBytes(), end);
+        // Preserve the pre-body authorization check above so a denied caller cannot make Media consume
+        // a frame payload. Re-resolve immediately before the stream mutation as membership may have
+        // been revoked while the bounded body was being received.
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         var acknowledgement = runtime.acceptFrame(new StreamFrame(
                 tenantId, sessionId, requiredStreamToken(exchange),
                 sequence, payload, end, Instant.now()));

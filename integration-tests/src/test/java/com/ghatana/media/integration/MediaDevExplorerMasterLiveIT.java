@@ -2,20 +2,31 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.sql.DriverManager;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,19 +47,32 @@ import static org.assertj.core.api.Assertions.assertThat;
  * pans and fades, receives the host's typed refusals (invalid pan with its JSON path, an uploaded stem without a rights
  * statement, a silent stem that makes the host abstain), masters for real, plays the stored WAV in a real {@code <audio>}
  * element after the registered SHA-256 matches, and decodes both stored masters itself (the FLAC must equal the WAV sample for
- * sample; the sample peak must equal the report and respect the ceiling). The Java side then measures the stored WAV
- * independently with FFmpeg's EBU R128 meter. TEST identities only; the rights statement is a synthetic test principal's, not a
- * real approval.
+ * sample; the sample peak must equal the report and respect the ceiling). A deterministic long input is refused before any
+ * master is registered. The Java side then measures the stored WAV independently with FFmpeg's EBU R128 meter. TEST identities
+ * only; the rights statements are synthetic test-principal statements, not real approvals.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevExplorerMasterLiveIT {
+    private static final String S3_IMAGE =
+            "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329";
+    private static final String S3_ACCESS_KEY = "j17-test-root";
+    private static final String S3_SECRET_KEY = "j17-test-root-secret-0123456789";
+    private static final String S3_KMS_SECRET_KEY = testKmsSecretKey();
+    private static final int S3_API_PORT = 9000;
+
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(LocalStackContainer.Service.S3);
+    private static final GenericContainer<?> SILO = new GenericContainer<>(DockerImageName.parse(S3_IMAGE))
+            .withEnv("MINIO_ROOT_USER", S3_ACCESS_KEY)
+            .withEnv("MINIO_ROOT_PASSWORD", S3_SECRET_KEY)
+            .withEnv("MINIO_KMS_SECRET_KEY", S3_KMS_SECRET_KEY)
+            .withCommand("server", "/data", "--console-address", ":9001")
+            .withExposedPorts(S3_API_PORT)
+            .waitingFor(Wait.forHttp("/minio/health/ready").forPort(S3_API_PORT).forStatusCode(200)
+                    .withStartupTimeout(Duration.ofSeconds(90)));
 
     @Test
     void explorerBuildsStemsMixesMastersAndPlaysTheVerifiedMasterInChromiumAndShowsTypedRefusals() throws Exception {
@@ -68,11 +92,14 @@ class MediaDevExplorerMasterLiveIT {
         Process browser = null;
         boolean passed = false;
         try {
-            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            try (var s3 = siloS3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
-            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            Map<String, String> environment = new HashMap<>(environmentWithS3Endpoint(
+                    POSTGRES, siloEndpoint(), "us-east-1", S3_ACCESS_KEY, S3_SECRET_KEY,
+                    bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -85,14 +112,21 @@ class MediaDevExplorerMasterLiveIT {
             // two uploaded stems: one without any rights statement, one silent but attested by the (test) uploader
             byte[] denied = wavBytes(48_000, 1, tonePcm(196, 72_000));
             byte[] silent = wavBytes(48_000, 1, new short[48_000]);
+            byte[] large = wavBytes(48_000, 1, tonePcm(220, 61 * 48_000));
             String deniedId = upload(port, tenant, principal, token, run + "-denied", "denied.wav", "audio/wav", denied);
             String silentId = upload(port, tenant, principal, token, run + "-silent", "silent.wav", "audio/wav", silent);
+            String largeId = upload(port, tenant, principal, token, run + "-large", "large.wav", "audio/wav", large);
             String deniedVersion = storedArtifact(POSTGRES, tenant, principal, deniedId).versionId();
             String silentVersion = storedArtifact(POSTGRES, tenant, principal, silentId).versionId();
+            String largeVersion = storedArtifact(POSTGRES, tenant, principal, largeId).versionId();
             post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", silentId, "artifactVersionId", silentVersion,
                     "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", "TEST: a synthetic silent clip generated inside an automated test; a statement by a synthetic test "
                             + "principal, not a legal determination"), 201);
+            post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", largeId, "artifactVersionId", largeVersion,
+                    "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                    "basis", "TEST: a deterministic 61-second sine fixture generated inside an automated test; a statement by a "
+                            + "synthetic test principal, not a legal determination"), 201);
             int flacBefore = countArtifacts(tenant, principal, "audio/flac");
 
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-masters-live-browser.mjs");
@@ -108,6 +142,8 @@ class MediaDevExplorerMasterLiveIT {
             env.put("MEDIA_DEV_MASTER_DENIED_VERSION", deniedVersion);
             env.put("MEDIA_DEV_MASTER_SILENT_ID", silentId);
             env.put("MEDIA_DEV_MASTER_SILENT_VERSION", silentVersion);
+            env.put("MEDIA_DEV_MASTER_LARGE_ID", largeId);
+            env.put("MEDIA_DEV_MASTER_LARGE_VERSION", largeVersion);
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             env.put("MEDIA_DEV_VITE_VERSION", packageVersion(viteBinary));
@@ -136,7 +172,7 @@ class MediaDevExplorerMasterLiveIT {
                     .isEqualTo(flacBefore + 1);
             JsonNode reopened = get(port, tenant, token, "/dev/v1/masters/" + event.path("masterId").asString(), 200);
             assertThat(reopened.path("report").path("measurement").path("integratedLufs").asDouble()).isEqualTo(event.path("hostLufs").asDouble());
-            byte[] wav = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, event.path("wavId").asString()));
+            byte[] wav = s3Bytes(bucket, storedArtifact(POSTGRES, tenant, principal, event.path("wavId").asString()));
             assertThat(sha256(wav)).isEqualTo(event.path("wavSha256").asString());
             Path wavFile = Files.createTempFile("media-dev-master-ui-", ".wav");
             try {
@@ -165,7 +201,7 @@ class MediaDevExplorerMasterLiveIT {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             dropSchema(POSTGRES, schema);
-            deleteBucket(LOCALSTACK, bucket);
+            deleteBucket(bucket);
             if (passed) Files.deleteIfExists(log);
             else System.err.println("Explorer master live failure log retained at " + log);
             deleteTree(services);
@@ -183,6 +219,39 @@ class MediaDevExplorerMasterLiveIT {
                 return row.getInt(1);
             }
         }
+    }
+
+    private static URI siloEndpoint() {
+        return URI.create("http://" + SILO.getHost() + ":" + SILO.getMappedPort(S3_API_PORT));
+    }
+
+    private static String testKmsSecretKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return "media-j17-test:" + Base64.getEncoder().encodeToString(key);
+    }
+
+    private static S3Client siloS3() {
+        return S3Client.builder().endpointOverride(siloEndpoint()).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(S3_ACCESS_KEY, S3_SECRET_KEY)))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+                .build();
+    }
+
+    private static byte[] s3Bytes(String bucket, StoredArtifact stored) {
+        String key = stored.objectReference().substring(("s3://" + bucket + "/").length());
+        try (S3Client s3 = siloS3()) {
+            return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
+        }
+    }
+
+    private static void deleteBucket(String bucket) {
+        try (S3Client s3 = siloS3()) {
+            s3.listObjectsV2(builder -> builder.bucket(bucket)).contents().forEach(object ->
+                    s3.deleteObject(builder -> builder.bucket(bucket).key(object.key())));
+            s3.deleteBucket(builder -> builder.bucket(bucket));
+        } catch (Exception ignored) { }
     }
 
     private static short[] tonePcm(double hz, int frames) {

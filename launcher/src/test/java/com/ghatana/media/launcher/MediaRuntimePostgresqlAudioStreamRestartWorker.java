@@ -154,6 +154,16 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
                             && restored.sourceCursor() == INITIAL_SOURCE_CURSOR,
                     "exact synthetic source checkpoint must be restored from PostgreSQL after process restart");
 
+            var beforeForeignResume = runtime.stream(tenantId, resumed.streamId()).orElseThrow();
+            requireReconnectRejected(runtime, tenantId, "foreign-audio-principal",
+                    resumed.streamId(), token, "foreign audio principal");
+            requireReconnectRejected(runtime, "foreign-audio-tenant", PRINCIPAL_ID,
+                    resumed.streamId(), token, "foreign audio tenant");
+            require(runtime.stream(tenantId, resumed.streamId()).orElseThrow().equals(beforeForeignResume),
+                    "foreign audio reconnect attempts must leave the restored session and checkpoint unchanged");
+            require(fixture.provider().calls() == 0,
+                    "foreign audio reconnect attempts must not dispatch a provider frame");
+
             // Old generation and duplicate sequence are refused before any provider invocation.
             require(port.offer(preRestartBinding, frame(1, INITIAL_SOURCE_CURSOR + 1)).disposition()
                             == CanonicalStreamFramePort.Disposition.NOT_ADMITTED,
@@ -292,6 +302,16 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
             require("camera.clock.v1".equals(restored.clockDomainRef()),
                     "session clock-domain binding must remain exact across restart and reconnect");
 
+            var beforeForeignResume = runtime.stream(tenantId, resumed.streamId()).orElseThrow();
+            requireReconnectRejected(runtime, tenantId, "foreign-video-principal",
+                    resumed.streamId(), token, "foreign video principal");
+            requireReconnectRejected(runtime, "foreign-video-tenant", PRINCIPAL_VIDEO_ID,
+                    resumed.streamId(), token, "foreign video tenant");
+            require(runtime.stream(tenantId, resumed.streamId()).orElseThrow().equals(beforeForeignResume),
+                    "foreign video reconnect attempts must leave restored source position and PTS unchanged");
+            require(fixture.provider().calls() == 0,
+                    "foreign video reconnect attempts must not dispatch a provider frame");
+
             require(port.offer(preRestartBinding,
                             videoFrame(1, INITIAL_SOURCE_CURSOR + 1, NEXT_VIDEO_PTS)).disposition()
                             == CanonicalVideoStreamFramePort.Disposition.NOT_ADMITTED,
@@ -365,6 +385,21 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
             write(marker, "VIDEO_DURABLE_SOURCE_PTS_ACK_AND_REPLAY_FENCE_VERIFIED");
         } finally {
             runtime.close();
+        }
+    }
+
+    private static void requireReconnectRejected(
+            MediaRuntime runtime,
+            String tenantId,
+            String principalId,
+            String streamId,
+            String token,
+            String description) {
+        try {
+            runtime.connectStream(tenantId, principalId, streamId, token);
+            throw new AssertionError(description + " must not reconnect the persisted stream");
+        } catch (IllegalArgumentException expected) {
+            // Owner-scoped lookup intentionally hides persisted sessions from foreign callers.
         }
     }
 

@@ -141,11 +141,71 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
         assertThat(request).isNotNull();
         assertThat(request.actionClass()).isEqualTo("WRITE_REVERSIBLE");
         assertThat(request.targetType()).isEqualTo("MEDIA_LIFECYCLE_PROJECTION");
-        assertThat(request.targetId()).isEqualTo(event.eventRef());
+        assertThat(request.targetId()).isEqualTo("media.lifecycle.v1");
         assertThat(request.attributes()).containsEntry("operationScope", Operation.PROJECTION_APPLY.membershipScope())
                 .containsEntry("operation", Operation.PROJECTION_APPLY.operationId())
+                .containsEntry("policyTargetId", "media.lifecycle.v1")
                 .containsEntry("subscriptionId", "media.lifecycle.v1")
                 .containsEntry("eventRef", event.eventRef());
+    }
+
+    @Test
+    void projectionPolicyAllowsOnlyTheStableSubscriptionAndConfiguredWorkspaceIdentity() {
+        String subscriptionId = "media.lifecycle.v1";
+        String workspaceId = "workspace-policy-test";
+        AtomicReference<PolicyEvaluationRequest> observedRequest = new AtomicReference<>();
+        AtomicReference<PolicyDecisionRecord> observedDecision = new AtomicReference<>();
+        FakePolicyEngine engine = new FakePolicyEngine(request -> {
+            observedRequest.set(request);
+            Map<String, String> attributes = request.attributes();
+            boolean exactSubscription = subscriptionId.equals(request.targetId())
+                    && subscriptionId.equals(attributes.get("policyTargetId"))
+                    && subscriptionId.equals(attributes.get("targetScope"))
+                    && subscriptionId.equals(attributes.get("subscriptionId"));
+            boolean exactIdentity = TENANT.equals(request.tenantId()) && PRINCIPAL.equals(request.principalId())
+                    && PRINCIPAL.equals(attributes.get("actorPrincipalId"))
+                    && workspaceId.equals(attributes.get("workspaceId"));
+            PolicyDecisionRecord result = decision(request,
+                    exactSubscription && exactIdentity ? PolicyDecisionOutcome.ALLOW : PolicyDecisionOutcome.DENY,
+                    requestContext(request), null);
+            observedDecision.set(result);
+            return result;
+        });
+        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(
+                engine, "media-lifecycle-policy-v1", true);
+        var redactor = new HmacMediaLifecycleIdentifierRedactor(new byte[32]);
+        MediaPublicLifecycleEvent event = MediaNativeLifecycleFeedRecord.fromInternal(new MediaLifecycleEvent(
+                "event-projection-policy-target", "media.job.accepted", TENANT, PRINCIPAL,
+                "correlation-projection-policy-target", "", "processing-job", "job-policy-target", 1,
+                "INTERNAL", Instant.now(), Map.of("jobId", "job-policy-target",
+                        "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED")),
+                redactor).event();
+
+        assertThat(policy.mayApplyProjection(
+                trustedScope(Operation.PROJECTION_APPLY), subscriptionId, event)).isTrue();
+        PolicyEvaluationRequest allowed = observedRequest.get();
+        assertThat(allowed.targetId()).isEqualTo(subscriptionId);
+        assertThat(allowed.tenantId()).isEqualTo(TENANT);
+        assertThat(allowed.principalId()).isEqualTo(PRINCIPAL);
+        assertThat(allowed.attributes()).containsEntry("actorPrincipalId", PRINCIPAL)
+                .containsEntry("workspaceId", workspaceId)
+                .containsEntry("policyTargetId", subscriptionId)
+                .containsEntry("subscriptionId", subscriptionId)
+                .containsEntry("eventRef", event.eventRef());
+        assertThat(observedDecision.get().context().attributes().get("eventRef")).isEqualTo(event.eventRef());
+
+        assertThat(policy.mayApplyProjection(
+                trustedScope(Operation.PROJECTION_APPLY), "media.lifecycle.other", event)).isFalse();
+        assertThat(observedRequest.get().targetId()).isEqualTo("media.lifecycle.other");
+
+        assertThat(policy.mayApplyProjection(
+                trustedScope("tenant-other", PRINCIPAL, Operation.PROJECTION_APPLY), subscriptionId, event)).isFalse();
+        assertThat(observedRequest.get().tenantId()).isEqualTo("tenant-other");
+
+        assertThat(policy.mayApplyProjection(
+                trustedScope(TENANT, "principal-other", Operation.PROJECTION_APPLY), subscriptionId, event)).isFalse();
+        assertThat(observedRequest.get().principalId()).isEqualTo("principal-other");
+        assertThat(engine.evaluations()).isEqualTo(4);
     }
 
     @Test
@@ -263,9 +323,13 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     }
 
     private static Scope trustedScope(Operation operation) {
+        return trustedScope(TENANT, PRINCIPAL, operation);
+    }
+
+    private static Scope trustedScope(String tenant, String principal, Operation operation) {
         Instant now = Instant.now();
         return new Scope(
-                new AuthenticatedPrincipal(TENANT, PRINCIPAL, now,
+                new AuthenticatedPrincipal(tenant, principal, now,
                         com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED),
                 8L, "workspace-policy-test", operation.membershipScope(), "membership-revision-4",
                 now.minusSeconds(1), now.plusSeconds(120));
