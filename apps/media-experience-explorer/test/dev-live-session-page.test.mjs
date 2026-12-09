@@ -29,6 +29,14 @@ test("live frameizer emits only complete frames and reports the exact omitted ta
   assert.equal(trailingSamplesOmittedMessage(second.pendingFill), "13 trailing samples omitted (fixed 960-sample frame limit)");
 });
 
+test("live frameizer stops at the host frame ceiling without retaining excess samples", () => {
+  const pending = new Int16Array(FRAME_SAMPLES);
+  const batch = appendCapturedSamples(pending, 0, new Float32Array(FRAME_SAMPLES * 3 + 12).fill(0.25), 2);
+  assert.equal(batch.frames.length, 2);
+  assert.equal(batch.pendingFill, 0);
+  assert.equal(batch.limitReached, true);
+});
+
 test("live session routes are allow-listed with exact methods and canonical spellings", () => {
   const allowed = [
     ["GET", "/dev/v1/live-sessions/status"],
@@ -81,5 +89,8 @@ test("the live page is accessible, strict-CSP clean and never stores the token",
   assert.match(script, /credentials: "omit"/u);
   assert.match(script, /connection\?\.controller\.abort\(\)/u);
   assert.match(script, /connection = null/u);
+  assert.match(script, /limits\?\.maxSessionBytes/u, "capture uses the host's bounded session size");
+  assert.match(script, /current\.maxSessionFrames - current\.frames\.length/u, "unacknowledged capture cannot exceed the host frame ceiling");
+  assert.match(script, /current\.captureLimitReached/u, "a full capture buffer is surfaced for explicit finalization");
   assert.match(await read("src/dev-live-capture-worklet.js"), /registerProcessor\("live-capture"/u);
 });

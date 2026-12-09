@@ -27,7 +27,7 @@ const field = (selector: string): HTMLElement => {
   return node;
 };
 
-let connection: { token: string; controller: AbortController } | null = null;
+let connection: { token: string; controller: AbortController; maxSessionFrames: number | null } | null = null;
 const connectForm = byId<HTMLFormElement>("connect-form");
 const tokenInput = byId<HTMLInputElement>("dev-token");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
@@ -83,6 +83,8 @@ interface Live {
   sessionId: string;
   consent: { artifactId: string; artifactVersionId: string; scope: string };
   leaseSeconds: number;
+  maxSessionFrames: number;
+  captureLimitReached: boolean;
   needsReadback: boolean;
   frames: Uint8Array[];
   pending: Int16Array;
@@ -224,7 +226,9 @@ async function pump(): Promise<void> {
       if (current.ended) return;
       requireOpenSession(current, json);
     }
-    statusLine.textContent = `Streaming: ${current.frames.length} frames captured, ${current.acked + 1} acknowledged.`;
+    statusLine.textContent = current.captureLimitReached
+      ? `The host session size limit stopped capture at ${current.frames.length} frames. Select Stop and store to send this bounded prefix.`
+      : `Streaming: ${current.frames.length} frames captured, ${current.acked + 1} acknowledged.`;
   } catch (error) {
     if (current.ended) return;
     if (error instanceof HostFailure && error.info.status === 0) { /* not connected */ }
@@ -256,6 +260,11 @@ async function startCapture(): Promise<void> {
     byId<HTMLInputElement>(consentId ? "live-consent-version" : "live-consent-id").focus();
     return;
   }
+  if (owner.maxSessionFrames === null) {
+    showFailure("SESSION_LIMIT_UNAVAILABLE", "The host did not provide a valid session size limit. Nothing was started.");
+    startButton.disabled = false;
+    return;
+  }
   const frequency = Number(byId<HTMLInputElement>("live-frequency").value);
   const lease = Number(byId<HTMLInputElement>("live-lease").value);
   const consent = { artifactId: consentId, artifactVersionId: consentVersion, scope: byId<HTMLSelectElement>("live-scope").value };
@@ -278,7 +287,8 @@ async function startCapture(): Promise<void> {
     return;
   }
   if (connection !== owner) return;
-  live = { sessionId: created?.sessionId, consent, leaseSeconds: lease, needsReadback: false, frames: [], pending: new Int16Array(FRAME_SAMPLES), pendingFill: 0, acked: -1, offeredThrough: -1, buffered: 0, duplicates: 0,
+  live = { sessionId: created?.sessionId, consent, leaseSeconds: lease, maxSessionFrames: owner.maxSessionFrames,
+    captureLimitReached: false, needsReadback: false, frames: [], pending: new Int16Array(FRAME_SAMPLES), pendingFill: 0, acked: -1, offeredThrough: -1, buffered: 0, duplicates: 0,
     networkErrors: 0, leaseMillis: 0, state: "OPEN", context: null, oscillator: null, timer: null, sending: false, ended: false, closing: false, endRequested: false, completedOutputIdentity: null };
   const current = live;
   try {
@@ -311,9 +321,16 @@ async function startCapture(): Promise<void> {
   oscillator.connect(gain).connect(capture).connect(mute).connect(context.destination);
   capture.port.onmessage = (event: MessageEvent<Float32Array>): void => {
     if (current.ended || current.closing) return;
-    const batch = appendCapturedSamples(current.pending, current.pendingFill, event.data);
+    const batch = appendCapturedSamples(current.pending, current.pendingFill, event.data,
+      current.maxSessionFrames - current.frames.length);
     current.frames.push(...batch.frames);
     current.pendingFill = batch.pendingFill;
+    if (batch.limitReached) {
+      current.captureLimitReached = true;
+      current.closing = true;
+      stopCapture();
+      statusLine.textContent = `The host session size limit stopped capture at ${current.frames.length} frames. Select Stop and store to send this bounded prefix.`;
+    }
   };
   current.context = context; current.oscillator = oscillator;
   oscillator.start();
@@ -480,7 +497,7 @@ connectForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const raw = tokenInput.value.trim();
   if (!raw || connection) return;
-  const owner = { token: raw, controller: new AbortController() };
+  const owner = { token: raw, controller: new AbortController(), maxSessionFrames: null as number | null };
   connection = owner;
   tokenInput.value = ""; tokenInput.disabled = true; disconnectButton.disabled = false;
   connectionStatus.textContent = "Validating DEV_ONLY identity…";
@@ -488,6 +505,11 @@ connectForm.addEventListener("submit", async (event) => {
     const { json } = await call("GET", "/dev/v1/live-sessions/status");
     if (connection !== owner) return;
     if (json?.scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY status.");
+    const maxSessionBytes = json?.limits?.maxSessionBytes;
+    if (!Number.isSafeInteger(maxSessionBytes) || maxSessionBytes < FRAME_BYTES) {
+      throw new TypeError("Host returned an invalid live-session size limit.");
+    }
+    owner.maxSessionFrames = Math.floor(maxSessionBytes / FRAME_BYTES);
     connectionStatus.textContent = `Connected to local DEV_ONLY host. Frames of ${json.limits.samplesPerFrame[0]}..${json.limits.samplesPerFrame[1]} samples, lease up to ${json.limits.leaseSeconds[1]} s.`;
     panel.hidden = false;
   } catch (error) {

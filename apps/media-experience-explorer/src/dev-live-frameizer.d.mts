@@ -4,6 +4,7 @@ export function appendCapturedSamples(
   pending: Int16Array,
   pendingFill: number,
   samples: Float32Array,
-): { frames: Uint8Array[]; pendingFill: number };
+  maximumFrames?: number,
+): { frames: Uint8Array[]; pendingFill: number; limitReached: boolean };
 
 export function trailingSamplesOmittedMessage(count: number): string;
