@@ -66,6 +66,10 @@ final class MediaDevAckRig implements AutoCloseable {
         assertThat(child).as("Gradle-resolved child runtime classpath").isNotBlank();
         classpath = services + java.io.File.pathSeparator + child;
         environment = new HashMap<>(environment(postgres, localstack, bucket, port, schema));
+        // This child process serves only the isolated DEV_ONLY receiver journey below. Keep its startup bar at core
+        // execution readiness; delivery review, rights attestations, authorization and signed receiver ACKs remain
+        // enforced by the exercised routes and assertions.
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
         environment.put("MEDIA_DELIVERY_DEV_ENABLED", "true");
