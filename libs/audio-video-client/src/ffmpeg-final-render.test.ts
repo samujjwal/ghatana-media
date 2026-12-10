@@ -296,6 +296,41 @@ describe("PinnedFfmpegFinalRenderMuxer", () => {
     }
   }, 60_000);
 
+  it("refuses a decodable render that ends before the requested timeline", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-short-scene-render-"));
+    try {
+      const source = join(root, "short-scene.webm");
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=30:d=0.5", "-an",
+        "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k",
+        "-pix_fmt", "yuv420p", source]);
+      const plan = orchestrateScenario({ scenarioId: "short-scene", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene",
+        sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/short-scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "short-scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: [], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/short-scene/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [], creditRefs: [], fileName: "short-scene.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath, ffmpegSha256, ffprobePath, ffprobeSha256, expectedVersion,
+        sourceRoot: root,
+        resolver: { resolveSceneSource: () => source, resolveNarrationSource: () => source,
+          resolveCaptionText: () => "Unused caption" },
+        width: 160, height: 120, developmentLicenseProfileRef,
+      });
+
+      await expect(muxer.muxAndVerify(request)).rejects.toThrow(/render duration differs from the requested timeline/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("rejects tool drift and file resolvers that escape the configured source root", async () => {
     const root = await mkdtemp(join(tmpdir(), "media-render-boundary-"));
     try {

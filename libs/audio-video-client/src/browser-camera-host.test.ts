@@ -184,6 +184,126 @@ describe("concrete browser camera host", () => {
     expect(trackListeners.size).toBe(0);
   });
 
+  it("switches concrete browser devices only after stopping the old stream and starts a fresh PTS epoch", async () => {
+    const now = 1_800_000_000_000;
+    const order: string[] = [];
+    const stopCounts = new Map<string, number>();
+    const streams = new Map<string, unknown>();
+    const makeStream = (deviceId: string, frameByte: number) => {
+      const listeners = new Set<() => void>();
+      const track = {
+        kind: "video",
+        readyState: "live",
+        getSettings: () => ({ deviceId, width: 2, height: 2 }),
+        addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+        stop: () => {
+          stopCounts.set(deviceId, (stopCounts.get(deviceId) ?? 0) + 1);
+          track.readyState = "ended";
+          order.push(`stop:${deviceId}`);
+        },
+      };
+      const stream = {
+        getVideoTracks: () => [track],
+        getTracks: () => [track],
+      };
+      const video = {
+        muted: false,
+        playsInline: false,
+        videoWidth: 2,
+        videoHeight: 2,
+        srcObject: null as unknown,
+        play: async () => undefined,
+        pause: () => undefined,
+      };
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: () => undefined }),
+        toBlob: (callback: (blob: Blob) => void) => callback(new Blob([new Uint8Array([frameByte])], { type: "image/jpeg" })),
+      };
+      streams.set(deviceId, { stream, video, canvas });
+      return stream;
+    };
+    makeStream("device-A", 0xa1);
+    makeStream("device-B", 0xb2);
+    const permissionListeners = new Set<() => void>();
+    const consent: CameraConsentPort = {
+      async checkFresh(candidate) {
+        return {
+          disposition: "GRANTED",
+          sourceIdentity: candidate.sourceIdentity,
+          purposeRef: candidate.purposeRef,
+          exactRightsScope: candidate.exactRightsScope,
+          sourceVersionRef: candidate.sourceVersionRef,
+          allowedSignals: ["VIDEO"],
+          selectedSignals: ["VIDEO"],
+          syncPolicyRef: "sync-policy/independent-video:v1",
+          codecProfileRef: "codec-profile/browser-jpeg:v1",
+          decisionRef: `decision/${candidate.sourceIdentity}`,
+          checkedAtEpochMillis: now,
+          expiresAtEpochMillis: now + 10_000,
+        };
+      },
+      subscribe: () => () => undefined,
+    };
+    let epoch = 0;
+    const adapter = createBrowserCameraCaptureAdapter({
+      sourceVersionRef: (deviceId) => deviceId === "device-A" ? "device-A@rev-4"
+        : deviceId === "device-B" ? "device-B@rev-7" : undefined,
+      consent,
+      frameClock: {
+        nowEpochMillis: () => now,
+        beginEpoch: () => `switch-epoch-${++epoch}`,
+        readPtsNanos: (epochRef) => epochRef === "switch-epoch-1" ? 100n : 1n,
+      },
+      browser: {
+        mediaDevices: {
+          getUserMedia: async (constraints: MediaStreamConstraints) => {
+            const video = constraints.video as MediaTrackConstraints;
+            const deviceId = (video.deviceId as ConstrainDOMStringParameters).exact as string;
+            order.push(`open:${deviceId}`);
+            if (deviceId === "device-B") expect(stopCounts.get("device-A")).toBe(1);
+            return (streams.get(deviceId) as { stream: unknown }).stream as never;
+          },
+        },
+        permissions: {
+          query: async () => ({ state: "granted" as PermissionState,
+            addEventListener: (_type: string, listener: () => void) => permissionListeners.add(listener),
+            removeEventListener: (_type: string, listener: () => void) => permissionListeners.delete(listener) }),
+        },
+        document: {
+          createElement: (tag: string) => {
+            const selected = order.at(-1)?.slice("open:".length) ?? "device-A";
+            const host = streams.get(selected) as { video: unknown; canvas: unknown };
+            return (tag === "video" ? host.video : host.canvas) as never;
+          },
+        },
+      } as never,
+    });
+
+    const session = await adapter.openSession(request);
+    const first = await session.nextFrame();
+    await session.switchDevice({ ...request,
+      sourceIdentity: "camera:device-B",
+      exactRightsScope: "rights/device-B/v1",
+      sourceVersionRef: "device-B@rev-7",
+    });
+    const second = await session.nextFrame();
+
+    expect(order).toEqual(["open:device-A", "stop:device-A", "open:device-B"]);
+    expect(first.bytes).toEqual(new Uint8Array([0xa1]));
+    expect(second.bytes).toEqual(new Uint8Array([0xb2]));
+    expect(first.sourceIdentity).toBe("camera:device-A");
+    expect(second.sourceIdentity).toBe("camera:device-B");
+    expect(first.epochRef).not.toBe(second.epochRef);
+    expect(first.ptsNanos).toBeGreaterThan(second.ptsNanos);
+    expect(stopCounts.get("device-A")).toBe(1);
+    await session.close();
+    expect(stopCounts).toEqual(new Map([["device-A", 1], ["device-B", 1]]));
+    expect(permissionListeners.size).toBe(0);
+  });
+
   it("does not report a late permission-query failure after the subscription was removed", async () => {
     let rejectQuery!: (error: Error) => void;
     const port = createBrowserCameraMediaDevicePort({

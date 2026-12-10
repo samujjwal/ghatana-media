@@ -129,6 +129,20 @@ function positiveRational(value: string): RenderRational | null {
   while (b !== 0) { const rem = a % b; a = b; b = rem; }
   return { numerator: numerator / a, denominator: denominator / a };
 }
+function sameRational(left: RenderRational, right: RenderRational): boolean {
+  if (![left.numerator, left.denominator, right.numerator, right.denominator].every(Number.isSafeInteger)
+    || left.numerator <= 0 || right.numerator <= 0 || left.denominator <= 0 || right.denominator <= 0) return false;
+  return BigInt(left.numerator) * BigInt(right.denominator)
+    === BigInt(right.numerator) * BigInt(left.denominator);
+}
+function durationMatchesRequest(
+  observedTicks: number,
+  observedTimeBase: RenderRational,
+  request: FinalRenderRequest,
+): boolean {
+  return BigInt(observedTicks) * BigInt(observedTimeBase.numerator) * BigInt(request.timeBase.denominator)
+    === BigInt(request.durationTicks) * BigInt(request.timeBase.numerator) * BigInt(observedTimeBase.denominator);
+}
 
 export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort {
   private readonly sourceRoot: string;
@@ -279,6 +293,10 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       const decodedFrameCount = Number(video.nb_read_frames ?? video.nb_frames);
       if (!frameRate || !timeBase || !Number.isSafeInteger(durationTicks) || !Number.isSafeInteger(decodedFrameCount)) {
         throw new Error("FFprobe render observations are incomplete");
+      }
+      if (!sameRational(frameRate, request.frameRate)) throw new Error("render frame rate differs from the requested timeline");
+      if (!durationMatchesRequest(durationTicks, timeBase, request)) {
+        throw new Error("render duration differs from the requested timeline");
       }
       const audioStreams = metadata.streams.filter((stream) => stream.codec_type === "audio");
       const subtitleStreams = metadata.streams.filter((stream) => stream.codec_type === "subtitle");

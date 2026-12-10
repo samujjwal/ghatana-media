@@ -86,6 +86,27 @@ class WerCalculatorTest {
     }
 
     @Test
+    @DisplayName("Unicode letters and combining marks are retained for Nepali WER")
+    void nepaliTokensProduceMeaningfulWordErrorRate() {
+        var perfect = calc.compute("नमस्ते नेपाल", "नमस्ते नेपाल");
+        assertThat(perfect.referenceLength()).isEqualTo(2);
+        assertThat(perfect.wer()).isCloseTo(0.0, within(1e-6));
+
+        var substitution = calc.compute("नमस्ते नेपाल", "नमस्ते भारत");
+        assertThat(substitution.referenceLength()).isEqualTo(2);
+        assertThat(substitution.substitutions()).isEqualTo(1);
+        assertThat(substitution.wer()).isCloseTo(0.5, within(1e-6));
+    }
+
+    @Test
+    @DisplayName("canonically equivalent Unicode transcript text compares equally")
+    void canonicalUnicodeFormsCompareEqually() {
+        var r = calc.compute("café", "cafe\u0301");
+        assertThat(r.referenceLength()).isEqualTo(1);
+        assertThat(r.wer()).isCloseTo(0.0, within(1e-6));
+    }
+
+    @Test
     @DisplayName("corpus WER aggregates over multiple pairs")
     void corpusWer_aggregatesCorrectly() { 
         // Pair 1: perfect  (N=2, E=0) 

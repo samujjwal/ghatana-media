@@ -1,7 +1,9 @@
 package com.ghatana.media.stt.eval;
 
+import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Word Error Rate (WER) calculator.
@@ -128,10 +130,11 @@ public class WerCalculator {
      */
     static String[] tokenise(String text) {
         if (text == null || text.isBlank()) return new String[0];
+        String normalized = Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
         return Arrays.stream(
-                text.toLowerCase()
-                    .replaceAll("[^a-z0-9'\\s]", "")
-                    .replaceAll("\\s+", " ")
+                normalized
+                    .replaceAll("(?U)[^\\p{L}\\p{M}\\p{N}'\\s]", "")
+                    .replaceAll("(?U)\\s+", " ")
                     .trim()
                     .split(" ")
             )

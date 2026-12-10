@@ -82,6 +82,7 @@ class MediaTestHarnessCatalogTest {
                         "journey-outcome-j30-inventory-not-admission",
                         "journey-outcome-j23-browser-offline-reconnect-fixture",
                         "journey-outcome-j23-wrong-project-readback-negative",
+                        "journey-outcome-j23-live-offline-conflict-reconnect",
                         "journey-outcome-j24-cli-unregistered-command-negative-fixture",
                         "journey-outcome-j24-cli-batch-restart");
 
@@ -570,6 +571,35 @@ class MediaTestHarnessCatalogTest {
                         + "cancellationAfterCandidateDispatchRetainsKnownRevisionsWithoutReport");
         assertThat(j19Cancellation.evidenceLimit()).contains(
                 "does not establish a real quality improvement", "journey completion");
+    }
+
+    @Test
+    void j23LiveOfflineReconnectProfileMapsItsExercisedFaultKinds() throws Exception {
+        Path root = repositoryRoot();
+        var profiles = MediaTestHarness.testProfiles(root).stream()
+                .collect(Collectors.toMap(MediaTestHarness.TestProfile::id, profile -> profile));
+        var profile = profiles.get("journey-outcome-j23-live-offline-conflict-reconnect");
+        String selector = "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT"
+                + ".explorerKeepsEncryptedOfflineDraftsAcrossReloadAndReconnectsWithFreshRightsAndTypedConflicts";
+        assertThat(profile.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(profile.selectors()).containsExactly(selector);
+        assertThat(profile.sources()).contains(
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerOfflineReconnectLiveIT.java",
+                "apps/media-experience-explorer/test/dev-offline-reconnect-live-browser.mjs");
+
+        var catalog = new tools.jackson.databind.ObjectMapper().readTree(
+                root.resolve("docs/implementation/media-integration-test-census.v1.json").toFile());
+        var sourceProfile = java.util.stream.StreamSupport.stream(catalog.path("profiles").spliterator(), false)
+                .filter(candidate -> candidate.path("id").asString().equals(profile.id()))
+                .findFirst().orElseThrow();
+        List<String> faultKinds = new ArrayList<>();
+        sourceProfile.path("faultKinds").forEach(kind -> faultKinds.add(kind.asString()));
+        assertThat(faultKinds).containsExactly("denial", "conflict", "unknownAmbiguity", "restartKill");
+
+        String browserSource = Files.readString(root.resolve(
+                "apps/media-experience-explorer/test/dev-offline-reconnect-live-browser.mjs"));
+        assertThat(browserSource).contains("AUTH_EXPIRED", "ACCESS_DENIED", "REVISION_CONFLICT",
+                "OUTCOME_UNKNOWN", "restartHost", "loseResponse");
     }
 
     @Test

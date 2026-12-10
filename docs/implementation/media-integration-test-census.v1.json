@@ -1331,6 +1331,39 @@
       "evidenceLimit": "J-23 wrong-project readback negative selectors only. They do not prove a canonical project-edit route, production authority, durable effect/readback, or journey completion."
     },
     {
+      "id": "journey-outcome-j23-live-offline-conflict-reconnect",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT.explorerKeepsEncryptedOfflineDraftsAcrossReloadAndReconnectsWithFreshRightsAndTypedConflicts"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerOfflineReconnectLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+        "apps/media-experience-explorer/test/dev-offline-reconnect-live-browser.mjs",
+        "apps/media-experience-explorer/package.json",
+        "pnpm-lock.yaml",
+        "scripts/media-dev-identity-token.mjs"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16 and LocalStack S3 3.8",
+        "Loopback Media launcher and Vite Explorer process",
+        "Node.js child process",
+        "Playwright 1.63.0 with Chromium"
+      ],
+      "prerequisites": [
+        "Docker daemon",
+        "Gradle integration-tests test task",
+        "Node.js and workspace Vite package",
+        "Playwright 1.63.0 package and Chromium runtime"
+      ],
+      "assets": "Generated synthetic project edits, identities, and TEST-only DEV signing material; no customer media or owner rights statement.",
+      "safety": "Uses a fresh PostgreSQL schema and LocalStack bucket, synthetic tenant/principal IDs, and loopback-only launcher/Vite/Chromium processes. No customer data, real credentials, or external provider effect.",
+      "faultKinds": ["denial", "conflict", "unknownAmbiguity", "restartKill"],
+      "evidenceLimit": "The J-23 local browser journey exercises encrypted offline drafts, fresh token/permission denials, stale and raced revision conflicts, lost request/response UNKNOWN reconciliation, and launcher restart. Synthetic TEST authority and DEV signing do not establish production key custody, owner-backed rights, a canonical production effect, or journey completion."
+    },
+    {
       "id": "journey-outcome-j24-cli-unregistered-command-negative-fixture",
       "tier": "LOCAL_FIXTURE",
       "commandKind": "PNPM",
@@ -1506,10 +1539,6 @@
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerMasterLiveIT.java",
       "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerMasterLiveIT for J-17, J-18; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
-    },
-    {
-      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerOfflineReconnectLiveIT.java",
-      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT for J-23; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerReferenceSceneLiveIT.java",

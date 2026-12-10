@@ -288,6 +288,17 @@ export class DocumentIntelligenceSceneTextAdapter {
       throw new SceneTextAdapterError("WORKER_VERSION_NOT_ADMITTED");
     }
     if (!Array.isArray(catalog.providers)) throw new SceneTextAdapterError("PROVIDER_NOT_ADMITTED");
+    // Provider identity is the catalog key used below. An injected client can
+    // bypass the HTTP parser, so reject ambiguous duplicate keys before picking
+    // a row (the Java consumer applies the same uniqueness check).
+    const providerRefs = new Set<string>();
+    for (const candidate of catalog.providers) {
+      if (candidate === null || typeof candidate !== "object"
+        || typeof candidate.providerRef !== "string" || providerRefs.has(candidate.providerRef)) {
+        throw new SceneTextAdapterError("PROVIDER_NOT_ADMITTED");
+      }
+      providerRefs.add(candidate.providerRef);
+    }
     const provider = catalog.providers.find((candidate) => candidate !== null
       && typeof candidate === "object" && candidate.providerRef === this.policy.providerRef);
     if (!provider || provider.promotionStatus !== "ACCEPTED" || !provider.loaded || !provider.ready) {

@@ -391,6 +391,32 @@ class DubbingOrchestratorTest {
     }
 
     @Test
+    void alignmentResultBoundToPriorSourceVersionCannotExposeDubbedAudio() {
+        Fixture f = new Fixture();
+        AlignmentPort priorSourceVersion = new AlignmentPort() {
+            @Override public Capability capability(String targetLocale) { return Capability.available(); }
+            @Override public AlignmentResult align(AlignmentRequest input) {
+                AlignmentResult valid = f.alignment().align(input);
+                return new AlignmentResult(valid.tenantId(), valid.requestId(),
+                        new SourceVersion(valid.sourceVersion().artifactId(), "artifact-version-10"),
+                        valid.transcriptVersionId(), valid.targetLocale(), valid.sourceClockId(),
+                        valid.ticksPerSecond(), valid.sourceDurationTicks(), valid.segments());
+            }
+        };
+
+        DubbingResult result = new DubbingOrchestrator(f.rights, f.translation(), f.synthesis(), priorSourceVersion)
+                .dub(f.request());
+
+        assertThat(result.status()).isEqualTo(ResultStatus.OUTCOME_UNKNOWN);
+        assertThat(result.reason()).contains(Reason.INVALID_PROVIDER_RESULT);
+        assertThat(result.sourceVersion()).isEqualTo(f.request().sourceVersion());
+        assertThat(result.translationDispatched()).isTrue();
+        assertThat(result.synthesisDispatchCount()).isEqualTo(1);
+        assertThat(result.segments()).isEmpty();
+        assertThat(f.alignmentCalls).hasValue(1);
+    }
+
+    @Test
     void providerLocaleEchoMustMatchCanonicalRequestExactly() {
         Fixture f = new Fixture();
         TranslationPort mismatchedLocale = new TranslationPort() {

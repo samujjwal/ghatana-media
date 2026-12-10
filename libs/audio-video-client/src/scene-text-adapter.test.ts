@@ -265,6 +265,16 @@ describe('DocumentIntelligenceSceneTextAdapter', () => {
     expect(wrongModelClient.parse).not.toHaveBeenCalled();
   });
 
+  it('rejects duplicate provider identities before parse dispatch', async () => {
+    const admitted = catalog().providers[0];
+    const ambiguous = client({ catalog: catalog({ providers: [
+      admitted, { ...admitted, providerVersion: 'forged-version' },
+    ] }) });
+
+    await expectCode(new DocumentIntelligenceSceneTextAdapter(ambiguous, policy), 'PROVIDER_NOT_ADMITTED');
+    expect(ambiguous.parse).not.toHaveBeenCalled();
+  });
+
   it('maps parse failures to OUTCOME_UNKNOWN without exposing provider details', async () => {
     const sensitiveDetails = 'token=secret-123 customer@example.com';
     const di = client();
