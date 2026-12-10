@@ -10,6 +10,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.production.delivery.MediaDeliveryEngine.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -924,6 +927,46 @@ class MediaDeliveryEngineTest {
                 .isInstanceOf(DeliveryException.class)
                 .extracting(e -> ((DeliveryException) e).code())
                 .isEqualTo(DeliveryException.Code.IDEMPOTENCY_CONFLICT);
+    }
+
+    @Test
+    void concurrentDuplicateAcrossEngineInstancesDoesNotDispatchAgain() throws Exception {
+        Fixture f = new Fixture();
+        ExportRequest request = f.request(bytes(32));
+        CountDownLatch firstSendEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstSend = new CountDownLatch(1);
+        f.destination.afterFirstSend = () -> {
+            firstSendEntered.countDown();
+            try {
+                if (!releaseFirstSend.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("test did not release the first destination send");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("first destination send was interrupted", interrupted);
+            }
+        };
+        MediaDeliveryEngine secondEngine = new MediaDeliveryEngine(
+                f.authorization, f.destination, () -> NOW, f.operations);
+
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> f.engine.export(request));
+            assertThat(firstSendEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            var duplicate = workers.submit(() -> secondEngine.export(request));
+            DeliveryResult observedWhileDispatching = duplicate.get(5, TimeUnit.SECONDS);
+            assertThat(observedWhileDispatching.status()).isEqualTo(Status.OUTCOME_UNKNOWN);
+            assertThat(f.destination.sendCount).isEqualTo(1);
+
+            releaseFirstSend.countDown();
+            DeliveryResult confirmed = first.get(5, TimeUnit.SECONDS);
+            assertThat(confirmed.status()).isEqualTo(Status.DESTINATION_CONFIRMED);
+            assertThat(duplicate.get(5, TimeUnit.SECONDS)).isEqualTo(observedWhileDispatching);
+            assertThat(secondEngine.export(request)).isEqualTo(confirmed);
+            assertThat(f.destination.sendCount).isEqualTo(1);
+        } finally {
+            releaseFirstSend.countDown();
+        }
     }
 
     @Test
