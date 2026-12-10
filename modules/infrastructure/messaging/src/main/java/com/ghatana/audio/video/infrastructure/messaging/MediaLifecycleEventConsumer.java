@@ -31,16 +31,28 @@ public final class MediaLifecycleEventConsumer {
     private final Authorization authorization;
     private final ProjectionStore projectionStore;
     private final TerminalJobReadback terminalJobReadback;
+    private final ScopedTerminalJobReadback scopedTerminalJobReadback;
 
     public MediaLifecycleEventConsumer(
             MediaLifecycleIdentifierRedactor redactor,
             Authorization authorization,
             ProjectionStore projectionStore,
             TerminalJobReadback terminalJobReadback) {
+        this(redactor, authorization, projectionStore, terminalJobReadback, null);
+    }
+
+    /** Installs a readback path that requires a fresh operation-specific workspace membership scope. */
+    public MediaLifecycleEventConsumer(
+            MediaLifecycleIdentifierRedactor redactor,
+            Authorization authorization,
+            ProjectionStore projectionStore,
+            TerminalJobReadback terminalJobReadback,
+            ScopedTerminalJobReadback scopedTerminalJobReadback) {
         this.redactor = Objects.requireNonNull(redactor, "redactor");
         this.authorization = Objects.requireNonNull(authorization, "authorization");
         this.projectionStore = Objects.requireNonNull(projectionStore, "projectionStore");
         this.terminalJobReadback = Objects.requireNonNull(terminalJobReadback, "terminalJobReadback");
+        this.scopedTerminalJobReadback = scopedTerminalJobReadback;
     }
 
     /**
@@ -200,11 +212,53 @@ public final class MediaLifecycleEventConsumer {
             return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
         }
         TerminalJobSnapshot value = snapshot.orElseThrow();
+        return terminalResult(value);
+    }
+
+    /**
+     * Reads terminal truth through a caller-provided, canonical job authority using an exact current
+     * TERMINAL_JOB_READBACK membership scope. The aggregate reference is already redacted by the public event ABI.
+     */
+    public TerminalReadbackResult readTerminalJob(Scope scope, String publicAggregateRef) {
+        Objects.requireNonNull(scope, "scope");
+        if (!scope.hasCurrentMembership(Operation.TERMINAL_JOB_READBACK, Instant.now())) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
+        }
+        if (publicAggregateRef == null || !publicAggregateRef.matches("r1_[0-9a-f]{64}")) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
+        }
+        if (scopedTerminalJobReadback == null) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
+        }
+        final Optional<TerminalJobSnapshot> snapshot;
+        try {
+            snapshot = scopedTerminalJobReadback.read(scope, publicAggregateRef);
+        } catch (MediaNativeLifecycleFeedContracts.FeedException deniedOrUnavailable) {
+            return new TerminalReadbackResult(
+                    deniedOrUnavailable.failure() == MediaNativeLifecycleFeedContracts.Failure.FORBIDDEN
+                            ? TerminalReadbackDisposition.DENIED : TerminalReadbackDisposition.UNAVAILABLE,
+                    null, 0);
+        } catch (RuntimeException unavailable) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
+        }
+        if (snapshot == null || snapshot.isEmpty()) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.UNAVAILABLE, null, 0);
+        }
+        return terminalResult(snapshot.orElseThrow());
+    }
+
+    private static TerminalReadbackResult terminalResult(TerminalJobSnapshot value) {
+        if (value.status() == LogicalJobStatus.OUTCOME_UNKNOWN
+                || value.status() == LogicalJobStatus.RECONCILING) {
+            return new TerminalReadbackResult(TerminalReadbackDisposition.OUTCOME_UNKNOWN,
+                    value.status(), value.version());
+        }
         if (value.status() != LogicalJobStatus.COMPLETED
                 && value.status() != LogicalJobStatus.PARTIALLY_SUCCEEDED
                 && value.status() != LogicalJobStatus.FAILED
                 && value.status() != LogicalJobStatus.CANCELLED) {
-            return new TerminalReadbackResult(TerminalReadbackDisposition.NOT_TERMINAL, null, value.version());
+            return new TerminalReadbackResult(TerminalReadbackDisposition.NOT_TERMINAL,
+                    value.status(), value.version());
         }
         return new TerminalReadbackResult(TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED,
                 value.status(), value.version());
@@ -336,8 +390,15 @@ public final class MediaLifecycleEventConsumer {
         Optional<TerminalJobSnapshot> read(String consumerPrincipal, String tenantId, String redactedJobRef);
     }
 
+    @FunctionalInterface
+    public interface ScopedTerminalJobReadback {
+        Optional<TerminalJobSnapshot> read(Scope scope, String publicAggregateRef);
+    }
+
     public enum ProjectionDisposition { APPLIED, DUPLICATE, OUT_OF_ORDER, CONFLICTING_REPLAY }
-    public enum TerminalReadbackDisposition { TERMINAL_READBACK_CONFIRMED, NOT_TERMINAL, UNAVAILABLE }
+    public enum TerminalReadbackDisposition {
+        TERMINAL_READBACK_CONFIRMED, NOT_TERMINAL, OUTCOME_UNKNOWN, DENIED, UNAVAILABLE
+    }
     public enum Failure { INVALID_ABI, FORBIDDEN, UNAVAILABLE, CONSUMPTION_UNKNOWN, CONFLICTING_REPLAY }
     public record Observation(ProjectionDisposition disposition,
             MediaPublicLifecycleEvent.AppendFinality appendFinality,

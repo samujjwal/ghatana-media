@@ -28,6 +28,8 @@ import java.util.ServiceLoader;
 final class MediaNativeLifecycleFeedService implements AutoCloseable {
     private static final String GROUP = "media.lifecycle.v1";
     private static final Set<String> TERMINAL_JOB_STATES = Set.of("COMPLETED", "FAILED", "CANCELLED");
+    private static final Set<String> READABLE_JOB_STATES = Set.of(
+            "ACCEPTED", "RUNNING", "OUTCOME_UNKNOWN", "COMPLETED", "FAILED", "CANCELLED");
     private final Store store;
     private final Policy policy;
     private final Clock clock;
@@ -154,8 +156,9 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         if (readback == null || !aggregateRef.equals(readback.aggregateRef())) {
             throw new FeedException(Failure.NOT_FOUND, "lifecycle reference was not found for this principal");
         }
-        if (!readback.terminal() || !TERMINAL_JOB_STATES.contains(readback.jobState())) {
-            throw new FeedException(Failure.UNAVAILABLE, "lifecycle store returned a noncanonical terminal readback");
+        boolean expectedTerminal = TERMINAL_JOB_STATES.contains(readback.jobState());
+        if (!READABLE_JOB_STATES.contains(readback.jobState()) || readback.terminal() != expectedTerminal) {
+            throw new FeedException(Failure.UNAVAILABLE, "lifecycle store returned a noncanonical job readback");
         }
         return new Authorized<>(readback, authority);
     }

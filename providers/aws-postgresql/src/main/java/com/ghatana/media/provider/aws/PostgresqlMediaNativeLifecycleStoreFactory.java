@@ -40,6 +40,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFactory {
     private static final String FAMILY = "media.lifecycle.v1";
     private static final String REVISION = "media-native-feed-record-v1";
+    private static final java.util.Set<String> READABLE_JOB_STATES = java.util.Set.of(
+            "ACCEPTED", "RUNNING", "OUTCOME_UNKNOWN", "COMPLETED", "FAILED", "CANCELLED");
+    private static final java.util.Set<String> TERMINAL_JOB_STATES = java.util.Set.of(
+            "COMPLETED", "FAILED", "CANCELLED");
     private static final Duration TOKEN_LIFETIME = Duration.ofMinutes(15);
     private static final java.util.Set<String> P1_TYPES = java.util.Set.of(
             "media.upload.started", "media.artifact.completed", "media.job.accepted",
@@ -400,12 +404,14 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                         if (row.next()) throw unavailable("canonical lifecycle alias index is ambiguous");
                     }
                 }
-                boolean terminal = java.util.Set.of("COMPLETED", "FAILED", "CANCELLED").contains(status);
-                if (!terminal) throw new FeedException(Failure.NOT_FOUND, "job has no canonical terminal readback");
+                if (!READABLE_JOB_STATES.contains(status)) {
+                    throw unavailable("canonical job readback has an unsupported status");
+                }
+                boolean terminal = TERMINAL_JOB_STATES.contains(status);
                 Map<String, Object> transcodeResult = "TRANSCODE".equals(jobType) && "COMPLETED".equals(status)
                         ? persistedTranscodeResult(connection, scope.tenantId(), canonicalJobId, resultJson) : Map.of();
                 requireScope(scope, Operation.TERMINAL_JOB_READBACK);
-                return new JobReadback(aggregateRef, status, version, true, transcodeResult);
+                return new JobReadback(aggregateRef, status, version, terminal, transcodeResult);
             } catch (FeedException failure) {
                 throw failure;
             } catch (SQLException failure) {

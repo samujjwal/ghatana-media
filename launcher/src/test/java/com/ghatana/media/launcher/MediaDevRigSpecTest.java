@@ -59,8 +59,7 @@ class MediaDevRigSpecTest {
         assertThat(parsed.bones()).hasSize(2);
         assertThat(parsed.specSha256()).matches("[0-9a-f]{64}");
         SpatialRigEngine.Rig rig = parsed.rig("tenant-a", "r1");
-        assertThat(rig.sourceVersions()).extracting(SpatialRigEngine.SourceVersionRef::artifactId)
-                .containsExactly("authored-rig-spec");
+        assertThat(rig.sourceVersions()).as("inline specs do not claim registered source versions").isEmpty();
         assertThat(parsed.time(7)).isEqualTo(SpatialRigEngine.RationalTime.of(7, 24));
         assertThat(rig.coordinateFrame().identity()).isEqualTo("urn:media:frame:glb@v1");
         assertThat(rig.coordinateFrame().handedness()).isEqualTo(SpatialRigEngine.Handedness.RIGHT_HANDED);

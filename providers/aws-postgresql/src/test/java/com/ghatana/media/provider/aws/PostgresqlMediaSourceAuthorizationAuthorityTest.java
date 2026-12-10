@@ -866,6 +866,30 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void maximumLengthOpaqueVersionPersistsSeparatelyFromDigestInSourceAndDecisionRows() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-source-version-max";
+            String principal = "principal-a";
+            String artifact = "artifact-max-version";
+            String versionId = "v" + "x".repeat(127);
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(
+                    register(tenant, principal, artifact, versionId, DIGEST, principal), actor);
+
+            assertThat(fixture.administration().record(tenant, artifact, versionId))
+                    .hasValueSatisfying(record -> {
+                        assertThat(record.sourceVersion()).isEqualTo(versionId);
+                        assertThat(record.sourceSha256()).isEqualTo(DIGEST);
+                    });
+            var resolved = fixture.authority().resolve(
+                    request(tenant, principal, artifact, versionId, DIGEST), actor);
+            assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(sourceVersionForDecision(fixture.state(), tenant, resolved.evidence().decisionId()))
+                    .isEqualTo(versionId);
+        }
+    }
+
+    @Test
     void historicalDigestRowsRemainUnmappedAndFailClosedForOpaqueVersionIds() throws Exception {
         try (Fixture fixture = openFixture()) {
             String tenant = "tenant-legacy-source-version";

@@ -53,6 +53,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RecoveryCursor;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
@@ -67,6 +68,12 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationStageSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOutputVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationStageResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeStageDisposition;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOutputRegistrationReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind;
 import com.ghatana.media.runtime.MediaModalityContracts;
@@ -321,6 +328,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final ConcurrentMap<String, StreamControl> activeStreams = new ConcurrentHashMap<>();
     /** Serializes provider dispatch and persisted cursor updates for each stream session. */
     private final ConcurrentMap<String, Object> streamOperationLocks = new ConcurrentHashMap<>();
+    /** A close fence is installed before waiting for the session lock held by an active frame. */
+    private final Set<String> closingStreams = ConcurrentHashMap.newKeySet();
+    /** The raw provider future lets an authorized close request cancel in-flight work promptly. */
+    private final ConcurrentMap<String, CompletableFuture<StreamAck>> activeStreamFrames =
+            new ConcurrentHashMap<>();
     private final Semaphore concurrency;
     private final AtomicInteger recorderRenderThreadSequence = new AtomicInteger();
     private static final int SOURCE_RIGHTS_CHECK_CONCURRENCY = 8;
@@ -1197,6 +1209,39 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId);
+    }
+
+    /** Owner/workspace-scoped immutable upload commit receipt for a registered creative output. */
+    Optional<MediaRuntimeContracts.UploadReceipt> creativeUploadReceipt(
+            String tenantId, String principalId, String workspaceId, String idempotencyKey) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        if (workspaceId == null || workspaceId.isBlank() || idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("creative upload receipt requires owner, workspace and idempotency key");
+        }
+        final Optional<MediaRuntimeContracts.UploadReceipt> receipt;
+        try {
+            receipt = artifactStore.findUploadReceipt(tenantId, principalId, idempotencyKey);
+        } catch (UnsupportedOperationException unsupported) {
+            return Optional.empty();
+        }
+        if (receipt.isEmpty()) return Optional.empty();
+        var value = receipt.get();
+        if (!value.session().tenantId().equals(tenantId)
+                || !value.session().principalId().equals(principalId)
+                || !value.idempotencyKey().equals(idempotencyKey)
+                || value.session().status() != UploadStatus.COMPLETED) {
+            return Optional.empty();
+        }
+        MediaArtifact artifact = value.artifact().orElse(null);
+        if (artifact == null || !value.artifactId().equals(artifact.artifactId())
+                || !artifactWorkspaceId(tenantId, principalId, artifact.artifactId(), artifact.versionId())
+                        .filter(workspaceId::equals).isEmpty()
+                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, value.session().uploadId())
+                        .filter(workspaceId::equals).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(value);
     }
 
     WorkspaceBoundSourceUse authorizeProjectRenderSourceUse(
@@ -2260,10 +2305,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
         if (config.productionLike()) throw new SecurityException("production reconciliation is not admitted");
-        if (workloadDelegation != null) {
-            throw new SecurityException("Shared has no admitted operation scope for this typed transcode route");
-        }
         if (!jobStore.durable()) throw new IllegalStateException("durable reconciliation is unavailable");
+        MediaSharedJobReconciliationPolicy reconciliationPolicy =
+                new MediaSharedJobReconciliationPolicy(sharedPolicyRuntime, clock);
+        MediaSharedJobReconciliationPolicy.Authorization initialOperationAuthority =
+                reconciliationPolicy.requireCurrent(authenticated, request.jobId(), request.requestId(), null);
         ProcessingJob job = jobStore.find(authenticated.tenantId(), request.jobId()).orElse(null);
         if (job == null || !job.principalId().equals(authenticated.principalId())) {
             throw new SecurityException("job is not available in the authenticated caller scope");
@@ -2295,6 +2341,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 if (!attempt.tenantId().equals(job.tenantId())) missingAttemptBindings.add("attempt-tenant");
                 if (!attempt.jobId().equals(job.jobId())) missingAttemptBindings.add("attempt-job");
                 if (!attempt.requestId().equals(job.requestId())) missingAttemptBindings.add("attempt-request");
+                if (!attempt.providerId().equals(job.providerId())) missingAttemptBindings.add("attempt-provider");
+                if (snapshot != null && !("sha256:" + attempt.requestFingerprint())
+                        .equals(snapshot.originalSubmissionFingerprint())) {
+                    missingAttemptBindings.add("attempt-fingerprint");
+                }
                 if (attempt.executionKind() != AttemptExecutionKind.PROVIDER) missingAttemptBindings.add("attempt-kind");
                 if (attempt.finality() != AttemptFinality.UNKNOWN && attempt.finality() != AttemptFinality.SUCCEEDED) {
                     missingAttemptBindings.add("attempt-finality");
@@ -2313,6 +2364,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt> prior =
                     jobStore.findCurrentTranscodeReconciliation(command, snapshot, attempt);
             if (prior.isPresent() && "SUCCEEDED".equals(prior.orElseThrow().outcome())) {
+                reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                        request.requestId(), initialOperationAuthority.policyVersion());
                 return transcodeReconciliationResponse(prior.orElseThrow(), request.jobId());
             }
             existingReceipt = prior.orElse(null);
@@ -2328,7 +2381,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (transcodeProfileAuthority == null || sourceAuthorizationAuthority == null
                     || !transcodeProfileAuthority.ready() || !sourceAuthorizationAuthority.ready()
                     || !artifactStore.durable() || !jobStore.durable()) {
-                if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+                if (existingReceipt != null) {
+                    reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                            request.requestId(), initialOperationAuthority.policyVersion());
+                    return transcodeReconciliationResponse(existingReceipt, request.jobId());
+                }
                 throw new IllegalStateException("reconciliation authority is unavailable");
             }
 
@@ -2383,8 +2440,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new SecurityException("source consent is not current");
             }
 
-            ProviderAttemptObservation observation = provider.reconcileAttempt(attempt.query())
-                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+            ProviderAttemptObservation observation = awaitProviderFinalityObservation(
+                    provider.reconcileAttempt(attempt.query()));
             if (observation == null || !observation.query().equals(attempt.query())
                     || !observation.providerReceiptId().equals(attempt.providerReceiptId())
                     || observation.finality() != AttemptFinality.SUCCEEDED
@@ -2461,9 +2518,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             var staged = artifactStore.stageReconciledDeliveryPackage(
                     job.tenantId(), job.principalId(), upload.uploadId());
+            reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                    request.requestId(), initialOperationAuthority.policyVersion());
             var finalReceipt = jobStore.finalizeReconciledTranscode(command, snapshot, attempt,
                     observation, artifactStore, staged, request.requestId(),
                     (context, sha256, bytes) -> {
+                        reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                                request.requestId(), initialOperationAuthority.policyVersion());
                         var currentProfile = transcodeProfileAuthority.revalidate(profile,
                                 snapshot.inputs(), authenticated);
                         if (!currentTranscodeProfileMatches(currentProfile, snapshot, reservation)) {
@@ -2512,11 +2573,22 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         return currentRights.evidence().rightsDecisionId();
                     });
             return transcodeReconciliationResponse(finalReceipt, request.jobId());
+        } catch (MediaSharedJobReconciliationPolicy.DeniedException
+                | MediaSharedJobReconciliationPolicy.UnavailableException currentPolicyFailure) {
+            throw currentPolicyFailure;
         } catch (SecurityException denied) {
-            if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            if (existingReceipt != null) {
+                reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                        request.requestId(), initialOperationAuthority.policyVersion());
+                return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            }
             throw denied;
         } catch (Exception unavailable) {
-            if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            if (existingReceipt != null) {
+                reconciliationPolicy.requireCurrent(authenticated, job.jobId(),
+                        request.requestId(), initialOperationAuthority.policyVersion());
+                return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            }
             StackTraceElement[] trace = unavailable.getStackTrace();
             String failureSite = trace.length == 0 ? "unknown"
                     : trace[0].getClassName() + "." + trace[0].getMethodName() + ":" + trace[0].getLineNumber();
@@ -2545,6 +2617,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && reservation.profileDecisionRef().equals(decision.decisionRef())
                 && decision.admitsBudget(reservation.maximumInputBytes(), reservation.maximumOutputBytes(),
                         reservation.maximumAttempts(), reservation.maximumCostUnits(), decision.maximumDurationMs());
+    }
+
+    static ProviderAttemptObservation awaitProviderFinalityObservation(
+            CompletableFuture<ProviderAttemptObservation> observation)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        try {
+            return observation.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        }
     }
 
     private Map<String, Object> transcodeReconciliationResponse(
@@ -2726,14 +2809,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             transportFingerprint = canonicalRenderSubmissionFingerprint(
                     request.canonicalRequest(), request.directRequestFields(), authenticated);
         } catch (RuntimeException invalid) {
-            return Map.of(
-                    "outcome", "REJECTED",
-                    "operationRef", RenderSubmissionSnapshot.OPERATION_REF,
-                    "operationVersion", 1,
-                    "requestId", request.requestId(),
-                    "observedAt", clock.instant().toString(),
-                    "error", Map.of("code", "INVALID_REQUEST",
-                            "message", "canonical submit-render request could not be fingerprinted"));
+            throw new IllegalArgumentException(
+                    "canonical submit-render request could not be fingerprinted before admission", invalid);
         }
         if (!jobStore.durable()) {
             return canonicalRenderRejection(request, transportFingerprint, "DURABLE_STORE_UNAVAILABLE",
@@ -3442,14 +3519,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private Map<String, Object> canonicalRenderUnknown(
             MediaCanonicalJobSubmitRequest request, String fingerprint, String message) {
+        String uncertaintyReason = message == null || message.isBlank()
+                ? "canonical submit-render outcome could not be verified"
+                : message.length() <= 256 ? message : message.substring(0, 256);
         return Map.of(
                 "outcome", "UNKNOWN_OUTCOME",
-                "operationRef", RenderSubmissionSnapshot.OPERATION_REF,
+                "operationRef", "media.operation.job.submit.v1",
                 "operationVersion", 1,
                 "requestId", request.requestId(),
                 "requestFingerprint", fingerprint,
                 "observedAt", clock.instant().toString(),
-                "error", Map.of("code", "DURABLE_OUTCOME_UNKNOWN", "message", message));
+                "uncertaintyReason", uncertaintyReason);
     }
 
     private List<MediaArtifact> resolveExactRenderSourceArtifacts(
@@ -6079,6 +6159,1102 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return owned;
     }
 
+    /** Creates/replays a DEV_ONLY canonical creative job after its caller has resolved current operation authority. */
+    ProcessingJob createCreativeOperationJob(
+            CreativeOperationSubmissionSnapshot snapshot, AuthenticatedPrincipal authenticated, String workspaceId) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(snapshot, "snapshot");
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        if (!jobStore.durable() || !jobStore.supportsAtomicAcceptedLifecycleEvent()) {
+            throw new CreativeOperationStoreUnavailableException();
+        }
+        if (!authenticated.tenantId().equals(snapshot.tenantId())
+                || !authenticated.principalId().equals(snapshot.principalId())
+                || workspaceId == null || !workspaceId.equals(snapshot.workspaceId())) {
+            throw new SecurityException("creative operation snapshot does not match the verified actor and workspace");
+        }
+        List<MediaArtifact> sources = new ArrayList<>();
+        for (var stage : snapshot.stages()) {
+            for (var input : stage.inputs()) {
+                if (input.artifactId().isBlank()) continue;
+                MediaArtifactVersionReference exactInput = new MediaArtifactVersionReference(
+                        input.artifactId(), input.versionId());
+                MediaArtifact source = artifact(snapshot.tenantId(), snapshot.principalId(), exactInput)
+                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "CREATIVE_INPUT"));
+                if (!source.artifactId().equals(input.artifactId())
+                        || !source.versionId().equals(input.versionId())
+                        || !source.sha256().equals(input.sha256().substring("sha256:".length()))
+                        || !source.contentType().equalsIgnoreCase(input.mediaType())) {
+                    throw new SecurityException("creative operation input does not match its exact immutable source version");
+                }
+                sources.add(source);
+            }
+        }
+        if (sources.isEmpty()) throw new IllegalArgumentException("creative operation requires an exact source artifact version");
+        String eventClassification = sources.stream().map(MediaArtifact::classification)
+                .map(MediaRuntime::acceptedEventClassification)
+                .max(Comparator.comparingInt(value -> DataClassification.valueOf(value).ordinal()))
+                .orElse(DataClassification.INTERNAL.name());
+        Instant acceptedAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        ProcessingJob candidate = new ProcessingJob(
+                UUID.randomUUID().toString(), snapshot.requestId(), snapshot.tenantId(), snapshot.principalId(), "",
+                JobType.RENDER, "", JobStatus.ACCEPTED, acceptedAt, null, null, Map.of(), "", 1, "",
+                snapshot.requestFingerprint(), snapshot.operationRef(), snapshot.operationVersion());
+        MediaLifecycleEvent acceptedEvent = new MediaLifecycleEvent(
+                "media:media.job.accepted:" + candidate.jobId() + ":" + candidate.version(),
+                "media.job.accepted", candidate.tenantId(), candidate.principalId(), snapshot.requestId(),
+                snapshot.requestId(), "processing-job", candidate.jobId(), candidate.version(), eventClassification,
+                acceptedAt, Map.of("jobId", candidate.jobId(), "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
+        return jobStore.createCreativeOperationJob(candidate, snapshot.requestFingerprint(), snapshot,
+                acceptedEvent, workspaceId);
+    }
+
+    static final class CreativeOperationStoreUnavailableException extends RuntimeException {
+        CreativeOperationStoreUnavailableException() {
+            super("creative operation requires the existing durable Media job and lifecycle store");
+        }
+    }
+
+    Optional<CreativeOperationSubmissionSnapshot> creativeOperationSnapshot(
+            String tenantId, String principalId, String workspaceId, String jobId) {
+        ensureOpen();
+        ProcessingJob job = jobStore.find(tenantId, jobId)
+                .filter(value -> value.tenantId().equals(tenantId)
+                        && value.principalId().equals(principalId)
+                        && value.jobType() == JobType.RENDER
+                        && CreativeOperationSubmissionSnapshot.supportedJobOperation(
+                                value.canonicalTargetOperationRef(),
+                                value.canonicalTargetOperationVersion() == null
+                                        ? -1L : value.canonicalTargetOperationVersion()))
+                .orElse(null);
+        if (job == null) return Optional.empty();
+        CreativeOperationSubmissionSnapshot snapshot = jobStore
+                .findCreativeOperationSubmissionSnapshot(tenantId, jobId).orElse(null);
+        if (snapshot == null || !snapshot.workspaceId().equals(workspaceId)
+                || !snapshot.requestId().equals(job.requestId())
+                || !snapshot.requestFingerprint().equals(job.requestFingerprint())
+                || !snapshot.tenantId().equals(tenantId) || !snapshot.principalId().equals(principalId)
+                || !snapshot.operationRef().equals(job.canonicalTargetOperationRef())
+                || !Long.valueOf(snapshot.operationVersion()).equals(job.canonicalTargetOperationVersion())) {
+            return Optional.empty();
+        }
+        if (!workspaceId.equals(jobStore.lifecycleWorkspaceId(tenantId, jobId).orElse(null))) {
+            return Optional.empty();
+        }
+        return Optional.of(snapshot);
+    }
+
+    Optional<ProcessingJob> claimCreativeOperationJob(ProcessingJob observed) {
+        Objects.requireNonNull(observed, "observed");
+        if (observed.jobType() != JobType.RENDER
+                || !CreativeOperationSubmissionSnapshot.supportedJobOperation(
+                        observed.canonicalTargetOperationRef(),
+                        observed.canonicalTargetOperationVersion() == null
+                                ? -1L : observed.canonicalTargetOperationVersion())) {
+            throw new SecurityException("durable creative claim is limited to the fixed creative operation allowlist");
+        }
+        CreativeOperationSubmissionSnapshot acceptedSnapshot = jobStore
+                .findCreativeOperationSubmissionSnapshot(observed.tenantId(), observed.jobId()).orElse(null);
+        if (acceptedSnapshot == null || !acceptedSnapshot.requestId().equals(observed.requestId())
+                || !acceptedSnapshot.requestFingerprint().equals(observed.requestFingerprint())
+                || !acceptedSnapshot.principalId().equals(observed.principalId())
+                || !acceptedSnapshot.operationRef().equals(observed.canonicalTargetOperationRef())
+                || !Long.valueOf(acceptedSnapshot.operationVersion()).equals(observed.canonicalTargetOperationVersion())
+                || !acceptedSnapshot.workspaceId().equals(jobStore.lifecycleWorkspaceId(
+                        observed.tenantId(), observed.jobId()).orElse(null))) {
+            throw new SecurityException("durable creative claim does not match its retained canonical snapshot");
+        }
+        Duration leaseDuration = config.creativeOperationLeaseDuration();
+        Instant now = clock.instant();
+        if (observed.status() != JobStatus.ACCEPTED && observed.status() != JobStatus.RUNNING) {
+            return Optional.empty();
+        }
+        if (observed.status() == JobStatus.RUNNING
+                && observed.result().get("creativeExecutionLeaseExpiresAtEpochMs") instanceof Number expiry
+                && expiry.longValue() > now.toEpochMilli()) {
+            return Optional.empty();
+        }
+        String claimId = UUID.randomUUID().toString();
+        Map<String, Object> claim = Map.of("creativeOperationOutcome", "PROCESSING",
+                "creativeExecutionClaimId", claimId,
+                "creativeExecutionLeaseExpiresAtEpochMs", now.plus(leaseDuration).toEpochMilli());
+        ProcessingJob running = new ProcessingJob(observed.jobId(), observed.requestId(), observed.tenantId(),
+                observed.principalId(), observed.artifactId(), observed.jobType(), observed.providerId(),
+                JobStatus.RUNNING, observed.createdAt(), observed.startedAt() == null ? now : observed.startedAt(),
+                null, claim, "", observed.version() + 1, observed.expectedArtifactVersion(),
+                observed.requestFingerprint(), observed.canonicalTargetOperationRef(),
+                observed.canonicalTargetOperationVersion());
+        try {
+            return Optional.of(jobStore.update(observed, running));
+        } catch (RuntimeException concurrentClaim) {
+            ProcessingJob current = jobStore.find(observed.tenantId(), observed.jobId()).orElse(null);
+            if (current != null && current.status() == JobStatus.RUNNING) return Optional.empty();
+            throw concurrentClaim;
+        }
+    }
+
+    ProcessingJob startCreativeOperationJob(ProcessingJob accepted) {
+        return claimCreativeOperationJob(accepted)
+                .orElseThrow(() -> new IllegalStateException("creative operation already has a live durable execution claim"));
+    }
+
+    ProcessingJob retryCreativeOperationJobAfterNoOutput(ProcessingJob current) {
+        requireCurrentCreativeClaim(current);
+        ProcessingJob accepted = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.ACCEPTED, current.createdAt(), null, null,
+                Map.of("creativeOperationOutcome", "RETRYABLE_NO_OUTPUT"), "", current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint(), current.canonicalTargetOperationRef(),
+                current.canonicalTargetOperationVersion());
+        return jobStore.update(current, accepted);
+    }
+
+    ProcessingJob releaseCreativeOperationClaimForRecovery(ProcessingJob current) {
+        requireCurrentCreativeClaim(current);
+        Map<String, Object> result = new LinkedHashMap<>(current.result());
+        result.put("creativeOperationOutcome", "RECOVERY_REQUIRED");
+        result.put("creativeExecutionLeaseExpiresAtEpochMs", clock.instant().toEpochMilli());
+        ProcessingJob recoverable = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.RUNNING, current.createdAt(), current.startedAt(), null, result, "", current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint(), current.canonicalTargetOperationRef(),
+                current.canonicalTargetOperationVersion());
+        return jobStore.update(current, recoverable);
+    }
+
+    ProcessingJob failCreativeOperationJob(ProcessingJob current, String failureCode) {
+        requireCurrentCreativeClaim(current);
+        String code = failureCode == null ? "CREATIVE_OPERATION_FAILED"
+                : failureCode.replaceAll("[^A-Z0-9_:-]", "_");
+        ProcessingJob failed = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.FAILED, current.createdAt(), current.startedAt(), clock.instant(),
+                Map.of("creativeOperationOutcome", "FAILED"), code, current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint(), current.canonicalTargetOperationRef(),
+                current.canonicalTargetOperationVersion());
+        return jobStore.update(current, failed);
+    }
+
+    private static void requireCurrentCreativeClaim(ProcessingJob current) {
+        if (current == null || current.status() != JobStatus.RUNNING
+                || current.jobType() != JobType.RENDER
+                || !CreativeOperationSubmissionSnapshot.supportedJobOperation(
+                        current.canonicalTargetOperationRef(),
+                        current.canonicalTargetOperationVersion() == null
+                                ? -1L : current.canonicalTargetOperationVersion())
+                || !(current.result().get("creativeExecutionClaimId") instanceof String claimId)
+                || claimId.isBlank()) {
+            throw new IllegalStateException("creative job transition requires its current durable execution claim");
+        }
+    }
+
+    ProcessingJob markCreativeOperationUnknown(ProcessingJob current) {
+        if (current.status() == JobStatus.RUNNING) requireCurrentCreativeClaim(current);
+        if (current.status() != JobStatus.ACCEPTED && current.status() != JobStatus.RUNNING) return current;
+        ProcessingJob unknown = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.OUTCOME_UNKNOWN, current.createdAt(), current.startedAt(), clock.instant(),
+                Map.of("creativeOperationOutcome", "UNKNOWN_OUTCOME"), "", current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint(), current.canonicalTargetOperationRef(),
+                current.canonicalTargetOperationVersion());
+        try {
+            return jobStore.update(current, unknown);
+        } catch (RuntimeException uncertain) {
+            return jobStore.find(current.tenantId(), current.jobId()).orElse(current);
+        }
+    }
+
+    ProcessingJob markCreativeOperationUnknown(ProcessingJob current,
+            CreativeOperationSubmissionSnapshot snapshot, List<CreativeOperationStageResult> stageResults) {
+        if (current.status() == JobStatus.RUNNING) requireCurrentCreativeClaim(current);
+        if (current.status() != JobStatus.ACCEPTED && current.status() != JobStatus.RUNNING) return current;
+        Objects.requireNonNull(snapshot, "snapshot");
+        stageResults = List.copyOf(Objects.requireNonNull(stageResults, "stageResults"));
+        CreativeOperationSubmissionSnapshot retainedSnapshot = jobStore
+                .findCreativeOperationSubmissionSnapshot(current.tenantId(), current.jobId()).orElse(null);
+        if (retainedSnapshot == null || !retainedSnapshot.equals(snapshot)
+                || current.jobType() != JobType.RENDER
+                || !current.requestId().equals(snapshot.requestId())
+                || !current.requestFingerprint().equals(snapshot.requestFingerprint())
+                || !current.tenantId().equals(snapshot.tenantId())
+                || !current.principalId().equals(snapshot.principalId())
+                || !Objects.equals(current.canonicalTargetOperationRef(), snapshot.operationRef())
+                || !Objects.equals(current.canonicalTargetOperationVersion(), snapshot.operationVersion())
+                || !snapshot.workspaceId().equals(jobStore.lifecycleWorkspaceId(
+                        current.tenantId(), current.jobId()).orElse(null))) {
+            throw new SecurityException("creative UNKNOWN disposition does not match its retained canonical job snapshot");
+        }
+        if (stageResults.size() != snapshot.stages().size()) {
+            throw new IllegalArgumentException("creative UNKNOWN disposition must name every accepted stage in order");
+        }
+        if (stageResults.stream().allMatch(result -> result.disposition() == CreativeStageDisposition.NOT_ADMITTED)) {
+            throw new IllegalArgumentException(
+                    "a known no-effect NOT_ADMITTED result must use the canonical refusal transition");
+        }
+        for (int index = 0; index < stageResults.size(); index++) {
+            var expected = snapshot.stages().get(index);
+            var result = stageResults.get(index);
+            if (!expected.operationRef().equals(result.operationRef())
+                    || expected.operationVersion() != result.operationVersion()) {
+                throw new IllegalArgumentException("creative UNKNOWN result stage does not match its accepted operation");
+            }
+            if (result.disposition() == CreativeStageDisposition.SUCCEEDED) {
+                throw new IllegalArgumentException(
+                        "partial successful stages require their exact outputs to be committed before job completion");
+            }
+        }
+        List<Map<String, Object>> retained = stageResults.stream().map(stage -> Map.<String, Object>of(
+                "operationRef", stage.operationRef(), "operationVersion", stage.operationVersion(),
+                "disposition", stage.disposition().name(), "outputs", stage.outputs(),
+                "operationResult", stage.operationResult())).toList();
+        ProcessingJob unknown = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.OUTCOME_UNKNOWN, current.createdAt(), current.startedAt(), clock.instant(),
+                Map.of("creativeOperationOutcome", "UNKNOWN_OUTCOME", "creativeOperationStageResults", retained,
+                        "creativeOperationSnapshotVersion", snapshot.version(), "outputVersionRefs", List.of()), "",
+                current.version() + 1, current.expectedArtifactVersion(), current.requestFingerprint(),
+                current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
+        try {
+            return jobStore.update(current, unknown);
+        } catch (RuntimeException uncertain) {
+            return jobStore.find(current.tenantId(), current.jobId()).orElse(current);
+        }
+    }
+
+    /** Persists a confirmed no-effect refusal of every accepted stage as a terminal NOT_ADMITTED result. */
+    ProcessingJob rejectCreativeOperationJob(ProcessingJob current,
+            CreativeOperationSubmissionSnapshot snapshot, List<CreativeOperationStageResult> stageResults,
+            String reasonCode) {
+        Objects.requireNonNull(current, "current");
+        Objects.requireNonNull(snapshot, "snapshot");
+        stageResults = List.copyOf(Objects.requireNonNull(stageResults, "stageResults"));
+        if (current.status() != JobStatus.ACCEPTED && current.status() != JobStatus.FAILED) {
+            throw new IllegalStateException("creative NOT_ADMITTED result requires an accepted no-effect job");
+        }
+        CreativeOperationSubmissionSnapshot retained = jobStore
+                .findCreativeOperationSubmissionSnapshot(current.tenantId(), current.jobId()).orElse(null);
+        if (retained == null || !retained.samePersistedValue(snapshot)
+                || current.jobType() != JobType.RENDER
+                || !current.requestId().equals(snapshot.requestId())
+                || !current.requestFingerprint().equals(snapshot.requestFingerprint())
+                || !current.tenantId().equals(snapshot.tenantId())
+                || !current.principalId().equals(snapshot.principalId())
+                || !Objects.equals(current.canonicalTargetOperationRef(), snapshot.operationRef())
+                || !Objects.equals(current.canonicalTargetOperationVersion(), snapshot.operationVersion())
+                || !snapshot.workspaceId().equals(jobStore.lifecycleWorkspaceId(
+                        current.tenantId(), current.jobId()).orElse(null))) {
+            throw new SecurityException("creative NOT_ADMITTED result does not match its retained canonical job snapshot");
+        }
+        if (stageResults.size() != snapshot.stages().size()) {
+            throw new IllegalArgumentException("creative NOT_ADMITTED result must name every accepted stage in order");
+        }
+        List<Map<String, Object>> retainedStageResults = new ArrayList<>();
+        for (int index = 0; index < stageResults.size(); index++) {
+            var expected = snapshot.stages().get(index);
+            var result = stageResults.get(index);
+            if (!expected.operationRef().equals(result.operationRef())
+                    || expected.operationVersion() != result.operationVersion()
+                    || result.disposition() != CreativeStageDisposition.NOT_ADMITTED
+                    || !result.outputs().isEmpty() || !result.operationResult().isEmpty()
+                    || result.outputRegistrationReceipt() != null) {
+                throw new IllegalArgumentException(
+                        "creative NOT_ADMITTED result must contain one exact no-effect disposition per stage");
+            }
+            retainedStageResults.add(Map.of("operationRef", result.operationRef(),
+                    "operationVersion", result.operationVersion(), "disposition", result.disposition().name(),
+                    "outputs", List.of(), "operationResult", Map.of()));
+        }
+        String code = reasonCode == null ? "CREATIVE_OPERATION_NOT_ADMITTED"
+                : reasonCode.replaceAll("[^A-Z0-9_:-]", "_");
+        if (code.isBlank()) code = "CREATIVE_OPERATION_NOT_ADMITTED";
+        Map<String, Object> result = Map.of("creativeOperationOutcome", "NOT_ADMITTED",
+                "creativeOperationStageResults", List.copyOf(retainedStageResults),
+                "creativeOperationSnapshotVersion", snapshot.version(), "outputVersionRefs", List.of());
+        if (current.status() == JobStatus.FAILED) {
+            if (Objects.equals(current.failureCode(), code) && sameCreativeJson(current.result(), result)) return current;
+            throw new IllegalStateException("creative job already has a different terminal no-effect result");
+        }
+        ProcessingJob failed = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.FAILED, current.createdAt(), current.startedAt(), clock.instant(), result,
+                code, current.version() + 1, current.expectedArtifactVersion(), current.requestFingerprint(),
+                current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
+        return jobStore.update(current, failed);
+    }
+
+    ProcessingJob completeCreativeOperationJob(
+            ProcessingJob current, CreativeOperationSubmissionSnapshot snapshot,
+            List<CreativeOperationStageResult> stageResults) {
+        Objects.requireNonNull(current, "current");
+        Objects.requireNonNull(snapshot, "snapshot");
+        stageResults = List.copyOf(Objects.requireNonNull(stageResults, "stageResults"));
+        CreativeOperationSubmissionSnapshot retained = jobStore
+                .findCreativeOperationSubmissionSnapshot(current.tenantId(), current.jobId()).orElse(null);
+        if (retained == null || !retained.samePersistedValue(snapshot)
+                || current.jobType() != JobType.RENDER
+                || !current.requestId().equals(snapshot.requestId())
+                || !current.requestFingerprint().equals(snapshot.requestFingerprint())
+                || !current.tenantId().equals(snapshot.tenantId())
+                || !current.principalId().equals(snapshot.principalId())
+                || !Objects.equals(current.canonicalTargetOperationRef(), snapshot.operationRef())
+                || !Objects.equals(current.canonicalTargetOperationVersion(), snapshot.operationVersion())
+                || !snapshot.workspaceId().equals(jobStore.lifecycleWorkspaceId(
+                        current.tenantId(), current.jobId()).orElse(null))) {
+            throw new SecurityException("creative completion does not match its retained canonical job snapshot");
+        }
+        if (current.status() == JobStatus.COMPLETED) {
+            if (sameCreativeJson(current.result().get("creativeOperationStageResults"),
+                            creativeStageResultSnapshots(stageResults))
+                    && sameCreativeJson(current.result().get("creativeOutputRegistrationReceipts"),
+                            creativeOutputRegistrationReceiptSnapshots(stageResults))) return current;
+            throw new IllegalStateException("creative job already has a different exact terminal result");
+        }
+        if (current.status() != JobStatus.RUNNING && current.status() != JobStatus.ACCEPTED) {
+            throw new IllegalStateException("creative job cannot claim success from its current durable state");
+        }
+        if (current.status() == JobStatus.RUNNING) requireCurrentCreativeClaim(current);
+        if (stageResults.size() != snapshot.stages().size()) {
+            throw new IllegalArgumentException("creative stage results must match every accepted ordered stage");
+        }
+        List<CreativeOutputVersionRef> allOutputs = new ArrayList<>();
+        Map<String, CreativeOutputVersionRef> priorOutputs = new LinkedHashMap<>();
+        for (int stageIndex = 0; stageIndex < stageResults.size(); stageIndex++) {
+            var stage = snapshot.stages().get(stageIndex);
+            var stageResult = stageResults.get(stageIndex);
+            for (var input : stage.inputs()) {
+                if (!input.sourceOutputSlotRef().isBlank()
+                        && !priorOutputs.containsKey(input.sourceOutputSlotRef())) {
+                    throw new IllegalArgumentException(
+                            "creative stage result omitted the exact output version consumed by its next stage");
+                }
+            }
+            if (!stage.operationRef().equals(stageResult.operationRef())
+                    || stage.operationVersion() != stageResult.operationVersion()
+                    || stageResult.disposition() != CreativeStageDisposition.SUCCEEDED
+                    || stageResult.outputs().size() != stage.outputSlots().size()) {
+                throw new IllegalArgumentException("creative stage result does not match its accepted exact operation and slots");
+            }
+            validateCreativeOperationResultEnvelope(snapshot, stage, stageResult, priorOutputs);
+            for (int index = 0; index < stageResult.outputs().size(); index++) {
+                CreativeOutputVersionRef output = stageResult.outputs().get(index);
+                var expected = stage.outputSlots().get(index);
+                if (!output.slotId().equals(expected.slotId())
+                        || !output.artifactType().equals(expected.artifactType())
+                        || !output.mediaType().equals(expected.mediaType())) {
+                    throw new IllegalArgumentException("creative output reference does not match its accepted typed slot/result");
+                }
+                MediaArtifact artifact = artifact(current.tenantId(), current.principalId(),
+                                new MediaArtifactVersionReference(output.artifactId(), output.versionId()))
+                        .orElseThrow(() -> new IllegalStateException("exact creative output version is unavailable"));
+                if (!artifact.artifactId().equals(output.artifactId())
+                        || !artifact.versionId().equals(output.versionId())
+                        || !artifact.sha256().equals(output.sha256().substring("sha256:".length()))
+                        || artifact.sizeBytes() != output.byteLength()
+                        || !artifact.contentType().equalsIgnoreCase(output.mediaType())
+                        || !stage.operationRef().equals(artifact.metadata().get("operationRef"))
+                        || !current.jobId().equals(artifact.metadata().get("canonicalJobId"))
+                        || !Objects.equals(stage.binding(), artifact.metadata().get("operationBinding"))) {
+                    throw new IllegalStateException("creative output artifact does not match its exact typed result reference");
+                }
+                try {
+                    var receipt = copyArtifactContent(current.tenantId(), current.principalId(), artifact.artifactId(),
+                            ArtifactVersion.fromSha256(artifact.sha256()), java.io.OutputStream.nullOutputStream(),
+                            output.byteLength()).orElseThrow(() -> new IllegalStateException(
+                                    "exact creative output bytes are unavailable"));
+                    if (!receipt.sha256().equals(output.sha256().substring("sha256:".length()))
+                            || receipt.bytesCopied() != output.byteLength()) {
+                        throw new IllegalStateException("exact creative output bytes do not match their typed reference");
+                    }
+                } catch (java.io.IOException unavailable) {
+                    throw new IllegalStateException("exact creative output bytes could not be read", unavailable);
+                }
+                allOutputs.add(output);
+                priorOutputs.put(output.slotId(), output);
+            }
+        }
+        List<Map<String, Object>> retainedStageResults = creativeStageResultSnapshots(stageResults);
+        List<Map<String, Object>> retainedRegistrationResults =
+                creativeOutputRegistrationReceiptSnapshots(stageResults);
+        List<String> outputRefs = allOutputs.stream().map(output -> output.artifactId() + "@" + output.versionId())
+                .sorted().toList();
+        Map<String, Object> result = Map.of("creativeOperationOutcome", "SUCCEEDED",
+                "creativeOperationResult", stageResults.getLast().operationResult(),
+                "creativeOperationStageResults", retainedStageResults, "outputVersionRefs", outputRefs,
+                "creativeOutputRegistrationReceipts", retainedRegistrationResults,
+                "creativeOperationSnapshotVersion", snapshot.version());
+        ProcessingJob completed = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.COMPLETED, current.createdAt(), current.startedAt(), clock.instant(), result, "",
+                current.version() + 1, current.expectedArtifactVersion(), current.requestFingerprint(),
+                current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
+        return jobStore.update(current, completed);
+    }
+
+    /** Persists the DEV-only J13 rig outcome without fabricating P1 output-registration receipts or admission. */
+    ProcessingJob completeDevJ13RigRenderJob(ProcessingJob current,
+            CreativeOperationSubmissionSnapshot snapshot, MediaDevRigRuntime.Render render,
+            Map<String, Object> operationResult) {
+        Objects.requireNonNull(current, "current");
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(render, "render");
+        Objects.requireNonNull(operationResult, "operationResult");
+        requireJ13RigJobBinding(current, snapshot);
+        if (current.status() == JobStatus.COMPLETED) {
+            Map<String, Object> stored = verifiedDevJ13RigOperationResult(current).orElseThrow(() ->
+                    new IllegalStateException("completed J13 job has no exact DEV-only result"));
+            if (sameCreativeJson(stored, operationResult)) return current;
+            throw new IllegalStateException("completed J13 job already has a different terminal result");
+        }
+        if (current.status() != JobStatus.RUNNING) {
+            throw new IllegalStateException("J13 completion requires the current claimed creative job");
+        }
+        if (render.scene() == null) {
+            throw new IllegalStateException("J13 completion requires its persisted exact scene descriptor");
+        }
+        requireCurrentCreativeClaim(current);
+        if (snapshot.stages().size() != 3
+                || !CreativeOperationSubmissionSnapshot.ANIMATION_3D_OPERATION_REF
+                        .equals(snapshot.stages().get(0).operationRef())
+                || !CreativeOperationSubmissionSnapshot.COMPOSITED_VIDEO_OPERATION_REF
+                        .equals(snapshot.stages().get(1).operationRef())
+                || !CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF
+                        .equals(snapshot.stages().get(2).operationRef())) {
+            throw new SecurityException("J13 result requires the exact 3D, video and spatial stage snapshot");
+        }
+        validateDevJ13Output(snapshot, current, "scene", snapshot.stages().get(0), render.scene(),
+                "versioned-animation-scene-or-edit");
+        validateDevJ13Output(snapshot, current, "video", snapshot.stages().get(1), render.video(),
+                "declared-animation-output-artifact");
+        validateDevJ13Output(snapshot, current, "glb", snapshot.stages().get(2), render.glb(),
+                "governed-artifact-reference-or-lifecycle-observation");
+        validateDevJ13Output(snapshot, current, "manifest", null, render.manifest(),
+                "media.dev.rig-render-manifest.v1");
+        validateDevJ13ResultEnvelope(current, snapshot, render, operationResult);
+        validateDevJ13SceneInput(render.video(), render.scene());
+        validateDevJ13SceneInput(render.glb(), render.scene());
+        List<String> outputRefs = List.of(render.scene(), render.manifest(), render.video(), render.glb()).stream()
+                .map(output -> output.artifactId() + "@" + output.versionId()).sorted().toList();
+        Map<String, Object> result = Map.of("creativeOperationOutcome", "DEV_ONLY_SUCCEEDED",
+                "creativeOperationResult", operationResult,
+                "creativeOperationStageResults", operationResult.get("stageResults"),
+                "creativeOperationSnapshotVersion", snapshot.version(), "outputVersionRefs", outputRefs);
+        ProcessingJob completed = new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                JobStatus.COMPLETED, current.createdAt(), current.startedAt(), clock.instant(), result, "",
+                current.version() + 1, current.expectedArtifactVersion(), current.requestFingerprint(),
+                current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
+        return jobStore.update(current, completed);
+    }
+
+    /** Returns only an exact J13 result whose immutable snapshot, artifact identities and stored bytes still agree. */
+    Optional<Map<String, Object>> verifiedDevJ13RigOperationResult(ProcessingJob job) {
+        if (job == null || job.status() != JobStatus.COMPLETED
+                || !CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF
+                        .equals(job.canonicalTargetOperationRef())
+                || !"DEV_ONLY_SUCCEEDED".equals(job.result().get("creativeOperationOutcome"))) {
+            return Optional.empty();
+        }
+        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+        if (workspaceId == null) return Optional.empty();
+        CreativeOperationSubmissionSnapshot snapshot = creativeOperationSnapshot(job.tenantId(), job.principalId(),
+                workspaceId, job.jobId()).orElse(null);
+        if (snapshot == null || snapshot.stages().size() != 3) return Optional.empty();
+        Object rawResult = job.result().get("creativeOperationResult");
+        if (!(rawResult instanceof Map<?, ?> raw)) return Optional.empty();
+        Map<String, Object> result = stringMap(raw);
+        MediaArtifact scene = resultArtifact(job, result, "scene", "versioned-animation-scene-or-edit",
+                snapshot.stages().get(0));
+        MediaArtifact manifest = resultArtifact(job, result, "manifest", "media.dev.rig-render-manifest.v1", null);
+        MediaArtifact video = resultArtifact(job, result, "video", "declared-animation-output-artifact",
+                snapshot.stages().get(1));
+        MediaArtifact glb = resultArtifact(job, result, "glb", "governed-artifact-reference-or-lifecycle-observation",
+                snapshot.stages().get(2));
+        if (scene == null || manifest == null || video == null || glb == null) return Optional.empty();
+        MediaDevRigRuntime.Render render = new MediaDevRigRuntime.Render(video, glb, manifest,
+                Map.of(), MediaDevRigRuntime.lineageOf(video), MediaDevRigRuntime.lineageOf(glb), true, scene);
+        try {
+            validateDevJ13SceneInput(video, scene);
+            validateDevJ13SceneInput(glb, scene);
+            validateDevJ13ResultEnvelope(job, snapshot, render, result);
+            List<String> refs = List.of(scene, manifest, video, glb).stream()
+                    .map(output -> output.artifactId() + "@" + output.versionId()).sorted().toList();
+            if (!sameCreativeJson(job.result().get("outputVersionRefs"), refs)
+                    || !sameCreativeJson(job.result().get("creativeOperationStageResults"), result.get("stageResults"))) {
+                return Optional.empty();
+            }
+            return Optional.of(result);
+        } catch (RuntimeException invalid) {
+            return Optional.empty();
+        }
+    }
+
+    private void requireJ13RigJobBinding(ProcessingJob job, CreativeOperationSubmissionSnapshot snapshot) {
+        CreativeOperationSubmissionSnapshot retained = jobStore
+                .findCreativeOperationSubmissionSnapshot(job.tenantId(), job.jobId()).orElse(null);
+        if (retained == null || !retained.samePersistedValue(snapshot)
+                || job.jobType() != JobType.RENDER
+                || !job.requestId().equals(snapshot.requestId())
+                || !job.requestFingerprint().equals(snapshot.requestFingerprint())
+                || !job.tenantId().equals(snapshot.tenantId()) || !job.principalId().equals(snapshot.principalId())
+                || !Objects.equals(job.canonicalTargetOperationRef(), snapshot.operationRef())
+                || !Objects.equals(job.canonicalTargetOperationVersion(), snapshot.operationVersion())
+                || !snapshot.workspaceId().equals(jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null))) {
+            throw new SecurityException("J13 completion does not match its retained canonical job snapshot");
+        }
+    }
+
+    private void validateDevJ13Output(CreativeOperationSubmissionSnapshot snapshot, ProcessingJob job,
+            String slotId, CreativeOperationStageSnapshot stage, MediaArtifact output, String artifactType) {
+        CreativeOutputVersionRef expected = new CreativeOutputVersionRef(slotId, artifactType, output.artifactId(),
+                output.versionId(), "sha256:" + output.sha256(), output.contentType(), output.sizeBytes());
+        MediaArtifact retained = artifact(job.tenantId(), job.principalId(),
+                        new MediaArtifactVersionReference(expected.artifactId(), expected.versionId()))
+                .orElseThrow(() -> new IllegalStateException("exact J13 output artifact version is unavailable"));
+        if (!sameArtifactReadback(output, retained)
+                || !output.contentType().equalsIgnoreCase(stage == null ? output.contentType()
+                        : stage.outputSlots().getFirst().mediaType())
+                || !"DEV_ONLY".equals(output.metadata().get("scope"))
+                || !job.jobId().equals(output.metadata().get("canonicalJobId"))
+                || !snapshotDigest(snapshot).equals(output.metadata().get("canonicalOperationSnapshotDigest"))) {
+            throw new IllegalStateException("J13 output artifact identity differs from its exact canonical job binding");
+        }
+        if ("manifest".equals(slotId) && !"application/json".equalsIgnoreCase(output.contentType())) {
+            throw new IllegalStateException("J13 manifest output must be registered as JSON");
+        }
+        if (stage != null && (!stage.operationRef().equals(output.metadata().get("operationRef"))
+                || !sameCreativeJson(stage.binding(), output.metadata().get("operationBinding")))) {
+            throw new IllegalStateException("J13 output artifact does not match its exact accepted stage binding");
+        }
+        String outputWorkspace = artifactWorkspaceId(job.tenantId(), job.principalId(), output.artifactId(),
+                output.versionId()).orElse(null);
+        if (!snapshot.workspaceId().equals(outputWorkspace)) {
+            throw new IllegalStateException("J13 output artifact is not stored in the accepted workspace");
+        }
+        try {
+            var receipt = copyArtifactContent(job.tenantId(), job.principalId(), output.artifactId(),
+                    ArtifactVersion.fromSha256(output.sha256()), java.io.OutputStream.nullOutputStream(),
+                    output.sizeBytes()).orElseThrow(() -> new IllegalStateException("J13 output bytes are unavailable"));
+            if (!receipt.sha256().equals(output.sha256()) || receipt.bytesCopied() != output.sizeBytes()) {
+                throw new IllegalStateException("J13 output bytes differ from their exact registered digest");
+            }
+        } catch (java.io.IOException unavailable) {
+            throw new IllegalStateException("J13 output bytes could not be read", unavailable);
+        }
+    }
+
+    private MediaArtifact resultArtifact(ProcessingJob job, Map<String, Object> result, String slotId,
+            String artifactType, CreativeOperationStageSnapshot stage) {
+        Object rawOutputs = result.get("outputs");
+        if (!(rawOutputs instanceof List<?> outputs)) return null;
+        Map<?, ?> selected = null;
+        for (Object raw : outputs) {
+            if (raw instanceof Map<?, ?> candidate && slotId.equals(candidate.get("slotId"))) {
+                if (selected != null) return null;
+                selected = candidate;
+            }
+        }
+        if (selected == null || !artifactType.equals(selected.get("artifactType"))
+                || !(selected.get("artifactId") instanceof String artifactId)
+                || !(selected.get("versionId") instanceof String versionId)
+                || !(selected.get("sha256") instanceof String digest)
+                || !(selected.get("mediaType") instanceof String mediaType)
+                || !(selected.get("byteLength") instanceof Number length)) return null;
+        MediaArtifact artifact = artifact(job.tenantId(), job.principalId(),
+                new MediaArtifactVersionReference(artifactId, versionId)).orElse(null);
+        if (artifact == null || !artifact.sha256().equals(digest.replaceFirst("^sha256:", ""))
+                || !artifact.contentType().equalsIgnoreCase(mediaType) || artifact.sizeBytes() != length.longValue()) return null;
+        try {
+            validateDevJ13Output(creativeOperationSnapshot(job.tenantId(), job.principalId(),
+                    jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElseThrow(), job.jobId()).orElseThrow(),
+                    job, slotId.equals("manifest") ? "manifest" : slotId, stage, artifact, artifactType);
+        } catch (RuntimeException invalid) {
+            return null;
+        }
+        return artifact;
+    }
+
+    private static void validateDevJ13SceneInput(MediaArtifact consumingOutput, MediaArtifact scene) {
+        List<Map<String, Object>> expected = List.of(outputResultRef(
+                "scene", "versioned-animation-scene-or-edit", scene));
+        if (!sameCreativeJson(expected, consumingOutput.metadata().get("canonicalOperationInputVersionRefs"))) {
+            throw new IllegalStateException("J13 downstream output is not bound to the exact persisted scene version");
+        }
+    }
+
+    private void validateDevJ13ResultEnvelope(ProcessingJob job, CreativeOperationSubmissionSnapshot snapshot,
+            MediaDevRigRuntime.Render render, Map<String, Object> result) {
+        if (!"media.dev.j13-rig-operation-result.v1".equals(result.get("schema"))
+                || !"DEV_ONLY".equals(result.get("scope"))
+                || !"DEV_ONLY_SUCCEEDED".equals(result.get("outcome"))
+                || !job.jobId().equals(result.get("jobId"))
+                || !job.requestId().equals(result.get("requestId"))
+                || !("sha256:" + job.requestFingerprint()).equals(result.get("requestFingerprint"))
+                || !snapshot.operationRef().equals(result.get("operationRef"))
+                || !Long.valueOf(snapshot.operationVersion()).equals(numberLong(result.get("operationVersion")))
+                || !snapshotDigest(snapshot).equals(result.get("snapshotDigest"))
+                || !"NOT_ADMITTED".equals(result.get("p1AdmissionDisposition"))
+                || !"NOT_EVALUATED".equals(result.get("qualificationDisposition"))) {
+            throw new IllegalStateException("J13 DEV result envelope does not match its canonical job and snapshot");
+        }
+        Map<String, Object> expectedProject = Map.of("projectId", snapshot.projectId(),
+                "revisionId", snapshot.projectRevisionId(), "revisionDigest", snapshot.projectRevisionDigest(),
+                "workspaceId", snapshot.workspaceId());
+        List<Map<String, Object>> expectedSources = snapshot.stages().getFirst().inputs().stream()
+                .map(input -> Map.<String, Object>of("slotId", input.slotId(), "artifactId", input.artifactId(),
+                        "versionId", input.versionId(), "sha256", input.sha256(), "mediaType", input.mediaType()))
+                .toList();
+        if (!sameCreativeJson(result.get("project"), expectedProject)) {
+            throw new IllegalStateException("J13 result lost its exact project binding");
+        }
+        if (!sameCreativeJson(result.get("sourceVersions"), expectedSources)) {
+            throw new IllegalStateException("J13 result lost its exact source-version bindings");
+        }
+        List<Map<String, Object>> expectedProfiles = snapshot.stages().stream().map(stage -> Map.of(
+                "operationRef", stage.operationRef(), "profileRef", stage.profileRef(),
+                "profileVersion", stage.profileVersion(), "configurationDigest", stage.profileConfigurationDigest(),
+                "binding", stage.binding())).toList();
+        if (!sameCreativePersistedJson(result.get("profiles"), expectedProfiles)) {
+            throw new IllegalStateException("J13 result lost its exact profile or coordinate bindings");
+        }
+        Map<String, Object> expectedOutputs = Map.of(
+                "scene", outputResultRef("scene", "versioned-animation-scene-or-edit", render.scene()),
+                "manifest", outputResultRef("manifest", "media.dev.rig-render-manifest.v1", render.manifest()),
+                "video", outputResultRef("video", "declared-animation-output-artifact", render.video()),
+                "glb", outputResultRef("glb", "governed-artifact-reference-or-lifecycle-observation", render.glb()));
+        if (!sameCreativeJson(result.get("outputs"), List.of(expectedOutputs.get("scene"),
+                expectedOutputs.get("manifest"), expectedOutputs.get("video"), expectedOutputs.get("glb")))) {
+            throw new IllegalStateException("J13 result output identities differ from the registered render artifacts");
+        }
+        List<String> expectedOutputRefs = List.of(render.scene(), render.manifest(), render.video(), render.glb()).stream()
+                .map(output -> output.artifactId() + "@" + output.versionId()).sorted().toList();
+        if (!sameCreativeJson(result.get("outputVersionRefs"), expectedOutputRefs)) {
+            throw new IllegalStateException("J13 result omitted an exact registered artifact version");
+        }
+        List<Map<String, Object>> expectedStages = List.of(
+                Map.of("operationRef", snapshot.stages().get(0).operationRef(), "operationVersion", 1,
+                        "disposition", "DEV_ONLY_SUCCEEDED",
+                        "output", outputResultRef("scene", "versioned-animation-scene-or-edit", render.scene()),
+                        "resultDigest", "sha256:" + render.scene().sha256()),
+                Map.of("operationRef", snapshot.stages().get(1).operationRef(), "operationVersion", 1,
+                        "disposition", "DEV_ONLY_SUCCEEDED",
+                        "output", outputResultRef("video", "declared-animation-output-artifact", render.video()),
+                        "resultDigest", "sha256:" + render.video().sha256()),
+                Map.of("operationRef", snapshot.stages().get(2).operationRef(), "operationVersion", 1,
+                        "disposition", "DEV_ONLY_SUCCEEDED",
+                        "output", outputResultRef("glb", "governed-artifact-reference-or-lifecycle-observation", render.glb()),
+                        "resultDigest", "sha256:" + render.glb().sha256()));
+        if (!sameCreativeJson(result.get("stageResults"), expectedStages)
+                || !Objects.equals(result.get("frameSetSha256"), render.manifest().metadata().get("frameSetSha256"))
+                || !sameCreativeJson(result.get("lineage"), MediaDevRigRuntime.projectJ13ResultLineage(Map.of(
+                        "manifest", MediaDevRigRuntime.lineageOf(render.manifest()),
+                        "scene", MediaDevRigRuntime.lineageOf(render.scene()),
+                        "video", MediaDevRigRuntime.lineageOf(render.video()),
+                        "glb", MediaDevRigRuntime.lineageOf(render.glb()))))) {
+            throw new IllegalStateException("J13 result stage, frame or lineage readback is not exact");
+        }
+    }
+
+    private static Map<String, Object> outputResultRef(String slot, String artifactType, MediaArtifact artifact) {
+        return Map.of("slotId", slot, "artifactType", artifactType, "artifactId", artifact.artifactId(),
+                "versionId", artifact.versionId(), "sha256", "sha256:" + artifact.sha256(),
+                "mediaType", artifact.contentType(), "byteLength", artifact.sizeBytes());
+    }
+
+    private static Long numberLong(Object raw) {
+        return raw instanceof Number number ? number.longValue() : null;
+    }
+
+    private static Map<String, Object> stringMap(Map<?, ?> raw) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        raw.forEach((key, value) -> {
+            if (!(key instanceof String text)) throw new IllegalArgumentException("J13 result keys must be strings");
+            result.put(text, value);
+        });
+        return Map.copyOf(result);
+    }
+
+    private static String snapshotDigest(CreativeOperationSubmissionSnapshot snapshot) {
+        return MediaDevRigRuntime.creativeSnapshotDigest(snapshot);
+    }
+
+    static List<Map<String, Object>> creativeStageResultSnapshots(
+            List<CreativeOperationStageResult> stageResults) {
+        return stageResults.stream().map(stage -> {
+            List<Map<String, Object>> outputs = stage.outputs().stream().map(output -> Map.<String, Object>of(
+                    "slotId", output.slotId(), "artifactType", output.artifactType(),
+                    "artifactId", output.artifactId(), "versionId", output.versionId(),
+                    "sha256", output.sha256(), "mediaType", output.mediaType(),
+                    "byteLength", output.byteLength())).toList();
+            return Map.<String, Object>of("operationRef", stage.operationRef(),
+                    "operationVersion", stage.operationVersion(), "outputs", outputs,
+                    "operationResult", stage.operationResult());
+        }).toList();
+    }
+
+    private static List<Map<String, Object>> creativeOutputRegistrationReceiptSnapshots(
+            List<CreativeOperationStageResult> stageResults) {
+        List<Map<String, Object>> receipts = new ArrayList<>();
+        for (int index = 0; index < stageResults.size(); index++) {
+            CreativeOutputRegistrationReceipt receipt = stageResults.get(index).outputRegistrationReceipt();
+            if (receipt != null) {
+                receipts.add(Map.of("stageIndex", index, "operationRef", stageResults.get(index).operationRef(),
+                        "operationVersion", stageResults.get(index).operationVersion(),
+                        "resultRef", receipt.resultRef(), "operationResult", receipt.operationResult()));
+            }
+        }
+        return List.copyOf(receipts);
+    }
+
+    private static boolean sameCreativeJson(Object actual, Object expected) {
+        return MediaJobRequestFingerprint.canonicalJson(actual)
+                .equals(MediaJobRequestFingerprint.canonicalJson(expected));
+    }
+
+    private static boolean sameCreativePersistedJson(Object actual, Object expected) {
+        if (actual == expected) return true;
+        if (actual == null || expected == null) return false;
+        if (actual instanceof Number leftNumber && expected instanceof Number rightNumber) {
+            try {
+                return new java.math.BigDecimal(leftNumber.toString())
+                        .compareTo(new java.math.BigDecimal(rightNumber.toString())) == 0;
+            } catch (NumberFormatException invalidNumber) {
+                return false;
+            }
+        }
+        if (actual instanceof Map<?, ?> leftMap && expected instanceof Map<?, ?> rightMap) {
+            if (!leftMap.keySet().equals(rightMap.keySet())) return false;
+            for (Object key : leftMap.keySet()) {
+                if (!sameCreativePersistedJson(leftMap.get(key), rightMap.get(key))) return false;
+            }
+            return true;
+        }
+        boolean leftArray = actual instanceof List<?> || actual.getClass().isArray();
+        boolean rightArray = expected instanceof List<?> || expected.getClass().isArray();
+        if (leftArray || rightArray) {
+            if (!leftArray || !rightArray) return false;
+            int leftSize = actual instanceof List<?> leftList ? leftList.size() : java.lang.reflect.Array.getLength(actual);
+            int rightSize = expected instanceof List<?> rightList ? rightList.size() : java.lang.reflect.Array.getLength(expected);
+            if (leftSize != rightSize) return false;
+            for (int index = 0; index < leftSize; index++) {
+                Object leftValue = actual instanceof List<?> leftList ? leftList.get(index)
+                        : java.lang.reflect.Array.get(actual, index);
+                Object rightValue = expected instanceof List<?> rightList ? rightList.get(index)
+                        : java.lang.reflect.Array.get(expected, index);
+                if (!sameCreativePersistedJson(leftValue, rightValue)) return false;
+            }
+            return true;
+        }
+        return actual.equals(expected);
+    }
+
+    /**
+     * Validate each fixed P1 operation against its own result schema. These are deliberately
+     * separate from CreativeOutputVersionRef: that record is Media's exact registered-byte
+     * readback, while operationResult is the operation owner's wire result.
+     */
+    static void validateCreativeOperationResultEnvelope(
+            CreativeOperationSubmissionSnapshot submission,
+            MediaRuntimeContracts.CreativeOperationStageSnapshot stage,
+            CreativeOperationStageResult stageResult,
+            Map<String, CreativeOutputVersionRef> priorOutputs) {
+        Map<String, Object> result = stageResult.operationResult();
+        String operationRef = stage.operationRef();
+        List<String> sourceRefs = creativeStageSourceRefs(stage, priorOutputs);
+        if (CreativeOperationSubmissionSnapshot.COMPOSITED_VIDEO_OPERATION_REF.equals(operationRef)) {
+            requireCreativeText("SUCCEEDED".equals(result.get("outcome")),
+                    "composited-video result must report SUCCEEDED");
+            List<?> outputs = creativeResultList(result.get("outputs"), "composited-video outputs");
+            requireCreativeText(outputs.size() == 1 && stageResult.outputs().size() == 1,
+                    "composited-video must return exactly one declared output");
+            CreativeOutputVersionRef exact = stageResult.outputs().getFirst();
+            Map<?, ?> declared = creativeResultMap(outputs.getFirst(), "composited-video output");
+            Map<?, ?> payload = creativeResultMap(declared.get("payload"), "composited-video output payload");
+            requireCreativeText(Objects.equals(declared.get("artifactType"), exact.artifactType())
+                            && Objects.equals(exact.artifactType(), stage.outputSlots().getFirst().artifactType())
+                            && Objects.equals(payload.get("artifactId"), exact.artifactId())
+                            && Objects.equals(payload.get("versionId"), exact.versionId())
+                            && Objects.equals(payload.get("sourceRef"), exact.artifactId() + "@" + exact.versionId())
+                            && Objects.equals(payload.get("declaredMediaType"), exact.mediaType())
+                            && creativeResultLong(payload.get("declaredByteLength"), "declaredByteLength")
+                                    == exact.byteLength(),
+                    "composited-video P1 pointer must match its exact registered output version");
+            Map<?, ?> provenance = creativeResultMap(result.get("provenance"), "composited-video provenance");
+            Map<?, ?> profileBinding = creativeResultMap(stage.binding().get("profile"), "accepted video profile binding");
+            String profileRef = stage.profileRef() + "@" + stage.profileVersion();
+            requireCreativeText(Objects.equals(provenance.get("operationRef"), operationRef)
+                            && creativeResultStrings(provenance.get("sourceRefs"), "sourceRefs").equals(sourceRefs)
+                            && creativeDateTime(provenance.get("observedAt"), "composited-video observedAt")
+                            && Objects.equals(provenance.get("inputDigest"), stage.inputs().getFirst().sha256())
+                            && Objects.equals(provenance.get("outputDigest"), exact.sha256())
+                            && Objects.equals(provenance.get("profileRef"), profileRef)
+                            && Objects.equals(profileBinding.get("profileId"), stage.profileRef())
+                            && Objects.equals(profileBinding.get("profileVersion"), stage.profileVersion())
+                            && Objects.equals(profileBinding.get("configurationDigest"),
+                                    stage.profileConfigurationDigest()),
+                    "composited-video provenance must match the accepted operation, inputs, profile and output digest");
+            requireCreativeText("UNKNOWN".equals(result.get("implementationState"))
+                            && "NOT_EVALUATED".equals(result.get("qualificationState"))
+                            && "UNKNOWN".equals(result.get("runtimeAvailability")),
+                    "local composited-video result cannot claim implementation or qualification admission");
+            return;
+        }
+        if (CreativeOperationSubmissionSnapshot.ANIMATION_3D_OPERATION_REF.equals(operationRef)) {
+            requireCreativeText("SUCCEEDED".equals(result.get("outcome")),
+                    "animation-3d result must report SUCCEEDED");
+            List<?> outputs = creativeResultList(result.get("outputs"), "animation-3d outputs");
+            requireCreativeText(outputs.size() == 1 && stageResult.outputs().size() == 1,
+                    "animation-3d must return exactly one versioned scene output");
+            CreativeOutputVersionRef exact = stageResult.outputs().getFirst();
+            Map<?, ?> declared = creativeResultMap(outputs.getFirst(), "animation-3d output");
+            Map<?, ?> payload = creativeResultMap(declared.get("payload"), "animation-3d output payload");
+            requireCreativeText(declared.keySet().equals(Set.of("artifactType", "payload"))
+                            && payload.keySet().equals(Set.of("kind", "reference"))
+                            && Objects.equals(declared.get("artifactType"), "versioned-animation-scene-or-edit")
+                            && Objects.equals(exact.artifactType(), "versioned-animation-scene-or-edit")
+                            && Objects.equals(payload.get("kind"), "versioned-animation-scene")
+                            && Objects.equals(payload.get("reference"), exact.artifactId() + "@" + exact.versionId())
+                            && Objects.equals(stage.outputSlots().getFirst().sourceArtifactType(),
+                                    "versioned-animation-scene"),
+                    "animation-3d P1 scene envelope must resolve to its exact registered scene version");
+            Map<?, ?> provenance = creativeResultMap(result.get("provenance"), "animation-3d provenance");
+            requireCreativeText(Objects.equals(provenance.get("operationRef"), operationRef)
+                            && creativeDateTime(provenance.get("observedAt"), "animation-3d observedAt")
+                            && creativeResultStrings(provenance.get("sourceRefs"), "sourceRefs").equals(sourceRefs)
+                            && "UNKNOWN".equals(result.get("implementationState"))
+                            && "NOT_EVALUATED".equals(result.get("qualificationState"))
+                            && "UNKNOWN".equals(result.get("runtimeAvailability")),
+                    "animation-3d provenance must match the accepted operation and exact project inputs");
+            return;
+        }
+        if (CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF.equals(operationRef)) {
+            validateSpatialExportResult(submission, stage, stageResult, priorOutputs);
+            return;
+        }
+        throw new IllegalArgumentException("creative result operation is outside the fixed result validator allowlist");
+    }
+
+    private static void validateSpatialExportResult(
+            CreativeOperationSubmissionSnapshot submission,
+            MediaRuntimeContracts.CreativeOperationStageSnapshot stage,
+            CreativeOperationStageResult stageResult,
+            Map<String, CreativeOutputVersionRef> priorOutputs) {
+        Map<String, Object> result = stageResult.operationResult();
+        requireCreativeText("EXPORTED".equals(result.get("outcome"))
+                        && Objects.equals(result.get("operationRef"), stage.operationRef())
+                        && Objects.equals(result.get("requestId"), submission.requestId())
+                        && result.get("resultDigest") instanceof String digest
+                        && digest.matches("sha256:[0-9a-f]{64}")
+                        && creativeDateTime(result.get("observedAt"), "spatial-export observedAt"),
+                "spatial-export result must bind the exact operation, request, digest and observation time");
+        requireCreativeText(result.keySet().equals(Set.of(
+                        "outcome", "operationRef", "requestId", "resultDigest", "observedAt", "export")),
+                "spatial-export P1 result cannot contain undeclared fields");
+        Map<?, ?> export = creativeResultMap(result.get("export"), "spatial-export payload");
+        requireCreativeText(stageResult.outputs().size() == 1,
+                "spatial-export must return exactly one registered output version");
+        CreativeOutputVersionRef exact = stageResult.outputs().getFirst();
+        String exactOutputRef = exact.artifactId() + "@" + exact.versionId();
+        Map<String, Object> stageBinding = stage.binding();
+        String expectedSourceArtifactRef = creativeRequiredResultText(
+                stageBinding.get("sourceArtifactRef"), "sourceArtifactRef");
+        String expectedSourceVersionRef = creativeRequiredResultText(
+                stageBinding.get("sourceArtifactVersionRef"), "sourceArtifactVersionRef");
+        String expectedProfileRef = stage.profileRef();
+        String expectedProfileVersionRef = expectedProfileRef + "@" + stage.profileVersion();
+        String expectedGeometryPlanRef = creativeRequiredResultText(
+                stageBinding.get("sourceGeometryPlanRef"), "sourceGeometryPlanRef");
+        requireCreativeText(Objects.equals(export.get("outputArtifactVersionRef"), exactOutputRef)
+                        && Objects.equals(export.get("sourceArtifactRef"), expectedSourceArtifactRef)
+                        && Objects.equals(export.get("sourceArtifactVersionRef"), expectedSourceVersionRef)
+                        && Objects.equals(export.get("targetFormatProfileRef"), expectedProfileRef)
+                        && Objects.equals(export.get("targetFormatProfileVersionRef"), expectedProfileVersionRef)
+                        && Objects.equals(export.get("sourceGeometryPlanRef"), expectedGeometryPlanRef)
+                        && export.get("outputRegistrationResultRef") instanceof String resultRef && !resultRef.isBlank()
+                        && export.get("outputRegistrationReceiptRef") instanceof String receiptRef && !receiptRef.isBlank(),
+                "spatial-export result must bind its exact profile, plan, output and registration references");
+        Set<String> allowedExportFields = new java.util.HashSet<>(Set.of(
+                "sourceArtifactRef", "sourceArtifactVersionRef", "targetFormatProfileRef",
+                "targetFormatProfileVersionRef", "sourceGeometryPlanRef", "outputArtifactVersionRef",
+                "outputRegistrationResultRef", "outputRegistrationReceiptRef", "conversionReport"));
+        allowedExportFields.add("sceneVersionRef");
+        allowedExportFields.add("rigVersionRef");
+        requireCreativeText(allowedExportFields.containsAll(export.keySet()),
+                "spatial-export P1 payload contains an undeclared field");
+        String expectedRigVersionRef = stage.inputs().stream().filter(input -> !input.artifactId().isBlank())
+                .map(input -> input.artifactId() + "@" + input.versionId()).findFirst().orElse("");
+        if (export.containsKey("rigVersionRef")) {
+            requireCreativeText(Objects.equals(export.get("rigVersionRef"), expectedRigVersionRef),
+                    "spatial-export rigVersionRef must match its exact accepted rig source");
+        }
+        if (export.containsKey("sceneVersionRef")) {
+            CreativeOutputVersionRef scene = priorOutputs.get("scene");
+            requireCreativeText(scene != null
+                            && Objects.equals(export.get("sceneVersionRef"), scene.artifactId() + "@" + scene.versionId()),
+                    "spatial-export sceneVersionRef must match the exact registered scene stage result");
+        }
+        Map<?, ?> conversion = creativeResultMap(export.get("conversionReport"), "spatial-export conversion report");
+        requireCreativeText(conversion.keySet().equals(Set.of(
+                        "sourceArtifactRef", "sourceArtifactVersionRef", "targetFormatProfileRef",
+                        "targetFormatProfileVersionRef", "sourceGeometryPlanRef", "coordinateTransformRef",
+                        "unitTransformRef", "axisTransformRef", "handednessDisposition", "originDisposition",
+                        "fieldDispositionRecords", "unsupportedFieldDisposition", "integrityEvidenceRef")),
+                "spatial-export conversion report cannot contain undeclared fields");
+        requireCreativeText(Objects.equals(conversion.get("sourceArtifactRef"), expectedSourceArtifactRef)
+                        && Objects.equals(conversion.get("sourceArtifactVersionRef"), expectedSourceVersionRef)
+                        && Objects.equals(conversion.get("targetFormatProfileRef"), expectedProfileRef)
+                        && Objects.equals(conversion.get("targetFormatProfileVersionRef"), expectedProfileVersionRef)
+                        && Objects.equals(conversion.get("sourceGeometryPlanRef"), expectedGeometryPlanRef),
+                "spatial-export conversion report must retain the exact source/profile/plan tuple");
+        for (String field : List.of("coordinateTransformRef", "unitTransformRef", "axisTransformRef",
+                "handednessDisposition", "originDisposition", "fieldDispositionRecords",
+                "unsupportedFieldDisposition", "integrityEvidenceRef")) {
+            requireCreativeText(conversion.containsKey(field), "spatial-export conversion report is missing " + field);
+        }
+        for (String field : List.of("coordinateTransformRef", "unitTransformRef", "axisTransformRef",
+                "integrityEvidenceRef")) {
+            creativeRequiredResultText(conversion.get(field), "conversionReport." + field);
+        }
+        requireCreativeText(Set.of("PRESERVED", "TRANSFORMED", "REJECTED").contains(conversion.get("handednessDisposition"))
+                        && Set.of("PRESERVED", "TRANSFORMED", "REJECTED").contains(conversion.get("originDisposition"))
+                        && Set.of("NONE", "ALL_EXPLICITLY_DISPOSITIONED", "REJECTED")
+                                .contains(conversion.get("unsupportedFieldDisposition"))
+                        && conversion.get("fieldDispositionRecords") instanceof List<?> fields && !fields.isEmpty(),
+                "spatial-export conversion report dispositions must be explicit and complete");
+        List<?> fields = (List<?>) conversion.get("fieldDispositionRecords");
+        for (Object fieldValue : fields) {
+            Map<?, ?> field = creativeResultMap(fieldValue, "field disposition record");
+            requireCreativeText(field.keySet().equals(Set.of("sourceFieldRef", "disposition", "reason", "evidenceRef"))
+                            && field.get("sourceFieldRef") instanceof String sourceField && !sourceField.isBlank()
+                            && Set.of("PRESERVED", "TRANSFORMED", "OMITTED_WITH_EXPLICIT_LOSS", "REJECTED")
+                                    .contains(field.get("disposition"))
+                            && field.get("reason") instanceof String reason && !reason.isBlank()
+                            && field.get("evidenceRef") instanceof String evidence && !evidence.isBlank(),
+                    "spatial-export field disposition must give one evidence-backed disposition per field");
+        }
+        CreativeOutputRegistrationReceipt registrationReceipt = stageResult.outputRegistrationReceipt();
+        requireCreativeText(registrationReceipt != null
+                        && Objects.equals(registrationReceipt.resultRef(), export.get("outputRegistrationResultRef")),
+                "spatial-export must resolve its separate output-registration result reference");
+        validateOutputRegistrationResult(exact, expectedSourceVersionRef,
+                creativeResultMap(registrationReceipt.operationResult(), "output registration result"),
+                creativeRequiredResultText(export.get("outputRegistrationReceiptRef"),
+                        "outputRegistrationReceiptRef"));
+    }
+
+    private static void validateOutputRegistrationResult(
+            CreativeOutputVersionRef exact,
+            String expectedSourceVersionRef,
+            Map<?, ?> registration,
+            String expectedReceiptRef) {
+        requireCreativeText("SUCCEEDED".equals(registration.get("outcome"))
+                        && "media.operation.artifact.output.register.v1".equals(registration.get("operationRef"))
+                        && creativeResultLong(registration.get("operationVersion"), "operationVersion") == 1L
+                        && registration.get("requestId") instanceof String requestId && !requestId.isBlank()
+                        && creativeDateTime(registration.get("observedAt"), "output-registration observedAt"),
+                "separate output-registration result must be the exact successful owner operation");
+        requireCreativeText(registration.keySet().equals(Set.of(
+                        "outcome", "operationRef", "operationVersion", "requestId", "observedAt", "outputs", "provenance")),
+                "output-registration P1 result cannot contain undeclared fields");
+        List<?> outputs = creativeResultList(registration.get("outputs"), "output-registration outputs");
+        requireCreativeText(outputs.size() == 1, "output-registration must return one governed artifact reference");
+        Map<?, ?> registered = creativeResultMap(outputs.getFirst(), "registered output");
+        requireCreativeText(registered.keySet().equals(Set.of("artifactType", "payload"))
+                        && Objects.equals(registered.get("artifactType"),
+                                "governed-artifact-reference-or-lifecycle-observation"),
+                "output-registration result must use its declared governed-artifact-reference output type");
+        Map<?, ?> payload = creativeResultMap(registered.get("payload"), "registered artifact payload");
+        requireCreativeText(payload.keySet().equals(Set.of("kind", "artifactId", "versionId",
+                                "registrationReceiptRef", "contentDigest", "registeredAt"))
+                        && Objects.equals(payload.get("kind"), "governed-artifact-reference")
+                        && Objects.equals(payload.get("artifactId"), exact.artifactId())
+                        && Objects.equals(payload.get("versionId"), exact.versionId())
+                        && Objects.equals(payload.get("registrationReceiptRef"), expectedReceiptRef)
+                        && Objects.equals(payload.get("contentDigest"), exact.sha256())
+                        && creativeDateTime(payload.get("registeredAt"), "output-registration registeredAt"),
+                "output-registration payload must resolve the exact output version and receipt");
+        Map<?, ?> provenance = creativeResultMap(registration.get("provenance"), "output-registration provenance");
+        Set<String> allowedProvenanceFields = Set.of(
+                "sourceRefs", "policyDecisionRef", "outputDigest", "originBindingRef");
+        requireCreativeText(allowedProvenanceFields.containsAll(provenance.keySet())
+                        && provenance.get("sourceRefs") instanceof List<?> sourceRefs
+                        && !sourceRefs.isEmpty() && sourceRefs.contains(expectedSourceVersionRef)
+                        && provenance.get("policyDecisionRef") instanceof String policyRef && !policyRef.isBlank()
+                        && Objects.equals(provenance.get("outputDigest"), exact.sha256()),
+                "output-registration provenance must bind its exact sources, policy and output digest");
+        if (provenance.containsKey("originBindingRef")) {
+            requireCreativeText(provenance.get("originBindingRef") instanceof String origin && !origin.isBlank(),
+                    "output-registration origin binding reference must be nonempty");
+        }
+    }
+
+    private static String creativeRequiredResultText(Object value, String field) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new IllegalArgumentException(field + " is required in the accepted creative binding");
+        }
+        return text;
+    }
+
+    private static boolean creativeDateTime(Object value, String field) {
+        if (!(value instanceof String text) || text.isBlank()) return false;
+        try {
+            Instant.parse(text);
+            return true;
+        } catch (java.time.format.DateTimeParseException malformed) {
+            throw new IllegalArgumentException(field + " must be a date-time", malformed);
+        }
+    }
+
+    private static List<String> creativeStageSourceRefs(
+            MediaRuntimeContracts.CreativeOperationStageSnapshot stage,
+            Map<String, CreativeOutputVersionRef> priorOutputs) {
+        List<String> refs = new ArrayList<>();
+        for (var input : stage.inputs()) {
+            if (!input.sourceOutputSlotRef().isBlank()) {
+                CreativeOutputVersionRef prior = priorOutputs.get(input.sourceOutputSlotRef());
+                if (prior == null) throw new IllegalArgumentException("creative result is missing an exact prior-stage source");
+                refs.add(prior.artifactId() + "@" + prior.versionId());
+            } else {
+                refs.add(input.artifactId() + "@" + input.versionId());
+            }
+        }
+        return List.copyOf(refs);
+    }
+
+    private static Map<?, ?> creativeResultMap(Object value, String field) {
+        if (!(value instanceof Map<?, ?> map)) throw new IllegalArgumentException(field + " must be an object");
+        return map;
+    }
+
+    private static List<?> creativeResultList(Object value, String field) {
+        if (!(value instanceof List<?> list)) throw new IllegalArgumentException(field + " must be an array");
+        return list;
+    }
+
+    private static List<String> creativeResultStrings(Object value, String field) {
+        List<?> raw = creativeResultList(value, field);
+        List<String> strings = new ArrayList<>(raw.size());
+        for (Object item : raw) {
+            if (!(item instanceof String text) || text.isBlank()) {
+                throw new IllegalArgumentException(field + " must contain nonempty strings");
+            }
+            strings.add(text);
+        }
+        return List.copyOf(strings);
+    }
+
+    private static long creativeResultLong(Object value, String field) {
+        if (!(value instanceof Number number) || number.doubleValue() != number.longValue()) {
+            throw new IllegalArgumentException(field + " must be an integer");
+        }
+        return number.longValue();
+    }
+
+    private static void requireCreativeText(boolean valid, String message) {
+        if (!valid) throw new IllegalArgumentException(message);
+    }
+
     /**
      * Reads a canonical job by its idempotent request identity under the authenticated
      * tenant/principal. Request ids never grant access to another principal's job.
@@ -7272,6 +8448,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Object lock = streamOperationLocks.computeIfAbsent(
                 streamKey(tenantId, sessionId), ignored -> new Object());
         synchronized (lock) {
+            if (closingStreams.contains(streamKey(tenantId, sessionId))) {
+                throw new IllegalStateException("Media stream is closing");
+            }
             StreamSession current = requireStream(tenantId, sessionId);
             String tokenHash = hash(token);
             if (!streamStore.tokenMatches(tenantId, sessionId, tokenHash)) {
@@ -7348,6 +8527,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private static void validateStreamSourcePosition(StreamSession current, StreamFrame frame) {
         boolean hasSourcePosition = frame.sourceVersion() != null;
+        StreamFrameModality modality = frame.modality();
+        boolean sourceBoundMultimodal = current.streamKind() == MediaRuntimeContracts.StreamKind.MULTIMODAL
+                && (current.sourceRef() != null || current.sourceVersion() != null || hasSourcePosition);
+        if (sourceBoundMultimodal && modality == null) {
+            throw new IllegalArgumentException(
+                    "Source-bound MULTIMODAL stream frame requires an AUDIO or VIDEO modality tag");
+        }
+        if (modality != null && current.streamKind() != MediaRuntimeContracts.StreamKind.MULTIMODAL) {
+            throw new IllegalArgumentException("Per-frame modality tags are only valid for MULTIMODAL streams");
+        }
         if (frame.endOfStream()) {
             if (hasSourcePosition || frame.sourcePresentationTime() != null) {
                 throw new IllegalArgumentException("Media stream EOS cannot advance a source checkpoint");
@@ -7355,7 +8544,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             return;
         }
         boolean hasPresentationTime = frame.sourcePresentationTime() != null;
-        if (current.streamKind() == MediaRuntimeContracts.StreamKind.VIDEO) {
+        boolean videoFrame = current.streamKind() == MediaRuntimeContracts.StreamKind.VIDEO
+                || current.streamKind() == MediaRuntimeContracts.StreamKind.MULTIMODAL
+                        && modality == StreamFrameModality.VIDEO;
+        if (videoFrame) {
             if (hasSourcePosition != hasPresentationTime) {
                 throw new IllegalArgumentException(
                         "Source-bound VIDEO frame requires one source presentation-time observation");
@@ -7374,6 +8566,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalArgumentException("AUDIO stream frames do not carry source presentation time");
         }
         if (current.sourceVersion() == null) {
+            if (current.sourceRef() != null && !hasSourcePosition) {
+                throw new IllegalArgumentException(
+                        "Source-bound Media stream frame requires its initial source position");
+            }
             if (hasSourcePosition && current.lastSequence() != current.sequenceStart() - 1) {
                 throw new IllegalStateException("Media stream cannot begin source binding after unbound frames");
             }
@@ -7395,6 +8591,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Long expectedVersion,
             Long expectedLastSequence,
             Instant expectedLeaseExpiry) {
+        String streamKey = streamKey(frame.tenantId(), frame.sessionId());
+        if (closingStreams.contains(streamKey)) {
+            throw new IllegalStateException("Media stream is closing");
+        }
         StreamSession current = requireStream(frame.tenantId(), frame.sessionId());
         if (expectedReconnectCount != null
                 && (current.reconnectCount() != expectedReconnectCount
@@ -7413,6 +8613,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (current.leaseExpiresAt() == null || !current.leaseExpiresAt().isAfter(Instant.now())) {
             throw new IllegalStateException("Media stream connection lease expired");
         }
+        if (frame.modality() != null && !streamStore.supportsPerFrameModalityCheckpoint()) {
+            throw new IllegalArgumentException(
+                    "Canonical stream store cannot preserve per-frame modality with the ACK");
+        }
         validateStreamSourcePosition(current, frame);
         if ((frame.sourcePresentationTime() != null || current.sourcePresentationTime() != null)
                 && !streamStore.supportsSourcePresentationTimeCheckpoint()) {
@@ -7420,24 +8624,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "Canonical stream store cannot preserve source presentation time with the ACK");
         }
         StreamControl control = activeStreams.computeIfAbsent(
-                streamKey(frame.tenantId(), frame.sessionId()),
+                streamKey,
                 ignored -> streamControlFor(current));
         ConsentDecision consent = refreshConsent(current, control);
         requireStreamSourceAdmission(control.provider());
         String attemptId = UUID.randomUUID().toString();
-        StreamSession reserved = streamStore.beginFrame(current, frame.sequence(), attemptId);
-        requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId);
+        StreamSession reserved;
         CompletableFuture<StreamAck> future;
-        try {
-            future = control.provider().accept(
-                    new StreamContext(reserved, control.cancellation(), consent, control.governance()), frame);
-        } catch (RuntimeException failure) {
-            workflowMetrics.recordCaptureFrame(captureMetricKind(current.streamKind()),
-                    MediaWorkflowMetrics.Outcome.UNKNOWN);
-            throw unknownFrameOutcome("Media stream frame processing outcome is unknown", reserved, failure);
-        } catch (Error failure) {
-            markStreamOutcomeUnknown(reserved, failure);
-            throw failure;
+        synchronized (control) {
+            if (closingStreams.contains(streamKey) || control.cancellation().cancelled()) {
+                throw new IllegalStateException("Media stream is closing");
+            }
+            reserved = streamStore.beginFrame(current, frame.sequence(), attemptId, frame.modality());
+            requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId, frame.modality());
+            try {
+                future = control.provider().accept(
+                        new StreamContext(reserved, control.cancellation(), consent, control.governance()), frame);
+            } catch (RuntimeException failure) {
+                workflowMetrics.recordCaptureFrame(captureMetricKind(current.streamKind()),
+                        MediaWorkflowMetrics.Outcome.UNKNOWN);
+                throw unknownFrameOutcome("Media stream frame processing outcome is unknown", reserved, failure);
+            } catch (Error failure) {
+                markStreamOutcomeUnknown(reserved, failure);
+                throw failure;
+            }
+            if (future != null) activeStreamFrames.put(streamKey, future);
         }
         if (future == null) {
             IllegalStateException failure =
@@ -7457,10 +8668,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (ack.bufferedBytes() > current.maximumBufferedBytes()) {
                 throw new IllegalStateException("Media streaming provider exceeded the session buffer limit");
             }
-            StreamSession recorded = streamStore.recordFrame(
-                    reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
-                    frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime());
-            requireCommittedStreamFrame(reserved, recorded, frame, ack);
+            StreamSession recorded;
+            synchronized (control) {
+                if (closingStreams.contains(streamKey) || control.cancellation().cancelled()) {
+                    throw new java.util.concurrent.CancellationException(
+                            "Media stream close fenced the uncommitted frame acknowledgement");
+                }
+                recorded = streamStore.recordFrame(
+                        reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
+                        frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(), frame.modality());
+                requireCommittedStreamFrame(reserved, recorded, frame, ack);
+            }
             frameAcknowledgementPersisted = true;
             workflowMetrics.recordCaptureFrame(captureMetricKind(current.streamKind()),
                     MediaWorkflowMetrics.Outcome.SUCCESS);
@@ -7500,11 +8718,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 markStreamOutcomeUnknown(reserved, failure);
             }
             throw failure;
+        } finally {
+            activeStreamFrames.remove(streamKey, future);
         }
     }
 
     private static void requireReservedStreamFrame(
-            StreamSession current, StreamSession reserved, long sequence, String attemptId) {
+            StreamSession current, StreamSession reserved, long sequence, String attemptId,
+            StreamFrameModality modality) {
         if (reserved == null
                 || !current.tenantId().equals(reserved.tenantId())
                 || !current.sessionId().equals(reserved.sessionId())
@@ -7522,8 +8743,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || current.maximumBufferedBytes() != reserved.maximumBufferedBytes()
                 || !current.metadata().equals(reserved.metadata())
                 || current.acknowledgementRevision() != reserved.acknowledgementRevision()
+                || current.inFlightSequence() != null
+                || current.inFlightFrameModality() != null
+                || current.lastFrameModality() != reserved.lastFrameModality()
                 || !Objects.equals(sequence, reserved.inFlightSequence())
                 || !attemptId.equals(reserved.inFlightAttemptId())
+                || reserved.inFlightFrameModality() != modality
                 || current.sequenceStart() != reserved.sequenceStart()
                 || !Objects.equals(current.sourceRef(), reserved.sourceRef())
                 || !Objects.equals(current.clockDomainRef(), reserved.clockDomainRef())
@@ -7537,6 +8762,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private static void requireCommittedStreamFrame(
             StreamSession reserved, StreamSession recorded, StreamFrame frame, StreamAck ack) {
         boolean endOfStream = frame.endOfStream();
+        com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime expectedSourcePresentationTime =
+                endOfStream ? reserved.sourcePresentationTime() : frame.sourcePresentationTime();
+        if (endOfStream
+                && reserved.streamKind() == MediaRuntimeContracts.StreamKind.MULTIMODAL
+                && frame.modality() == StreamFrameModality.AUDIO) {
+            expectedSourcePresentationTime = null;
+        }
         if (recorded == null
                 || !reserved.tenantId().equals(recorded.tenantId())
                 || !reserved.sessionId().equals(recorded.sessionId())
@@ -7553,6 +8785,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || ack.bufferedBytes() != recorded.bufferedBytes()
                 || recorded.inFlightSequence() != null
                 || !recorded.inFlightAttemptId().isEmpty()
+                || recorded.inFlightFrameModality() != null
+                || reserved.inFlightFrameModality() != frame.modality()
+                || recorded.lastFrameModality() != frame.modality()
                 || recorded.state() != (endOfStream ? StreamState.DRAINING : reserved.state())
                 || recorded.finality() != reserved.finality()
                 || !Objects.equals(reserved.clockDomainRef(), recorded.clockDomainRef())
@@ -7562,8 +8797,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         recorded.sourceVersion())
                 || !Objects.equals(endOfStream ? reserved.sourceCursor() : frame.sourceCursor(),
                         recorded.sourceCursor())
-                || !Objects.equals(endOfStream ? reserved.sourcePresentationTime() : frame.sourcePresentationTime(),
-                        recorded.sourcePresentationTime())) {
+                || !Objects.equals(expectedSourcePresentationTime, recorded.sourcePresentationTime())) {
             throw new IllegalStateException("Media stream store did not confirm the exact frame acknowledgement");
         }
     }
@@ -7605,16 +8839,64 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     public StreamSession closeStream(String tenantId, String sessionId, String token) {
         ensureOpen();
-        Object lock = streamOperationLocks.computeIfAbsent(
-                streamKey(tenantId, sessionId), ignored -> new Object());
+        String streamKey = streamKey(tenantId, sessionId);
+        requireStream(tenantId, sessionId);
+        if (!streamStore.tokenMatches(tenantId, sessionId, hash(token))) {
+            throw new SecurityException("Invalid media stream connection token");
+        }
+        StreamControl control = activeStreams.get(streamKey);
+        if (control == null) {
+            closingStreams.add(streamKey);
+        } else {
+            synchronized (control) {
+                closingStreams.add(streamKey);
+                control.cancellation().cancel();
+                CompletableFuture<StreamAck> activeFrame = activeStreamFrames.get(streamKey);
+                if (activeFrame != null) activeFrame.cancel(true);
+            }
+        }
+        Object lock = streamOperationLocks.computeIfAbsent(streamKey, ignored -> new Object());
         synchronized (lock) {
             StreamSession current = requireStream(tenantId, sessionId);
             if (!streamStore.tokenMatches(tenantId, sessionId, hash(token))) {
                 throw new SecurityException("Invalid media stream connection token");
             }
-            if (current.state() == StreamState.CLOSED || current.state() == StreamState.FAILED) {
-                activeStreams.remove(streamKey(tenantId, sessionId));
-                streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
+            if (current.state() == StreamState.CLOSED) {
+                activeStreams.remove(streamKey);
+                streamOperationLocks.remove(streamKey, lock);
+                closingStreams.remove(streamKey);
+                return current;
+            }
+            StreamControl activeControl = activeStreams.get(streamKey);
+            if (current.state() == StreamState.FAILED) {
+                if (current.finality() == StreamFinality.UNKNOWN
+                        && streamStore.reserveProviderClose(current)) {
+                    MediaStreamingProvider provider = activeControl == null
+                            ? provider(current.providerId(), current.streamKind())
+                            : activeControl.provider();
+                    MediaGovernanceContext governance = activeControl == null
+                            ? governanceFromSession(current)
+                            : activeControl.governance();
+                    ConsentDecision terminationConsent = provider.processingBoundary() == ProcessingBoundary.LOCAL
+                            ? ConsentDecision.unverified()
+                            : activeControl == null ? consentFromSession(current) : activeControl.consent();
+                    Cancellation cancellation = activeControl == null
+                            ? new Cancellation() : activeControl.cancellation();
+                    activeStreams.remove(streamKey);
+                    cancellation.cancel();
+                    try {
+                        provider.closeSession(new StreamContext(
+                                current, cancellation, terminationConsent, governance));
+                    } catch (RuntimeException failure) {
+                        streamOperationLocks.remove(streamKey, lock);
+                        closingStreams.remove(streamKey);
+                        throw new MediaStreamOutcomeUnknownException(
+                                "Media stream provider close outcome is unknown", failure);
+                    }
+                }
+                activeStreams.remove(streamKey);
+                streamOperationLocks.remove(streamKey, lock);
+                closingStreams.remove(streamKey);
                 return current;
             }
             // OPEN sessions can be closed directly; durable stores intentionally do not permit
@@ -7623,7 +8905,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || current.state() == StreamState.DRAINING
                     ? current
                     : streamStore.transition(current, StreamState.DRAINING);
-            StreamControl activeControl = activeStreams.get(streamKey(tenantId, sessionId));
+            activeControl = activeStreams.get(streamKey);
             MediaStreamingProvider provider = activeControl == null
                     ? provider(current.providerId(), current.streamKind())
                     : activeControl.provider();
@@ -7637,7 +8919,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new MediaStreamOutcomeUnknownException(
                         "Media stream provider close was already reserved; its outcome is unknown", null);
             }
-            activeStreams.remove(streamKey(tenantId, sessionId));
+            activeStreams.remove(streamKey);
             Cancellation cancellation = activeControl == null ? new Cancellation() : activeControl.cancellation();
             cancellation.cancel();
             try {
@@ -7647,7 +8929,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "Media stream provider close outcome is unknown", failure);
                 try {
                     streamStore.transition(closing, StreamState.FAILED);
-                    streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
+                    streamOperationLocks.remove(streamKey, lock);
+                    closingStreams.remove(streamKey);
                 } catch (RuntimeException persistenceFailure) {
                     unknown.addSuppressed(persistenceFailure);
                 }
@@ -7662,7 +8945,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new MediaStreamOutcomeUnknownException(
                         "Media stream close could not be confirmed durably", persistenceFailure);
             }
-            streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
+            streamOperationLocks.remove(streamKey, lock);
+            closingStreams.remove(streamKey);
             audit.info("MEDIA_STREAM_CLOSED tenantId={} sessionId={} lastSequence={} consentAuthority={}",
                     tenantId, sessionId, closed.lastSequence(), terminationConsent.authorityId());
             return closed;
@@ -7728,6 +9012,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         return new MediaRuntimeCanonicalVideoStreamFramePort(
                 this, tenantId, principalId, sessionId, connectionToken);
+    }
+
+    boolean supportsPerFrameModalityCheckpoint() {
+        return streamStore.supportsPerFrameModalityCheckpoint();
+    }
+
+    StreamFrameModality frameModalityForSession(
+            String tenantId, String principalId, String sessionId, StreamFrameModality modality) {
+        StreamSession session = stream(tenantId, principalId, sessionId).orElse(null);
+        if (session == null) throw new StreamBindingConflictException();
+        return session.streamKind() == MediaRuntimeContracts.StreamKind.MULTIMODAL
+                ? Objects.requireNonNull(modality, "modality") : null;
     }
 
     public List<String> providerIds() {
@@ -8553,8 +9849,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         });
         activeJobs.clear();
         activeStreams.values().forEach(control -> control.cancellation().cancel());
+        activeStreamFrames.values().forEach(future -> future.cancel(true));
         activeStreams.clear();
+        activeStreamFrames.clear();
         streamOperationLocks.clear();
+        closingStreams.clear();
         for (int index = lifecycleOutboxSources.size() - 1; index >= 0; index--) {
             failure = close(lifecycleOutboxSources.get(index), failure);
         }

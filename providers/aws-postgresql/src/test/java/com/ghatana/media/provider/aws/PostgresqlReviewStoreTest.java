@@ -244,6 +244,77 @@ class PostgresqlReviewStoreTest {
         }
     }
 
+    @Test
+    void projectBackedDecisionSerializesWithCanonicalProjectHeadCas() throws Exception {
+        var projectActor = new MediaProjectTimelineContracts.Actor(CASE.tenantId(), "project-owner");
+        var producing = new ProducingProjectRevision(CASE.tenantId(), CASE.reviewSubjectRef(),
+                "review-race-project", "review-race-v1");
+        var decision = new DecisionRecord(Decision.ACCEPT, "reviewed");
+        String schema = "media_dev_review_" + UUID.randomUUID().toString().replace("-", "");
+        Map<String, String> environment = Map.of(
+                "MEDIA_RUNTIME_ENVIRONMENT", "dev", "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl(),
+                "MEDIA_PROJECT_TIMELINE_SCHEMA", schema,
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername(),
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_REVIEW_DB_PASSWORD",
+                "MEDIA_REVIEW_DB_PASSWORD", POSTGRES.getPassword());
+        var appendEntered = new CountDownLatch(1);
+        var releaseAppend = new CountDownLatch(1);
+        var commitEntered = new CountDownLatch(1);
+        try (var projects = new PostgresqlProjectTimelineStore(PostgresqlDevProjectTimelinePersistenceState.create(environment));
+             ManagedReviewStore store = new PostgresqlDevReviewStoreFactory().createDevOnly(environment)) {
+            store.registerCase(CASE);
+            projects.create(projectActor, "workspace-review", "Review race", "create-review-race-project",
+                    producing.projectId(), producing.revisionId());
+
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                try {
+                    var append = pool.submit(() -> store.appendProjectBackedDecision(ACTOR, CASE, 0,
+                            "review-race-request", "c".repeat(64), () -> {
+                                appendEntered.countDown();
+                                try {
+                                    if (!releaseAppend.await(10, TimeUnit.SECONDS)) {
+                                        throw new IllegalStateException("test did not release the review append");
+                                    }
+                                } catch (InterruptedException interrupted) {
+                                    Thread.currentThread().interrupt();
+                                    throw new IllegalStateException("review append was interrupted", interrupted);
+                                }
+                                return "review-race-record";
+                            }, "authority-v1", decision, Instant.parse("2026-12-10T10:04:00Z"), producing));
+                    assertThat(appendEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+                    var commit = pool.submit(() -> {
+                        commitEntered.countDown();
+                        return projects.commit(projectActor, producing.projectId(), producing.revisionId(),
+                                "review-race-v2", List.of());
+                    });
+                    assertThat(commitEntered.await(10, TimeUnit.SECONDS)).isTrue();
+                    assertThat(awaitCanonicalHeadCasBlocked(schema)).isTrue();
+
+                    var receipt = append.get(10, TimeUnit.SECONDS);
+                    var committedRevision = commit.get(10, TimeUnit.SECONDS);
+                    assertThat(receipt.idempotentReplay()).isFalse();
+                    assertThat(receipt.record().caseRevision()).isEqualTo(1);
+                    assertThat(committedRevision.parentRevisionId()).isEqualTo(producing.revisionId());
+                    assertThat(committedRevision.revisionId()).isEqualTo("review-race-v2");
+                    assertThat(store.observeProjectBackedHead(ACTOR, CASE, producing)).isEqualTo(Currentness.STALE);
+
+                    assertThatThrownBy(() -> store.appendProjectBackedDecision(ACTOR, CASE, 1,
+                            "review-after-head-move", "d".repeat(64), () -> "must-not-be-written",
+                            "authority-v1", decision, Instant.parse("2026-12-10T10:05:00Z"), producing))
+                            .isInstanceOf(StaleReviewException.class);
+                    assertThat(store.read(ACTOR, CASE)).containsExactly(receipt.record());
+                } finally {
+                    releaseAppend.countDown();
+                }
+            }
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
     private static void assertProjectHeadLocked(String schema, ProducingProjectRevision producing) {
         try (var connection = DriverManager.getConnection(scopedJdbcUrl(schema), POSTGRES.getUsername(), POSTGRES.getPassword());
              var settings = connection.createStatement();
@@ -259,6 +330,29 @@ class PostgresqlReviewStoreTest {
         } catch (SQLException failure) {
             throw new AssertionError("could not probe the project-head row lock", failure);
         }
+    }
+
+    private static boolean awaitCanonicalHeadCasBlocked(String schema) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        String query = """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity waiting
+                    WHERE waiting.datname=current_database()
+                      AND waiting.pid<>pg_backend_pid()
+                      AND waiting.wait_event_type='Lock'
+                      AND position('UPDATE media_timeline_projects SET head_revision_id' in waiting.query)>0
+                      AND cardinality(pg_blocking_pids(waiting.pid))>0
+                )
+                """;
+        while (System.nanoTime() < deadline) {
+            try (var connection = DriverManager.getConnection(scopedJdbcUrl(schema), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var statement = connection.createStatement();
+                 var row = statement.executeQuery(query)) {
+                if (row.next() && row.getBoolean(1)) return true;
+            }
+            Thread.sleep(10);
+        }
+        return false;
     }
 
     private static StoreAppendResult exactReplayRace(PostgresqlReviewStore store, String candidateId,

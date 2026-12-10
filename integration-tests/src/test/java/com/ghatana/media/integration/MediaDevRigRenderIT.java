@@ -1,6 +1,7 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.media.launcher.MediaDevRigFrames;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -20,10 +21,13 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,8 +46,10 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * PostgreSQL + S3 artifact store and request ledger (Testcontainers) and real FFmpeg/ffprobe.
  *
  * <p>A 3-bone arm (joint limits, axis-angle keyframes about tilted axes, root translation, a rest rotation) with a
- * perspective camera, an end-effector marker and a textured floor (an uploaded asset with a PROCESSING rights
- * statement) is rendered through {@code POST /dev/v1/rigs/renders}. Everything below is verified INDEPENDENTLY of the
+ * perspective camera, an end-effector marker and a textured floor are registered as exact synthetic source versions
+ * in one current DEV project revision, then rendered through the project-bound {@code POST /dev/v1/rigs/renders}
+ * request. TEST-only PROCESSING statements exercise the rights gate and are not owner/legal authority. Everything below
+ * is verified INDEPENDENTLY of the
  * launcher's kinematics and rasterizer code:
  * <ul>
  *   <li>end-effector (and every bone) world positions per frame from this test's own forward kinematics match both the
@@ -67,6 +73,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Tag("integration")
 class MediaDevRigRenderIT {
     private static final String RENDERS = "/dev/v1/rigs/renders";
+    private static final String ANIMATION_INTENT = "Animate the supplied rig using its exact registered keyframes.";
     private static final int W = 320;
     private static final int H = 240;
     private static final int FRAMES = 48;
@@ -74,6 +81,14 @@ class MediaDevRigRenderIT {
     private static final double[] CAMERA = {0, 0.7, 3.6};
     private static final double[] TARGET = {0, 0.5, 0};
     private static final double MARKER_RADIUS = 0.07;
+
+    private record RigSpecRef(String artifactId, String versionId) { }
+    private record RigSourceRef(String artifactId, String versionId, String sha256, String provenanceRef) { }
+    private record RigProjectFixture(String projectId, String revisionId, String timelineId, String workspaceId,
+                                     String timelineSemanticVersionId, List<RigSourceRef> sources,
+                                     Map<Map<String, Object>, RigSpecRef> rigSpecs) { }
+    private record StoredCreativeJob(JsonNode result, JsonNode snapshot, String status, String failureCode,
+                                     long version, String requestFingerprint) { }
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -107,11 +122,13 @@ class MediaDevRigRenderIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, Path.of(ffmpeg()));
+            Path ffmpegEncodes = services.resolve("ffmpeg-encode-invocations.log");
+            Path observedFfmpeg = writeEncodeObserver(services, wrapper.path(), ffmpegEncodes);
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             // This DEV_ONLY journey requires core execution readiness while full-product feed/policy readiness stays false.
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
-            environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", observedFfmpeg.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -122,7 +139,7 @@ class MediaDevRigRenderIT {
             assertThat(status.path("limits").path("maxBones").asInt()).isEqualTo(16);
             assertThat(status.path("coordinateFrame").path("handedness").asString()).isEqualTo("RIGHT_HANDED");
 
-            // ---- inputs: two lawful-texture candidates; A is attested, B is not ----
+            // ---- inputs: synthetic TEST/DEV source fixtures; neither attestation is owner/legal authority ----
             byte[] textureA = texture(0xFF9AA5B8, 0xFF6E7A90);
             byte[] textureB = texture(0xFF7FA58A, 0xFF4F7A5C);
             String assetA = upload(port, tenant, principal, token, run + "-a", "floor-a.png", "image/png", textureA);
@@ -131,61 +148,263 @@ class MediaDevRigRenderIT {
             String versionA = storedAssetA.versionId();
             var storedAssetB = storedArtifact(POSTGRES, tenant, principal, assetB);
             String versionB = storedAssetB.versionId();
-            assertThat(rows(tenant, principal, "video/mp4")).isZero();
 
-            // ---- fault: typed 422 with JSON paths (joint limit, coordinates, structure, budgets); nothing registered ----
+            Map<String, Object> golden = spec(assetA, versionA);
             Map<String, Object> over = spec(assetA, versionA);
-            ((Map<String, Object>) ((List<?>) ((Map<String, Object>) ((List<?>) over.get("bones")).get(1)).get("keyframes")).get(1))
-                    .put("rotation", Map.of("axis", List.of(0, 0, 1), "degrees", 141));
-            JsonNode limit = expect(port, tenant, token, request("limit-" + run, over, 14), 422, "JOINT_LIMIT_EXCEEDED");
-            assertThat(limit.path("error").path("details").path("path").asString()).isEqualTo("$.bones[1].keyframes[1].rotation");
-            assertThat(limit.path("error").path("details").path("bone").asString()).isEqualTo("elbow");
-            assertThat(limit.path("error").path("details").path("limitDegrees").asDouble()).isEqualTo(140.0);
+            ((Map<String, Object>) ((List<?>) ((Map<String, Object>) ((List<?>) over.get("bones")).get(1))
+                    .get("keyframes")).get(1)).put("rotation", Map.of("axis", List.of(0, 0, 1), "degrees", 141));
             Map<String, Object> between = spec(assetA, versionA);
             Map<String, Object> shoulder = (Map<String, Object>) ((List<?>) between.get("bones")).get(0);
             shoulder.put("maxDeviationDegrees", 175);
             shoulder.put("keyframes", List.of(
                     Map.of("frame", 0, "rotation", Map.of("axis", List.of(0, 0, 1), "degrees", 170)),
                     Map.of("frame", 40, "rotation", Map.of("axis", List.of(0, 0, 1), "degrees", -170))));
-            JsonNode interval = expect(port, tenant, token, request("between-" + run, between, 14), 422, "JOINT_LIMIT_EXCEEDED");
-            assertThat(interval.path("error").path("details").path("path").asString()).startsWith("$.bones[0].keyframes");
             Map<String, Object> leftHanded = spec(assetA, versionA);
             ((Map<String, Object>) leftHanded.get("coordinateFrame")).put("handedness", "LEFT_HANDED");
-            assertThat(expect(port, tenant, token, request("lh-" + run, leftHanded, 14), 422, "COORDINATE_PROFILE_UNSUPPORTED")
-                    .path("error").path("details").path("path").asString()).isEqualTo("$.coordinateFrame.handedness");
             Map<String, Object> zUp = spec(assetA, versionA);
             ((Map<String, Object>) zUp.get("coordinateFrame")).put("upAxis", "Z");
-            expect(port, tenant, token, request("zup-" + run, zUp, 14), 422, "COORDINATE_PROFILE_UNSUPPORTED");
             Map<String, Object> badKey = spec(assetA, versionA);
-            ((Map<String, Object>) ((List<?>) ((Map<String, Object>) ((List<?>) badKey.get("bones")).get(2)).get("keyframes")).get(1))
-                    .put("frame", 0);
-            assertThat(expect(port, tenant, token, request("badkey-" + run, badKey, 14), 422, "RIG_SPEC_INVALID")
-                    .path("error").path("details").path("path").asString()).isEqualTo("$.bones[2].keyframes[1].frame");
+            ((Map<String, Object>) ((List<?>) ((Map<String, Object>) ((List<?>) badKey.get("bones")).get(2))
+                    .get("keyframes")).get(1)).put("frame", 0);
             Map<String, Object> tooMany = spec(assetA, versionA);
             tooMany.put("frameCount", 241);
-            JsonNode budget = expect(port, tenant, token, request("budget-" + run, tooMany, 14), 422, "RIG_BUDGET_EXCEEDED");
-            assertThat(budget.path("error").path("details").path("requested").asInt()).isEqualTo(241);
             Map<String, Object> tooBig = spec(assetA, versionA);
             tooBig.put("width", 960);
             tooBig.put("height", 540);
             tooBig.put("frameCount", 100);
-            assertThat(expect(port, tenant, token, request("budget2-" + run, tooBig, 14), 422, "RIG_BUDGET_EXCEEDED")
+            Map<String, Object> goldenB = spec(assetB, versionB);
+            Map<String, Object> changed = spec(assetA, versionA);
+            changed.put("background", "#000000");
+
+            Map<String, Map<String, Object>> specFixtures = new LinkedHashMap<>();
+            specFixtures.put("golden", golden);
+            specFixtures.put("over-limit", over);
+            specFixtures.put("between-keyframes", between);
+            specFixtures.put("left-handed", leftHanded);
+            specFixtures.put("z-up", zUp);
+            specFixtures.put("bad-keyframe", badKey);
+            specFixtures.put("too-many-frames", tooMany);
+            specFixtures.put("too-large", tooBig);
+            specFixtures.put("changed", changed);
+            specFixtures.put("texture-b", goldenB);
+            RigProjectFixture rigProject = registerRigSourcesAndProject(port, tenant, principal, token, run,
+                    specFixtures, assetA, versionA, assetB, versionB);
+            Path attachPolicy = services.resolve("j13-test-only-exact-attach-policy.json");
+            writeJ13TestOnlyAttachPolicy(attachPolicy, environment, run, tenant, principal, rigProject);
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal, "media:job:read");
+            rigProject = attachRigSourcesToProject(port, tenant, token, run, rigProject);
+            int jsonSourcesBeforeRendering = rows(tenant, principal, "application/json");
+            assertThat(rows(tenant, principal, "video/mp4")).isZero();
+
+            // ---- fault: typed 422 with JSON paths (joint limit, coordinates, structure, budgets); nothing registered ----
+            JsonNode limit = expect(port, tenant, token, request("limit-" + run, over, 14, rigProject), 422, "JOINT_LIMIT_EXCEEDED");
+            assertThat(limit.path("error").path("details").path("path").asString()).isEqualTo("$.bones[1].keyframes[1].rotation");
+            assertThat(limit.path("error").path("details").path("bone").asString()).isEqualTo("elbow");
+            assertThat(limit.path("error").path("details").path("limitDegrees").asDouble()).isEqualTo(140.0);
+            JsonNode interval = expect(port, tenant, token, request("between-" + run, between, 14, rigProject), 422, "JOINT_LIMIT_EXCEEDED");
+            assertThat(interval.path("error").path("details").path("path").asString()).startsWith("$.bones[0].keyframes");
+            assertThat(expect(port, tenant, token, request("lh-" + run, leftHanded, 14, rigProject), 422, "COORDINATE_PROFILE_UNSUPPORTED")
+                    .path("error").path("details").path("path").asString()).isEqualTo("$.coordinateFrame.handedness");
+            expect(port, tenant, token, request("zup-" + run, zUp, 14, rigProject), 422, "COORDINATE_PROFILE_UNSUPPORTED");
+            assertThat(expect(port, tenant, token, request("badkey-" + run, badKey, 14, rigProject), 422, "RIG_SPEC_INVALID")
+                    .path("error").path("details").path("path").asString()).isEqualTo("$.bones[2].keyframes[1].frame");
+            JsonNode budget = expect(port, tenant, token, request("budget-" + run, tooMany, 14, rigProject), 422, "RIG_BUDGET_EXCEEDED");
+            assertThat(budget.path("error").path("details").path("requested").asInt()).isEqualTo(241);
+            assertThat(expect(port, tenant, token, request("budget2-" + run, tooBig, 14, rigProject), 422, "RIG_BUDGET_EXCEEDED")
                     .path("error").path("details").path("limit").asString()).contains("total render pixels");
             assertThat(rows(tenant, principal, "video/mp4")).isZero();
             assertThat(rows(tenant, principal, "model/gltf-binary")).isZero();
-            assertThat(rows(tenant, principal, "application/json")).isZero();
+            assertThat(rows(tenant, principal, "application/json")).isEqualTo(jsonSourcesBeforeRendering);
 
             // ---- fault: floor texture without a rights statement is a typed 403; nothing rendered or registered ----
-            Map<String, Object> golden = spec(assetA, versionA);
-            JsonNode denied = expect(port, tenant, token, request("golden-" + run, golden, 14), 403, "RIGHTS_NOT_ADMITTED");
+            JsonNode denied = expect(port, tenant, token, request("golden-" + run, golden, 14, rigProject), 403, "RIGHTS_NOT_ADMITTED");
             assertThat(denied.path("error").path("details").path("verdict").asString()).isEqualTo("DENIED");
             assertThat(denied.path("error").path("details").path("artifactId").asString()).isEqualTo(assetA);
             assertThat(rows(tenant, principal, "video/mp4")).isZero();
-            String attestationA = attest(port, tenant, token, assetA, versionA, "A");
+            String deniedCanonicalRequestId = "canonical-denied-" + run;
+            int encodesBeforeCanonicalDenial = lineCount(ffmpegEncodes);
+            HttpResponse<String> canonicalDenied = send(port, tenant, token, "POST",
+                    "/dev/v1/rigs/operation-bindings", request(deniedCanonicalRequestId, golden, 14, rigProject));
+            assertThat(canonicalDenied.statusCode()).as(canonicalDenied.body()).isEqualTo(403);
+            assertThat(JSON.readTree(canonicalDenied.body()).path("error").path("code").asString())
+                    .isEqualTo("RIGHTS_NOT_ADMITTED");
+            assertThat(rows(tenant, principal, deniedCanonicalRequestId)).as("denied canonical request creates no outputs")
+                    .isZero();
+            assertThat(lineCount(ffmpegEncodes)).as("denied canonical request starts no encoder")
+                    .isEqualTo(encodesBeforeCanonicalDenial);
+            String attestationA = attest(port, tenant, token, assetA, versionA, "floor texture A");
+
+            // ---- the canonical J13 operation executes the real rig engine under a DEV-only durable job ----
+            String bindingRequestId = "canonical-binding-" + run;
+            JsonNode bindingBody = JSON.readTree(request(bindingRequestId, golden, 14, rigProject));
+            int objectsBeforeBinding = s3ObjectCount(LOCALSTACK, bucket);
+            int encodesBeforeBinding = lineCount(ffmpegEncodes);
+            JsonNode binding = post(port, tenant, token, "/dev/v1/rigs/operation-bindings", bindingBody, 201);
+            assertThat(binding.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(binding.path("jobStatus").asString()).isEqualTo("COMPLETED");
+            assertThat(binding.path("outcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(binding.path("replayed").asBoolean()).isFalse();
+            assertThat(binding.path("projectId").asString()).isEqualTo(rigProject.projectId());
+            assertThat(binding.path("projectRevisionId").asString()).isEqualTo(rigProject.revisionId());
+            assertThat(binding.path("outputVersionRefs")).hasSize(4);
+            JsonNode operationResult = binding.path("result");
+            assertThat(operationResult.path("schema").asString()).isEqualTo("media.dev.j13-rig-operation-result.v1");
+            assertThat(operationResult.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(operationResult.path("outcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(operationResult.path("p1AdmissionDisposition").asString()).isEqualTo("NOT_ADMITTED");
+            assertThat(operationResult.path("qualificationDisposition").asString()).isEqualTo("NOT_EVALUATED");
+            assertThat(operationResult.path("project").path("projectId").asString()).isEqualTo(rigProject.projectId());
+            assertThat(operationResult.path("project").path("revisionId").asString()).isEqualTo(rigProject.revisionId());
+            assertThat(operationResult.path("sourceVersions")).hasSize(2);
+            assertThat(operationResult.path("stageResults")).hasSize(3);
+            assertThat(operationResult.path("stageResults").get(0).path("disposition").asString())
+                    .isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(operationResult.path("stageResults").get(1).path("disposition").asString())
+                    .isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(operationResult.path("stageResults").get(2).path("disposition").asString())
+                    .isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(operationResult.path("outputs")).hasSize(4);
+            JsonNode sceneOutput = operationResult.path("outputs").get(0);
+            JsonNode manifestOutput = operationResult.path("outputs").get(1);
+            JsonNode videoOutput = null;
+            for (JsonNode output : operationResult.path("outputs")) {
+                if ("video".equals(output.path("slotId").asString())) {
+                    videoOutput = output;
+                    break;
+                }
+            }
+            assertThat(videoOutput).isNotNull();
+            assertThat(videoOutput.path("slotId").asString()).isEqualTo("video");
+            assertThat(sceneOutput.path("slotId").asString()).isEqualTo("scene");
+            assertThat(sceneOutput.path("artifactType").asString()).isEqualTo("versioned-animation-scene-or-edit");
+            assertThat(sceneOutput.path("mediaType").asString()).isEqualTo("application/json");
+            assertThat(sceneOutput.path("artifactId").asString()).isNotEqualTo(manifestOutput.path("artifactId").asString());
+            assertThat(operationResult.path("stageResults").get(0).path("output")).isEqualTo(sceneOutput);
+            assertThat(operationResult.path("lineage").path("videoOutput").path("canonicalOperationInputVersionRefs").get(0))
+                    .isEqualTo(sceneOutput);
+            assertThat(operationResult.path("lineage").path("manifest").path("siblings").path("videoOutput")
+                    .path("artifactId").asString()).isEqualTo(videoOutput.path("artifactId").asString());
+            assertThat(operationResult.path("lineage").path("glb").path("canonicalOperationInputVersionRefs").get(0))
+                    .isEqualTo(sceneOutput);
+            String bindingJobId = binding.path("jobId").asString();
+            assertThat(bindingJobId).isNotBlank();
+            StoredCreativeJob durableBinding = storedCreativeJob(tenant, principal, bindingJobId);
+            assertThat(durableBinding.status()).isEqualTo("COMPLETED");
+            assertThat(durableBinding.result().path("creativeOperationOutcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(durableBinding.result().path("creativeOperationResult")).isEqualTo(operationResult);
+            assertThat(durableBinding.result().path("outputVersionRefs")).hasSize(4);
+            JsonNode acceptedStages = durableBinding.snapshot().path("stages");
+            assertThat(acceptedStages).hasSize(3);
+            assertThat(acceptedStages.get(1).path("outputSlots")).hasSize(1);
+            assertThat(acceptedStages.get(1).path("outputSlots").get(0).path("slotId").asString())
+                    .isEqualTo("video");
+            assertThat(acceptedStages.get(1).path("outputSlots").get(0).path("mediaType").asString())
+                    .isEqualTo("video/mp4");
+            assertThat(acceptedStages.get(2).path("outputSlots")).hasSize(1);
+            assertThat(acceptedStages.get(2).path("outputSlots").get(0).path("slotId").asString())
+                    .isEqualTo("glb");
+            assertThat(acceptedStages.get(2).path("outputSlots").get(0).path("mediaType").asString())
+                    .isEqualTo("model/gltf-binary");
+            assertThat(acceptedStages.get(2).path("binding").path("outputSlots")).hasSize(1);
+            assertThat(acceptedStages.get(2).path("binding").path("outputSlots").get(0).path("slotId").asString())
+                    .isEqualTo("glb");
+            for (JsonNode output : operationResult.path("outputs")) {
+                String outputId = output.path("artifactId").asString();
+                String versionId = output.path("versionId").asString();
+                StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, outputId);
+                assertThat(stored.versionId()).isEqualTo(versionId);
+                assertThat(stored.contentType()).isEqualTo(output.path("mediaType").asString());
+                assertThat(stored.sha256()).isEqualTo(output.path("sha256").asString().substring("sha256:".length()));
+                byte[] storedBytes = s3Bytes(LOCALSTACK, bucket, stored);
+                assertThat((long) storedBytes.length).isEqualTo(output.path("byteLength").asLong());
+                assertThat(sha256(storedBytes)).isEqualTo(stored.sha256());
+            }
+            assertThat(rows(tenant, principal, bindingRequestId)).as("canonical J13 job registers exact scene, manifest, MP4 and GLB")
+                    .isEqualTo(4);
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(objectsBeforeBinding + 4);
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeBinding + 1);
+
+            JsonNode bindingReplay = post(port, tenant, token, "/dev/v1/rigs/operation-bindings", bindingBody, 200);
+            assertThat(bindingReplay.path("replayed").asBoolean()).isTrue();
+            assertThat(bindingReplay.path("jobId").asString()).isEqualTo(bindingJobId);
+            assertThat(bindingReplay.path("requestFingerprint").asString())
+                    .isEqualTo(binding.path("requestFingerprint").asString());
+            assertThat(bindingReplay.path("snapshotDigest").asString()).isEqualTo(binding.path("snapshotDigest").asString());
+            assertThat(bindingReplay.path("result")).isEqualTo(operationResult);
+            assertThat(storedCreativeJob(tenant, principal, bindingJobId)).isEqualTo(durableBinding);
+            assertThat(rows(tenant, principal, bindingRequestId)).isEqualTo(4);
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(objectsBeforeBinding + 4);
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeBinding + 1);
+            JsonNode bindingReadback = get(port, tenant, token, "/api/v2/jobs/" + bindingJobId, 200);
+            assertThat(bindingReadback.path("outcome").asString()).isEqualTo("OBSERVED");
+            assertThat(bindingReadback.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(bindingReadback.path("job").path("result").path("disposition").asString())
+                    .isEqualTo("DEV_ONLY_RESULT_OBSERVED");
+            assertThat(bindingReadback.path("job").path("result").path("j13RigRenderResult")).isEqualTo(operationResult);
+
+            // ---- canonical operation cancellation: TEST-only sources, real encoder, durable no-output retry ----
+            String cancelledBindingRequestId = "canonical-cancel-" + run;
+            JsonNode cancelledBindingBody = JSON.readTree(request(cancelledBindingRequestId, golden, 14, rigProject));
+            String cancellationToken = issueDevToken(tenant, principal, "media:job:read", "media:job:cancel");
+            int objectsBeforeCancelledBinding = s3ObjectCount(LOCALSTACK, bucket);
+            int encodesBeforeCancelledBinding = lineCount(ffmpegEncodes);
+            wrapper.mode("hang");
+            CompletableFuture<HttpResponse<String>> cancelledBindingRequest = sendAsync(port, tenant,
+                    cancellationToken, "/dev/v1/rigs/operation-bindings", cancelledBindingBody.toString());
+            MediaDevFaultInjector.awaitDescendant(launcher, "sleep 3600", Duration.ofSeconds(120));
+            String cancelledBindingJobId = storedCreativeJobId(tenant, principal, cancelledBindingRequestId);
+            assertThat(storedCreativeJob(tenant, principal, cancelledBindingJobId).status()).isEqualTo("RUNNING");
+            JsonNode cancelAccepted = post(port, tenant, cancellationToken,
+                    RENDERS + "/" + cancelledBindingRequestId + "/cancel", Map.of(), 200);
+            assertThat(cancelAccepted.path("cancelRequested").asBoolean()).isTrue();
+            HttpResponse<String> cancelledBinding = cancelledBindingRequest.get(30, TimeUnit.SECONDS);
+            assertThat(cancelledBinding.statusCode()).as(cancelledBinding.body()).isEqualTo(409);
+            assertThat(cancelledBinding.body()).contains("RIG_RENDER_CANCELLED", "CANCELLED");
+            MediaDevFaultInjector.awaitNoDescendant(launcher, "sleep 3600", Duration.ofSeconds(30));
+            assertThat(rows(tenant, principal, cancelledBindingRequestId))
+                    .as("cancelled canonical operation registers no outputs").isZero();
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(objectsBeforeCancelledBinding);
+            StoredCreativeJob retryableBinding = storedCreativeJob(tenant, principal, cancelledBindingJobId);
+            assertThat(retryableBinding.status()).isEqualTo("ACCEPTED");
+            assertThat(retryableBinding.result().path("creativeOperationOutcome").asString())
+                    .isEqualTo("RETRYABLE_NO_OUTPUT");
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeCancelledBinding + 1);
+
+            wrapper.mode("ok");
+            JsonNode retriedCancelledBinding = post(port, tenant, cancellationToken,
+                    "/dev/v1/rigs/operation-bindings", cancelledBindingBody, 201);
+            assertThat(retriedCancelledBinding.path("jobId").asString()).isEqualTo(cancelledBindingJobId);
+            assertThat(retriedCancelledBinding.path("jobStatus").asString()).isEqualTo("COMPLETED");
+            assertThat(retriedCancelledBinding.path("outcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(retriedCancelledBinding.path("result").path("p1AdmissionDisposition").asString())
+                    .isEqualTo("NOT_ADMITTED");
+            assertThat(retriedCancelledBinding.path("result").path("qualificationDisposition").asString())
+                    .isEqualTo("NOT_EVALUATED");
+            assertThat(rows(tenant, principal, cancelledBindingRequestId)).isEqualTo(4);
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(objectsBeforeCancelledBinding + 4);
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeCancelledBinding + 2);
+            StoredCreativeJob completedCancelledBinding = storedCreativeJob(tenant, principal, cancelledBindingJobId);
+            assertThat(completedCancelledBinding.status()).isEqualTo("COMPLETED");
+            assertThat(completedCancelledBinding.result().path("creativeOperationOutcome").asString())
+                    .isEqualTo("DEV_ONLY_SUCCEEDED");
+            JsonNode cancelledBindingReplay = post(port, tenant, cancellationToken,
+                    "/dev/v1/rigs/operation-bindings", cancelledBindingBody, 200);
+            assertThat(cancelledBindingReplay.path("jobId").asString()).isEqualTo(cancelledBindingJobId);
+            assertThat(cancelledBindingReplay.path("replayed").asBoolean()).isTrue();
+            assertThat(cancelledBindingReplay.path("result")).isEqualTo(retriedCancelledBinding.path("result"));
+            assertThat(rows(tenant, principal, cancelledBindingRequestId)).isEqualTo(4);
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(objectsBeforeCancelledBinding + 4);
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeCancelledBinding + 2);
+            assertThat(get(port, tenant, cancellationToken, "/api/v2/jobs/" + cancelledBindingJobId, 200)
+                    .path("job").path("result").path("j13RigRenderResult"))
+                    .isEqualTo(retriedCancelledBinding.path("result"));
 
             // ---- the render: stored MP4 + GLB + manifest ----
             long started = System.nanoTime();
-            JsonNode created = render(port, tenant, token, request("golden-" + run, golden, 14), 201);
+            JsonNode created = render(port, tenant, token, request("golden-" + run, golden, 14, rigProject), 201);
             long renderMillis = (System.nanoTime() - started) / 1_000_000;
             assertThat(created.path("replayed").asBoolean()).isFalse();
             String renderId = created.path("renderId").asString();
@@ -194,6 +413,23 @@ class MediaDevRigRenderIT {
             assertThat(rows(tenant, principal, "golden-" + run)).as("one video, one GLB, one manifest").isEqualTo(3);
             JsonNode manifest = created.path("manifest");
             assertThat(manifest.path("frames")).hasSize(FRAMES);
+            RigSpecRef registeredGolden = rigProject.rigSpecs().get(golden);
+            JsonNode projectBinding = manifest.path("projectBinding");
+            assertThat(projectBinding.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(projectBinding.path("projectId").asString()).isEqualTo(rigProject.projectId());
+            assertThat(projectBinding.path("revisionId").asString()).isEqualTo(rigProject.revisionId());
+            assertThat(projectBinding.path("rigSpec").path("artifactId").asString()).isEqualTo(registeredGolden.artifactId());
+            assertThat(projectBinding.path("rigSpec").path("versionId").asString()).isEqualTo(registeredGolden.versionId());
+            assertThat(projectBinding.path("animationIntent").asString()).isEqualTo(ANIMATION_INTENT);
+            assertThat(projectBinding.path("orderedSourceVersions")).hasSize(2);
+            List<String> glbSourceVersions = new ArrayList<>();
+            for (JsonNode source : manifest.path("sourceVersions")) {
+                glbSourceVersions.add(source.path("artifactId").asString() + "@" + source.path("versionId").asString());
+            }
+            assertThat(glbSourceVersions).contains(registeredGolden.artifactId() + "@" + registeredGolden.versionId())
+                    .contains(assetA + "@" + versionA);
+            assertThat(manifest.path("p1OperationDisposition").asString())
+                    .isEqualTo("NOT_ADMITTED_NO_CANONICAL_JOB_OR_P1_EFFECT");
             JsonNode videoParent = created.path("videoLineage").path("parent");
             assertThat(videoParent.path("artifactId").asString()).isEqualTo(assetA);
             assertThat(videoParent.path("artifactVersionId").asString()).isEqualTo(versionA);
@@ -237,6 +473,7 @@ class MediaDevRigRenderIT {
             assertThat(spatial.path("positionUnitRef").asString()).isEqualTo("urn:media:spatial:unit:metre:v1");
             assertThat(spatial.path("orientationUnitRef").asString()).isEqualTo("urn:media:spatial:orientation:unit-quaternion-xyzw:v1");
             assertThat(spatial.path("lossDisposition").asString()).isEqualTo("FLOAT32_APPROXIMATION");
+            assertThat(spatial.path("producerCorrelationRef").asString()).isEqualTo("golden-" + run);
             assertThat(spatial.path("sourceVersions")).hasSize(2);
             assertThat(glb.json.path("nodes")).hasSize(3);
             double maxGlbError = 0;
@@ -362,7 +599,7 @@ class MediaDevRigRenderIT {
                     .isLessThan(3.0);
 
             // ---- determinism: same spec, new request ids, same frames/kinematics/GLB animation data ----
-            JsonNode second = render(port, tenant, token, request("golden-b-" + run, golden, 14), 201);
+            JsonNode second = render(port, tenant, token, request("golden-b-" + run, golden, 14, rigProject), 201);
             assertThat(second.path("manifest").path("frameSetSha256").asString()).isEqualTo(manifest.path("frameSetSha256").asString());
             assertThat(second.path("manifest").path("frames").toString().replaceAll("\"psnrDb\":[0-9.E-]+", ""))
                     .isEqualTo(manifest.path("frames").toString().replaceAll("\"psnrDb\":[0-9.E-]+", ""));
@@ -373,19 +610,18 @@ class MediaDevRigRenderIT {
 
             // ---- idempotent replay and a changed body under the same requestId ----
             int videosBefore = rows(tenant, principal, "video/mp4");
-            JsonNode replay = render(port, tenant, token, request("golden-" + run, golden, 14), 200);
+            JsonNode replay = render(port, tenant, token, request("golden-" + run, golden, 14, rigProject), 200);
             assertThat(replay.path("replayed").asBoolean()).isTrue();
             assertThat(replay.path("renderId").asString()).isEqualTo(renderId);
             assertThat(replay.path("glb").path("sha256").asString()).isEqualTo(created.path("glb").path("sha256").asString());
-            Map<String, Object> changed = spec(assetA, versionA);
-            changed.put("background", "#000000");
-            expect(port, tenant, token, request("golden-" + run, changed, 14), 409, "RIG_REQUEST_ID_REUSED");
-            expect(port, tenant, token, request("golden-" + run, golden, 20), 409, "RIG_REQUEST_ID_REUSED");
+            expect(port, tenant, token, request("golden-" + run, changed, 14, rigProject), 409, "RIG_REQUEST_ID_REUSED");
+            expect(port, tenant, token, request("golden-" + run, golden, 20, rigProject), 409, "RIG_REQUEST_ID_REUSED");
             assertThat(rows(tenant, principal, "video/mp4")).isEqualTo(videosBefore);
 
             // ---- wrong tenant: the texture and the render are invisible; nothing is registered there ----
             String otherToken = issueDevToken(otherTenant, principal);
-            expect(port, otherTenant, otherToken, request("foreign-" + run, golden, 14), 404, "SOURCE_VERSION_NOT_FOUND");
+            expect(port, otherTenant, otherToken, request("foreign-" + run, golden, 14, rigProject),
+                    404, "RIG_PROJECT_NOT_FOUND");
             assertThat(send(port, otherTenant, otherToken, "GET", RENDERS + "/" + renderId, null).statusCode()).isEqualTo(404);
             assertThat(rows(otherTenant, principal, "video/mp4")).isZero();
             assertThat(send(port, tenant, issueDevToken(tenant, "someone-else-" + run), "GET", RENDERS + "/" + renderId, null).statusCode())
@@ -394,16 +630,32 @@ class MediaDevRigRenderIT {
             // ---- revoked rights: a NEW request and a REPLAY of the stored render are both refused ----
             assertThat(post(port, tenant, token, "/dev/v1/rights/attestations/" + attestationA + "/revoke",
                     Map.of("reason", "TEST: revoked to prove fail-closed"), 200).path("status").asString()).isEqualTo("REVOKED");
-            assertThat(expect(port, tenant, token, request("golden2-" + run, golden, 14), 403, "RIGHTS_NOT_ADMITTED")
+            assertThat(expect(port, tenant, token, request("golden2-" + run, golden, 14, rigProject), 403, "RIGHTS_NOT_ADMITTED")
                     .path("error").path("details").path("verdict").asString()).isEqualTo("REVOKED");
-            expect(port, tenant, token, request("golden-" + run, golden, 14), 403, "RIGHTS_NOT_ADMITTED");
+            expect(port, tenant, token, request("golden-" + run, golden, 14, rigProject), 403, "RIGHTS_NOT_ADMITTED");
+            int encodesBeforeRevokedOperationReplay = lineCount(ffmpegEncodes);
+            HttpResponse<String> revokedOperationReplay = send(port, tenant, token, "POST",
+                    "/dev/v1/rigs/operation-bindings", JSON.writeValueAsString(bindingBody));
+            assertThat(revokedOperationReplay.statusCode()).as(revokedOperationReplay.body()).isEqualTo(403);
+            assertThat(JSON.readTree(revokedOperationReplay.body()).path("error").path("code").asString())
+                    .isEqualTo("RIGHTS_NOT_ADMITTED");
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeRevokedOperationReplay);
+            assertThat(rows(tenant, principal, bindingRequestId)).isEqualTo(4);
             assertThat(rows(tenant, principal, "video/mp4")).isEqualTo(videosBefore);
-            attest(port, tenant, token, assetB, versionB, "B");
-            Map<String, Object> goldenB = spec(assetB, versionB);
+            attest(port, tenant, token, assetB, versionB, "floor texture B");
+
+            String bindingBRequestId = "canonical-binding-b-" + run;
+            JsonNode bindingBBody = JSON.readTree(request(bindingBRequestId, goldenB, 14, rigProject));
+            JsonNode bindingB = post(port, tenant, token, "/dev/v1/rigs/operation-bindings", bindingBBody, 201);
+            assertThat(bindingB.path("jobStatus").asString()).isEqualTo("COMPLETED");
+            assertThat(bindingB.path("outcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            assertThat(bindingB.path("outputVersionRefs")).hasSize(4);
+            String bindingBJobId = bindingB.path("jobId").asString();
+            JsonNode bindingBResult = bindingB.path("result");
 
             // ---- the real encoder killed mid-render: UNKNOWN, nothing registered, then exactly one registration ----
             wrapper.mode("hang");
-            String killBody = request("kill-encoder-" + run, goldenB, 14);
+            String killBody = request("kill-encoder-" + run, goldenB, 14, rigProject);
             CompletableFuture<HttpResponse<String>> inFlight = sendAsync(port, tenant, token, killBody);
             ProcessHandle encoder = MediaDevFaultInjector.awaitDescendant(launcher, "sleep 3600", Duration.ofSeconds(120));
             assertThat(inFlight.isDone()).isFalse();
@@ -420,7 +672,7 @@ class MediaDevRigRenderIT {
 
             // ---- the launcher killed mid-render: restart, retry the same requestId, exactly one registration ----
             wrapper.mode("hang");
-            String crashBody = request("kill-launcher-" + run, goldenB, 14);
+            String crashBody = request("kill-launcher-" + run, goldenB, 14, rigProject);
             CompletableFuture<HttpResponse<String>> doomed = sendAsync(port, tenant, token, crashBody);
             MediaDevFaultInjector.awaitDescendant(launcher, "sleep 3600", Duration.ofSeconds(120));
             List<ProcessHandle> orphans = MediaDevFaultInjector.descendants(launcher);
@@ -437,7 +689,7 @@ class MediaDevRigRenderIT {
             wrapper.mode("ok");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = issueDevToken(tenant, principal, "media:job:read");
             JsonNode afterCrash = render(port, tenant, token, crashBody, 201);
             assertThat(afterCrash.path("replayed").asBoolean()).isFalse();
             assertThat(render(port, tenant, token, crashBody, 200).path("renderId").asString()).isEqualTo(afterCrash.path("renderId").asString());
@@ -478,10 +730,32 @@ class MediaDevRigRenderIT {
             assertThat(sha256(s3Bytes(LOCALSTACK, bucket, reopenedCrashManifest)))
                     .isEqualTo(reopenedCrash.path("manifestArtifact").path("sha256").asString());
 
+            // The exact canonical J13 terminal outputs and lineage survive this launcher restart.
+            JsonNode reopenedBinding = get(port, tenant, token, "/api/v2/jobs/" + bindingJobId, 200);
+            assertThat(reopenedBinding.path("outcome").asString()).isEqualTo("OBSERVED");
+            assertThat(reopenedBinding.path("job").path("jobId").asString()).isEqualTo(bindingJobId);
+            assertThat(reopenedBinding.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(reopenedBinding.path("job").path("requestFingerprint").asString())
+                    .isEqualTo("sha256:" + binding.path("requestFingerprint").asString());
+            assertThat(reopenedBinding.path("job").path("result").path("disposition").asString())
+                    .isEqualTo("DEV_ONLY_RESULT_OBSERVED");
+            assertThat(reopenedBinding.path("job").path("result").path("j13RigRenderResult")).isEqualTo(operationResult);
+            assertThat(storedCreativeJob(tenant, principal, bindingJobId)).isEqualTo(durableBinding);
+            assertThat(storedCreativeJob(tenant, principal, bindingJobId).result()
+                    .path("creativeOperationOutcome").asString()).isEqualTo("DEV_ONLY_SUCCEEDED");
+            int outputsBeforeBindingBReplay = s3ObjectCount(LOCALSTACK, bucket);
+            int encodesBeforeBindingBReplay = lineCount(ffmpegEncodes);
+            JsonNode bindingBAfterRestart = post(port, tenant, token, "/dev/v1/rigs/operation-bindings", bindingBBody, 200);
+            assertThat(bindingBAfterRestart.path("jobId").asString()).isEqualTo(bindingBJobId);
+            assertThat(bindingBAfterRestart.path("replayed").asBoolean()).isTrue();
+            assertThat(bindingBAfterRestart.path("result")).isEqualTo(bindingBResult);
+            assertThat(s3ObjectCount(LOCALSTACK, bucket)).isEqualTo(outputsBeforeBindingBReplay);
+            assertThat(lineCount(ffmpegEncodes)).isEqualTo(encodesBeforeBindingBReplay);
+
             // ---- restart: replay and determinism across the restart ----
-            JsonNode replayAfterRestart = render(port, tenant, token, request("kill-encoder-" + run, goldenB, 14), 200);
+            JsonNode replayAfterRestart = render(port, tenant, token, request("kill-encoder-" + run, goldenB, 14, rigProject), 200);
             assertThat(replayAfterRestart.path("renderId").asString()).isEqualTo(retried.path("renderId").asString());
-            JsonNode again = render(port, tenant, token, request("restart-1-" + run, goldenB, 14), 201);
+            JsonNode again = render(port, tenant, token, request("restart-1-" + run, goldenB, 14, rigProject), 201);
             assertThat(again.path("manifest").path("frameSetSha256").asString())
                     .as("same spec after a launcher kill+restart: identical pre-encode frame set")
                     .isEqualTo(retried.path("manifest").path("frameSetSha256").asString())
@@ -647,18 +921,310 @@ class MediaDevRigRenderIT {
         return spec;
     }
 
+    private static RigProjectFixture registerRigSourcesAndProject(int port, String tenant, String principal,
+            String token, String run, Map<String, Map<String, Object>> specFixtures,
+            String textureAId, String textureAVersion, String textureBId, String textureBVersion) throws Exception {
+        Map<Map<String, Object>, RigSpecRef> rigSpecs = new IdentityHashMap<>();
+        List<RigSourceRef> projectSources = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Object>> fixture : specFixtures.entrySet()) {
+            byte[] bytes = JSON.writeValueAsBytes(fixture.getValue());
+            String artifactId = upload(port, tenant, principal, token, run + "-rig-spec-" + fixture.getKey(),
+                    "j13-rig-" + fixture.getKey() + ".json", "application/json", bytes);
+            StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
+            assertThat(stored.contentType()).isEqualTo("application/json");
+            assertThat(stored.sha256()).isEqualTo(sha256(bytes));
+            String versionId = stored.versionId();
+            attest(port, tenant, token, artifactId, versionId, "generated rig specification " + fixture.getKey());
+            RigSpecRef ref = new RigSpecRef(artifactId, versionId);
+            rigSpecs.put(fixture.getValue(), ref);
+            projectSources.add(new RigSourceRef(artifactId, versionId, stored.sha256(),
+                    "TEST_FIXTURE:j13-rig-spec-provenance:" + run + ":" + fixture.getKey()));
+        }
+        StoredArtifact textureA = storedArtifact(POSTGRES, tenant, principal, textureAId);
+        StoredArtifact textureB = storedArtifact(POSTGRES, tenant, principal, textureBId);
+        projectSources.add(new RigSourceRef(textureAId, textureAVersion, textureA.sha256(),
+                "TEST_FIXTURE:j13-texture-provenance:" + run + ":a"));
+        projectSources.add(new RigSourceRef(textureBId, textureBVersion, textureB.sha256(),
+                "TEST_FIXTURE:j13-texture-provenance:" + run + ":b"));
+
+        String workspaceId = get(port, tenant, token, "/dev/v1/context", 200)
+                .path("selectedAuthorizedWorkspaceId").asString();
+        JsonNode createdProject = post(port, tenant, token, "/dev/v1/projects", Map.of(
+                "selectedAuthorizedWorkspaceId", workspaceId,
+                "title", "J13 synthetic rig source fixtures " + run,
+                "requestId", "j13-rig-project-" + run), 201);
+        String projectId = createdProject.path("project").path("projectId").asString();
+        String initialRevisionId = createdProject.path("initialRevision").path("revisionId").asString();
+        assertThat(projectId).isNotBlank();
+        assertThat(initialRevisionId).isNotBlank();
+
+        String timelineId = "rig-inputs";
+        JsonNode timeline = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines", Map.of(
+                "expectedHeadRevisionId", initialRevisionId,
+                "timelineId", timelineId,
+                "requestId", "j13-rig-timeline-" + run), 201);
+        String timelineRevisionId = timeline.path("revision").path("revisionId").asString();
+        List<Map<String, Object>> graphScaffold = new ArrayList<>();
+        graphScaffold.add(Map.of("type", "addScene", "sceneId", "rig-sources", "order", 0));
+        for (int i = 0; i < projectSources.size(); i++) {
+            graphScaffold.add(Map.of("type", "addTrack", "trackId", "rig-source-track-" + i,
+                    "sceneId", "rig-sources", "trackKind", "VIDEO", "order", i));
+        }
+        String projectTimelinePath = "/dev/v1/projects/" + projectId + "/timelines/" + timelineId + "/edits";
+        JsonNode scaffolded = post(port, tenant, token, projectTimelinePath, Map.of(
+                "expectedHeadRevisionId", timelineRevisionId,
+                "requestId", "j13-rig-source-tracks-" + run,
+                "edits", graphScaffold), 201);
+        String scaffoldRevisionId = scaffolded.path("revision").path("revisionId").asString();
+        JsonNode scaffoldRevision = get(port, tenant, token,
+                "/dev/v1/projects/" + projectId + "/revisions/" + scaffoldRevisionId, 200).path("revision");
+        String timelineSemanticVersionId = scaffoldRevision.path("timelines").get(0)
+                .path("semanticVersionId").asString();
+        assertThat(timelineSemanticVersionId).isNotBlank();
+        for (RigSourceRef source : projectSources) {
+            insertTestOnlyRigSourceRecord(tenant, principal, workspaceId, source);
+        }
+        return new RigProjectFixture(projectId, scaffoldRevisionId, timelineId, workspaceId,
+                timelineSemanticVersionId, List.copyOf(projectSources), rigSpecs);
+    }
+
+    private static RigProjectFixture attachRigSourcesToProject(int port, String tenant, String token, String run,
+            RigProjectFixture fixture) throws Exception {
+        String projectTimelinePath = "/dev/v1/projects/" + fixture.projectId() + "/timelines/"
+                + fixture.timelineId() + "/edits";
+        List<Map<String, Object>> sourceClips = new ArrayList<>();
+        for (int i = 0; i < fixture.sources().size(); i++) {
+            RigSourceRef source = fixture.sources().get(i);
+            sourceClips.add(Map.of("type", "putClip", "clip", Map.of(
+                    "clipId", "rig-source-clip-" + i, "sceneId", "rig-sources",
+                    "trackId", "rig-source-track-" + i,
+                    "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
+                    "sourceIn", timelineTime("0", "SOURCE_PRESENTATION"),
+                    "sourceOut", timelineTime("1", "SOURCE_PRESENTATION"),
+                    "storyStart", timelineTime(Long.toString(i * 24L), "STORY"),
+                    "storyDuration", timelineTime("24", "STORY"))));
+        }
+        JsonNode authored = post(port, tenant, token, projectTimelinePath, Map.of(
+                "expectedHeadRevisionId", fixture.revisionId(),
+                "requestId", "j13-bind-rig-sources-" + run,
+                "edits", sourceClips), 201);
+        String revisionId = authored.path("revision").path("revisionId").asString();
+        assertThat(revisionId).isNotBlank();
+
+        JsonNode currentProject = get(port, tenant, token, "/dev/v1/projects/" + fixture.projectId(), 200);
+        assertThat(currentProject.path("currentRevision").path("revisionId").asString()).isEqualTo(revisionId);
+        JsonNode revision = get(port, tenant, token,
+                "/dev/v1/projects/" + fixture.projectId() + "/revisions/" + revisionId, 200).path("revision");
+        JsonNode clips = revision.path("timelines").get(0).path("graph").path("clips");
+        assertThat(clips).hasSize(fixture.sources().size());
+        List<String> boundSources = new ArrayList<>();
+        for (JsonNode clip : clips) {
+            boundSources.add(clip.path("source").path("artifactId").asString() + "@"
+                    + clip.path("source").path("artifactVersionId").asString());
+        }
+        assertThat(boundSources).containsExactlyInAnyOrderElementsOf(fixture.sources().stream()
+                .map(source -> source.artifactId() + "@" + source.versionId()).toList());
+        return new RigProjectFixture(fixture.projectId(), revisionId, fixture.timelineId(), fixture.workspaceId(),
+                fixture.timelineSemanticVersionId(), fixture.sources(), fixture.rigSpecs());
+    }
+
+    private static void insertTestOnlyRigSourceRecord(String tenant, String principal, String workspace,
+            RigSourceRef source) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     INSERT INTO media_source_records
+                       (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,
+                        source_workspace_id,source_kind,human_consent_disposition,consent_decision_id,
+                        allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
+                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
+                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                     """)) {
+            long registeredAt = Instant.now().toEpochMilli();
+            statement.setString(1, tenant);
+            statement.setString(2, source.artifactId());
+            statement.setString(3, source.versionId());
+            statement.setString(4, source.sha256());
+            statement.setString(5, principal);
+            statement.setString(6, principal);
+            statement.setString(7, workspace);
+            statement.setString(8, MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN.name());
+            statement.setString(9,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT.name());
+            statement.setString(10, "");
+            statement.setString(11, MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+            statement.setString(12, MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+            statement.setString(13, "local");
+            statement.setString(14, "NONE");
+            statement.setString(15, "TEST_FIXTURE:j13-rig-source-clock");
+            statement.setString(16, source.provenanceRef());
+            statement.setString(17, principal);
+            statement.setLong(18, registeredAt);
+            statement.setLong(19, registeredAt + Duration.ofMinutes(20).toMillis());
+            statement.setLong(20, 0);
+            assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void writeJ13TestOnlyAttachPolicy(Path snapshotPath, Map<String, String> environment,
+            String run, String tenant, String principal, RigProjectFixture project) throws Exception {
+        List<Map<String, Object>> rules = new ArrayList<>();
+        for (RigSourceRef source : project.sources()) {
+            rules.add(j13AttachPolicyRule("j13-source-read-" + run + "-" + rules.size(), "READ", tenant,
+                    j13AttachConditions("MEDIA_SOURCE_ARTIFACT", source.artifactId(), principal,
+                            project.workspaceId(), source, project)));
+            rules.add(j13AttachPolicyRule("j13-project-write-" + run + "-" + rules.size(), "WRITE_REVERSIBLE", tenant,
+                    j13AttachConditions("MEDIA_PROJECT", project.projectId(), principal,
+                            project.workspaceId(), source, project)));
+        }
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:j13-rig-exact-source-attach",
+                "version", "j13-test-only-exact-attach-" + run,
+                "rules", rules));
+        Files.write(snapshotPath, snapshot);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
+    }
+
+    private static Map<String, Object> j13AttachConditions(String targetType, String targetId,
+            String principal, String workspace, RigSourceRef source, RigProjectFixture project) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("sourceVersion", source.versionId());
+        conditions.put("sourceSha256", source.sha256());
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", "NONE");
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("provenanceRef", source.provenanceRef());
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("workspaceId", workspace);
+        conditions.put("sourceWorkspaceId", workspace);
+        conditions.put("projectWorkspaceId", workspace);
+        conditions.put("projectId", project.projectId());
+        conditions.put("expectedHeadRevisionId", project.revisionId());
+        conditions.put("projectRevisionId", project.revisionId());
+        conditions.put("timelineId", project.timelineId());
+        conditions.put("timelineSemanticVersionId", project.timelineSemanticVersionId());
+        conditions.put("consentDisposition",
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT.name());
+        conditions.put("revocationEpoch", "0");
+        return conditions;
+    }
+
+    private static Map<String, Object> j13AttachPolicyRule(String id, String actionClass, String tenant,
+            Map<String, Object> conditions) {
+        return Map.of(
+                "id", id,
+                "name", "J13 TEST fixture exact source attach " + actionClass,
+                "priority", 1,
+                "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenant),
+                "decision", "ALLOW",
+                "conditions", conditions,
+                "enabled", true);
+    }
+
+    private static Map<String, Object> timelineTime(String ticks, String clock) {
+        return Map.of("ticks", ticks, "rateNumerator", "24", "rateDenominator", "1", "clock", clock);
+    }
+
     private static List<Object> list(double... values) {
         List<Object> out = new ArrayList<>();
         for (double v : values) out.add(v);
         return out;
     }
 
-    private static String request(String requestId, Map<String, Object> spec, int crf) throws Exception {
+    private static String request(String requestId, Map<String, Object> spec, int crf,
+                                  RigProjectFixture rigProject) throws Exception {
+        RigSpecRef rigSpec = rigProject.rigSpecs().get(spec);
+        assertThat(rigSpec).as("registered exact rig-spec version for the requested fixture").isNotNull();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId);
-        body.put("spec", spec);
+        body.put("projectRevision", Map.of("projectId", rigProject.projectId(), "revisionId", rigProject.revisionId()));
+        body.put("rigSpec", Map.of("artifactId", rigSpec.artifactId(), "versionId", rigSpec.versionId()));
+        body.put("animationIntent", ANIMATION_INTENT);
         body.put("encoder", Map.of("crf", crf));
         return JSON.writeValueAsString(body);
+    }
+
+    private static Path writeEncodeObserver(Path directory, Path wrappedFfmpeg, Path invocationLog) throws Exception {
+        Path observer = directory.resolve("ffmpeg-encode-observer");
+        String script = "#!/bin/sh\n"
+                + "case \" $* \" in *' -c:v '*) printf 'encode\\n' >> " + shellQuote(invocationLog.toString()) + " ;; esac\n"
+                + "exec " + shellQuote(wrappedFfmpeg.toString()) + " \"$@\"\n";
+        Files.writeString(observer, script, StandardCharsets.UTF_8);
+        Files.setPosixFilePermissions(observer, PosixFilePermissions.fromString("rwxr-xr-x"));
+        return observer;
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    private static int lineCount(Path file) throws Exception {
+        return Files.exists(file) ? Files.readAllLines(file, StandardCharsets.UTF_8).size() : 0;
+    }
+
+    private static void assertNotAdmittedStages(JsonNode stages) {
+        assertThat(stages).hasSize(3);
+        List<String> operationRefs = new ArrayList<>();
+        for (JsonNode stage : stages) {
+            operationRefs.add(stage.path("operationRef").asString());
+            assertThat(stage.path("disposition").asString()).isEqualTo("NOT_ADMITTED");
+            assertThat(stage.path("outputs")).isEmpty();
+            assertThat(stage.path("operationResult")).isEmpty();
+        }
+        assertThat(operationRefs).containsExactly(
+                "media.operation.capability.media-animation-3d",
+                "media.operation.capability.media-animation-output-output-composited-video",
+                "media.operation.spatial-export.execute.v1");
+    }
+
+    private static StoredCreativeJob storedCreativeJob(String tenant, String principal, String jobId) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT result_json,creative_operation_snapshot,status,failure_code,"
+                     + "version,request_fingerprint FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? AND job_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, jobId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("durable canonical J13 job " + jobId).isTrue();
+                StoredCreativeJob stored = new StoredCreativeJob(JSON.readTree(row.getString("result_json")),
+                        JSON.readTree(row.getString("creative_operation_snapshot")), row.getString("status"),
+                        row.getString("failure_code"), row.getLong("version"), row.getString("request_fingerprint"));
+                assertThat(row.next()).as("exactly one durable canonical J13 job " + jobId).isFalse();
+                return stored;
+            }
+        }
+    }
+
+    private static String storedCreativeJobId(String tenant, String principal, String requestId) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT job_id FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? AND request_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, requestId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("durable canonical J13 job for request " + requestId).isTrue();
+                String jobId = row.getString("job_id");
+                assertThat(row.next()).as("one canonical J13 job for request " + requestId).isFalse();
+                return jobId;
+            }
+        }
+    }
+
+    private static int s3ObjectCount(LocalStackContainer localstack, String bucket) {
+        try (var s3 = s3(localstack)) {
+            return s3.listObjectsV2(builder -> builder.bucket(bucket)).contents().size();
+        }
     }
 
     private static byte[] texture(int first, int second) throws Exception {
@@ -936,9 +1502,14 @@ class MediaDevRigRenderIT {
     }
 
     private static CompletableFuture<HttpResponse<String>> sendAsync(int port, String tenant, String token, String body) {
+        return sendAsync(port, tenant, token, RENDERS, body);
+    }
+
+    private static CompletableFuture<HttpResponse<String>> sendAsync(int port, String tenant, String token,
+                                                                      String path, String body) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return send(port, tenant, token, "POST", RENDERS, body);
+                return send(port, tenant, token, "POST", path, body);
             } catch (Exception failure) {
                 throw new IllegalStateException(failure);
             }
@@ -948,8 +1519,8 @@ class MediaDevRigRenderIT {
     private static String attest(int port, String tenant, String token, String artifactId, String version, String label) throws Exception {
         JsonNode attested = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", artifactId,
                 "artifactVersionId", version, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                "basis", "TEST: floor texture " + label + " is a synthetic image generated inside an automated test; a statement by a "
-                        + "synthetic test principal, not a legal determination"), 201);
+                "basis", "TEST: " + label + " is synthetic input generated inside an automated test; this statement by a "
+                        + "synthetic test principal is not owner approval or a legal determination"), 201);
         return attested.path("attestationId").asString();
     }
 

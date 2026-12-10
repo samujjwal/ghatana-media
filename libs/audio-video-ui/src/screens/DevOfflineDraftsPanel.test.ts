@@ -77,6 +77,26 @@ describe("DevOfflineDraftsPanel", () => {
     expect(client.editTimeline).not.toHaveBeenCalled();
   });
 
+  it("keeps an unchanged-head unknown result unresolved without offering a retry", async () => {
+    const { client } = setup();
+    client.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 504, "lost response"));
+    const readEditReceipt = vi.fn(async (_projectId: string, _timelineId: string, request: { requestId: string }) => ({
+      scope: "DEV_ONLY" as const, outcome: "OUTCOME_UNKNOWN" as const, requestId: request.requestId,
+    }));
+    Object.assign(client, { readEditReceipt });
+
+    await save("scene-unknown");
+    await clickEnabled("Review and replay");
+    await clickEnabled("Confirm replay");
+
+    expect((await screen.findByTestId("offline-reconciliation")).textContent).toContain(
+      "The host has not confirmed the exact request receipt. The current head is comparison context only; keep this draft unresolved.",
+    );
+    expect(readEditReceipt).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Retry same requestId" })).toBeNull();
+    expect(client.editTimeline).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a review response started before an offline and online transition", async () => {
     const { client } = setup();
     await save("scene-in-flight");

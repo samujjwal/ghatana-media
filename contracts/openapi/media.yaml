@@ -199,19 +199,14 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/ConsentGrantRequest" }
       responses:
-        "201":
-          {
-            description: Granted principal-owned consent,
-            content:
-              {
-                application/json:
-                  { schema: { $ref: "#/components/schemas/ConsentRecord" } },
-              },
-          }
         "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "422":
+          description: CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED; v1 adapter not admitted and no consent record is written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: POST /api/v1/consents
       x-ghatana-operationId: grantMediaConsent
@@ -226,7 +221,7 @@ paths:
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
         required: false
-        reason: No client idempotency key or durable grant replay receipt is defined; grant retries can create a new consent record and must not be automatic.
+        reason: V1 consent grants are rejected before effect until request identity, current authority and a durable replay receipt are available.
     get:
       tags: [Consents]
       operationId: listMediaConsents
@@ -253,6 +248,7 @@ paths:
                       items: { $ref: "#/components/schemas/ConsentRecord" },
                     }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/consents
@@ -286,6 +282,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/consents/{consentId}
@@ -308,18 +305,14 @@ paths:
         - $ref: "#/components/parameters/ConsentId"
         - $ref: "#/components/parameters/CorrelationHeader"
       responses:
-        "200":
-          {
-            description: Revoked consent record,
-            content:
-              {
-                application/json:
-                  { schema: { $ref: "#/components/schemas/ConsentRecord" } },
-              },
-          }
         "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "422":
+          description: CONSENT_REVOKE_REJECT_BEFORE_EFFECT; rejected before effect because exact target scope, confirmation and current authority are required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: DELETE /api/v1/consents/{consentId}
       x-ghatana-operationId: revokeMediaConsent
@@ -334,7 +327,7 @@ paths:
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
         required: false
-        reason: No replay-safe idempotency guarantee is declared; clients must not automatically retry this mutation.
+        reason: V1 consent revocation is rejected before effect; the route lacks the request identity and authority receipt required for replay-safe revocation.
   /api/v1/artifacts/uploads:
     post:
       tags: [Uploads]
@@ -373,7 +366,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:artifact:create],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -403,6 +396,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503":
           description: Upload status is unavailable. Scoped absence is reported separately as 404.
@@ -417,7 +411,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:artifact:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex}:
@@ -456,6 +450,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: PUT /api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex}
@@ -466,7 +461,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:artifact:write],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -495,6 +490,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: POST /api/v1/artifacts/uploads/{uploadId}/complete
@@ -505,7 +501,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:artifact:write],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -542,6 +538,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/artifacts/{artifactId}
@@ -552,7 +549,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:artifact:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/jobs:
@@ -613,7 +610,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:job:create],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-long-running-operation:
@@ -661,6 +658,7 @@ paths:
                       },
                   }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/jobs
@@ -671,7 +669,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:job:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v2/jobs:
@@ -723,7 +721,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:job:create],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -751,6 +749,7 @@ paths:
               schema: { $ref: "#/components/schemas/MediaCanonicalInspectJobResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404":
           description: Absent or inaccessible in the authenticated tenant/principal scope; never proof of no prior effect.
           content:
@@ -767,7 +766,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:job:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/workspace-context:
@@ -1053,6 +1052,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/jobs/{jobId}
@@ -1063,7 +1063,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:job:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/jobs/{jobId}/cancel:
@@ -1177,7 +1177,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:stream:create],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -1204,6 +1204,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/streams/{sessionId}
@@ -1214,7 +1215,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:stream:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/streams/{sessionId}/connect:
@@ -1370,7 +1371,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:stream:close],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -1388,6 +1389,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MediaProviderResponse" }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/providers
@@ -1398,7 +1400,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:provider:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/caption-versions:
@@ -1445,7 +1447,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:caption-version:write],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -1484,7 +1486,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:caption-version:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: true }
   /api/v1/caption-versions/{captionVersionId}:
@@ -1520,7 +1522,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:caption-version:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: true }
 components:

@@ -54,7 +54,9 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
             byte[] body, ObjectMapper mapper, String authenticatedTenantId) throws IOException {
         if (body == null || mapper == null) throw new IllegalArgumentException("Job request is required");
         text(authenticatedTenantId, "authenticated tenant", 128, OPAQUE_ID);
-        Map<String, Object> request = mapper.readValue(body, new TypeReference<>() { });
+        Map<String, Object> request = mapper.readerFor(new TypeReference<Map<String, Object>>() { })
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .readValue(body);
         object(request, "request");
         exactKeys(request, OUTER_FIELDS, "request");
 
@@ -68,6 +70,9 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
         Map<String, Object> parameters = object(request.get("parameters"), "parameters");
         exactKeys(parameters, Set.of(), "parameters");
         List<Object> typedInputs = array(request.get("typedInputs"), "typedInputs");
+        if (!typedInputs.isEmpty()) {
+            throw invalid("typedInputs must be empty for the source-defined submit-render adapter");
+        }
 
         Map<String, Object> profile = object(request.get("profile"), "profile");
         exactKeys(profile, Set.of("profileRef", "profileVersion", "profileVersionRef", "configurationDigest"), "profile");
@@ -100,7 +105,7 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
 
         Map<String, Object> direct = object(request.get("directRequestFields"), "directRequestFields");
         exactKeys(direct, DIRECT_FIELDS, "directRequestFields");
-        validateTargetFields(direct, profileRef, authenticatedTenantId, typedInputs);
+        validateTargetFields(direct, profileRef, authenticatedTenantId);
         return new MediaCanonicalJobSubmitRequest(request);
     }
 
@@ -254,8 +259,7 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
     }
 
     private static void validateTargetFields(
-            Map<String, Object> direct, String profileRef, String authenticatedTenantId,
-            List<Object> typedInputs) {
+            Map<String, Object> direct, String profileRef, String authenticatedTenantId) {
         List<Object> targets = array(direct.get("exactTargetRefs"), "directRequestFields.exactTargetRefs");
         if (targets.size() != 1) throw invalid("exactTargetRefs must contain exactly one target");
         Map<String, Object> target = object(targets.getFirst(), "exactTargetRefs[0]");
@@ -305,17 +309,6 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
             if (!authenticatedTenantId.equals(sourceTenant)) throw invalid("source artifact tenant must match authenticated tenant");
             text(versionIdentity.get("artifactId"), "sourceSnapshot.artifactVersionRefs.identity.artifactId", 128, OPAQUE_ID);
             text(versionIdentity.get("versionId"), "sourceSnapshot.artifactVersionRefs.identity.versionId", 128, VERSION_ID);
-        }
-        if (typedInputs.size() != versions.size()) {
-            throw invalid("typedInputs must match sourceSnapshot.artifactVersionRefs in identical order");
-        }
-        for (int index = 0; index < versions.size(); index++) {
-            Map<String, Object> typedInput = object(typedInputs.get(index), "typedInputs[" + index + "]");
-            Map<String, Object> sourceVersion = object(versions.get(index),
-                    "sourceSnapshot.artifactVersionRefs[" + index + "]");
-            if (!typedInput.equals(sourceVersion)) {
-                throw invalid("typedInputs must match sourceSnapshot.artifactVersionRefs in identical order");
-            }
         }
         digest(snapshot.get("snapshotDigest"), "sourceSnapshot.snapshotDigest");
         if (!(snapshot.get("projectBacked") instanceof Boolean projectBacked)) {

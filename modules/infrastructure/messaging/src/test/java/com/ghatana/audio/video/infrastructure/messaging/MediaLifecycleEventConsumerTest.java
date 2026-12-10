@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
@@ -448,12 +449,97 @@ class MediaLifecycleEventConsumerTest {
 
         var notTerminal = consumer.readTerminalJob("consumer-a", "tenant-private", "job-ref");
         assertThat(notTerminal.disposition()).isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.NOT_TERMINAL);
-        assertThat(notTerminal.terminalStatus()).isNull();
+        assertThat(notTerminal.terminalStatus()).isEqualTo(LogicalJobStatus.RUNNING);
 
         var confirmedConsumer = consumer(true, new MemoryProjection(), LogicalJobStatus.COMPLETED);
         var terminal = confirmedConsumer.readTerminalJob("consumer-a", "tenant-private", "job-ref");
         assertThat(terminal.disposition()).isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED);
         assertThat(terminal.terminalStatus()).isEqualTo(LogicalJobStatus.COMPLETED);
+    }
+
+    @Test
+    void scopedTerminalReadbackRequiresCurrentExactOperationAndPreservesUnknownState() {
+        var terminalRef = event("media.job.completed", 9).aggregateRef();
+        var seenScopes = new java.util.ArrayList<Scope>();
+        var seenRefs = new java.util.ArrayList<String>();
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), new MemoryProjection(),
+                (principal, tenant, jobRef) -> Optional.empty(), (scope, aggregateRef) -> {
+                    seenScopes.add(scope);
+                    seenRefs.add(aggregateRef);
+                    return Optional.of(new MediaLifecycleEventConsumer.TerminalJobSnapshot(
+                            LogicalJobStatus.OUTCOME_UNKNOWN, 12));
+                });
+        Instant now = Instant.now();
+        Scope scope = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.TERMINAL_JOB_READBACK.membershipScope(), now);
+
+        var result = consumer.readTerminalJob(scope, terminalRef);
+
+        assertThat(result.disposition())
+                .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.OUTCOME_UNKNOWN);
+        assertThat(result.terminalStatus()).isEqualTo(LogicalJobStatus.OUTCOME_UNKNOWN);
+        assertThat(result.version()).isEqualTo(12);
+        assertThat(seenScopes).containsExactly(scope);
+        assertThat(seenRefs).containsExactly(terminalRef);
+
+        Scope wrongOperation = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.FEED_READ.membershipScope(), now);
+        assertThat(consumer.readTerminalJob(wrongOperation, terminalRef).disposition())
+                .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.UNAVAILABLE);
+        assertThat(seenScopes).hasSize(1);
+    }
+
+    @Test
+    void scopedTerminalReadbackRejectsStaleMembershipBeforeCanonicalReadback() {
+        var terminalRef = event("media.job.completed", 11).aggregateRef();
+        var readbackCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var consumer = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), new MemoryProjection(),
+                (principal, tenant, jobRef) -> Optional.empty(), (scope, aggregateRef) -> {
+                    readbackCalls.incrementAndGet();
+                    return Optional.of(new MediaLifecycleEventConsumer.TerminalJobSnapshot(
+                            LogicalJobStatus.COMPLETED, 13));
+                });
+        Instant now = Instant.now();
+        Scope valid = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.TERMINAL_JOB_READBACK.membershipScope(), now);
+        Scope stale = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.TERMINAL_JOB_READBACK.membershipScope(), now.minusSeconds(31));
+        Scope expired = new Scope(valid.principal(), valid.identityEpoch(), valid.workspaceId(),
+                valid.operationScope(), valid.membershipRevision(), now, now.minusSeconds(1));
+        Scope wrongOperation = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.FEED_READ.membershipScope(), now);
+
+        for (Scope invalid : List.of(stale, expired, wrongOperation)) {
+            var result = consumer.readTerminalJob(invalid, terminalRef);
+            assertThat(result.disposition())
+                    .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.UNAVAILABLE);
+            assertThat(result.terminalStatus()).isNull();
+        }
+        assertThat(readbackCalls).hasValue(0);
+    }
+
+    @Test
+    void scopedTerminalReadbackPreservesNonterminalAndCanonicalCompletion() {
+        var terminalRef = event("media.job.completed", 10).aggregateRef();
+        Instant now = Instant.now();
+        Scope scope = projectionScope("consumer-a", "tenant-private", "workspace-a",
+                Operation.TERMINAL_JOB_READBACK.membershipScope(), now);
+        var running = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), new MemoryProjection(),
+                (principal, tenant, jobRef) -> Optional.empty(), (current, ref) -> Optional.of(
+                        new MediaLifecycleEventConsumer.TerminalJobSnapshot(LogicalJobStatus.RUNNING, 4)));
+        var completed = new MediaLifecycleEventConsumer(REDACTOR, allowAll(), new MemoryProjection(),
+                (principal, tenant, jobRef) -> Optional.empty(), (current, ref) -> Optional.of(
+                        new MediaLifecycleEventConsumer.TerminalJobSnapshot(LogicalJobStatus.COMPLETED, 5)));
+
+        var pending = running.readTerminalJob(scope, terminalRef);
+        var confirmed = completed.readTerminalJob(scope, terminalRef);
+
+        assertThat(pending.disposition())
+                .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.NOT_TERMINAL);
+        assertThat(pending.terminalStatus()).isEqualTo(LogicalJobStatus.RUNNING);
+        assertThat(confirmed.disposition())
+                .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED);
+        assertThat(confirmed.terminalStatus()).isEqualTo(LogicalJobStatus.COMPLETED);
     }
 
     @Test

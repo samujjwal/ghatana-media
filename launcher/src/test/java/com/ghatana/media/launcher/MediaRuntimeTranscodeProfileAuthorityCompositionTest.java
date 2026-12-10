@@ -1,11 +1,13 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
+import com.ghatana.governance.PolicyAuditSink;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.ghatana.media.runtime.internal.MediaPolicyAuditSinkHealth;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
@@ -18,20 +20,34 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
+import com.sun.net.httpserver.HttpExchange;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Enumeration;
+import java.util.HexFormat;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Optional;
+import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,6 +57,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 
 class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     private static final String SERVICE = "META-INF/services/"
@@ -227,57 +248,38 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     @Test
-    void succeededReconciliationReceiptWithoutManifestEvidenceCannotReturnSuccess(@TempDir Path directory) {
-        String fingerprint = "a".repeat(64);
-        Instant now = Clock.systemUTC().instant();
-        var source = new MediaArtifactVersionReference("source-1", "source-v1");
-        var inputs = new MediaTranscodeSubmissionSnapshot.Inputs("accepted-media-artifact", source, null,
-                "profile-1", "1", "destination-1", "delivery-profile-1", List.of(source.canonicalRef()));
-        var snapshot = new MediaTranscodeSubmissionSnapshot(
-                MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, "tenant-a", "principal-a", "job-a", "submit-a",
-                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
-                "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.CAPABILITY_REF,
-                "profile-1", "1", "profile-version-1", "delivery", "delivery-purpose-1", "sha256:" + fingerprint,
-                inputs);
-        var job = new ProcessingJob("job-a", "submit-a", "tenant-a", "principal-a", source.artifactId(),
-                JobType.TRANSCODE, "provider-1", JobStatus.OUTCOME_UNKNOWN, now, now, null, Map.of(), "", 7,
-                "sha256:" + fingerprint, "sha256:" + fingerprint, MediaTranscodeSubmissionSnapshot.OPERATION_REF,
-                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
-        var attempt = new ProcessingAttempt("tenant-a", "job-a", "submit-a", 1, 1, fingerprint,
-                "provider-1", "provider-operation-1", "provider-receipt-1", AttemptFinality.UNKNOWN,
-                "", "", now, AttemptExecutionKind.PROVIDER, "");
-        var incompleteReceipt = new TranscodeReconciliationReceipt(
-                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", "reconcile-a", "sha256:" + fingerprint,
-                "reconciliation-receipt-1", "accepted-snapshot-1", "sha256:" + fingerprint,
-                "attempt-1", 8, new MediaArtifactVersionReference("output-1", "output-v1").canonicalRef(),
-                "media-transcode-package-registration:v1:upload-1",
-                "", "", "", "", "");
+    void successfulStoredReceiptMustContainExactManifestBeforeReturning(@TempDir Path directory) throws Exception {
+        SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
         String manifestDigest = "sha256:" + "b".repeat(64);
+        var incompleteReceipt = new TranscodeReconciliationReceipt(
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", fixture.request().requestId(),
+                fixture.receipt().requestFingerprint(), fixture.receipt().receiptRef(),
+                fixture.receipt().acceptedSnapshotRef(), fixture.receipt().originalSubmissionFingerprint(),
+                fixture.receipt().resolvedAttemptId(), fixture.receipt().jobVersion(),
+                fixture.receipt().outputVersionRef(), fixture.receipt().packageRegistrationReceiptRef(),
+                "", "", "", "", "");
         var malformedOutputReferenceReceipt = new TranscodeReconciliationReceipt(
-                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", "reconcile-a", "sha256:" + fingerprint,
-                "reconciliation-receipt-2", "accepted-snapshot-1", "sha256:" + fingerprint,
-                "attempt-1", 8, "not-a-canonical-artifact-reference", "media-transcode-package-registration:v1:upload-1",
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome", fixture.request().requestId(),
+                fixture.receipt().requestFingerprint(), fixture.receipt().receiptRef(),
+                fixture.receipt().acceptedSnapshotRef(), fixture.receipt().originalSubmissionFingerprint(),
+                fixture.receipt().resolvedAttemptId(), fixture.receipt().jobVersion(),
+                "not-a-canonical-artifact-reference", fixture.receipt().packageRegistrationReceiptRef(),
                 "media-transcode-output-manifest:v1:" + "b".repeat(64), manifestDigest,
                 "media-job/T05:fence-1", "media-job-revision:v1:job-a:8",
                 "media-job-terminal-readback:v1:" + "c".repeat(64));
-
         MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
-        MediaJobStore jobStore = mock(MediaJobStore.class);
-        when(jobStore.durable()).thenReturn(true);
-        when(jobStore.find("tenant-a", "job-a")).thenReturn(Optional.of(job));
-        when(jobStore.findTranscodeSubmissionSnapshot("tenant-a", "job-a")).thenReturn(Optional.of(snapshot));
-        when(jobStore.findProcessingAttempt("tenant-a", "job-a", 1)).thenReturn(Optional.of(attempt));
+        MediaJobStore jobStore = transcodeReceiptStore(fixture);
         when(jobStore.findCurrentTranscodeReconciliation(
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any())).thenReturn(
                         Optional.of(incompleteReceipt), Optional.of(malformedOutputReferenceReceipt));
+        MediaSharedPolicyRuntime policyRuntime = reconciliationPolicy(directory, fixture.job().jobId());
 
-        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore)) {
-            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
-                    "tenant-a", "principal-a", now, MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore,
+                null, policyRuntime)) {
             for (int attemptNumber = 0; attemptNumber < 2; attemptNumber++) {
                 assertThatThrownBy(() -> runtime.reconcileCanonicalTranscodeJob(
-                        new MediaCanonicalJobReconcileRequest("job-a", "reconcile-a", 7), authenticated))
+                        fixture.request(), fixture.authenticated()))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("recovered output could not be safely finalized")
                         .hasRootCauseMessage("Durable reconciliation receipt is incomplete");
@@ -287,10 +289,74 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     @Test
-    void delegationRequiredBlocksExistingSuccessfulTranscodeReceiptDisclosure(@TempDir Path directory) {
+    void reconciliationRejectsProviderAttemptWithMismatchedAcceptedBindingBeforeReceiptReadback(
+            @TempDir Path directory) throws Exception {
+        SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
+        ProcessingAttempt wrongProvider = new ProcessingAttempt(
+                fixture.attempt().tenantId(), fixture.attempt().jobId(), fixture.attempt().requestId(),
+                fixture.attempt().attemptNumber(), fixture.attempt().fencingToken(),
+                fixture.attempt().requestFingerprint(), "different-provider",
+                fixture.attempt().providerOperationId(), fixture.attempt().providerReceiptId(),
+                fixture.attempt().finality(), fixture.attempt().resultDigest(), fixture.attempt().provenanceDigest(),
+                fixture.attempt().observedAt(), fixture.attempt().executionKind(), fixture.attempt().outputSlotId());
+        ProcessingAttempt wrongFingerprint = new ProcessingAttempt(
+                fixture.attempt().tenantId(), fixture.attempt().jobId(), fixture.attempt().requestId(),
+                fixture.attempt().attemptNumber(), fixture.attempt().fencingToken(), "d".repeat(64),
+                fixture.attempt().providerId(), fixture.attempt().providerOperationId(),
+                fixture.attempt().providerReceiptId(), fixture.attempt().finality(), fixture.attempt().resultDigest(),
+                fixture.attempt().provenanceDigest(), fixture.attempt().observedAt(),
+                fixture.attempt().executionKind(), fixture.attempt().outputSlotId());
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = transcodeReceiptStore(fixture);
+        when(jobStore.findProcessingAttempt(fixture.job().tenantId(), fixture.job().jobId(), 1))
+                .thenReturn(Optional.of(wrongProvider), Optional.of(wrongFingerprint));
+        MediaSharedPolicyRuntime policyRuntime = reconciliationPolicy(directory, fixture.job().jobId());
+
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore,
+                null, policyRuntime)) {
+            for (int retry = 0; retry < 2; retry++) {
+                assertThatThrownBy(() -> runtime.reconcileCanonicalTranscodeJob(
+                        fixture.request(), fixture.authenticated()))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("recovered output could not be safely finalized")
+                        .hasRootCauseMessage("exact accepted provider attempt is unavailable");
+            }
+            verify(jobStore, never()).findCurrentTranscodeReconciliation(any(), any(), any());
+            verifyNoInteractions(artifactStore);
+        }
+    }
+
+    @Test
+    void providerFinalityWaitRestoresInterruptStatus() throws Exception {
+        var pending = new CompletableFuture<com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation>();
+        AtomicBoolean interruptRestored = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            try {
+                MediaRuntime.awaitProviderFinalityObservation(pending);
+                failure.set(new AssertionError("interrupted finality wait unexpectedly returned"));
+            } catch (InterruptedException expected) {
+                interruptRestored.set(Thread.currentThread().isInterrupted());
+            } catch (Throwable unexpected) {
+                failure.set(unexpected);
+            }
+        }, "transcode-finality-interrupt-test");
+
+        waiter.start();
+        waiter.join(1_000);
+
+        assertThat(waiter.isAlive()).isFalse();
+        assertThat(failure.get()).isNull();
+        assertThat(interruptRestored).isTrue();
+    }
+
+    @Test
+    void workloadDelegationIsNotReusedWhenReplayingUnderCurrentJobPolicy(@TempDir Path directory) throws Exception {
         SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
         MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
         MediaJobStore jobStore = transcodeReceiptStore(fixture);
+        MediaSharedPolicyRuntime policyRuntime = reconciliationPolicy(directory, fixture.job().jobId());
         AtomicInteger resolveCalls = new AtomicInteger();
         MediaJobWorkloadDelegation delegation = new MediaJobWorkloadDelegation(
                 new WorkloadDelegationGateway() {
@@ -309,14 +375,15 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
                 },
                 Clock.systemUTC());
 
-        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore, delegation)) {
-            assertThatThrownBy(() -> runtime.reconcileCanonicalTranscodeJob(
-                    fixture.request(), fixture.authenticated()))
-                    .isInstanceOf(SecurityException.class)
-                    .hasMessage("Shared has no admitted operation scope for this typed transcode route");
-
-            verify(jobStore, never()).find(fixture.job().tenantId(), fixture.job().jobId());
-            verify(jobStore, never()).findCurrentTranscodeReconciliation(
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore,
+                delegation, policyRuntime)) {
+            Map<String, Object> response = runtime.reconcileCanonicalTranscodeJob(
+                    fixture.request(), fixture.authenticated());
+            assertThat(response).containsEntry("outcome", "SUCCEEDED")
+                    .containsEntry("jobId", fixture.job().jobId());
+            assertThat(response.get("outputs")).isEqualTo(List.of(Map.of(
+                    "artifactVersionRef", fixture.receipt().outputVersionRef())));
+            verify(jobStore).findCurrentTranscodeReconciliation(
                     org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                     org.mockito.ArgumentMatchers.any());
             verifyNoInteractions(artifactStore);
@@ -325,15 +392,16 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     }
 
     @Test
-    void existingSuccessfulTranscodeReceiptStillFastReturnsWithoutRequiredDelegation(@TempDir Path directory) {
+    void existingSuccessfulTranscodeReceiptReplaysWithCurrentJobPolicy(@TempDir Path directory) throws Exception {
         SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
         MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
         MediaJobStore jobStore = transcodeReceiptStore(fixture);
+        MediaSharedPolicyRuntime policyRuntime = reconciliationPolicy(directory, fixture.job().jobId());
 
-        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore)) {
+        try (MediaRuntime runtime = runtime(directory, null, "dev", artifactStore, jobStore,
+                null, policyRuntime)) {
             Map<String, Object> response = runtime.reconcileCanonicalTranscodeJob(
                     fixture.request(), fixture.authenticated());
-
             assertThat(response).containsEntry("outcome", "SUCCEEDED")
                     .containsEntry("jobId", fixture.job().jobId());
             assertThat(response.get("outputs")).isEqualTo(List.of(Map.of(
@@ -344,6 +412,169 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
             verifyNoInteractions(artifactStore);
         }
     }
+
+    @Test
+    void reconciliationRouteReplaysTerminalReceiptAfterRuntimeReconstructionAndRejectsWrongTenant(
+            @TempDir Path directory) throws Exception {
+        SuccessfulTranscodeReceipt fixture = successfulTranscodeReceipt();
+        MediaArtifactStore artifactStore = mock(MediaArtifactStore.class);
+        MediaJobStore jobStore = transcodeReceiptStore(fixture);
+        when(artifactStore.ready()).thenReturn(true);
+        when(jobStore.ready()).thenReturn(true);
+        when(jobStore.supportsAtomicAcceptedLifecycleEvent()).thenReturn(true);
+        when(jobStore.supportsAtomicCancellationRequestLifecycleIntent()).thenReturn(true);
+        var readinessProcessingProvider = readinessProcessingProvider();
+        var readinessStreamingProvider = readinessStreamingProvider();
+        String requestBody = "{\"requestId\":\"reconcile-a\",\"expectedJobVersion\":7}";
+        RouteResponse first;
+        try (MediaRuntime runtime = reconciliationRouteRuntime(directory, artifactStore, jobStore,
+                reconciliationPolicy(directory, fixture.job().jobId()),
+                readinessProcessingProvider, readinessStreamingProvider)) {
+            first = postReconciliation(runtime, "tenant-a", requestBody);
+            assertThat(first.status()).isEqualTo(200);
+            assertThat(first.json()).containsEntry("outcome", "SUCCEEDED")
+                    .containsEntry("jobId", fixture.job().jobId())
+                    .containsEntry("requestId", fixture.request().requestId())
+                    .containsEntry("outputs", List.of(Map.of(
+                            "artifactVersionRef", fixture.receipt().outputVersionRef())));
+        }
+
+        RouteResponse replay;
+        try (MediaRuntime restartedRuntime = reconciliationRouteRuntime(directory, artifactStore, jobStore,
+                reconciliationPolicy(directory, fixture.job().jobId()),
+                readinessProcessingProvider, readinessStreamingProvider)) {
+            replay = postReconciliation(restartedRuntime, "tenant-a", requestBody);
+            assertThat(replay.status()).isEqualTo(200);
+            Map<String, Object> firstStableReceipt = new LinkedHashMap<>(first.json());
+            Map<String, Object> replayStableReceipt = new LinkedHashMap<>(replay.json());
+            firstStableReceipt.remove("observedAt");
+            replayStableReceipt.remove("observedAt");
+            assertThat(replayStableReceipt).isEqualTo(firstStableReceipt);
+        }
+
+        try (MediaRuntime runtime = reconciliationRouteRuntime(directory, artifactStore, jobStore,
+                reconciliationPolicy(directory, fixture.job().jobId()),
+                readinessProcessingProvider, readinessStreamingProvider)) {
+            RouteResponse wrongTenant = postReconciliation(runtime, "tenant-b", requestBody);
+            assertThat(wrongTenant.status()).isEqualTo(403);
+            assertThat(((Map<?, ?>) wrongTenant.json().get("error")).get("code"))
+                    .isEqualTo("ACCESS_DENIED");
+        }
+
+        verify(jobStore, org.mockito.Mockito.times(2)).findCurrentTranscodeReconciliation(
+                any(), any(), any());
+        verify(jobStore, never()).find("tenant-b", fixture.job().jobId());
+        verify(readinessProcessingProvider, never()).process(any());
+        verify(readinessStreamingProvider, never()).accept(any(), any());
+        verify(artifactStore, never()).beginReconciledDeliveryPackage(
+                any(), anyString(), org.mockito.ArgumentMatchers.isNull());
+        verify(artifactStore, never()).append(anyString(), anyString(), anyString(), anyInt(), any(), anyLong());
+        verify(artifactStore, never()).stageReconciledDeliveryPackage(anyString(), anyString(), anyString());
+    }
+
+    private static MediaRuntime reconciliationRouteRuntime(
+            Path root, MediaArtifactStore artifactStore, MediaJobStore jobStore,
+            MediaSharedPolicyRuntime sharedPolicyRuntime,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider processingProvider,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider streamingProvider) {
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(5), 1, "", "", true, false, root,
+                        0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                        MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT, false, true),
+                artifactStore,
+                jobStore,
+                new LocalMediaRuntimeSupport.StreamStore(),
+                null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),
+                MediaLifecyclePublisher.disabled(),
+                List.of(processingProvider), List.of(streamingProvider), List.of(),
+                null, null, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(),
+                sharedPolicyRuntime, null, null);
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider
+            readinessProcessingProvider() {
+        var provider = mock(com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider.class);
+        when(provider.providerId()).thenReturn("test-route-readiness-processing");
+        when(provider.capabilities()).thenReturn(java.util.Set.of(JobType.TRANSCODE));
+        when(provider.processingBoundary()).thenReturn(
+                com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary.LOCAL);
+        when(provider.ready()).thenReturn(true);
+        when(provider.productionEligible()).thenReturn(false);
+        return provider;
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider
+            readinessStreamingProvider() {
+        var provider = mock(com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider.class);
+        when(provider.providerId()).thenReturn("test-route-readiness-streaming");
+        when(provider.capabilities()).thenReturn(
+                java.util.Set.of(com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO));
+        when(provider.processingBoundary()).thenReturn(
+                com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary.LOCAL);
+        when(provider.ready()).thenReturn(true);
+        when(provider.productionEligible()).thenReturn(false);
+        return provider;
+    }
+
+    private static RouteResponse postReconciliation(MediaRuntime runtime, String tenantId, String body)
+            throws Exception {
+        String secret = "test-only-dev-reconcile-secret-32-bytes";
+        HttpExchange exchange = mock(HttpExchange.class);
+        var requestHeaders = new com.sun.net.httpserver.Headers();
+        requestHeaders.set("Authorization", "Bearer " + signedDevJwt(tenantId, "principal-a", secret));
+        var responseHeaders = new com.sun.net.httpserver.Headers();
+        var responseBody = new ByteArrayOutputStream();
+        var attributes = new HashMap<String, Object>();
+        AtomicReference<Integer> status = new AtomicReference<>();
+        doAnswer(invocation -> {
+            attributes.put(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(exchange).setAttribute(anyString(), any());
+        when(exchange.getAttribute(anyString())).thenAnswer(invocation -> attributes.get(invocation.getArgument(0)));
+        when(exchange.getRequestURI()).thenReturn(URI.create(
+                "http://localhost/dev/v1/jobs/job-a/reconcile-outcome"));
+        when(exchange.getRequestMethod()).thenReturn("POST");
+        when(exchange.getRequestHeaders()).thenReturn(requestHeaders);
+        when(exchange.getRequestBody()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        when(exchange.getResponseHeaders()).thenReturn(responseHeaders);
+        when(exchange.getResponseBody()).thenReturn(responseBody);
+        doAnswer(invocation -> {
+            status.set(invocation.getArgument(0));
+            return null;
+        }).when(exchange).sendResponseHeaders(anyInt(), anyLong());
+
+        Map<String, String> devEnvironment = Map.of(
+                "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_DEV_JWT_HMAC_SECRET", secret);
+        new MediaSecurityFilter(new MediaHttpHandler(runtime), "dev", devEnvironment, Clock.systemUTC())
+                .handle(exchange);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> json = JsonMapper.builder().build().readValue(
+                responseBody.toByteArray(), Map.class);
+        return new RouteResponse(status.get(), json);
+    }
+
+    private static String signedDevJwt(String tenantId, String subject, String secret) throws Exception {
+        Instant now = Clock.systemUTC().instant();
+        String header = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                "{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+        String claims = "{\"sub\":\"" + subject + "\",\"tenant_id\":\"" + tenantId
+                + "\",\"iss\":\"urn:ghatana:media:dev-only\",\"aud\":\"ghatana-media-dev\""
+                + ",\"dev_only\":true,\"iat\":" + now.getEpochSecond()
+                + ",\"exp\":" + now.plusSeconds(120).getEpochSecond()
+                + ",\"permissions\":[\"media:job:reconcile\"]}";
+        String payload = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(claims.getBytes(StandardCharsets.UTF_8));
+        String signingInput = header + "." + payload;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return signingInput + "." + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(mac.doFinal(signingInput.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    private record RouteResponse(int status, Map<String, Object> json) { }
 
     private static MediaJobStore transcodeReceiptStore(SuccessfulTranscodeReceipt fixture) {
         MediaJobStore jobStore = mock(MediaJobStore.class);
@@ -448,6 +679,13 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment,
                                         MediaArtifactStore artifactStore, MediaJobStore jobStore,
                                         MediaJobWorkloadDelegation workloadDelegation) {
+        return runtime(root, authority, environment, artifactStore, jobStore, workloadDelegation, null);
+    }
+
+    private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment,
+                                        MediaArtifactStore artifactStore, MediaJobStore jobStore,
+                                        MediaJobWorkloadDelegation workloadDelegation,
+                                        MediaSharedPolicyRuntime sharedPolicyRuntime) {
         boolean productionLike = "production".equalsIgnoreCase(environment);
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, environment, 8093, 1_024, 64, 1_024,
@@ -459,8 +697,41 @@ class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
                 null,
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),
                 MediaLifecyclePublisher.disabled(), List.of(), List.of(), List.of(),
-                null, null, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), null,
+                null, null, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), sharedPolicyRuntime,
                 authority, workloadDelegation);
+    }
+
+    private static MediaSharedPolicyRuntime reconciliationPolicy(Path directory, String jobId) throws Exception {
+        String version = "test-job-reconciliation-policy-v1";
+        String json = """
+                {"schemaVersion":"media.policy-snapshot.v1","source":"test-policy-fixture","version":"%s",
+                 "rules":[{"id":"exact-job-reconcile","name":"exact job reconciliation","priority":1,
+                 "applicableActionClasses":["WRITE_IRREVERSIBLE"],"applicableCriticalities":["HIGH"],
+                 "tenantScopes":["tenant-a"],"decision":"ALLOW","conditions":{
+                 "actorPrincipalId":"principal-a","operation":"%s","policyTargetType":"MEDIA_JOB",
+                 "policyTargetId":"%s","jobId":"%s","permission":"%s","purpose":"%s"},
+                 "enabled":true}]}
+                """.formatted(version, MediaSharedJobReconciliationPolicy.OPERATION,
+                jobId, jobId, MediaSharedJobReconciliationPolicy.PERMISSION,
+                MediaSharedJobReconciliationPolicy.PURPOSE);
+        Path path = directory.resolve("media-job-reconciliation-policy.json");
+        Files.writeString(path, json, StandardCharsets.UTF_8);
+        String digest = HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)));
+        Map<String, String> environment = Map.of(
+                MediaSharedPolicyRuntime.SNAPSHOT_PATH_ENV, path.toAbsolutePath().toString(),
+                MediaSharedPolicyRuntime.SNAPSHOT_SHA256_ENV, digest);
+        return MediaSharedPolicyRuntime.compose(environment, List.of(new ReconciliationAuditSink())).orElseThrow();
+    }
+
+    private static final class ReconciliationAuditSink
+            implements PolicyAuditSink, MediaPolicyAuditSinkHealth, AutoCloseable {
+        private final AtomicBoolean ready = new AtomicBoolean(true);
+        @Override public CompletableFuture<Void> record(com.ghatana.governance.PolicyDecisionRecord decision) {
+            return CompletableFuture.completedFuture(null);
+        }
+        @Override public boolean auditReady() { return ready.get(); }
+        @Override public void close() { ready.set(false); }
     }
 
     private static Map<String, Object> transcodeIntent() {

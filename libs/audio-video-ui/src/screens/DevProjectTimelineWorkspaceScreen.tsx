@@ -23,6 +23,8 @@ export interface DevProjectTimelineWorkspaceScreenProps {
   readonly revision: DevProjectRevision;
   /** Reports an exact server-observed head so the authenticated host can bind adjacent review UI to it. */
   readonly onRevisionObserved?: (project: DevProject, revision: DevProjectRevision) => void;
+  /** Optional host-specific clarification of authentication and workspace-authority checks. */
+  readonly scopeNotice?: string;
   /** Optional DEV_ONLY render/review host. Absent means render and review are shown as unavailable. */
   readonly outputs?: DevProjectOutputsPort;
   readonly newRequestId?: () => string;
@@ -92,11 +94,11 @@ function clientKey(client: DevProjectTimelineWorkspacePort): number {
 }
 
 /** Reusable local workspace; its route and all host effects remain DEV_ONLY/NOT_ADMITTED. */
-export function DevProjectTimelineWorkspaceScreen({ client, project, revision, onRevisionObserved, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
-  return <DevProjectTimelineWorkspaceInstance key={`${clientKey(client)}:${project.tenantId}:${project.projectId}`} client={client} project={project} revision={revision} onRevisionObserved={onRevisionObserved} outputs={outputs} newRequestId={newRequestId} />;
+export function DevProjectTimelineWorkspaceScreen({ client, project, revision, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+  return <DevProjectTimelineWorkspaceInstance key={`${clientKey(client)}:${project.tenantId}:${project.projectId}`} client={client} project={project} revision={revision} onRevisionObserved={onRevisionObserved} scopeNotice={scopeNotice} outputs={outputs} newRequestId={newRequestId} />;
 }
 
-function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevisionObserved, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
   const scopeKey = `${project.tenantId}\u0000${project.projectId}`;
   const initial: ViewState = isCurrentHead(project, revision)
     ? { kind: "ready", project, revision, message: "Project head observed." }
@@ -625,7 +627,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
   const removeClipEnabled = !locked && selectedClipOptions.some((clip) => clip.clipId === removeClipId);
 
   return <section className="media-screen-body" aria-labelledby="dev-timeline-workspace-title">
-    <aside role="note" aria-label="Development scope"><strong>DEV_ONLY · NOT_ADMITTED</strong><p>Local development data only. This screen does not authenticate through Shared or establish workspace membership or production authority.</p></aside>
+    <aside role="note" aria-label="Development scope"><strong>DEV_ONLY · NOT_ADMITTED</strong><p>{scopeNotice ?? "Local development data only. This screen does not authenticate users or determine workspace membership; its host must supply authentication and authorization. It does not establish production authority."}</p></aside>
     <header><h2 id="dev-timeline-workspace-title">Project timeline workspace</h2><p>Timelines are empty when first added. Each timeline edit or restore advances one project head revision. Undo and redo restore exact revisions as new heads for changes observed in this workspace session.</p></header>
     <dl>
       <div><dt>Project</dt><dd>{view.project.title} · <code>{view.project.projectId}</code></dd></div>

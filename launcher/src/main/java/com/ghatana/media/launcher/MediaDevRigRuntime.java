@@ -12,12 +12,21 @@ import com.ghatana.media.production.spatial.SpatialRigEngine.SpatialExportBlocke
 import com.ghatana.media.production.spatial.SpatialRigEngine.Vec3;
 import com.ghatana.media.production.spatial.SpatialRigEngine.WorldPose;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
+import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeInputVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationStageSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOutputSlot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -72,19 +81,31 @@ import java.util.stream.Stream;
  * frames (PSNR gate), and the GLB's embedded coordinate declaration is read back and compared with the declared
  * frame. Any disagreement registers nothing.</p>
  *
- * <p><b>Rights.</b> Every floor-texture asset must resolve ADMITTED for {@link Scope#PROCESSING} on every call, a
- * replay included. The procedural rig itself is authored by the calling principal: it enters the GLB as the authored
- * source version {@code authored-rig-spec@sha256:<spec digest>} (not an approval, not a rights statement). The
- * durable request ledger maps a requestId to its outputs; a run killed mid-render is UNKNOWN until a retry completes
- * it exactly once.</p>
+ * <p><b>Rights and project binding.</b> The registered rig specification and every floor-texture source must resolve
+ * ADMITTED for {@link Scope#PROCESSING} on every call, a replay included. Inputs must be exact registered versions in
+ * the current owner/workspace project head; the source reference binds the complete immutable timeline revision.
+ * These DEVELOPMENT outputs do not imply real owner grants or operation admission. A run killed mid-render is
+ * UNKNOWN until the exact output artifacts are read back.</p>
  */
 final class MediaDevRigRuntime {
+    static final String J13_SPATIAL_PROFILE_DECISION_REF = "PXD-253";
+    static final String J13_PLAN_PROFILE_DECISION_REF = "PXD-297";
+    static final String J13_AXIS_CONVENTION_REF =
+            "media.dev.j13.axis-convention.glb-rh-posx-posy-posz:v1";
+    static final String J13_UNIT_REGISTRY_REF = "media.dev.j13.unit-registry.glb-metre-xyzw:v1";
+    static final String J13_LOSS_POLICY_REF = "media.dev.j13.loss-policy.glb-float32-approximation:v1";
+
     static final String SCHEMA = "media.dev.rig-render.v1";
     static final String MANIFEST_SCHEMA = "media.dev.rig-manifest.v1";
     static final String KIND_VIDEO = "RIG_RENDER_VIDEO";
     static final String KIND_GLB = "RIG_RENDER_GLB";
     static final String KIND_MANIFEST = "RIG_RENDER_MANIFEST";
+    static final String KIND_SCENE = "RIG_RENDER_SCENE";
     static final String LANE = "rig.render";
+    static final String SOURCE_SCENE_OPERATION_REF = "media.operation.capability.media-animation-3d";
+    static final String SOURCE_VIDEO_OPERATION_REF =
+            "media.operation.capability.media-animation-output-output-composited-video";
+    static final String SOURCE_GLB_OPERATION_REF = "media.operation.spatial-export.execute.v1";
     static final int DEFAULT_CRF = 14;
     static final int MIN_CRF = 10;
     static final int MAX_CRF = 30;
@@ -99,7 +120,12 @@ final class MediaDevRigRuntime {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final List<String> LINEAGE_KEYS = List.of("rigSchema", "scope", "kind", "requestId", "specSha256",
             "frameSetSha256", "frameCount", "width", "height", "fps", "coordinateFrame", "sources", "parent", "siblings",
-            "encoder", "rightsDecision", "resultSha256", "glb", "claims");
+            "encoder", "rightsDecision", "resultSha256", "glb", "claims", "sourceOperationReferences",
+            "localPlanBinding", "localProfileBinding", "coordinateProfileBinding", "profile",
+            "profileConfigurationDigest", "requestFingerprint", "projectBinding", "sourceVersions",
+            "qualificationDisposition", "p1OperationDisposition", "canonicalJobId",
+            "canonicalOperationSnapshotDigest", "operationRef", "operationBinding",
+            "canonicalOperationInputVersionRefs");
 
     static {
         System.setProperty("java.awt.headless", "true");
@@ -146,7 +172,91 @@ final class MediaDevRigRuntime {
         }
     }
 
-    record RenderRequest(String requestId, Object spec, int crf) {
+    record ExactSourceVersion(String tenantId, String artifactId, String versionId, String sha256,
+                              String mediaType, long byteLength) {
+        ExactSourceVersion {
+            if (tenantId == null || tenantId.isBlank() || artifactId == null || artifactId.isBlank()
+                    || versionId == null || versionId.isBlank() || sha256 == null
+                    || !sha256.matches("[0-9a-f]{64}") || mediaType == null || mediaType.isBlank()
+                    || byteLength < 0) throw new IllegalArgumentException("exact rig source version is incomplete");
+        }
+
+        Map<String, Object> toJsonValue() {
+            return Map.of("tenantId", tenantId, "artifactId", artifactId, "versionId", versionId,
+                    "sha256", sha256, "mediaType", mediaType, "byteLength", byteLength);
+        }
+
+        SourceVersionRef spatialRef() { return new SourceVersionRef(tenantId, artifactId, versionId); }
+    }
+
+    record ProjectBinding(String tenantId, String projectId, String revisionId, String revisionDigest,
+                          String animationIntent, String animationIntentDigest,
+                          ExactSourceVersion rigSpec, List<ExactSourceVersion> orderedSourceVersions) {
+        ProjectBinding {
+            if (tenantId == null || tenantId.isBlank() || projectId == null || projectId.isBlank()
+                    || revisionId == null || revisionId.isBlank() || revisionDigest == null
+                    || !revisionDigest.matches("sha256:[0-9a-f]{64}") || animationIntent == null
+                    || animationIntent.isBlank() || animationIntent.codePointCount(0, animationIntent.length()) > 4096
+                    || animationIntentDigest == null || !animationIntentDigest.matches("sha256:[0-9a-f]{64}")
+                    || !animationIntentDigest.equals("sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                            animationIntent.getBytes(StandardCharsets.UTF_8)))) {
+                throw new IllegalArgumentException("exact rig project revision binding is incomplete");
+            }
+            Objects.requireNonNull(rigSpec, "rigSpec");
+            orderedSourceVersions = List.copyOf(Objects.requireNonNull(orderedSourceVersions, "orderedSourceVersions"));
+            if (orderedSourceVersions.isEmpty() || !rigSpec.equals(orderedSourceVersions.getFirst())
+                    || orderedSourceVersions.stream().anyMatch(source -> !tenantId.equals(source.tenantId()))) {
+                throw new IllegalArgumentException("project source versions must begin with its exact rig spec and share tenant");
+            }
+        }
+
+        String sourceProjectRevisionRef() {
+            return MediaJobRequestFingerprint.canonicalJson(Map.of("objectType", "media.domain.project-revision",
+                    "identity", Map.of("tenantId", tenantId, "projectId", projectId, "revisionId", revisionId)));
+        }
+
+        Map<String, Object> toJsonValue() {
+            return Map.ofEntries(Map.entry("scope", "DEV_ONLY"), Map.entry("tenantId", tenantId),
+                    Map.entry("projectId", projectId), Map.entry("revisionId", revisionId),
+                    Map.entry("revisionDigest", revisionDigest),
+                    Map.entry("revisionDigestBasis", "canonical-project-revision-json-v1"),
+                    Map.entry("animationIntent", animationIntent),
+                    Map.entry("animationIntentDigest", animationIntentDigest),
+                    Map.entry("sourceProjectRevisionRef", sourceProjectRevisionRef()),
+                    Map.entry("rigSpec", rigSpec.toJsonValue()),
+                    Map.entry("orderedSourceVersions", orderedSourceVersions.stream()
+                            .map(ExactSourceVersion::toJsonValue).toList()),
+                    Map.entry("bindingDisposition", "CURRENT_HEAD_RESOLVED_DEV_ONLY"));
+        }
+    }
+
+    @FunctionalInterface
+    interface ProjectRevisionRevalidator {
+        void revalidate(ProjectBinding expected);
+    }
+
+    record CanonicalExecution(String jobId, CreativeOperationSubmissionSnapshot snapshot) {
+        CanonicalExecution {
+            jobId = MediaDevDubSupport.boundedId(jobId, "jobId");
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (!CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF.equals(snapshot.operationRef())) {
+                throw new IllegalArgumentException("J13 execution requires the exact spatial-export operation snapshot");
+            }
+        }
+    }
+
+    record RenderRequest(String requestId, Object spec, int crf, ProjectBinding projectBinding,
+                         CanonicalExecution canonicalExecution,
+                         ProjectRevisionRevalidator projectRevisionRevalidator) {
+        RenderRequest(String requestId, Object spec, int crf, ProjectBinding projectBinding,
+                      CanonicalExecution canonicalExecution) {
+            this(requestId, spec, crf, projectBinding, canonicalExecution, null);
+        }
+        RenderRequest(String requestId, Object spec, int crf, ProjectBinding projectBinding) {
+            this(requestId, spec, crf, projectBinding, null, null);
+        }
+        RenderRequest(String requestId, Object spec, int crf) { this(requestId, spec, crf, null, null, null); }
+
         RenderRequest {
             requestId = MediaDevDubSupport.boundedId(requestId, "requestId");
             if (crf < MIN_CRF || crf > MAX_CRF) {
@@ -157,8 +267,13 @@ final class MediaDevRigRuntime {
 
     /** The three registered artifacts of one render plus the manifest read back from the stored manifest artifact. */
     record Render(MediaArtifact video, MediaArtifact glb, MediaArtifact manifest, Map<String, Object> manifestDocument,
-                  Map<String, Object> videoLineage, Map<String, Object> glbLineage, boolean replayed)
+                  Map<String, Object> videoLineage, Map<String, Object> glbLineage, boolean replayed,
+                  MediaArtifact scene)
             implements MediaDevRenderAdmission.ReplayAware {
+        Render(MediaArtifact video, MediaArtifact glb, MediaArtifact manifest, Map<String, Object> manifestDocument,
+               Map<String, Object> videoLineage, Map<String, Object> glbLineage, boolean replayed) {
+            this(video, glb, manifest, manifestDocument, videoLineage, glbLineage, replayed, null);
+        }
         @Override public boolean replayedResult() { return replayed; }
     }
 
@@ -261,9 +376,12 @@ final class MediaDevRigRuntime {
         if (!(manifest.get().metadata().get("siblings") instanceof Map<?, ?> siblings)) return Optional.empty();
         final Optional<MediaArtifact> video;
         final Optional<MediaArtifact> glb;
+        final Optional<MediaArtifact> scene;
         try {
             video = sibling(tenantId, principalId, siblings.get("video"), KIND_VIDEO);
             glb = sibling(tenantId, principalId, siblings.get("glb"), KIND_GLB);
+            scene = siblings.containsKey("scene")
+                    ? sibling(tenantId, principalId, siblings.get("scene"), KIND_SCENE) : Optional.empty();
         } catch (RuntimeException unavailable) {
             if (workspaceBound) throw workspaceUnavailable();
             throw unavailable;
@@ -272,6 +390,7 @@ final class MediaDevRigRuntime {
         if (workspaceBound) {
             requireReopenWorkspace(tenantId, principalId, video.get(), requiredWorkspaceId);
             requireReopenWorkspace(tenantId, principalId, glb.get(), requiredWorkspaceId);
+            scene.ifPresent(output -> requireReopenWorkspace(tenantId, principalId, output, requiredWorkspaceId));
         }
         Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
         if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
@@ -279,12 +398,13 @@ final class MediaDevRigRuntime {
                 || !artifactRef(video.get()).equals(siblings.get("video"))
                 || !artifactRef(glb.get()).equals(document.get("glb"))
                 || !artifactRef(glb.get()).equals(siblings.get("glb"))
-                || !matchesGlbLineage(document, manifest.get(), video.get(), glb.get())) {
+                || !matchesGlbLineage(document, manifest.get(), video.get(), glb.get())
+                || !matchesCanonicalOperationLineage(document, manifest.get(), video.get(), glb.get(), scene.orElse(null))) {
             throw new RigRefusedException(422, "RIG_MANIFEST_INVALID",
                     "the stored manifest does not bind the exact rig outputs and GLB export lineage", Map.of());
         }
         return Optional.of(new Render(video.get(), glb.get(), manifest.get(), document,
-                lineageOf(video.get()), lineageOf(glb.get()), true));
+                lineageOf(video.get()), lineageOf(glb.get()), true, scene.orElse(null)));
     }
 
     private void requireReopenWorkspace(String tenantId, String principalId, MediaArtifact artifact,
@@ -320,7 +440,96 @@ final class MediaDevRigRuntime {
                     || !value.equals(manifest.metadata().get(key)) || !value.equals(video.metadata().get(key))
                     || !value.equals(glb.metadata().get(key))) return false;
         }
+        for (String key : List.of("sourceOperationReferences", "localPlanBinding", "coordinateProfileBinding",
+                "localProfileBinding", "profile", "profileConfigurationDigest", "requestFingerprint",
+                "projectBinding", "sourceVersions", "coordinateFrame", "encoder", "qualificationDisposition",
+                "p1OperationDisposition")) {
+            boolean bound = manifest.metadata().containsKey(key) || video.metadata().containsKey(key)
+                    || glb.metadata().containsKey(key);
+            if (!bound) continue; // Preserve readback of artifacts written before the DEV_ONLY binding fields existed.
+            Object value = document.get(key);
+            if (value == null || !sameCanonicalValue(value, manifest.metadata().get(key))
+                    || !sameCanonicalValue(value, video.metadata().get(key))
+                    || !sameCanonicalValue(value, glb.metadata().get(key))) return false;
+        }
+        if (manifest.metadata().containsKey("localProfileBinding")
+                && !profileBindingMatches(document)) return false;
         return true;
+    }
+
+    private static boolean matchesCanonicalOperationLineage(Map<String, Object> document, MediaArtifact manifest,
+            MediaArtifact video, MediaArtifact glb, MediaArtifact scene) {
+        Object rawJobId = manifest.metadata().get("canonicalJobId");
+        Object rawSnapshotDigest = manifest.metadata().get("canonicalOperationSnapshotDigest");
+        if (!(rawJobId instanceof String jobId) || !(rawSnapshotDigest instanceof String snapshotDigest)) {
+            return rawJobId == null && rawSnapshotDigest == null && document.get("canonicalOperation") == null;
+        }
+        if (scene == null || !jobId.equals(scene.metadata().get("canonicalJobId"))
+                || !snapshotDigest.equals(scene.metadata().get("canonicalOperationSnapshotDigest"))
+                || !jobId.equals(video.metadata().get("canonicalJobId"))
+                || !jobId.equals(glb.metadata().get("canonicalJobId"))
+                || !snapshotDigest.equals(video.metadata().get("canonicalOperationSnapshotDigest"))
+                || !snapshotDigest.equals(glb.metadata().get("canonicalOperationSnapshotDigest"))
+                || !(document.get("canonicalOperation") instanceof Map<?, ?> operation)
+                || !"DEV_ONLY".equals(operation.get("scope"))
+                || !jobId.equals(operation.get("jobId"))
+                || !snapshotDigest.equals(operation.get("snapshotDigest"))
+                || !CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF
+                        .equals(operation.get("operationRef"))
+                || !artifactRef(scene).equals(document.get("scene"))
+                || !(manifest.metadata().get("siblings") instanceof Map<?, ?> siblings)
+                || !artifactRef(scene).equals(siblings.get("scene"))
+                || !(operation.get("stageBindings") instanceof List<?> stages) || stages.size() != 3) {
+            return false;
+        }
+        MediaArtifact[] outputs = {scene, video, glb};
+        for (int index = 0; index < stages.size(); index++) {
+            if (!(stages.get(index) instanceof Map<?, ?> stage)) return false;
+            MediaArtifact output = outputs[index];
+            Object version = stage.get("operationVersion");
+            if (!Objects.equals(stage.get("operationRef"), output.metadata().get("operationRef"))
+                    || !(version instanceof Number number) || number.longValue() != 1L
+                    || !sameCanonicalValue(stage.get("binding"), output.metadata().get("operationBinding"))) {
+                return false;
+            }
+        }
+        List<Map<String, Object>> exactSceneInput = List.of(outputRef(
+                "scene", "versioned-animation-scene-or-edit", scene));
+        return sameCanonicalValue(exactSceneInput, video.metadata().get("canonicalOperationInputVersionRefs"))
+                && sameCanonicalValue(exactSceneInput, glb.metadata().get("canonicalOperationInputVersionRefs"));
+    }
+
+    private static boolean sameCanonicalValue(Object left, Object right) {
+        if (left == null || right == null) return left == right;
+        return MediaJobRequestFingerprint.canonicalJson(left).equals(MediaJobRequestFingerprint.canonicalJson(right));
+    }
+
+    private static boolean profileBindingMatches(Map<String, Object> document) {
+        Object bindingValue = document.get("localProfileBinding");
+        if (!(bindingValue instanceof Map<?, ?> binding)
+                || !"DEV_ONLY".equals(binding.get("scope"))
+                || !"LOCAL_DERIVED_FROM_VALIDATED_SPEC".equals(binding.get("issuanceDisposition"))
+                || !Objects.equals(document.get("localPlanBinding"), binding.get("sourcePlanBinding"))) return false;
+        String expectedDigest = profileConfigurationDigest(document);
+        return expectedDigest != null
+                && expectedDigest.equals(binding.get("configurationDigest"))
+                && expectedDigest.equals(document.get("profileConfigurationDigest"));
+    }
+
+    private static String profileConfigurationDigest(Map<String, Object> document) {
+        Object profile = document.get("profile");
+        Object coordinateFrame = document.get("coordinateFrame");
+        Object coordinateProfile = document.get("coordinateProfileBinding");
+        Object encoder = document.get("encoder");
+        if (!(document.get("localPlanBinding") instanceof Map<?, ?>)
+                || !(profile instanceof Map<?, ?>) || !(coordinateFrame instanceof Map<?, ?>)
+                || !(coordinateProfile instanceof Map<?, ?>) || !(encoder instanceof Map<?, ?>)) return null;
+        return "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "sourcePlanBinding", document.get("localPlanBinding"),
+                "outputProfile", profile,
+                "coordinateFrame", coordinateFrame,
+                "coordinateProfileBinding", coordinateProfile,
+                "encoder", encoder)));
     }
 
     private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind) {
@@ -352,12 +561,46 @@ final class MediaDevRigRuntime {
         }
     }
 
-    private static Map<String, Object> lineageOf(MediaArtifact artifact) {
+    static Map<String, Object> lineageOf(MediaArtifact artifact) {
         Map<String, Object> lineage = new LinkedHashMap<>();
         for (String key : LINEAGE_KEYS) {
             if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
         }
         return lineage;
+    }
+
+    /** Projects sanitizer-reserved media keys only in the persisted J13 operation result lineage. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> projectJ13ResultLineage(Map<String, Object> lineage) {
+        return (Map<String, Object>) projectJ13VideoKeys(lineage);
+    }
+
+    private static Object projectJ13VideoKeys(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> projected = new LinkedHashMap<>();
+            map.forEach((rawKey, rawValue) -> {
+                if (!(rawKey instanceof String key)) {
+                    throw new IllegalArgumentException("J13 result lineage keys must be strings");
+                }
+                String projectedKey = "video".equals(key) ? "videoOutput" : key;
+                if (projected.containsKey(projectedKey)) {
+                    throw new IllegalArgumentException("J13 result lineage key projection collides");
+                }
+                projected.put(projectedKey, projectJ13VideoKeys(rawValue));
+            });
+            return Map.copyOf(projected);
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().map(MediaDevRigRuntime::projectJ13VideoKeys).toList();
+        }
+        if (value != null && value.getClass().isArray()) {
+            List<Object> projected = new ArrayList<>(java.lang.reflect.Array.getLength(value));
+            for (int index = 0; index < java.lang.reflect.Array.getLength(value); index++) {
+                projected.add(projectJ13VideoKeys(java.lang.reflect.Array.get(value, index)));
+            }
+            return List.copyOf(projected);
+        }
+        return value;
     }
 
     // ------------------------------------------------------------------ render
@@ -394,21 +637,607 @@ final class MediaDevRigRuntime {
                                   MediaDevRigSpec.Parsed parsed, MediaDevRenderCancellation cancellation) {
         requireNotCancelled(cancellation);
         List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed, cancellation);
-        StringBuilder assetDigests = new StringBuilder();
-        for (ResolvedAsset asset : assets) {
-            assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
-                    .append(asset.artifact().versionId()).append(';');
+        ProjectBinding projectBinding = request.projectBinding() == null ? null
+                : requireProjectSourceBinding(request, tenantId, parsed, assets);
+        String sourceFingerprint = requestFingerprint(context, request, parsed, projectBinding, assets);
+        String requestFingerprint = request.canonicalExecution() == null
+                ? sourceFingerprint : canonicalOperationFingerprint(sourceFingerprint);
+        if (request.canonicalExecution() != null) {
+            CreativeOperationSubmissionSnapshot retained = request.canonicalExecution().snapshot();
+            CreativeOperationSubmissionSnapshot expected = creativeOperationSnapshot(context, request, parsed,
+                    projectBinding, requestFingerprint.substring("sha256:".length()));
+            if (!requestFingerprint.equals("sha256:" + retained.requestFingerprint())
+                    || !expected.samePersistedValue(retained)
+                    || !request.canonicalExecution().jobId().equals(runtime.job(tenantId, principalId,
+                            request.canonicalExecution().jobId()).map(ProcessingJob::jobId).orElse(null))) {
+                throw new SecurityException("J13 render does not match its retained canonical operation snapshot");
+            }
         }
-        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.rig.render.v1", parsed.specSha256(),
-                request.crf(), assetDigests.toString());
+        String fingerprint = requestFingerprint.substring("sha256:".length());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(context, tenantId, principalId, request.requestId(), parsed.specSha256(), outputs),
-                () -> produce(context, tenantId, principalId, request, parsed, assets, cancellation),
+                outputs -> replay(context, tenantId, principalId, request.requestId(), parsed.specSha256(),
+                        outputs),
+                () -> produce(context, tenantId, principalId, request, requestFingerprint, parsed, assets,
+                        projectBinding, cancellation),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId()),
                         new OutputRef("glb", render.glb().artifactId(), render.glb().versionId())),
                 RigRequestReusedException::new);
+    }
+
+    private String requestFingerprint(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      RenderRequest request, MediaDevRigSpec.Parsed parsed,
+                                      ProjectBinding projectBinding, List<ResolvedAsset> assets) {
+        StringBuilder assetDigests = new StringBuilder();
+        for (ResolvedAsset asset : assets) {
+            assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
+                    .append(asset.artifact().versionId()).append('#').append(asset.artifact().sha256()).append(';');
+        }
+        String fingerprint = projectBinding == null
+                ? MediaDevRequestLedger.fingerprint(SCHEMA, context.tenantId(), context.principalId(),
+                        context.workspaceId(), request.requestId(), "LOCAL_INLINE_SPEC", parsed.specSha256(),
+                        MediaDevRigSpec.FRAME_REF, MediaDevRigSpec.FRAME_VERSION, request.crf(),
+                        assetDigests.toString(), ffmpegVersion())
+                : MediaDevRequestLedger.fingerprint(SCHEMA, context.tenantId(), context.principalId(),
+                        context.workspaceId(), request.requestId(), projectBinding.projectId(),
+                        projectBinding.revisionId(), projectBinding.revisionDigest(),
+                        projectBinding.rigSpec().artifactId(), projectBinding.rigSpec().versionId(),
+                        projectBinding.rigSpec().sha256(), projectBinding.animationIntentDigest(), parsed.specSha256(),
+                        MediaDevRigSpec.FRAME_REF, MediaDevRigSpec.FRAME_VERSION, request.crf(),
+                        assetDigests.toString());
+        return "sha256:" + fingerprint;
+    }
+
+    record CanonicalOperationResponse(int httpStatus, Map<String, Object> body) {
+        CanonicalOperationResponse { body = Map.copyOf(body); }
+    }
+
+    /** Executes the exact DEV-only J13 rig operation under the durable creative-job lifecycle. */
+    CanonicalOperationResponse bindCanonicalOperation(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                       RenderRequest request) {
+        if (!context.requestId().equals(request.requestId())) {
+            throw new SecurityException("rig operation binding does not match its server-resolved request context");
+        }
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(context.tenantId(), request.spec());
+        List<ResolvedAsset> assets = resolveAssets(context, context.tenantId(), context.principalId(), parsed,
+                new MediaDevRenderCancellation());
+        ProjectBinding projectBinding = requireProjectSourceBinding(request, context.tenantId(), parsed, assets);
+        String sourceFingerprint = requestFingerprint(context, request, parsed, projectBinding, assets);
+        String requestFingerprint = canonicalOperationFingerprint(sourceFingerprint);
+        CreativeOperationSubmissionSnapshot snapshot = creativeOperationSnapshot(context, request, parsed,
+                projectBinding, requestFingerprint.substring("sha256:".length()));
+        revalidateCurrentProjectRevision(request);
+        final ProcessingJob accepted;
+        try {
+            accepted = runtime.createCreativeOperationJob(snapshot, context.authenticatedPrincipal(),
+                    context.workspaceId());
+        } catch (MediaRuntime.CreativeOperationStoreUnavailableException unavailable) {
+            throw new RigRefusedException(503, "RIG_CANONICAL_JOB_UNAVAILABLE",
+                    "the canonical creative operation requires the existing durable Media job store", Map.of());
+        }
+        CreativeOperationSubmissionSnapshot retained = runtime.creativeOperationSnapshot(context.tenantId(),
+                context.principalId(), context.workspaceId(), accepted.jobId()).orElse(null);
+        if (retained == null || !snapshot.samePersistedValue(retained)) {
+            throw new RigRefusedException(503, "RIG_CANONICAL_JOB_UNAVAILABLE",
+                    "the exact project-bound operation snapshot could not be read back", Map.of());
+        }
+        if (accepted.status() == JobStatus.COMPLETED) {
+            Map<String, Object> retainedResult = runtime.verifiedDevJ13RigOperationResult(accepted).orElseThrow(() ->
+                    new RigRefusedException(503, "RIG_CANONICAL_JOB_UNAVAILABLE",
+                            "the completed J13 result could not be verified from durable output bytes", Map.of()));
+            if (!snapshot.samePersistedValue(runtime.creativeOperationSnapshot(context.tenantId(), context.principalId(),
+                    context.workspaceId(), accepted.jobId()).orElse(null))) {
+                throw new RigRefusedException(503, "RIG_CANONICAL_JOB_UNAVAILABLE",
+                        "the completed J13 job no longer matches its exact accepted snapshot", Map.of());
+            }
+            return canonicalOperationResponse(accepted, snapshot, retainedResult, true, 200);
+        }
+        if (accepted.status() == JobStatus.OUTCOME_UNKNOWN) {
+            throw new RigRefusedException(503, "RIG_CANONICAL_OUTCOME_UNKNOWN",
+                    "the durable J13 job has an unresolved prior execution; retry the identical requestId", Map.of(
+                            "jobId", accepted.jobId(), "status", accepted.status().name()));
+        }
+        if (accepted.status() == JobStatus.FAILED || accepted.status() == JobStatus.CANCELLED) {
+            throw new RigRefusedException(409, "RIG_CANONICAL_JOB_TERMINAL",
+                    "the canonical J13 job is terminal and cannot be executed again", Map.of(
+                            "jobId", accepted.jobId(), "status", accepted.status().name()));
+        }
+        ProcessingJob claimed = runtime.claimCreativeOperationJob(accepted).orElse(null);
+        if (claimed == null) {
+            ProcessingJob current = runtime.job(context.tenantId(), context.principalId(), accepted.jobId())
+                    .orElse(accepted);
+            return canonicalOperationResponse(current, snapshot,
+                    Map.of("outcome", "PROCESSING", "scope", "DEV_ONLY"), true, 202);
+        }
+        try {
+            RenderRequest canonicalRequest = new RenderRequest(request.requestId(), request.spec(), request.crf(),
+                    projectBinding, new CanonicalExecution(claimed.jobId(), snapshot),
+                    request.projectRevisionRevalidator());
+            Render rendered = render(context, canonicalRequest);
+            Map<String, Object> exactResult = j13OperationResult(claimed, snapshot, rendered);
+            ProcessingJob completed = runtime.completeDevJ13RigRenderJob(claimed, snapshot, rendered, exactResult);
+            Map<String, Object> readback = runtime.verifiedDevJ13RigOperationResult(completed).orElseThrow(() ->
+                    new RigRefusedException(503, "RIG_CANONICAL_JOB_UNAVAILABLE",
+                            "the terminal J13 output identities and bytes could not be read back exactly", Map.of()));
+            return canonicalOperationResponse(completed, snapshot, readback, rendered.replayed(),
+                    rendered.replayed() ? 200 : 201);
+        } catch (RigCancelledException cancelled) {
+            runtime.retryCreativeOperationJobAfterNoOutput(claimed);
+            throw cancelled;
+        } catch (RigOutcomeUnknownException uncertain) {
+            runtime.markCreativeOperationUnknown(claimed);
+            throw uncertain;
+        } catch (RigRegistrationFailedException ambiguousRegistration) {
+            runtime.releaseCreativeOperationClaimForRecovery(claimed);
+            throw ambiguousRegistration;
+        } catch (RigRefusedException knownFailure) {
+            runtime.failCreativeOperationJob(claimed, knownFailure.code());
+            throw knownFailure;
+        } catch (RuntimeException failure) {
+            runtime.releaseCreativeOperationClaimForRecovery(claimed);
+            throw failure;
+        }
+    }
+
+    private static String canonicalOperationFingerprint(String sourceFingerprint) {
+        return "sha256:" + MediaDevRequestLedger.fingerprint("media.dev.j13.canonical-operation.v1",
+                sourceFingerprint, CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF, 1L);
+    }
+
+    private static void revalidateCurrentProjectRevision(RenderRequest request) {
+        if (request.projectBinding() == null) return;
+        if (request.projectRevisionRevalidator() == null) {
+            throw new RigRefusedException(503, "RIG_PROJECT_AUTHORITY_UNAVAILABLE",
+                    "the current project revision could not be revalidated at the J13 effect boundary", Map.of());
+        }
+        request.projectRevisionRevalidator().revalidate(request.projectBinding());
+    }
+
+    private static CanonicalOperationResponse canonicalOperationResponse(ProcessingJob job,
+            CreativeOperationSubmissionSnapshot snapshot, Map<String, Object> result, boolean replayed, int status) {
+        return new CanonicalOperationResponse(status, Map.ofEntries(
+                Map.entry("schema", "media.dev.j13-rig-operation-result.v1"),
+                Map.entry("scope", "DEV_ONLY"), Map.entry("jobId", job.jobId()),
+                Map.entry("requestId", job.requestId()),
+                Map.entry("requestFingerprint", job.requestFingerprint()),
+                Map.entry("jobStatus", job.status().name()),
+                Map.entry("outcome", result.getOrDefault("outcome", "PROCESSING")),
+                Map.entry("operationRef", snapshot.operationRef()),
+                Map.entry("operationVersion", snapshot.operationVersion()),
+                Map.entry("snapshotVersion", snapshot.version()),
+                Map.entry("snapshotDigest", creativeSnapshotDigest(snapshot)),
+                Map.entry("projectId", snapshot.projectId()),
+                Map.entry("projectRevisionId", snapshot.projectRevisionId()),
+                Map.entry("projectRevisionDigest", snapshot.projectRevisionDigest()),
+                Map.entry("outputVersionRefs", result.getOrDefault("outputVersionRefs", List.of())),
+                Map.entry("result", result), Map.entry("replayed", replayed)));
+    }
+
+    private Map<String, Object> j13OperationResult(ProcessingJob job,
+            CreativeOperationSubmissionSnapshot snapshot, Render render) {
+        if (render.scene() == null) {
+            throw new IllegalStateException("canonical J13 render is missing its exact scene descriptor artifact");
+        }
+        Map<String, Object> sceneRef = outputRef("scene", "versioned-animation-scene-or-edit", render.scene());
+        Map<String, Object> videoRef = outputRef("video", "declared-animation-output-artifact", render.video());
+        Map<String, Object> glbRef = outputRef("glb", "governed-artifact-reference-or-lifecycle-observation", render.glb());
+        return Map.ofEntries(Map.entry("schema", "media.dev.j13-rig-operation-result.v1"),
+                Map.entry("scope", "DEV_ONLY"), Map.entry("outcome", "DEV_ONLY_SUCCEEDED"),
+                Map.entry("jobId", job.jobId()), Map.entry("requestId", job.requestId()),
+                Map.entry("requestFingerprint", "sha256:" + job.requestFingerprint()),
+                Map.entry("operationRef", snapshot.operationRef()), Map.entry("operationVersion", snapshot.operationVersion()),
+                Map.entry("snapshotDigest", creativeSnapshotDigest(snapshot)),
+                Map.entry("project", Map.of("projectId", snapshot.projectId(),
+                        "revisionId", snapshot.projectRevisionId(), "revisionDigest", snapshot.projectRevisionDigest(),
+                        "workspaceId", snapshot.workspaceId())),
+                Map.entry("sourceVersions", projectSourceRefs(snapshot)),
+                Map.entry("profiles", snapshot.stages().stream().map(stage -> Map.of(
+                        "operationRef", stage.operationRef(), "profileRef", stage.profileRef(),
+                        "profileVersion", stage.profileVersion(),
+                        "configurationDigest", stage.profileConfigurationDigest(),
+                        "binding", stage.binding())).toList()),
+                Map.entry("stageResults", List.of(
+                        Map.of("operationRef", snapshot.stages().get(0).operationRef(), "operationVersion", 1,
+                                "disposition", "DEV_ONLY_SUCCEEDED", "output", sceneRef,
+                                "resultDigest", "sha256:" + render.scene().sha256()),
+                        Map.of("operationRef", snapshot.stages().get(1).operationRef(), "operationVersion", 1,
+                                "disposition", "DEV_ONLY_SUCCEEDED", "output", videoRef,
+                                "resultDigest", "sha256:" + render.video().sha256()),
+                        Map.of("operationRef", snapshot.stages().get(2).operationRef(), "operationVersion", 1,
+                                "disposition", "DEV_ONLY_SUCCEEDED", "output", glbRef,
+                                "resultDigest", "sha256:" + render.glb().sha256()))),
+                Map.entry("outputs", List.of(
+                        sceneRef,
+                        outputRef("manifest", "media.dev.rig-render-manifest.v1", render.manifest()),
+                        outputRef("video", "declared-animation-output-artifact", render.video()), glbRef)),
+                Map.entry("outputVersionRefs", List.of(render.scene(), render.manifest(), render.video(), render.glb()).stream()
+                        .map(output -> output.artifactId() + "@" + output.versionId()).sorted().toList()),
+                Map.entry("frameSetSha256", render.manifestDocument().get("frameSetSha256")),
+                Map.entry("lineage", projectJ13ResultLineage(Map.of(
+                        "manifest", lineageOf(render.manifest()),
+                        "scene", lineageOf(render.scene()), "video", render.videoLineage(), "glb", render.glbLineage()))),
+                Map.entry("p1AdmissionDisposition", "NOT_ADMITTED"),
+                Map.entry("qualificationDisposition", "NOT_EVALUATED"));
+    }
+
+    private static Map<String, Object> outputRef(String slotId, String artifactType, MediaArtifact artifact) {
+        return Map.of("slotId", slotId, "artifactType", artifactType, "artifactId", artifact.artifactId(),
+                "versionId", artifact.versionId(), "sha256", "sha256:" + artifact.sha256(),
+                "mediaType", artifact.contentType(), "byteLength", artifact.sizeBytes());
+    }
+
+    private static List<Map<String, Object>> projectSourceRefs(CreativeOperationSubmissionSnapshot snapshot) {
+        return snapshot.stages().getFirst().inputs().stream().map(input -> Map.<String, Object>of(
+                "slotId", input.slotId(), "artifactId", input.artifactId(), "versionId", input.versionId(),
+                "sha256", input.sha256(), "mediaType", input.mediaType())).toList();
+    }
+
+    CreativeOperationSubmissionSnapshot creativeOperationSnapshot(
+            MediaDevProjectRenderRuntime.RegistrationContext context, RenderRequest request,
+            MediaDevRigSpec.Parsed parsed, ProjectBinding projectBinding, String requestFingerprint) {
+        List<Map<String, Object>> textureVersions = new ArrayList<>();
+        if (projectBinding.orderedSourceVersions().size() != parsed.assets().size() + 1) {
+            throw new IllegalArgumentException("J13 snapshot requires every exact registered rig and texture source");
+        }
+        for (int index = 0; index < parsed.assets().size(); index++) {
+            MediaDevRigSpec.AssetRef assetRef = parsed.assets().get(index);
+            ExactSourceVersion source = projectBinding.orderedSourceVersions().get(index + 1);
+            if (!assetRef.artifactId().equals(source.artifactId())
+                    || !assetRef.artifactVersionId().equals(source.versionId())
+                    || !projectBinding.tenantId().equals(source.tenantId())) {
+                throw new IllegalArgumentException("J13 texture lineage differs from the exact project source version");
+            }
+            textureVersions.add(Map.of(
+                    "slotId", assetRef.id(), "artifactId", source.artifactId(), "versionId", source.versionId(),
+                    "sha256", "sha256:" + source.sha256(), "mediaType", source.mediaType(),
+                    "byteLength", source.byteLength()));
+        }
+        Map<String, Object> planDefinition = Map.ofEntries(
+                Map.entry("planProfileDecisionRef", J13_PLAN_PROFILE_DECISION_REF),
+                Map.entry("schemaRef", MediaDevRigSpec.SCHEMA),
+                Map.entry("sourceArtifactId", projectBinding.rigSpec().artifactId()),
+                Map.entry("sourceArtifactVersionId", projectBinding.rigSpec().versionId()),
+                Map.entry("sourceContentSha256", "sha256:" + projectBinding.rigSpec().sha256()),
+                Map.entry("sourceSpecCanonicalSha256", "sha256:" + parsed.specSha256()),
+                Map.entry("projectId", projectBinding.projectId()),
+                Map.entry("projectRevisionId", projectBinding.revisionId()),
+                Map.entry("projectRevisionRef", projectBinding.sourceProjectRevisionRef()),
+                Map.entry("projectRevisionDigest", projectBinding.revisionDigest()),
+                Map.entry("animationIntentDigest", projectBinding.animationIntentDigest()),
+                Map.entry("coordinateFrameRef", MediaDevRigSpec.FRAME_REF),
+                Map.entry("coordinateFrameVersion", MediaDevRigSpec.FRAME_VERSION),
+                Map.entry("orderedTextureVersions", List.copyOf(textureVersions)),
+                Map.entry("scope", "DEV_ONLY"));
+        String planDigest = jsonDigest(planDefinition);
+        String planVersion = "dev-sha256:" + planDigest.substring("sha256:".length());
+        String planRef = "media.dev.j13.geometry-plan." + planDigest.substring("sha256:".length(), 38);
+        Map<String, Object> localPlan = new LinkedHashMap<>(planDefinition);
+        localPlan.put("planRef", planRef);
+        localPlan.put("planVersion", planVersion);
+        localPlan.put("planDigest", planDigest);
+        localPlan.put("planIssuanceDisposition", "DEV_ONLY_DERIVED_IMMUTABLE_BINDING_NOT_P1_ISSUED");
+
+        Map<String, Object> coordinateBinding = new LinkedHashMap<>();
+        coordinateBinding.put("profileRef", MediaDevRigSpec.FRAME_REF);
+        coordinateBinding.put("profileVersionRef", MediaDevRigSpec.FRAME_VERSION);
+        coordinateBinding.put("versionedProfileRef", MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION);
+        coordinateBinding.put("handedness", "RIGHT_HANDED");
+        coordinateBinding.put("axisDirections", List.of("POS_X", "POS_Y", "POS_Z"));
+        coordinateBinding.put("upAxis", "Y");
+        coordinateBinding.put("positionUnitRef", SpatialRigEngine.GLB_METRE_UNIT_REF);
+        coordinateBinding.put("orientationUnitRef", SpatialRigEngine.GLB_QUATERNION_UNIT_REF);
+        coordinateBinding.put("format", "GLB_2_0_BINARY");
+        coordinateBinding.put("timeEncoding", "FLOAT32_SECONDS");
+        coordinateBinding.put("lossDisposition", "FLOAT32_APPROXIMATION");
+        coordinateBinding.put("qualificationDisposition", "NOT_EVALUATED");
+
+        Map<String, Object> sceneBinding = new LinkedHashMap<>();
+        sceneBinding.put("animationIntent", projectBinding.animationIntent());
+        sceneBinding.put("animationIntentDigest", projectBinding.animationIntentDigest());
+        sceneBinding.put("rigSpecArtifactId", projectBinding.rigSpec().artifactId());
+        sceneBinding.put("rigSpecVersionId", projectBinding.rigSpec().versionId());
+        sceneBinding.put("rigSpecSha256", "sha256:" + projectBinding.rigSpec().sha256());
+        sceneBinding.put("projectRevisionRef", projectBinding.sourceProjectRevisionRef());
+        sceneBinding.put("projectRevisionDigest", projectBinding.revisionDigest());
+        sceneBinding.put("geometryPlanBinding", localPlan);
+        sceneBinding.put("orderedTextureVersions", textureVersions);
+        sceneBinding.put("requestEnvelope", Map.of(
+                "requestId", request.requestId(), "parameters", Map.of(),
+                "input1", Map.of("artifactType", "animation-intent",
+                        "payload", Map.of("text", projectBinding.animationIntent())),
+                "input2", Map.of("artifactType", "optional-rig-scene-or-media-references",
+                        "payload", Map.of("kind", "media-references",
+                                "artifactId", projectBinding.rigSpec().artifactId(),
+                                "versionId", projectBinding.rigSpec().versionId(),
+                                "sourceRef", new MediaArtifactVersionReference(
+                                        projectBinding.rigSpec().artifactId(),
+                                        projectBinding.rigSpec().versionId()).canonicalRef()))));
+        sceneBinding.put("coordinateProfileBinding", coordinateBinding);
+        sceneBinding.put("profileBindingDisposition", "DEV_ONLY_DERIVED_VERSION_NOT_P1_ISSUED");
+        sceneBinding.put("outputDisposition", "NOT_ADMITTED_NO_P1_SCENE_RESULT");
+        String sceneProfileRef = "media.capability-profile.media-animation";
+        Map<String, Object> sceneProfile = derivedProfile(sceneProfileRef, "animation-3d", sceneBinding);
+        sceneBinding.put("derivedProfile", sceneProfile);
+        List<CreativeInputVersionRef> sceneInputs = new ArrayList<>();
+        sceneInputs.add(input("rig-spec", "optional-rig-scene-or-media-references", projectBinding.rigSpec()));
+        for (int index = 0; index < parsed.assets().size(); index++) {
+            sceneInputs.add(input("texture-" + index, "project-texture-source",
+                    projectBinding.orderedSourceVersions().get(index + 1)));
+        }
+        CreativeOperationStageSnapshot scene = new CreativeOperationStageSnapshot(
+                CreativeOperationSubmissionSnapshot.ANIMATION_3D_OPERATION_REF, 1,
+                sceneInputs,
+                (String) sceneProfile.get("profileId"), (String) sceneProfile.get("profileVersion"),
+                (String) sceneProfile.get("profileConfigurationDigest"),
+                sceneBinding, List.of(new CreativeOutputSlot("scene", "versioned-animation-scene-or-edit",
+                        "versioned-animation-scene", "application/json")));
+
+        Map<String, Object> requestedOutputProfile = new LinkedHashMap<>();
+        requestedOutputProfile.put("width", parsed.width());
+        requestedOutputProfile.put("height", parsed.height());
+        requestedOutputProfile.put("fpsNumerator", parsed.fpsNumerator());
+        requestedOutputProfile.put("fpsDenominator", parsed.fpsDenominator());
+        requestedOutputProfile.put("frameCount", parsed.frameCount());
+        requestedOutputProfile.put("codec", "libx264");
+        requestedOutputProfile.put("pixelFormat", "yuv420p");
+        requestedOutputProfile.put("crf", request.crf());
+        Map<String, Object> videoProfile = derivedProfile(
+                "media.capability-profile.media-animation-output", "composited-video", requestedOutputProfile);
+        Map<String, Object> videoBinding = Map.ofEntries(
+                Map.entry("sceneInputSlotRef", "scene"),
+                Map.entry("requestedOutputProfile", requestedOutputProfile),
+                Map.entry("requestedOutputProfileId", videoProfile.get("profileId")),
+                Map.entry("requestedOutputProfileVersion", videoProfile.get("profileVersion")),
+                Map.entry("requestedOutputProfileDisposition", "DEV_ONLY_DERIVED_VERSION_NOT_P1_ISSUED"),
+                Map.entry("planProfileDecisionRef", J13_PLAN_PROFILE_DECISION_REF),
+                Map.entry("requestEnvelope", Map.of(
+                        "requestId", request.requestId(), "parameters", Map.of(),
+                        "input1", Map.of("artifactType", "versioned-animation-scene",
+                                "sourceOutputSlotRef", "scene"),
+                        "input2", Map.of("artifactType", "requested-output-profile",
+                                "payload", Map.of("profileId", videoProfile.get("profileId"),
+                                        "profileVersion", videoProfile.get("profileVersion"))))),
+                Map.entry("profileConfigurationDigest", videoProfile.get("profileConfigurationDigest")),
+                Map.entry("projectRevisionRef", projectBinding.sourceProjectRevisionRef()),
+                Map.entry("projectRevisionDigest", projectBinding.revisionDigest()),
+                Map.entry("outputDisposition", "NOT_ADMITTED_NO_P1_VIDEO_RESULT"));
+        CreativeOperationStageSnapshot video = new CreativeOperationStageSnapshot(
+                CreativeOperationSubmissionSnapshot.COMPOSITED_VIDEO_OPERATION_REF, 1,
+                List.of(priorOutput("scene", "versioned-animation-scene", "application/json")),
+                (String) videoProfile.get("profileId"),
+                (String) videoProfile.get("profileVersion"),
+                (String) videoProfile.get("profileConfigurationDigest"),
+                videoBinding, List.of(new CreativeOutputSlot("video", "declared-animation-output-artifact",
+                        "declared-animation-output-artifact", "video/mp4")));
+
+        Map<String, Object> glbProfileConfig = Map.ofEntries(
+                Map.entry("format", "GLB_2_0_BINARY"), Map.entry("coordinateFrame", coordinateBinding),
+                Map.entry("sourceSpecArtifactId", projectBinding.rigSpec().artifactId()),
+                Map.entry("sourceSpecVersionId", projectBinding.rigSpec().versionId()),
+                Map.entry("geometryPlanRef", planRef), Map.entry("geometryPlanVersion", planVersion),
+                Map.entry("planProfileDecisionRef", J13_PLAN_PROFILE_DECISION_REF),
+                Map.entry("decisionRef", J13_SPATIAL_PROFILE_DECISION_REF),
+                Map.entry("axisConventionRef", J13_AXIS_CONVENTION_REF),
+                Map.entry("unitRegistryRef", J13_UNIT_REGISTRY_REF),
+                Map.entry("lossPolicyRef", J13_LOSS_POLICY_REF),
+                Map.entry("float32LossFields", List.of("animation.inputTimeSeconds",
+                        "animation.outputTranslation", "animation.outputRotation")),
+                Map.entry("outputSlot", "glb"), Map.entry("scope", "DEV_ONLY"));
+        Map<String, Object> glbProfile = derivedProfile(
+                "media.dev.j13.spatial-export-format", "glb-export", glbProfileConfig);
+        Map<String, Object> exportBinding = new LinkedHashMap<>();
+        exportBinding.put("sourceArtifactRef", projectBinding.rigSpec().artifactId());
+        String rigVersionRef = new MediaArtifactVersionReference(projectBinding.rigSpec().artifactId(),
+                projectBinding.rigSpec().versionId()).canonicalRef();
+        exportBinding.put("sourceArtifactVersionRef", rigVersionRef);
+        exportBinding.put("sceneVersionSlotRef", "scene");
+        exportBinding.put("rigVersionRef", rigVersionRef);
+        exportBinding.put("sourceGeometryPlanRef", planRef);
+        exportBinding.put("sourceGeometryPlanVersion", planVersion);
+        exportBinding.put("sourceGeometryPlanDigest", planDigest);
+        exportBinding.put("planProfileDecisionRef", J13_PLAN_PROFILE_DECISION_REF);
+        exportBinding.put("sourceGeometryPlanRefDisposition", "DEV_ONLY_DERIVED_BINDING_NOT_P1_ISSUED");
+        exportBinding.put("sourceSpecArtifactId", projectBinding.rigSpec().artifactId());
+        exportBinding.put("sourceSpecVersionId", projectBinding.rigSpec().versionId());
+        exportBinding.put("sourceSpecSha256", "sha256:" + parsed.specSha256());
+        exportBinding.put("projectRevisionRef", projectBinding.sourceProjectRevisionRef());
+        exportBinding.put("projectRevisionDigest", projectBinding.revisionDigest());
+        exportBinding.put("coordinateProfileBinding", coordinateBinding);
+        exportBinding.put("targetFormatProfileRef", glbProfile.get("profileId"));
+        exportBinding.put("targetFormatProfileVersionRef", glbProfile.get("profileId") + "@"
+                + glbProfile.get("profileVersion"));
+        exportBinding.put("targetFormatProfileConfiguration", glbProfileConfig);
+        exportBinding.put("targetFormatProfileConfigurationDigest", glbProfile.get("profileConfigurationDigest"));
+        exportBinding.put("targetFormatProfileBindingDisposition", "DEV_ONLY_DERIVED_VERSION_NOT_P1_ISSUED");
+        String coordinateSystemRef = MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION;
+        String targetFormatProfileVersionRef = glbProfile.get("profileId") + "@" + glbProfile.get("profileVersion");
+        Map<String, Object> spatialExportRequest = Map.ofEntries(
+                Map.entry("requestId", request.requestId()),
+                Map.entry("sourceArtifactRef", projectBinding.rigSpec().artifactId()),
+                Map.entry("sourceArtifactVersionRef", rigVersionRef),
+                Map.entry("sourceGeometryPlanRef", planRef),
+                Map.entry("targetFormatProfileRef", glbProfile.get("profileId")),
+                Map.entry("targetFormatProfileVersionRef", targetFormatProfileVersionRef),
+                Map.entry("sourceCoordinateSystemRef", coordinateSystemRef),
+                Map.entry("targetCoordinateSystemRef", coordinateSystemRef),
+                Map.entry("sourceAxisConventionRef", J13_AXIS_CONVENTION_REF),
+                Map.entry("targetAxisConventionRef", J13_AXIS_CONVENTION_REF),
+                Map.entry("sourceUnitRegistryRef", J13_UNIT_REGISTRY_REF),
+                Map.entry("targetUnitRegistryRef", J13_UNIT_REGISTRY_REF),
+                Map.entry("lossPolicyRef", J13_LOSS_POLICY_REF));
+        validateJ13SpatialExportBinding(spatialExportRequest, request.requestId(),
+                projectBinding.rigSpec().artifactId(), rigVersionRef, planRef,
+                (String) glbProfile.get("profileId"), targetFormatProfileVersionRef);
+        exportBinding.put("decisionRef", J13_SPATIAL_PROFILE_DECISION_REF);
+        exportBinding.put("requestEnvelope", spatialExportRequest);
+        exportBinding.put("coordinateSystemRefs", Map.of(
+                "source", coordinateSystemRef, "target", coordinateSystemRef,
+                "disposition", "DEV_ONLY_PXD_253_EXACT_EQUAL_PROFILE_NO_CONVERSION"));
+        exportBinding.put("axisConventionRefs", Map.of(
+                "source", J13_AXIS_CONVENTION_REF, "target", J13_AXIS_CONVENTION_REF,
+                "disposition", "DEV_ONLY_PXD_253_EXACT_EQUAL_PROFILE_NO_CONVERSION"));
+        exportBinding.put("unitRegistryRefs", Map.of(
+                "source", J13_UNIT_REGISTRY_REF, "target", J13_UNIT_REGISTRY_REF,
+                "positionUnitRef", SpatialRigEngine.GLB_METRE_UNIT_REF,
+                "orientationUnitRef", SpatialRigEngine.GLB_QUATERNION_UNIT_REF,
+                "disposition", "DEV_ONLY_PXD_253_EXACT_EQUAL_PROFILE_NO_CONVERSION"));
+        exportBinding.put("lossPolicyRef", J13_LOSS_POLICY_REF);
+        exportBinding.put("lossPolicyDisposition", "DEV_ONLY_PXD_253_GLTF_FLOAT32_APPROXIMATION_ONLY");
+        exportBinding.put("transformBindingsDisposition", "NOT_ADMITTED_UNQUALIFIED");
+        exportBinding.put("orderedTextureVersions", textureVersions);
+        // The composite-video operation owns the video slot. Spatial export has
+        // exactly one output, matching its P1 result's outputArtifactVersionRef.
+        exportBinding.put("outputSlots", List.of(
+                Map.of("slotId", "glb", "artifactType", "governed-artifact-reference-or-lifecycle-observation",
+                        "mediaType", "model/gltf-binary")));
+        exportBinding.put("outputDisposition", "NOT_ADMITTED_NO_P1_SPATIAL_RESULT_OR_REGISTRATION_RECEIPT");
+        exportBinding.put("qualificationDisposition", "NOT_EVALUATED");
+        CreativeOperationStageSnapshot spatialExport = new CreativeOperationStageSnapshot(
+                CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF, 1,
+                List.of(input("source", "optional-rig-scene-or-media-references", projectBinding.rigSpec()),
+                        priorOutput("scene", "versioned-animation-scene", "application/json")),
+                (String) glbProfile.get("profileId"), (String) glbProfile.get("profileVersion"),
+                (String) glbProfile.get("profileConfigurationDigest"),
+                exportBinding, List.of(new CreativeOutputSlot("glb", "governed-artifact-reference-or-lifecycle-observation",
+                        "governed-artifact-reference", "model/gltf-binary")));
+
+        return new CreativeOperationSubmissionSnapshot(CreativeOperationSubmissionSnapshot.VERSION,
+                request.requestId(), requestFingerprint,
+                CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF, 1,
+                context.tenantId(), context.principalId(), context.workspaceId(), projectBinding.projectId(),
+                projectBinding.revisionId(), projectBinding.revisionDigest(), List.of(scene, video, spatialExport));
+    }
+
+    static void validateJ13SpatialExportReferences(Map<String, Object> request) {
+        Map<String, String> expected = Map.ofEntries(
+                Map.entry("sourceCoordinateSystemRef", MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION),
+                Map.entry("targetCoordinateSystemRef", MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION),
+                Map.entry("sourceAxisConventionRef", J13_AXIS_CONVENTION_REF),
+                Map.entry("targetAxisConventionRef", J13_AXIS_CONVENTION_REF),
+                Map.entry("sourceUnitRegistryRef", J13_UNIT_REGISTRY_REF),
+                Map.entry("targetUnitRegistryRef", J13_UNIT_REGISTRY_REF),
+                Map.entry("lossPolicyRef", J13_LOSS_POLICY_REF));
+        if (request == null) throw new IllegalArgumentException("J13 PXD-253 spatial export references are required");
+        for (Map.Entry<String, String> field : expected.entrySet()) {
+            if (!field.getValue().equals(request.get(field.getKey()))) {
+                throw new IllegalArgumentException("J13 PXD-253 spatial export reference is missing or unsupported: "
+                        + field.getKey());
+            }
+        }
+    }
+
+    static void validateJ13SpatialExportBinding(Map<String, Object> request, String requestId,
+                                                String sourceArtifactRef, String sourceArtifactVersionRef,
+                                                String planRef, String profileRef, String profileVersionRef) {
+        if (request == null) throw new IllegalArgumentException("J13 spatial export binding is required");
+        Set<String> exactFields = Set.of("requestId", "sourceArtifactRef", "sourceArtifactVersionRef",
+                "sourceGeometryPlanRef", "targetFormatProfileRef", "targetFormatProfileVersionRef",
+                "sourceCoordinateSystemRef", "targetCoordinateSystemRef", "sourceAxisConventionRef",
+                "targetAxisConventionRef", "sourceUnitRegistryRef", "targetUnitRegistryRef", "lossPolicyRef");
+        if (!request.keySet().equals(exactFields)) {
+            throw new IllegalArgumentException("J13 spatial export request fields must match its exact source contract");
+        }
+        Map<String, String> expected = Map.ofEntries(
+                Map.entry("requestId", requestId),
+                Map.entry("sourceArtifactRef", sourceArtifactRef),
+                Map.entry("sourceArtifactVersionRef", sourceArtifactVersionRef),
+                Map.entry("sourceGeometryPlanRef", planRef),
+                Map.entry("targetFormatProfileRef", profileRef),
+                Map.entry("targetFormatProfileVersionRef", profileVersionRef));
+        for (Map.Entry<String, String> field : expected.entrySet()) {
+            if (!field.getValue().equals(request.get(field.getKey()))) {
+                throw new IllegalArgumentException("J13 spatial export binding mismatch: " + field.getKey());
+            }
+        }
+        validateJ13SpatialExportReferences(request);
+    }
+
+    private static Map<String, Object> derivedProfile(String profileRef, String kind,
+                                                       Map<String, Object> configuration) {
+        Map<String, Object> descriptor = Map.of("scope", "DEV_ONLY", "profileRef", profileRef,
+                "kind", kind, "configuration", configuration);
+        String digest = jsonDigest(descriptor);
+        String hex = digest.substring("sha256:".length());
+        return Map.of("profileRef", profileRef, "profileId", "media.dev.j13." + kind + "." + hex.substring(0, 24),
+                "profileVersion", "dev-sha256:" + hex, "profileConfigurationDigest", digest,
+                "scope", "DEV_ONLY", "issuanceDisposition", "DEV_ONLY_DERIVED_NOT_P1_ISSUED");
+    }
+
+    private static CreativeInputVersionRef input(String slotId, String artifactType, ExactSourceVersion source) {
+        return new CreativeInputVersionRef(slotId, artifactType, source.artifactId(), source.versionId(),
+                "sha256:" + source.sha256(), source.mediaType(), "");
+    }
+
+    private static CreativeInputVersionRef priorOutput(String slotId, String artifactType, String mediaType) {
+        return new CreativeInputVersionRef(slotId, artifactType, "", "", "", mediaType, slotId);
+    }
+
+    private static String jsonDigest(Object value) {
+        return "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(MediaJobRequestFingerprint.canonicalJson(value));
+    }
+
+    private static Map<String, Object> snapshotJson(CreativeOperationSubmissionSnapshot snapshot) {
+        try {
+            return JSON.readValue(JSON.writeValueAsBytes(snapshot), new TypeReference<LinkedHashMap<String, Object>>() { });
+        } catch (tools.jackson.core.JacksonException invalid) {
+            throw new IllegalStateException("the immutable J13 operation snapshot could not be serialized", invalid);
+        }
+    }
+
+    static String creativeSnapshotDigest(CreativeOperationSubmissionSnapshot snapshot) {
+        return jsonDigest(snapshotJson(snapshot));
+    }
+
+    private static void bindCanonicalStage(Map<String, Object> lineage, RenderRequest request, int stageIndex) {
+        bindCanonicalStage(lineage, request, stageIndex, null);
+    }
+
+    private static void bindCanonicalStage(Map<String, Object> lineage, RenderRequest request, int stageIndex,
+            MediaArtifact sceneArtifact) {
+        if (request.canonicalExecution() == null) return;
+        CreativeOperationSubmissionSnapshot snapshot = request.canonicalExecution().snapshot();
+        CreativeOperationStageSnapshot stage = snapshot.stages().get(stageIndex);
+        lineage.put("canonicalJobId", request.canonicalExecution().jobId());
+        lineage.put("canonicalOperationSnapshotDigest", creativeSnapshotDigest(snapshot));
+        lineage.put("operationRef", stage.operationRef());
+        lineage.put("operationBinding", stage.binding());
+        if (stageIndex > 0) {
+            if (sceneArtifact == null) throw new IllegalStateException("J13 downstream stage requires its exact scene output");
+            lineage.put("canonicalOperationInputVersionRefs", List.of(outputRef(
+                    "scene", "versioned-animation-scene-or-edit", sceneArtifact)));
+        }
+    }
+
+    private static void bindCanonicalArtifact(Map<String, Object> lineage, RenderRequest request) {
+        if (request.canonicalExecution() == null) return;
+        lineage.put("canonicalJobId", request.canonicalExecution().jobId());
+        lineage.put("canonicalOperationSnapshotDigest",
+                creativeSnapshotDigest(request.canonicalExecution().snapshot()));
+    }
+
+    private ProjectBinding requireProjectSourceBinding(RenderRequest request, String tenantId,
+                                                       MediaDevRigSpec.Parsed parsed, List<ResolvedAsset> assets) {
+        ProjectBinding binding = request.projectBinding();
+        if (binding == null || !tenantId.equals(binding.tenantId())) {
+            throw new RigRefusedException(422, "RIG_PROJECT_BINDING_REQUIRED",
+                    "a current DEV project revision and registered exact rig source are required", Map.of());
+        }
+        List<ExactSourceVersion> expected = new ArrayList<>();
+        expected.add(binding.rigSpec());
+        for (ResolvedAsset asset : assets) {
+            expected.add(new ExactSourceVersion(tenantId, asset.artifact().artifactId(), asset.artifact().versionId(),
+                    asset.artifact().sha256(), asset.artifact().contentType(), asset.artifact().sizeBytes()));
+        }
+        if (!expected.equals(binding.orderedSourceVersions())
+                || binding.rigSpec().byteLength() > MAX_DOCUMENT_BYTES
+                || !"application/json".equalsIgnoreCase(binding.rigSpec().mediaType())) {
+            throw new RigRefusedException(409, "RIG_PROJECT_SOURCE_MISMATCH",
+                    "the exact rig specification and texture versions do not match the bound project revision",
+                    Map.of());
+        }
+        return binding;
     }
 
     /** Cancels only this principal's workspace-bound render before immutable output registration begins. */
@@ -497,6 +1326,27 @@ final class MediaDevRigRuntime {
         return resolved;
     }
 
+    void requireRigSpecProcessingRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        MediaArtifact rigSpecArtifact) {
+        requireSourceWorkspace(context, rigSpecArtifact);
+        admit(context.tenantId(), rigSpecArtifact, "$.rigSpec");
+    }
+
+    private MediaArtifact resolveRigSpecArtifact(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                 ProjectBinding binding) {
+        ExactSourceVersion expected = binding.rigSpec();
+        MediaArtifact artifact = runtime.artifact(context.tenantId(), context.principalId(),
+                new MediaArtifactVersionReference(expected.artifactId(), expected.versionId())).orElseThrow(
+                MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        if (!artifact.sha256().equals(expected.sha256()) || !artifact.contentType().equalsIgnoreCase(expected.mediaType())
+                || artifact.sizeBytes() != expected.byteLength()) {
+            throw new RigRefusedException(409, "RIG_PROJECT_SOURCE_MISMATCH",
+                    "the registered rig specification no longer matches its exact project source version", Map.of());
+        }
+        requireSourceWorkspace(context, artifact);
+        return artifact;
+    }
+
     private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
                                         MediaArtifact artifact) {
         final String sourceWorkspace;
@@ -530,14 +1380,18 @@ final class MediaDevRigRuntime {
         details.put("reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
         throw new RigRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
-                "a texture asset has no current PROCESSING rights and consent admission; no output was registered", details);
+                "a source artifact has no current PROCESSING rights and consent admission; no output was registered", details);
     }
 
     // ------------------------------------------------------------------ production
 
     private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
-                           String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
-                           List<ResolvedAsset> assets, MediaDevRenderCancellation cancellation) {
+                           String tenantId, String principalId, RenderRequest request, String requestFingerprint,
+                           MediaDevRigSpec.Parsed parsed,
+                           List<ResolvedAsset> assets, ProjectBinding projectBinding,
+                           MediaDevRenderCancellation cancellation) {
+        MediaArtifact rigSpecArtifact = projectBinding == null ? null : resolveRigSpecArtifact(context, projectBinding);
+        Resolution rigSpecRights = rigSpecArtifact == null ? null : admit(tenantId, rigSpecArtifact, "$.rigSpec");
         MediaDevRigRaster.Texture texture = null;
         for (ResolvedAsset asset : assets) {
             requireNotCancelled(cancellation);
@@ -545,7 +1399,9 @@ final class MediaDevRigRuntime {
             if (parsed.floor() != null && asset.ref().id().equals(parsed.floor().textureAssetId())) texture = decoded;
         }
         SpatialRigEngine engine = new SpatialRigEngine();
-        SpatialRigEngine.Rig rig = parsed.rig(tenantId, request.requestId());
+        SpatialRigEngine.Rig rig = projectBinding == null ? parsed.rig(tenantId, request.requestId())
+                : parsed.rig(tenantId, request.requestId(), projectBinding.rigSpec().spatialRef(),
+                        projectBinding.sourceProjectRevisionRef());
         Path dir = privateTempDirectory();
         try {
             Path raw = dir.resolve("frames.rgb");
@@ -582,13 +1438,15 @@ final class MediaDevRigRuntime {
             byte[] mp4 = Files.readAllBytes(out);
 
             Set<SourceVersionRef> eligible = new HashSet<>();
-            eligible.add(parsed.authoredSource(tenantId));
+            if (projectBinding != null) eligible.add(projectBinding.rigSpec().spatialRef());
             for (ResolvedAsset asset : assets) {
                 eligible.add(new SourceVersionRef(tenantId, asset.artifact().artifactId(), asset.artifact().versionId()));
             }
-            GlbArtifact glb = exportGlb(engine, rig, eligible);
-            verifyGlbDeclaration(glb);
-            return register(context, tenantId, principalId, request, parsed, frameSetSha, frames, verification, quality, timescale,
+            GlbArtifact glb = exportGlb(engine, rig, eligible, request.requestId());
+            verifyGlbDeclaration(glb, request.requestId());
+            return register(context, tenantId, principalId, request, requestFingerprint, parsed, projectBinding,
+                    rigSpecArtifact, rigSpecRights,
+                    frameSetSha, frames, verification, quality, timescale,
                     assets, mp4, glb, cancellation);
         } catch (IOException failure) {
             throw new RigRefusedException(503, "RIG_TOOLS_UNAVAILABLE",
@@ -713,9 +1571,12 @@ final class MediaDevRigRuntime {
 
     // ------------------------------------------------------------------ GLB
 
-    private static GlbArtifact exportGlb(SpatialRigEngine engine, SpatialRigEngine.Rig rig, Set<SourceVersionRef> eligible) {
+    private static GlbArtifact exportGlb(SpatialRigEngine engine, SpatialRigEngine.Rig rig,
+            Set<SourceVersionRef> eligible, String producerCorrelationRef) {
         try {
-            return engine.exportGlb(rig, source -> eligible.contains(source) ? RightsOutcome.ELIGIBLE : RightsOutcome.UNKNOWN);
+            return engine.exportGlb(rig,
+                    source -> eligible.contains(source) ? RightsOutcome.ELIGIBLE : RightsOutcome.UNKNOWN,
+                    Map.of("producerCorrelationRef", producerCorrelationRef));
         } catch (SpatialRigEngine.SourceRightsDeniedException denied) {
             throw new RigRefusedException(403, "RIGHTS_NOT_ADMITTED", "a rig source version is not eligible; nothing was rendered",
                     Map.of("outcome", denied.outcome().name()));
@@ -726,7 +1587,7 @@ final class MediaDevRigRuntime {
     }
 
     /** Reads the GLB JSON chunk back and requires the embedded coordinate declaration to equal the declared frame. */
-    private static void verifyGlbDeclaration(GlbArtifact glb) {
+    private static void verifyGlbDeclaration(GlbArtifact glb, String expectedProducerCorrelationRef) {
         try {
             ByteBuffer buffer = ByteBuffer.wrap(glb.bytes()).order(ByteOrder.LITTLE_ENDIAN);
             int jsonLength = buffer.getInt(12);
@@ -737,9 +1598,11 @@ final class MediaDevRigRuntime {
                     && SpatialRigEngine.GLB_METRE_UNIT_REF.equals(spatial.path("positionUnitRef").asString())
                     && SpatialRigEngine.GLB_QUATERNION_UNIT_REF.equals(spatial.path("orientationUnitRef").asString())
                     && MediaDevRigSpec.FRAME_REF.equals(spatial.path("frameRef").asString())
+                    && expectedProducerCorrelationRef.equals(spatial.path("producerCorrelationRef").asString())
                     && "2.0".equals(root.path("asset").path("version").asString());
             if (!ok) throw new RigRefusedException(500, "RIG_VERIFICATION_FAILED",
-                    "the exported GLB does not carry the declared coordinate frame; nothing was registered", Map.of());
+                    "the exported GLB does not carry the declared frame and producer correlation; nothing was registered",
+                    Map.of());
         } catch (RuntimeException unreadable) {
             if (unreadable instanceof RigRefusedException refused) throw refused;
             throw new RigRefusedException(500, "RIG_VERIFICATION_FAILED",
@@ -939,11 +1802,14 @@ final class MediaDevRigRuntime {
     // ------------------------------------------------------------------ registration
 
     private Render register(MediaDevProjectRenderRuntime.RegistrationContext context,
-                            String tenantId, String principalId, RenderRequest request, MediaDevRigSpec.Parsed parsed,
+                            String tenantId, String principalId, RenderRequest request, String requestFingerprint,
+                            MediaDevRigSpec.Parsed parsed, ProjectBinding projectBinding,
+                            MediaArtifact rigSpecArtifact, Resolution rigSpecRights,
                             String frameSetSha, List<Map<String, Object>> frames, Map<String, Object> verification,
                             Map<String, Object> quality, long timescale, List<ResolvedAsset> assets, byte[] mp4,
                             GlbArtifact glb, MediaDevRenderCancellation cancellation) {
-        revalidateAssetRights(tenantId, assets);
+        if (rigSpecArtifact != null) revalidateSourceRights(tenantId, rigSpecArtifact, rigSpecRights, assets);
+        revalidateCurrentProjectRevision(request);
         if (!cancellation.beginCommit()) throw new RigCancelledException();
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
@@ -960,6 +1826,7 @@ final class MediaDevRigRuntime {
             assetRefs.add(ref);
             attestations.addAll(asset.resolution().attestationIds());
         }
+        if (rigSpecRights != null) attestations.addAll(0, rigSpecRights.attestationIds());
         Map<String, Object> encoder = new LinkedHashMap<>();
         encoder.put("videoCodec", "libx264");
         encoder.put("preset", "medium");
@@ -976,8 +1843,13 @@ final class MediaDevRigRuntime {
         rightsDecision.put("kind", "RIGHTS_CONSENT_ATTESTATION");
         rightsDecision.put("scope", Scope.PROCESSING.name());
         rightsDecision.put("assetCount", assets.size());
+        if (rigSpecArtifact != null) {
+            rightsDecision.put("rigSpecArtifactId", rigSpecArtifact.artifactId());
+            rightsDecision.put("rigSpecVersionId", rigSpecArtifact.versionId());
+        }
         rightsDecision.put("attestationIds", attestations);
-        rightsDecision.put("authoredSource", "authored-rig-spec@sha256:" + parsed.specSha256());
+        rightsDecision.put("sourceBindingDisposition", projectBinding == null
+                ? "LOCAL_INLINE_SPEC_NO_ARTIFACT_VERSION" : "EXACT_REGISTERED_PROJECT_REVISION_SOURCE");
         rightsDecision.put("productionGrant", false);
         Map<String, Object> fps = Map.of("numerator", parsed.fpsNumerator(), "denominator", parsed.fpsDenominator());
         Map<String, Object> coordinateFrame = new LinkedHashMap<>();
@@ -988,6 +1860,59 @@ final class MediaDevRigRuntime {
         coordinateFrame.put("upAxis", "Y");
         coordinateFrame.put("positionUnitRef", SpatialRigEngine.GLB_METRE_UNIT_REF);
         coordinateFrame.put("orientationUnitRef", SpatialRigEngine.GLB_QUATERNION_UNIT_REF);
+        List<Map<String, Object>> sourceOperationReferences = List.of(
+                Map.of("role", "scene", "operationRef", SOURCE_SCENE_OPERATION_REF, "operationVersion", 1,
+                        "bindingDisposition", "SOURCE_REFERENCE_ONLY", "executionAdmission", "NOT_ADMITTED"),
+                Map.of("role", "video", "operationRef", SOURCE_VIDEO_OPERATION_REF, "operationVersion", 1,
+                        "bindingDisposition", "SOURCE_REFERENCE_ONLY", "executionAdmission", "NOT_ADMITTED"),
+                Map.of("role", "glb", "operationRef", SOURCE_GLB_OPERATION_REF, "operationVersion", 1,
+                        "bindingDisposition", "SOURCE_REFERENCE_ONLY", "executionAdmission", "NOT_ADMITTED"));
+        Map<String, Object> localPlanBinding = projectBinding == null
+                ? Map.of("schemaRef", MediaDevRigSpec.SCHEMA,
+                        "inlineSpecSha256", "sha256:" + parsed.specSha256(),
+                        "planIssuanceDisposition", "LOCAL_INLINE_SPEC_NOT_P1_VERSIONED", "scope", "DEV_ONLY")
+                : Map.ofEntries(
+                        Map.entry("schemaRef", MediaDevRigSpec.SCHEMA),
+                        Map.entry("sourceArtifactId", projectBinding.rigSpec().artifactId()),
+                        Map.entry("sourceArtifactVersionId", projectBinding.rigSpec().versionId()),
+                        Map.entry("sourceContentSha256", projectBinding.rigSpec().sha256()),
+                        Map.entry("projectId", projectBinding.projectId()),
+                        Map.entry("projectRevisionId", projectBinding.revisionId()),
+                        Map.entry("projectRevisionDigest", projectBinding.revisionDigest()),
+                        Map.entry("animationIntentDigest", projectBinding.animationIntentDigest()),
+                        Map.entry("animationIntentBinding", "EXACT_CALLER_TEXT_SHA256"),
+                        Map.entry("planIssuanceDisposition", "DEV_ONLY_DERIVED_FROM_REGISTERED_SPEC_NOT_P1_VERSIONED"),
+                        Map.entry("scope", "DEV_ONLY"));
+        Map<String, Object> coordinateProfileBinding = Map.of(
+                "profileRef", MediaDevRigSpec.FRAME_REF,
+                "profileVersionRef", MediaDevRigSpec.FRAME_VERSION,
+                "versionedProfileRef", MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION,
+                "coordinateFrame", coordinateFrame,
+                "glbTimeEncoding", glb.timeEncoding(),
+                "glbLossDisposition", glb.lossDisposition());
+        Map<String, Object> outputProfile = new LinkedHashMap<>();
+        outputProfile.put("width", parsed.width());
+        outputProfile.put("height", parsed.height());
+        outputProfile.put("fpsNumerator", parsed.fpsNumerator());
+        outputProfile.put("fpsDenominator", parsed.fpsDenominator());
+        outputProfile.put("frameCount", parsed.frameCount());
+        outputProfile.put("durationSecondsNumerator", Long.toString((long) parsed.frameCount() * parsed.fpsDenominator()));
+        outputProfile.put("durationSecondsDenominator", Integer.toString(parsed.fpsNumerator()));
+        List<Map<String, Object>> sourceVersions = glb.sourceVersions().stream().map(source -> Map.<String, Object>of(
+                "tenantId", source.tenantId(), "artifactId", source.artifactId(), "versionId", source.versionId())).toList();
+        Map<String, Object> profileConfiguration = Map.of(
+                "sourcePlanBinding", localPlanBinding,
+                "outputProfile", outputProfile,
+                "coordinateFrame", coordinateFrame,
+                "coordinateProfileBinding", coordinateProfileBinding,
+                "encoder", encoder);
+        String profileConfigurationDigest = "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                MediaJobRequestFingerprint.canonicalJson(profileConfiguration));
+        Map<String, Object> localProfileBinding = Map.of(
+                "scope", "DEV_ONLY",
+                "issuanceDisposition", "LOCAL_DERIVED_FROM_VALIDATED_SPEC",
+                "sourcePlanBinding", localPlanBinding,
+                "configurationDigest", profileConfigurationDigest);
         String claims = "DEV_ONLY deterministic 3D rig render: forward kinematics by the verified spatial rig engine, frames "
                 + "by a CPU software rasterizer, the MP4 a lossy YUV420 H.264 encode of them, the GLB a float32 "
                 + "approximation of the keyframes. No quality, rights, approval or production claim";
@@ -996,6 +1921,15 @@ final class MediaDevRigRuntime {
         shared.put("rigSchema", SCHEMA);
         shared.put("scope", "DEV_ONLY");
         shared.put("requestId", request.requestId());
+        shared.put("requestFingerprint", requestFingerprint);
+        shared.put("p1OperationDisposition", request.canonicalExecution() == null
+                ? "NOT_ADMITTED_NO_CANONICAL_JOB_OR_P1_EFFECT"
+                : "NOT_ADMITTED_NO_P1_EFFECT_DEV_ONLY_JOB_COMPLETED");
+        if (request.canonicalExecution() != null) {
+            shared.put("canonicalJobId", request.canonicalExecution().jobId());
+            shared.put("canonicalOperationSnapshotDigest",
+                    creativeSnapshotDigest(request.canonicalExecution().snapshot()));
+        }
         shared.put("specSha256", parsed.specSha256());
         shared.put("frameSetSha256", frameSetSha);
         shared.put("frameCount", parsed.frameCount());
@@ -1003,6 +1937,14 @@ final class MediaDevRigRuntime {
         shared.put("height", parsed.height());
         shared.put("fps", fps);
         shared.put("coordinateFrame", coordinateFrame);
+        shared.put("sourceOperationReferences", sourceOperationReferences);
+        shared.put("localPlanBinding", localPlanBinding);
+        if (projectBinding != null) shared.put("projectBinding", projectBinding.toJsonValue());
+        shared.put("localProfileBinding", localProfileBinding);
+        shared.put("coordinateProfileBinding", coordinateProfileBinding);
+        shared.put("profile", outputProfile);
+        shared.put("profileConfigurationDigest", profileConfigurationDigest);
+        shared.put("sourceVersions", sourceVersions);
         if (!assetRefs.isEmpty()) {
             shared.put("sources", assetRefs);
             shared.put("parent", assetRefs.getFirst()); // erasure and rights follow parent/sources to derived outputs
@@ -1010,26 +1952,68 @@ final class MediaDevRigRuntime {
         shared.put("encoder", encoder);
         shared.put("rightsDecision", rightsDecision);
         shared.put("claims", claims);
+        shared.put("qualificationDisposition", "NOT_EVALUATED");
+
+        String outputIdentity = (projectBinding == null ? "inline-dev:" : "bound-dev:") + request.requestId();
+        MediaArtifact sceneArtifact = null;
+        if (request.canonicalExecution() != null) {
+            CreativeOperationSubmissionSnapshot snapshot = request.canonicalExecution().snapshot();
+            CreativeOperationStageSnapshot stage = snapshot.stages().getFirst();
+            Map<String, Object> sceneDocument = Map.ofEntries(
+                    Map.entry("schema", "media.dev.j13.rig-scene-descriptor.v1"),
+                    Map.entry("scope", "DEV_ONLY"),
+                    Map.entry("requestId", request.requestId()),
+                    Map.entry("representation", "VALIDATED_RIG_SCENE_DESCRIPTOR"),
+                    Map.entry("specSha256", "sha256:" + parsed.specSha256()),
+                    Map.entry("spec", parsed.canonical()),
+                    Map.entry("projectBinding", projectBinding.toJsonValue()),
+                    Map.entry("sourceVersions", projectSourceRefs(snapshot)),
+                    Map.entry("coordinateProfileBinding", stage.binding().get("coordinateProfileBinding")),
+                    Map.entry("geometryPlanBinding", stage.binding().get("geometryPlanBinding")),
+                    Map.entry("profileRef", stage.profileRef()),
+                    Map.entry("profileVersion", stage.profileVersion()),
+                    Map.entry("profileConfigurationDigest", stage.profileConfigurationDigest()),
+                    Map.entry("operationRef", stage.operationRef()),
+                    Map.entry("operationVersion", stage.operationVersion()),
+                    Map.entry("operationBinding", stage.binding()),
+                    Map.entry("canonicalOperationSnapshotDigest", creativeSnapshotDigest(snapshot)));
+            byte[] sceneBytes = MediaDevDubSupport.json(sceneDocument);
+            Map<String, Object> sceneLineage = new LinkedHashMap<>(shared);
+            sceneLineage.put("kind", KIND_SCENE);
+            sceneLineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(sceneBytes));
+            bindCanonicalStage(sceneLineage, request, 0);
+            revalidateCurrentProjectRevision(request);
+            sceneArtifact = registerOne(context, tenantId, principalId, "scene", request.requestId(), outputIdentity,
+                    sceneBytes, "application/json", "json",
+                    "rig-scene-" + MediaDevDubSupport.safeName(request.requestId()), sceneLineage);
+        }
 
         Map<String, Object> videoLineage = new LinkedHashMap<>(shared);
         videoLineage.put("kind", KIND_VIDEO);
         videoLineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(mp4));
-        MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
+        bindCanonicalStage(videoLineage, request, 1, sceneArtifact);
+        if (sceneArtifact == null) revalidateCurrentProjectRevision(request);
+        MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), outputIdentity,
+                mp4, "video/mp4", "mp4",
                 "rig-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage);
 
         Map<String, Object> glbLineage = new LinkedHashMap<>(shared);
         glbLineage.put("kind", KIND_GLB);
         glbLineage.put("resultSha256", glb.sha256());
+        bindCanonicalStage(glbLineage, request, 2, sceneArtifact);
         Map<String, Object> glbInfo = new LinkedHashMap<>();
         glbInfo.put("format", "GLB 2.0 node/skeleton animation (translation + rotation channels, LINEAR)");
-        glbInfo.put("sourceProjectRevisionRef", glb.sourceProjectRevisionRef());
+        if (glb.sourceProjectRevisionRef() != null) glbInfo.put("sourceProjectRevisionRef", glb.sourceProjectRevisionRef());
         glbInfo.put("timeEncoding", glb.timeEncoding());
         glbInfo.put("lossDisposition", glb.lossDisposition());
         glbInfo.put("bytes", glb.bytes().length);
-        glbInfo.put("sourceVersions", glb.sourceVersions().stream().map(source -> Map.of("tenantId", source.tenantId(),
-                "artifactId", source.artifactId(), "versionId", source.versionId())).toList());
+        glbInfo.put("sourceVersions", sourceVersions);
+        glbInfo.put("projectBindingStatus", projectBinding == null ? "UNKNOWN" : "DEV_ONLY_EXACT_PROJECT_REVISION");
+        glbInfo.put("sourceProjectRevisionDisposition", projectBinding == null
+                ? "NOT_BOUND" : "CURRENT_HEAD_RESOLVED_DEV_ONLY");
         glbLineage.put("glb", glbInfo);
-        MediaArtifact glbArtifact = registerOne(context, tenantId, principalId, "glb", request.requestId(), glb.bytes(),
+        MediaArtifact glbArtifact = registerOne(context, tenantId, principalId, "glb", request.requestId(), outputIdentity,
+                glb.bytes(),
                 "model/gltf-binary", "glb", "rig-" + MediaDevDubSupport.safeName(request.requestId()), glbLineage);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
@@ -1040,16 +2024,30 @@ final class MediaDevRigRuntime {
         manifest.put("spec", parsed.canonical());
         manifest.put("video", artifactRef(video));
         manifest.put("glb", artifactRef(glbArtifact));
+        if (sceneArtifact != null) manifest.put("scene", artifactRef(sceneArtifact));
         manifest.put("coordinateFrame", coordinateFrame);
-        Map<String, Object> profile = new LinkedHashMap<>();
-        profile.put("width", parsed.width());
-        profile.put("height", parsed.height());
-        profile.put("fpsNumerator", parsed.fpsNumerator());
-        profile.put("fpsDenominator", parsed.fpsDenominator());
-        profile.put("frameCount", parsed.frameCount());
-        profile.put("durationSecondsNumerator", Long.toString((long) parsed.frameCount() * parsed.fpsDenominator()));
-        profile.put("durationSecondsDenominator", Integer.toString(parsed.fpsNumerator()));
-        manifest.put("profile", profile);
+        manifest.put("requestFingerprint", requestFingerprint);
+        manifest.put("p1OperationDisposition", shared.get("p1OperationDisposition"));
+        if (request.canonicalExecution() != null) {
+            CreativeOperationSubmissionSnapshot snapshot = request.canonicalExecution().snapshot();
+            manifest.put("canonicalOperation", Map.of("scope", "DEV_ONLY",
+                    "jobId", request.canonicalExecution().jobId(),
+                    "snapshotDigest", creativeSnapshotDigest(snapshot),
+                    "operationRef", snapshot.operationRef(), "operationVersion", snapshot.operationVersion(),
+                    "stageBindings", snapshot.stages().stream().map(stage -> Map.of(
+                            "operationRef", stage.operationRef(), "operationVersion", stage.operationVersion(),
+                            "profileRef", stage.profileRef(), "profileVersion", stage.profileVersion(),
+                            "configurationDigest", stage.profileConfigurationDigest(),
+                            "binding", stage.binding())).toList()));
+        }
+        if (projectBinding != null) manifest.put("projectBinding", projectBinding.toJsonValue());
+        manifest.put("sourceOperationReferences", sourceOperationReferences);
+        manifest.put("localPlanBinding", localPlanBinding);
+        manifest.put("localProfileBinding", localProfileBinding);
+        manifest.put("coordinateProfileBinding", coordinateProfileBinding);
+        manifest.put("profile", outputProfile);
+        manifest.put("profileConfigurationDigest", profileConfigurationDigest);
+        manifest.put("sourceVersions", sourceVersions);
         MediaDevRigSpec.CameraSpec cam = parsed.camera();
         Map<String, Object> camera = new LinkedHashMap<>();
         camera.put("position", vec(cam.position()));
@@ -1068,19 +2066,34 @@ final class MediaDevRigRuntime {
         manifest.put("encoder", encoder);
         manifest.put("verification", verification);
         manifest.put("quality", quality);
+        manifest.put("qualificationDisposition", "NOT_EVALUATED");
         manifest.put("glbExport", glbInfo);
         manifest.put("assets", assetRefs);
         manifest.put("claims", claims);
         Map<String, Object> manifestLineage = new LinkedHashMap<>(shared);
         manifestLineage.put("kind", KIND_MANIFEST);
-        manifestLineage.put("siblings", Map.of("video", artifactRef(video), "glb", artifactRef(glbArtifact)));
+        Map<String, Object> siblings = new LinkedHashMap<>();
+        if (sceneArtifact != null) siblings.put("scene", artifactRef(sceneArtifact));
+        siblings.put("video", artifactRef(video));
+        siblings.put("glb", artifactRef(glbArtifact));
+        manifestLineage.put("siblings", siblings);
+        bindCanonicalArtifact(manifestLineage, request);
         byte[] manifestBytes = MediaDevDubSupport.json(manifest);
-        MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(), manifestBytes,
+        MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(),
+                outputIdentity, manifestBytes,
                 "application/json", "json", "rig-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
-        return new Render(video, glbArtifact, manifestArtifact, manifest, videoLineage, glbLineage, false);
+        return new Render(video, glbArtifact, manifestArtifact, manifest, videoLineage, glbLineage, false,
+                sceneArtifact);
     }
 
-    private void revalidateAssetRights(String tenantId, List<ResolvedAsset> assets) {
+    private void revalidateSourceRights(String tenantId, MediaArtifact rigSpecArtifact,
+                                        Resolution rigSpecRights, List<ResolvedAsset> assets) {
+        Resolution currentRigSpec = admit(tenantId, rigSpecArtifact, "$.rigSpec");
+        if (!currentRigSpec.equals(rigSpecRights)) {
+            throw new RigRefusedException(409, "RIGHTS_CHANGED",
+                    "the rig specification PROCESSING admission changed before output registration; nothing was published",
+                    Map.of("artifactId", rigSpecArtifact.artifactId()));
+        }
         for (ResolvedAsset asset : assets) {
             Resolution current = admit(tenantId, asset.artifact(), asset.ref().path());
             if (!current.equals(asset.resolution())) {
@@ -1092,7 +2105,8 @@ final class MediaDevRigRuntime {
     }
 
     private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                      String tenantId, String principalId, String role, String requestId, byte[] bytes,
+                                      String tenantId, String principalId, String role, String requestId,
+                                      String outputIdentity, byte[] bytes,
                                       String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
@@ -1100,7 +2114,7 @@ final class MediaDevRigRuntime {
         UploadRequest upload = new UploadRequest(tenantId, principalId, namePrefix + "." + extension, contentType,
                 bytes.length, sha256, "INTERNAL", Duration.ofDays(30), metadata);
         String idempotencyKey = "dev-rig:" + role + ":" + MediaDevProjectRenderRuntime.sha256Hex(
-                tenantId + "\u0000" + principalId + "\u0000" + requestId);
+                tenantId + "\u0000" + principalId + "\u0000" + outputIdentity);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
             registered = registrar.register(context, upload, idempotencyKey, bytes);

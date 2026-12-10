@@ -261,8 +261,23 @@ def j13_rig_geometry_spec() -> dict:
 
 
 def j13_template() -> dict:
-    return {"requestId": "REPLACE_WITH_NEW_REQUEST_ID", "encoder": {"crf": 14},
-            "spec": j13_rig_geometry_spec()}
+    return j13_operation_binding_template()
+
+
+def j13_operation_binding_template() -> dict:
+    return {
+        "requestId": "REPLACE_WITH_NEW_REQUEST_ID",
+        "projectRevision": {
+            "projectId": "REPLACE_WITH_SERVER_ISSUED_PROJECT_ID",
+            "revisionId": "REPLACE_WITH_CURRENT_HEAD_REVISION_ID",
+        },
+        "rigSpec": {
+            "artifactId": "REPLACE_WITH_OWNER_REGISTERED_RIG_SPEC_ARTIFACT_ID",
+            "versionId": "REPLACE_WITH_OWNER_REGISTERED_OPAQUE_RIG_SPEC_VERSION_ID",
+        },
+        "animationIntent": "Animate the supplied rig using its exact registered keyframes.",
+        "encoder": {"crf": 14},
+    }
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -279,6 +294,7 @@ def main() -> None:
     templates = {
         "j12-animation-request.template.json": j12_template(),
         "j13-rig-render-request.template.json": j13_template(),
+        "j13-operation-binding-request.template.json": j13_operation_binding_template(),
     }
     source_specs = {
         "j12-geometric-scene.spec.json": j12_scene_spec(),
@@ -293,7 +309,8 @@ def main() -> None:
         "j12-observatory-scene.png": ("image/png", "Original nonhuman geometric scene image for a local J-12 animation source."),
         "j13-courtyard-tile.png": ("image/png", "Original seamless geometric surface texture for a local J-13 rig render source."),
         "j12-animation-request.template.json": ("application/json", "J-12 render request template; requires real registered artifact ID and opaque version substitutions."),
-        "j13-rig-render-request.template.json": ("application/json", "J-13 rig render request template; requires real registered texture artifact ID and opaque version substitutions."),
+        "j13-rig-render-request.template.json": ("application/json", "J-13 DEV_ONLY local render request shape; requires a current project revision and exact registered rig-spec artifact/version."),
+        "j13-operation-binding-request.template.json": ("application/json", "J-13 canonical P1 operation-binding request shape; requires server-issued current project/revision IDs and exact owner-registered rig-spec artifact/version. This records no-effect NOT_ADMITTED until source authority and operation admission are available."),
         "j12-geometric-scene.spec.json": ("application/json", "Original geometric 2D scene spec in the exact shape/keyframe format accepted by the J-12 render request path."),
         "j13-rig-geometry.spec.json": ("application/json", "Original three-joint 3D rig geometry spec in the exact bones/camera/floor format accepted by the J-13 render request path."),
     }

@@ -51,10 +51,12 @@ describe("Media Studio selected project workspace", () => {
 
     expect(screen.queryAllByRole("main")).toHaveLength(0);
     expect(screen.getByRole("region", { name: "Selected project workspace" })).toBeTruthy();
-    expect(screen.getByText("Read back exact revision: revision-1")).toBeTruthy();
+    expect(screen.getByText("Read back exact revision:")).toBeTruthy();
+    expect(screen.getByTestId("readback-revision-id").textContent).toBe("revision-1");
     expect(screen.getByRole("heading", { name: "Project timeline workspace" })).toBeTruthy();
     expect(screen.getByLabelText("Timeline ID")).toBeTruthy();
     expect(screen.getByText(/DEV_ONLY · NOT_ADMITTED/)).toBeTruthy();
+    expect(screen.getByText("Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Render and review · DEV_ONLY" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open review case" })).toBeTruthy();
   });
@@ -223,7 +225,8 @@ describe("Media Studio selected project workspace", () => {
     expect(within(workspace).getByRole("status").textContent)
       .toBe("Current project access was denied. Cached project data is hidden.");
     expect(within(workspace).queryByText("Current head: revision-1")).toBeNull();
-    expect(within(workspace).queryByText("Read back exact revision: revision-1")).toBeNull();
+    expect(within(workspace).queryByText("Read back exact revision:")).toBeNull();
+    expect(within(workspace).queryByTestId("readback-revision-id")).toBeNull();
     expect(within(workspace).queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
   });
 });

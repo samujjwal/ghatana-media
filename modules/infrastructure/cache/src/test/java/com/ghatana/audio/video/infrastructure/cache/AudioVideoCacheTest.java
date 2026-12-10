@@ -235,25 +235,41 @@ class AudioVideoCacheTest {
         when(port.get(key)).thenReturn(AsyncOperation.success(Optional.empty()));
         when(port.put(eq(key), eq("protected source value"), any(Duration.class)))
                 .thenReturn(AsyncOperation.from(pendingWrite));
-        when(port.invalidateAsync(key)).thenReturn(AsyncOperation.success(null));
-        AtomicInteger checks = new AtomicInteger();
+        AtomicBoolean invalidatedAfterWriteSettled = new AtomicBoolean();
+        when(port.invalidateAsync(key)).thenAnswer(invocation -> {
+            invalidatedAfterWriteSettled.set(pendingWrite.isDone());
+            return AsyncOperation.success(null);
+        });
+        AtomicBoolean revoked = new AtomicBoolean();
+        AtomicBoolean authorityRecheckedAfterWriteSettled = new AtomicBoolean();
 
-        String value = await(cache.getOrLoadScopedWithAuthority(scope, "transcript-a", checked ->
-                AsyncOperation.success(checks.incrementAndGet() <= 3
-                        ? AudioVideoCache.ScopedAuthorityResult.current(checked, java.time.Instant.now().plusSeconds(3600))
-                        : AudioVideoCache.ScopedAuthorityResult.rejected(checked)),
-                ignored -> AsyncOperation.success("protected source value")));
+        AsyncOperation<String> pendingResult = cache.getOrLoadScopedWithAuthority(scope, "transcript-a", checked ->
+                AsyncOperation.success(authorityResult(checked, revoked, pendingWrite,
+                        authorityRecheckedAfterWriteSettled)),
+                ignored -> AsyncOperation.success("protected source value"));
 
+        String value = await(pendingResult);
         assertThat(value).isEqualTo("protected source value");
         assertThat(pendingWrite).isNotCompleted();
         verify(port, org.mockito.Mockito.never()).invalidateAsync(key);
 
-        // The caller's checks passed before the Redis write settled. A revocation
-        // observed at write completion must retire the now-persisted scoped value.
+        // The value was disclosed after a current authority check. Revoke while the backend write
+        // remains pending; its completion must trigger another authority check and exact-key eviction.
+        revoked.set(true);
         pendingWrite.complete(null);
 
-        assertThat(checks).hasValue(4);
+        assertThat(authorityRecheckedAfterWriteSettled).isTrue();
+        assertThat(invalidatedAfterWriteSettled).isTrue();
         verify(port).invalidateAsync(key);
+    }
+
+    private static AudioVideoCache.ScopedAuthorityResult authorityResult(
+            AudioVideoCache.CacheKeyScope checked, AtomicBoolean revoked, CompletableFuture<Void> pendingWrite,
+            AtomicBoolean authorityRecheckedAfterWriteSettled) {
+        if (pendingWrite.isDone()) authorityRecheckedAfterWriteSettled.set(true);
+        return revoked.get()
+                ? AudioVideoCache.ScopedAuthorityResult.rejected(checked)
+                : AudioVideoCache.ScopedAuthorityResult.current(checked, java.time.Instant.now().plusSeconds(3600));
     }
 
     @Test

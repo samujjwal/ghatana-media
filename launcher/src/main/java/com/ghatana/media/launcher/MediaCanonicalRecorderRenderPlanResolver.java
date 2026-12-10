@@ -360,7 +360,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 text(request.canonicalRequest().get("purposeRef"), "purposeRef"), captureReader, creditAuthority,
                 narrationAuthority, true);
         assertCallerSourceAndProfile(request, ownerResolved.expectedExactTargetRef(),
-                ownerResolved.expectedSourceSnapshotValue(), ownerResolved.profile(), ownerResolved.typedInputs());
+                ownerResolved.expectedSourceSnapshotValue(), ownerResolved.profile());
         List<Map<String, Object>> companionValues = ownerResolved.requiredCompanionArtifacts().stream()
                 .map(RequiredCompanionArtifact::toJsonValue).toList();
         String immutableInputFingerprint = MediaRuntime.canonicalRenderImmutableInputFingerprint(
@@ -650,8 +650,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             MediaCanonicalJobSubmitRequest request,
             Map<String, Object> expectedTarget,
             Map<String, Object> expectedSourceSnapshot,
-            DevRenderProfile expectedProfile,
-            List<Map<String, Object>> expectedTypedInputs) {
+            DevRenderProfile expectedProfile) {
         Map<String, Object> direct = request.directRequestFields();
         Object targetRefs = direct.get("exactTargetRefs");
         if (!(targetRefs instanceof List<?> targetList) || targetList.size() != 1
@@ -665,8 +664,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 || !expectedProfile.version().profileRef().equals(direct.get("renderProfileRef"))) {
             throw failure("PROFILE_UNAVAILABLE", "caller profile selectors do not match the immutable DEV render profile");
         }
-        if (!expectedTypedInputs.equals(request.canonicalRequest().get("typedInputs"))) {
-            throw failure("SOURCE_UNAVAILABLE", "typedInputs do not equal the exact ordered source snapshot refs");
+        if (!(request.canonicalRequest().get("typedInputs") instanceof List<?> typedInputs)
+                || !typedInputs.isEmpty()) {
+            throw failure("SOURCE_UNAVAILABLE", "submit-render outer typedInputs must be empty");
         }
         if (!(direct.get("destinationOptions") instanceof List<?> destinations) || !destinations.isEmpty()) {
             throw failure("UNSUPPORTED", "submit-render does not accept delivery destinations");

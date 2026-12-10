@@ -13,6 +13,11 @@ const baseProps = {
   intake: { view: "import-media" as const },
 };
 
+async function expectCompletedArtifactAcknowledged(artifactId = "artifact-1"): Promise<void> {
+  await screen.findByText(/Upload completion acknowledged for artifact/u);
+  expect(screen.getByTestId("completed-upload-artifact-id").textContent).toBe(artifactId);
+}
+
 describe("ArtifactIntakeScreen local source selection", () => {
   it("announces only a local file count without claiming transfer finality", () => {
     const onSourceFilesSelected = vi.fn();
@@ -144,7 +149,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Upload selected source" }));
 
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(capability.client.createUploadSession).toHaveBeenCalledWith(expect.objectContaining({
       fileName: "source.wav", contentType: "audio/wav", expectedSizeBytes: 3,
       expectedSha256: expect.stringMatching(/^[a-f0-9]{64}$/u), classification: "INTERNAL", retention: "PT24H",
@@ -179,7 +184,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(screen.getByRole("button", { name: "Inspect same upload" })).toBeTruthy();
     expect(onArtifactCompleted).not.toHaveBeenCalled();
     expect(completeUploadSession).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/Upload completion acknowledged for artifact artifact-1/)).toBeNull();
+    expect(screen.queryByText(/Upload completion acknowledged for artifact/u)).toBeNull();
   });
 
   it("does not send the first chunk when the created session is already expired", async () => {
@@ -467,7 +472,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(capability.client.completeUploadSession).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Resume from observed upload" }));
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(uploadPart).toHaveBeenCalledTimes(1);
     expect(capability.client.completeUploadSession).toHaveBeenCalledTimes(1);
   });
@@ -496,7 +501,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(complete).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Replay exact completion request" }));
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(complete).toHaveBeenCalledTimes(2);
     expect(complete.mock.calls[1]![0]).toBe(complete.mock.calls[0]![0]);
   });
@@ -598,7 +603,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Reconcile begin upload with same request" }));
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(createUploadSession).toHaveBeenCalledTimes(2);
     expect(createUploadSession.mock.calls[1]![0]).toBe(originalRequest);
     expect(createUploadSession.mock.calls[1]![0].idempotencyKey).toBe(originalRequest.idempotencyKey);
@@ -618,7 +623,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     fireEvent.change(screen.getByLabelText("Choose source media"), { target: { files: [new File(["xyz"], "replacement.wav")] } });
     expect(capability.client.createUploadSession).toHaveBeenCalledTimes(1);
     acknowledge(uploadSession({ contentType: "application/octet-stream", bytesReceived: 3, nextChunkIndex: 1 }));
-    await screen.findByText(/Upload completion acknowledged/);
+    await expectCompletedArtifactAcknowledged();
     expect(screen.getByRole("progressbar", { name: "Server-acknowledged upload progress" }))
       .toHaveProperty("value", 3);
   });
@@ -659,7 +664,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Upload selected source" }));
 
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(partSizes).toEqual([4 * 1024 * 1024, 1]);
   });
 
@@ -710,7 +715,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(screen.queryByRole("button", { name: "Resume from observed upload" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Inspect same upload" }));
     fireEvent.click(await screen.findByRole("button", { name: "Resume from observed upload" }));
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(partCalls).toEqual([
       { index: 0, size: 2 * 1024 * 1024 },
       { index: 1, size: 1024 * 1024 },
@@ -787,7 +792,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     const resume = screen.getByRole("button", { name: "Resume from observed upload" });
     fireEvent.click(resume);
     fireEvent.click(resume);
-    await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
+    await expectCompletedArtifactAcknowledged();
     expect(uploadPart).toHaveBeenCalledTimes(1);
     expect(uploadPart).toHaveBeenCalledWith(session, 1, expect.any(Blob), { signal: expect.any(AbortSignal) });
     expect((uploadPart.mock.calls[0]?.[2] as Blob).size).toBe(4);

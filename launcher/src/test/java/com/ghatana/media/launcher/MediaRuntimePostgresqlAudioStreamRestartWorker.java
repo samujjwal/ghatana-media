@@ -12,8 +12,10 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -36,11 +38,17 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
     private static final String PRINCIPAL_VIDEO_ID = "principal-video-restart";
     private static final String PROVIDER_ID = "fixture-audio-streaming-provider";
     private static final String VIDEO_PROVIDER_ID = "fixture-video-streaming-provider";
+    private static final String MULTIMODAL_PROVIDER_ID = "fixture-multimodal-streaming-provider";
     private static final String AUDIO_WORKSPACE_ID = "workspace-audio-restart";
     private static final String VIDEO_WORKSPACE_ID = "workspace-video-restart";
+    private static final String MULTIMODAL_WORKSPACE_ID = "workspace-multimodal-restart";
+    private static final String MULTIMODAL_PRINCIPAL_ID = "principal-multimodal-restart";
     private static final String PURPOSE = "media.stream.audio.capture";
     private static final String VIDEO_PURPOSE = "media.stream.video.capture";
+    private static final String MULTIMODAL_PURPOSE = "media.stream.multimodal.capture";
     private static final String SOURCE_VERSION = "source@v1";
+    private static final String MULTIMODAL_SOURCE_REF = "source-multimodal@v1";
+    private static final String MULTIMODAL_CLOCK_DOMAIN = "camera.clock.v1";
     private static final long INITIAL_SOURCE_CURSOR = 900L;
     private static final VideoFrameTimebase.SourceTimestamp INITIAL_VIDEO_PTS =
             VideoFrameTimebase.SourceTimestamp.known(-9_007_199_254_740_993L, 1001, 30000, "camera.clock.v1");
@@ -50,6 +58,7 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
             VideoFrameTimebase.SourceTimestamp.unknown("source omitted presentation time");
 
     private record RuntimeFixture(MediaRuntime runtime, CountingLocalStreamingProvider provider) { }
+    private record MultimodalRuntimeFixture(MediaRuntime runtime, RecordingMultimodalStreamingProvider provider) { }
 
     private MediaRuntimePostgresqlAudioStreamRestartWorker() { }
 
@@ -64,6 +73,8 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
             case "recover" -> recover(bindingFile, marker, tenantId);
             case "seed-video" -> seedVideoAndWait(bindingFile, marker, tenantId);
             case "recover-video" -> recoverVideo(bindingFile, marker, tenantId);
+            case "seed-multimodal" -> seedMultimodalAndWait(bindingFile, marker, tenantId);
+            case "recover-multimodal" -> recoverMultimodal(bindingFile, marker, tenantId);
             default -> throw new IllegalArgumentException("unsupported media stream restart mode: " + mode);
         }
     }
@@ -388,6 +399,236 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         }
     }
 
+    private static void seedMultimodalAndWait(Path bindingFile, Path marker, String tenantId) throws Exception {
+        Path root = marker.getParent().resolve("media-multimodal-runtime-root");
+        Files.createDirectories(root);
+        MultimodalRuntimeFixture fixture = newMultimodalRuntime(root);
+        MediaRuntime runtime = fixture.runtime();
+        try {
+            StreamSessionRequest request = new StreamSessionRequest(
+                    tenantId, MULTIMODAL_PRINCIPAL_ID, "multimodal-restart-correlation", StreamKind.MULTIMODAL,
+                    MULTIMODAL_PROVIDER_ID, 512, Duration.ofMinutes(5), Map.of(), multimodalGovernance(),
+                    MULTIMODAL_CLOCK_DOMAIN);
+            var registration = runtime.openCanonicalStreamSession(
+                    new CanonicalStreamSessionOpenRequest(request, MULTIMODAL_SOURCE_REF, 0),
+                    new AuthenticatedPrincipal(tenantId, MULTIMODAL_PRINCIPAL_ID, Instant.now()),
+                    MULTIMODAL_WORKSPACE_ID);
+            String sessionId = registration.session().sessionId();
+            String token = registration.connectionToken();
+            runtime.connectStream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId, token);
+
+            CanonicalStreamFramePort audioPort = runtime.audioStreamFramePort(
+                    tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId, token);
+            CanonicalVideoStreamFramePort videoPort = runtime.videoStreamFramePort(
+                    tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId, token);
+            var initialAudioBinding = audioPort.currentBinding(tenantId, sessionId, MULTIMODAL_PRINCIPAL_ID)
+                    .orElseThrow();
+            var initialSession = runtime.stream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId).orElseThrow();
+            require(initialAudioBinding.streamId().equals(sessionId)
+                            && initialAudioBinding.lastAcknowledgedSequence() == -1
+                            && initialAudioBinding.sourceCursor() == null
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(initialAudioBinding.clockDomainRef())
+                            && MULTIMODAL_SOURCE_REF.equals(initialSession.sourceRef()),
+                    "audio bridge must bind to the new shared MULTIMODAL session and empty cursor");
+            require(audioPort.offer(initialAudioBinding, frame(0, INITIAL_SOURCE_CURSOR))
+                            .equals(CanonicalStreamFramePort.Result.acknowledged(0)),
+                    "AUDIO frame zero must be accepted on the shared session");
+            require(fixture.provider().modalities().equals(List.of(StreamFrameModality.AUDIO)),
+                    "canonical provider must observe the explicit AUDIO modality tag");
+
+            var afterAudio = runtime.stream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId).orElseThrow();
+            require(afterAudio.streamKind() == StreamKind.MULTIMODAL
+                            && afterAudio.lastSequence() == 0
+                            && SOURCE_VERSION.equals(afterAudio.sourceVersion())
+                            && afterAudio.sourceCursor() == INITIAL_SOURCE_CURSOR
+                            && afterAudio.lastFrameModality() == StreamFrameModality.AUDIO
+                            && afterAudio.sourcePresentationTime() == null
+                            && MULTIMODAL_SOURCE_REF.equals(afterAudio.sourceRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(afterAudio.clockDomainRef()),
+                    "AUDIO must advance the shared sequence/source cursor and clear VIDEO PTS");
+            var staleAudioBinding = audioPort.currentBinding(tenantId, sessionId, MULTIMODAL_PRINCIPAL_ID)
+                    .orElseThrow();
+
+            var videoBinding = videoPort.currentBinding(tenantId, sessionId, MULTIMODAL_PRINCIPAL_ID)
+                    .orElseThrow();
+            require(videoBinding.streamId().equals(sessionId)
+                            && videoBinding.lastAcknowledgedSequence() == 0
+                            && videoBinding.sourceCursor() == INITIAL_SOURCE_CURSOR
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(videoBinding.clockDomainRef())
+                            && MULTIMODAL_SOURCE_REF.equals(
+                                    runtime.stream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId)
+                                            .orElseThrow().sourceRef())
+                            && videoBinding.sourcePresentationTime() == null,
+                    "video bridge must resolve the same session and shared AUDIO checkpoint");
+            require(videoPort.offer(videoBinding,
+                            videoFrame(1, INITIAL_SOURCE_CURSOR + 1, INITIAL_VIDEO_PTS)).equals(
+                            CanonicalVideoStreamFramePort.Result.acknowledged(1)),
+                    "VIDEO frame one must interleave on the same session-global sequence");
+            require(fixture.provider().modalities().equals(
+                            List.of(StreamFrameModality.AUDIO, StreamFrameModality.VIDEO)),
+                    "the provider must observe AUDIO then VIDEO tags from the shared session");
+
+            var afterVideo = runtime.stream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId).orElseThrow();
+            require(afterVideo.sessionId().equals(sessionId)
+                            && afterVideo.lastSequence() == 1
+                            && afterVideo.sourceCursor() == INITIAL_SOURCE_CURSOR + 1
+                            && afterVideo.lastFrameModality() == StreamFrameModality.VIDEO
+                            && MULTIMODAL_SOURCE_REF.equals(afterVideo.sourceRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(afterVideo.clockDomainRef())
+                            && sourcePresentationTimeMatches(afterVideo.sourcePresentationTime(), INITIAL_VIDEO_PTS),
+                    "VIDEO must atomically advance the shared cursor/ACK and retain its exact PTS");
+
+            var afterVideoBinding = videoPort.currentBinding(tenantId, sessionId, MULTIMODAL_PRINCIPAL_ID)
+                    .orElseThrow();
+            require(audioPort.offer(staleAudioBinding, frame(1, INITIAL_SOURCE_CURSOR + 1)).disposition()
+                            == CanonicalStreamFramePort.Disposition.NOT_ADMITTED,
+                    "a stale AUDIO binding cannot write over the newer VIDEO ACK");
+            require(videoPort.offer(afterVideoBinding,
+                            videoFrame(2, INITIAL_SOURCE_CURSOR + 3, NEXT_VIDEO_PTS)).disposition()
+                            == CanonicalVideoStreamFramePort.Disposition.NOT_ADMITTED,
+                    "a source cursor gap cannot advance the shared VIDEO sequence");
+            try {
+                runtime.acceptFrame(new StreamFrame(
+                        tenantId, sessionId, token, 2, new byte[] {9}, false, Instant.now(),
+                        SOURCE_VERSION, INITIAL_SOURCE_CURSOR + 2,
+                        SourcePresentationTime.known(33, 1, 30_000, MULTIMODAL_CLOCK_DOMAIN),
+                        StreamFrameModality.AUDIO));
+                throw new AssertionError("AUDIO-tagged frame with VIDEO PTS must reject before provider dispatch");
+            } catch (IllegalArgumentException expected) {
+                // The internal modality/PTS contract fails before frame reservation and provider effect.
+            }
+            require(fixture.provider().modalities().equals(
+                            List.of(StreamFrameModality.AUDIO, StreamFrameModality.VIDEO)),
+                    "stale, gap, and wrong-modality/PTS submissions must have no provider effects");
+            var afterRejections = runtime.stream(tenantId, MULTIMODAL_PRINCIPAL_ID, sessionId).orElseThrow();
+            require(afterRejections.lastSequence() == 1
+                            && afterRejections.sourceCursor() == INITIAL_SOURCE_CURSOR + 1
+                            && afterRejections.lastFrameModality() == StreamFrameModality.VIDEO
+                            && sourcePresentationTimeMatches(
+                                    afterRejections.sourcePresentationTime(), INITIAL_VIDEO_PTS),
+                    "rejected multimodal frames must preserve the exact prior shared ACK/source/PTS state");
+
+            Properties properties = new Properties();
+            properties.setProperty("tenantId", tenantId);
+            properties.setProperty("principalId", MULTIMODAL_PRINCIPAL_ID);
+            properties.setProperty("streamId", sessionId);
+            properties.setProperty("sourceRef", MULTIMODAL_SOURCE_REF);
+            properties.setProperty("purposeRef", MULTIMODAL_PURPOSE);
+            properties.setProperty("connectionToken", token);
+            properties.setProperty("lastAcknowledgedSequence", Long.toString(afterRejections.lastSequence()));
+            properties.setProperty("sourceCursor", Long.toString(afterRejections.sourceCursor()));
+            properties.setProperty("lastFrameModality", afterRejections.lastFrameModality().name());
+            try (var output = Files.newOutputStream(bindingFile)) {
+                properties.store(output, "synthetic caller-held token and shared multimodal ACK for restart test");
+            }
+            write(marker, "MULTIMODAL_AUDIO_VIDEO_SHARED_ACK_SOURCE_CURSOR_AND_MODALITY_VERIFIED");
+            while (true) Thread.sleep(60_000);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private static void recoverMultimodal(Path bindingFile, Path marker, String tenantId) throws Exception {
+        Properties properties = new Properties();
+        try (var input = Files.newInputStream(bindingFile)) {
+            properties.load(input);
+        }
+        String principalId = properties.getProperty("principalId");
+        String sessionId = properties.getProperty("streamId");
+        String token = properties.getProperty("connectionToken");
+        Path root = marker.getParent().resolve("media-multimodal-runtime-root");
+        MultimodalRuntimeFixture fixture = newMultimodalRuntime(root);
+        MediaRuntime runtime = fixture.runtime();
+        try {
+            var persisted = runtime.stream(tenantId, principalId, sessionId).orElseThrow();
+            require(persisted.streamKind() == StreamKind.MULTIMODAL
+                            && MULTIMODAL_SOURCE_REF.equals(persisted.sourceRef())
+                            && persisted.lastSequence() == 1
+                            && SOURCE_VERSION.equals(persisted.sourceVersion())
+                            && persisted.sourceCursor() == INITIAL_SOURCE_CURSOR + 1
+                            && persisted.lastFrameModality() == StreamFrameModality.VIDEO
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(persisted.clockDomainRef())
+                            && sourcePresentationTimeMatches(persisted.sourcePresentationTime(), INITIAL_VIDEO_PTS),
+                    "PostgreSQL restart must recover the same multimodal session and VIDEO ACK checkpoint");
+            require(runtime.streamWorkspaceId(tenantId, principalId, sessionId)
+                            .orElseThrow().equals(MULTIMODAL_WORKSPACE_ID),
+                    "the one shared session workspace attribution must survive runtime/store reconstruction");
+            require(properties.getProperty("lastAcknowledgedSequence").equals("1")
+                            && properties.getProperty("sourceCursor").equals(Long.toString(INITIAL_SOURCE_CURSOR + 1))
+                            && properties.getProperty("sourceRef").equals(MULTIMODAL_SOURCE_REF)
+                            && properties.getProperty("lastFrameModality").equals("VIDEO"),
+                    "caller-held pre-restart values must match the durable shared cursor");
+
+            runtime.connectStream(tenantId, principalId, sessionId, token);
+            CanonicalStreamFramePort audioPort = runtime.audioStreamFramePort(
+                    tenantId, principalId, sessionId, token);
+            CanonicalVideoStreamFramePort videoPort = runtime.videoStreamFramePort(
+                    tenantId, principalId, sessionId, token);
+            var audioBinding = audioPort.currentBinding(tenantId, sessionId, principalId).orElseThrow();
+            var videoBinding = videoPort.currentBinding(tenantId, sessionId, principalId).orElseThrow();
+            require(audioBinding.streamId().equals(sessionId)
+                            && videoBinding.streamId().equals(sessionId)
+                            && audioBinding.lastAcknowledgedSequence() == 1
+                            && videoBinding.lastAcknowledgedSequence() == 1
+                            && audioBinding.sourceCursor() == INITIAL_SOURCE_CURSOR + 1
+                            && videoBinding.sourceCursor() == INITIAL_SOURCE_CURSOR + 1
+                            && MULTIMODAL_SOURCE_REF.equals(
+                                    runtime.stream(tenantId, principalId, sessionId).orElseThrow().sourceRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(audioBinding.clockDomainRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(videoBinding.clockDomainRef()),
+                    "both recovered adapters must bind the same session-global ACK and source cursor");
+            require(sourcePresentationTimeMatches(
+                            runtime.stream(tenantId, principalId, sessionId).orElseThrow().sourcePresentationTime(),
+                            INITIAL_VIDEO_PTS),
+                    "the exact last VIDEO PTS must survive the process restart and reconnect");
+
+            require(audioPort.offer(audioBinding, frame(1, INITIAL_SOURCE_CURSOR + 2)).disposition()
+                            == CanonicalStreamFramePort.Disposition.NOT_ADMITTED,
+                    "the shared durable ACK must reject duplicate sequence one after restart");
+            require(videoPort.offer(videoBinding,
+                            videoFrame(2, INITIAL_SOURCE_CURSOR + 3, NEXT_VIDEO_PTS)).disposition()
+                            == CanonicalVideoStreamFramePort.Disposition.NOT_ADMITTED,
+                    "the shared source cursor must reject a gap after restart");
+            require(fixture.provider().modalities().isEmpty(),
+                    "duplicate and gap attempts must have no post-restart provider effects");
+
+            require(audioPort.offer(audioBinding, frame(2, INITIAL_SOURCE_CURSOR + 2))
+                            .equals(CanonicalStreamFramePort.Result.acknowledged(2)),
+                    "the next AUDIO frame must continue the shared sequence after restart");
+            var afterAudio = runtime.stream(tenantId, principalId, sessionId).orElseThrow();
+            require(afterAudio.lastSequence() == 2
+                            && afterAudio.sourceCursor() == INITIAL_SOURCE_CURSOR + 2
+                            && afterAudio.lastFrameModality() == StreamFrameModality.AUDIO
+                            && MULTIMODAL_SOURCE_REF.equals(afterAudio.sourceRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(afterAudio.clockDomainRef())
+                            && afterAudio.sourcePresentationTime() == null,
+                    "AUDIO ACK after restart must advance the shared cursor and clear last VIDEO PTS");
+            require(fixture.provider().modalities().equals(List.of(StreamFrameModality.AUDIO)),
+                    "post-restart provider must receive the explicit AUDIO tag");
+
+            var nextVideoBinding = videoPort.currentBinding(tenantId, sessionId, principalId).orElseThrow();
+            require(videoPort.offer(nextVideoBinding,
+                            videoFrame(3, INITIAL_SOURCE_CURSOR + 3, NEXT_VIDEO_PTS)).equals(
+                            CanonicalVideoStreamFramePort.Result.acknowledged(3)),
+                    "the next VIDEO frame must continue the same shared sequence and source cursor");
+            var afterVideo = runtime.stream(tenantId, principalId, sessionId).orElseThrow();
+            require(afterVideo.sessionId().equals(sessionId)
+                            && afterVideo.lastSequence() == 3
+                            && afterVideo.sourceCursor() == INITIAL_SOURCE_CURSOR + 3
+                            && afterVideo.lastFrameModality() == StreamFrameModality.VIDEO
+                            && MULTIMODAL_SOURCE_REF.equals(afterVideo.sourceRef())
+                            && MULTIMODAL_CLOCK_DOMAIN.equals(afterVideo.clockDomainRef())
+                            && sourcePresentationTimeMatches(afterVideo.sourcePresentationTime(), NEXT_VIDEO_PTS),
+                    "recovered VIDEO ACK must persist on the original shared session and restore its PTS");
+            require(fixture.provider().modalities().equals(
+                            List.of(StreamFrameModality.AUDIO, StreamFrameModality.VIDEO)),
+                    "provider modality tags must remain explicit after recovery");
+            write(marker, "MULTIMODAL_SHARED_SESSION_RECOVERED_AND_INTERLEAVED_ACK_ADVANCED");
+        } finally {
+            runtime.close();
+        }
+    }
+
     private static void requireReconnectRejected(
             MediaRuntime runtime,
             String tenantId,
@@ -419,6 +660,20 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         return new RuntimeFixture(runtime, provider);
     }
 
+    private static MultimodalRuntimeFixture newMultimodalRuntime(Path root) {
+        RecordingMultimodalStreamingProvider provider = new RecordingMultimodalStreamingProvider();
+        MediaRuntime runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "test", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(5), 1, "", "", false, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new PostgresqlMediaStreamSessionStore(),
+                null,
+                List.of(),
+                List.of(provider));
+        return new MultimodalRuntimeFixture(runtime, provider);
+    }
+
     private static MediaGovernanceContext governance() {
         return new MediaGovernanceContext("synthetic-local-consent", PURPOSE, "local", Set.of("local"),
                 false, false);
@@ -427,6 +682,11 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
     private static MediaGovernanceContext videoGovernance() {
         return new MediaGovernanceContext("synthetic-local-consent", VIDEO_PURPOSE, "local", Set.of("local"),
                 false, false);
+    }
+
+    private static MediaGovernanceContext multimodalGovernance() {
+        return new MediaGovernanceContext("synthetic-local-consent", MULTIMODAL_PURPOSE,
+                "local", Set.of("local"), false, false);
     }
 
     private static AudioStreamSession.DecodedFrame frame(int sequence, long sourceCursor) {
@@ -500,5 +760,26 @@ public final class MediaRuntimePostgresqlAudioStreamRestartWorker {
         }
 
         int calls() { return calls.get(); }
+    }
+
+    private static final class RecordingMultimodalStreamingProvider implements MediaStreamingProvider {
+        private final List<StreamFrameModality> modalities = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override public String providerId() { return MULTIMODAL_PROVIDER_ID; }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.MULTIMODAL); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+
+        @Override
+        public CompletableFuture<StreamAck> accept(StreamContext context, StreamFrame frame) {
+            modalities.add(frame.modality());
+            return CompletableFuture.completedFuture(
+                    new StreamAck(frame.sequence(), frame.payload().length, false));
+        }
+
+        List<StreamFrameModality> modalities() { return List.copyOf(modalities); }
     }
 }

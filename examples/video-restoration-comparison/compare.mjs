@@ -77,6 +77,11 @@ function psnr(reference, sample) {
   return mse === 0 ? null : 10 * Math.log10((255 * 255) / mse);
 }
 
+/** Return a numeric PSNR delta only when both observations are finite. Exact matches use null for +Infinity. */
+export function finitePsnrDifference(candidateDb, baselineDb) {
+  return Number.isFinite(candidateDb) && Number.isFinite(baselineDb) ? candidateDb - baselineDb : null;
+}
+
 export function verifyClock(probe) {
   const video = probe.streams?.filter((stream) => stream.codec_type === "video") ?? [];
   const frames = probe.frames?.filter((frame) => frame.media_type === "video") ?? [];
@@ -192,7 +197,7 @@ export async function createVideoRestorationComparison({
         metric: "PSNR on decoded RGB bytes against generated pristine RGB reference",
         candidateDb: candidatePsnr,
         unfilteredBaselineDb: baselinePsnr,
-        differenceDb: candidatePsnr - baselinePsnr,
+        differenceDb: finitePsnrDifference(candidatePsnr, baselinePsnr),
         status: "SYNTHETIC_METRIC_ONLY",
       },
       outputs: {

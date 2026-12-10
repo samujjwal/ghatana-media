@@ -98,6 +98,13 @@ and stable terminal reads — **no second writer**.
   `422 RENDER_UNSUPPORTED_*`, and a failed codec run is
   `502 RENDER_EXECUTION_FAILED`. Artifacts
   that are not this project's render are `404`.
+  `MEDIA_RENDER_MAX_STAGING_BYTES` applies across Java-created staging files
+  for this renderer (source and blended PNGs, WAV, concat manifest and VTT),
+  defaults to 1 GiB and accepts 16 MiB through 2 GiB. Exceeding it fails the
+  render before output publication and attempts to clean the private staging
+  directory.
+  FFmpeg's MP4 remains covered by the declared-output budget and process
+  watcher; this setting is not a total-disk quota.
   **Caption clips (MP4 only).** Conservative assumption (owner-delegated design decision): "A project timeline
   CAPTION-track clip references the exact immutable version of an owner WebVTT artifact (content type text/vtt).
   The clip's sourceIn/sourceOut select cues on the WebVTT file's own clock; cues are clipped to that interval and
@@ -1257,7 +1264,7 @@ startup failure, never silently disabled verification.
 | `MEDIA_OIDC_CLOCK_SKEW_SECONDS` | `30` (max 120) | Skew for `exp`/`nbf`/`iat`. |
 | `MEDIA_OIDC_JWKS_TTL_SECONDS` | `300` | JWKS cache lifetime. |
 | `MEDIA_OIDC_JWKS_MIN_REFRESH_SECONDS` | `30` | Minimum gap between JWKS fetch attempts, including the one refetch an unknown `kid` may trigger. |
-| `MEDIA_OIDC_REQUIRED` | `false` | When `true`, a production-like profile refuses to start without OIDC configured. |
+| `MEDIA_OIDC_REQUIRED` | `false` in the runtime parser; local Compose sets `true` | Requires OIDC. Production-like profiles must set `true` and refuse to start without complete issuer/audience configuration; non-production profiles may explicitly disable it. |
 
 **Verification.** Algorithm allow-list RS256 and ES256 only (`none` and all HMAC algorithms are refused; header
 `jku`/`jwk`/`x5u` are never used); a `kid` is required and the key must be published by the issuer's JWKS with a matching
@@ -1273,9 +1280,9 @@ permissions come only from verified claims; the request's `X-Tenant-Id`/`X-Princ
 
 **Where it applies.**
 
-- Production-like profiles with OIDC configured accept **only** OIDC tokens: shared-secret JWTs, DEV tokens and API keys
-  (including the bootstrap key) are refused. Without `MEDIA_OIDC_ISSUER` the previous mechanisms are unchanged (set
-  `MEDIA_OIDC_REQUIRED=true` to forbid that).
+- Production-like profiles require `MEDIA_OIDC_REQUIRED=true` and complete OIDC configuration, and accept **only** OIDC
+  tokens: shared-secret JWTs, DEV tokens and API keys (including the bootstrap key) are refused. Non-production profiles
+  may leave OIDC optional; set `MEDIA_OIDC_REQUIRED=true` when every protected request must use an OIDC bearer.
 - Profile `dev` with `MEDIA_DEV_IDENTITY_ENABLED=true` accepts **both** a DEV token and an OIDC token. An OIDC token
   there may use the `/dev/v1` routes only if it carries the `media:project:dev:*` / `media:delivery:dev:*` roles.
 - Other non-production profiles use OIDC for any bearer token when it is configured.

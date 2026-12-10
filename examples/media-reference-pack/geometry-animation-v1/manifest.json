@@ -9,7 +9,7 @@
     "sourceRightsStatus": "NOT_PROVISIONED",
     "authorityBoundary": "These file hashes are not artifact-version IDs or a source-rights decision. Register exact files through the existing owner-authenticated DEV source-rights workflow before processing in the canonical journey.",
     "generator": "generate_pack.py",
-    "generatorSha256": "f0649e370e3bbd0426be307047978936e418bab8b90a7ae07392a32e02f758a1"
+    "generatorSha256": "bfb97e4b22ad309843151591ad26b3cb31499a717cece46ba5b65ba92b603864"
   },
   "artifacts": [
     {
@@ -36,9 +36,16 @@
     {
       "path": "j13-rig-render-request.template.json",
       "mediaType": "application/json",
-      "role": "J-13 rig render request template; requires real registered texture artifact ID and opaque version substitutions.",
-      "bytes": 3500,
-      "sha256": "5ced800831e04687dcfa27dc5e011e3cd856ccb792264dfff68627923f76b077"
+      "role": "J-13 DEV_ONLY local render request shape; requires a current project revision and exact registered rig-spec artifact/version.",
+      "bytes": 482,
+      "sha256": "4e853aabe4cd11f6054196c68a7dc9a6bed4d6e1d7aecebcecaced4fab0fd7bb"
+    },
+    {
+      "path": "j13-operation-binding-request.template.json",
+      "mediaType": "application/json",
+      "role": "J-13 canonical P1 operation-binding request shape; requires server-issued current project/revision IDs and exact owner-registered rig-spec artifact/version. This records no-effect NOT_ADMITTED until source authority and operation admission are available.",
+      "bytes": 482,
+      "sha256": "4e853aabe4cd11f6054196c68a7dc9a6bed4d6e1d7aecebcecaced4fab0fd7bb"
     },
     {
       "path": "j12-geometric-scene.spec.json",

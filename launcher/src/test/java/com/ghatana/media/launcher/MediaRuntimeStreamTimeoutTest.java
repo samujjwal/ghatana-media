@@ -23,6 +23,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -202,6 +206,63 @@ class MediaRuntimeStreamTimeoutTest {
     }
 
     @Test
+    void closeFencesAndCancelsInFlightFrameWithoutAcknowledgingIt() throws Exception {
+        var root = Files.createTempDirectory("media-stream-close-cancel-");
+        var provider = new CloseBlockingStreamingProvider();
+        var streamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(10), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), streamStore, null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var registration = runtime.openStream(new StreamSessionRequest(
+                    "tenant-a", "principal-a", "correlation-close-cancel", StreamKind.AUDIO,
+                    provider.providerId(), 128, Duration.ofSeconds(30), java.util.Map.of()));
+            var connected = runtime.connectStream(
+                    "tenant-a", registration.session().sessionId(), registration.connectionToken());
+            var frame = new StreamFrame("tenant-a", connected.sessionId(), registration.connectionToken(),
+                    0, "unresolved-frame".getBytes(StandardCharsets.UTF_8), false, Instant.now());
+
+            var frameResult = workers.submit(() -> runtime.acceptFrame(frame));
+            assertThat(provider.frameStarted().await(2, TimeUnit.SECONDS)).isTrue();
+            var closeResult = workers.submit(() -> runtime.closeStream(
+                    "tenant-a", connected.sessionId(), registration.connectionToken()));
+
+            assertThat(provider.cancellationObserved().await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(provider.futureCancelled().await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(provider.future().isCancelled()).isTrue();
+            assertThatThrownBy(() -> frameResult.get(3, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(MediaStreamOutcomeUnknownException.class);
+
+            StreamSession closed = closeResult.get(3, TimeUnit.SECONDS);
+            StreamSession persisted = runtime.stream("tenant-a", connected.sessionId()).orElseThrow();
+            assertThat(closed).isEqualTo(persisted);
+            assertThat(persisted.state()).isEqualTo(StreamState.FAILED);
+            assertThat(persisted.finality()).isEqualTo(StreamFinality.UNKNOWN);
+            assertThat(persisted.lastSequence()).isEqualTo(connected.lastSequence());
+            assertThat(persisted.bufferedBytes()).isEqualTo(connected.bufferedBytes());
+            assertThat(persisted.inFlightSequence()).isZero();
+            assertThat(provider.future().complete(new StreamAck(0, 16, false))).isFalse();
+            assertThat(provider.calls()).isOne();
+            assertThat(provider.closeCalls()).isOne();
+            assertThatThrownBy(() -> runtime.acceptFrame(frame))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Media stream is not connected");
+            assertThat(provider.calls()).isOne();
+            assertThat(runtime.closeStream(
+                    "tenant-a", connected.sessionId(), registration.connectionToken())).isEqualTo(persisted);
+            assertThat(provider.closeCalls()).isOne();
+        } finally {
+            workers.shutdownNow();
+            runtime.close();
+        }
+    }
+
+    @Test
     void synchronousFatalProviderFailurePersistsUnknownAndPreservesFatalSignal() throws Exception {
         var root = Files.createTempDirectory("media-stream-fatal-provider-");
         var calls = new AtomicInteger();
@@ -324,5 +385,45 @@ class MediaRuntimeStreamTimeoutTest {
         Cancellation cancellation() { return cancellation.get(); }
         CompletableFuture<StreamAck> future() { return future; }
         int calls() { return calls.get(); }
+    }
+
+    private static final class CloseBlockingStreamingProvider implements MediaStreamingProvider {
+        private final CompletableFuture<StreamAck> future = new CompletableFuture<>();
+        private final CountDownLatch frameStarted = new CountDownLatch(1);
+        private final CountDownLatch cancellationObserved = new CountDownLatch(1);
+        private final CountDownLatch futureCancelled = new CountDownLatch(1);
+        private final AtomicInteger calls = new AtomicInteger();
+        private final AtomicInteger closeCalls = new AtomicInteger();
+
+        @Override public String providerId() { return "close-blocking-stream-provider"; }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+
+        @Override
+        public CompletableFuture<StreamAck> accept(StreamContext context, StreamFrame frame) {
+            calls.incrementAndGet();
+            context.cancellation().onCancel(cancellationObserved::countDown);
+            future.whenComplete((ack, failure) -> {
+                if (future.isCancelled()) futureCancelled.countDown();
+            });
+            frameStarted.countDown();
+            return future;
+        }
+
+        @Override
+        public void closeSession(StreamContext context) {
+            closeCalls.incrementAndGet();
+        }
+
+        CountDownLatch frameStarted() { return frameStarted; }
+        CountDownLatch cancellationObserved() { return cancellationObserved; }
+        CountDownLatch futureCancelled() { return futureCancelled; }
+        CompletableFuture<StreamAck> future() { return future; }
+        int calls() { return calls.get(); }
+        int closeCalls() { return closeCalls.get(); }
     }
 }

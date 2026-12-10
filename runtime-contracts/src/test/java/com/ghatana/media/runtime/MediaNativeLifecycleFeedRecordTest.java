@@ -3,6 +3,7 @@ package com.ghatana.media.runtime;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +34,58 @@ class MediaNativeLifecycleFeedRecordTest {
                 "causationRef", "aggregateType", "aggregateRef", "aggregateVersion", "classification",
                 "occurredAt", "appendFinality", "terminalReadbackRequired");
         assertThat(record.toPayload().keySet()).containsExactlyInAnyOrder("recordVersion", "event", "data");
+    }
+
+    @Test
+    void publicConstructorCannotBypassTheTypedPayloadSchemaOrRetainMutableNestedData() {
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(KEY);
+        MediaLifecycleEvent acceptedSource = new MediaLifecycleEvent(
+                "event-constructor-accepted", "media.job.accepted", "tenant-1", "principal-1", "corr-1", "",
+                "processing-job", "job-constructor", 1, "INTERNAL", Instant.parse("2026-01-01T00:00:00Z"),
+                Map.of("jobId", "job-constructor", "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
+        MediaNativeLifecycleFeedRecord accepted = MediaNativeLifecycleFeedRecord.fromInternal(acceptedSource, redactor);
+
+        Map<String, Object> extraField = new java.util.LinkedHashMap<>(accepted.data());
+        extraField.put("providerToken", "must-not-pass");
+        assertThatThrownBy(() -> new MediaNativeLifecycleFeedRecord(1, accepted.event(), extraField))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("fields");
+
+        Map<String, Object> rawAggregate = new java.util.LinkedHashMap<>(accepted.data());
+        rawAggregate.put("jobId", "job-constructor");
+        assertThatThrownBy(() -> new MediaNativeLifecycleFeedRecord(1, accepted.event(), rawAggregate))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("redacted-ID format");
+
+        String attemptId = "media-attempt-v1:" + "f".repeat(64);
+        String outputRef = new MediaArtifactVersionReference("constructor-output", "av1_" + "e".repeat(36))
+                .canonicalRef();
+        MediaLifecycleEvent completedSource = new MediaLifecycleEvent(
+                "event-constructor-completed", "media.job.completed", "tenant-1", "principal-1", "corr-2", "",
+                "processing-job", "job-constructor-completed", 2, "INTERNAL", Instant.parse("2026-01-01T00:00:01Z"),
+                Map.of("jobId", "job-constructor-completed", "attemptId", attemptId, "jobState", "COMPLETED",
+                        "outputVersionRefs", List.of(outputRef),
+                        "transcodeResult", Map.of("operationRef", "media.deliver.transcode",
+                                "artifactType", "DELIVERY_PACKAGE",
+                                "result", Map.of("kind", "DELIVERY_PACKAGE", "artifactVersionRef", outputRef))));
+        MediaNativeLifecycleFeedRecord projected = MediaNativeLifecycleFeedRecord.fromInternal(completedSource, redactor);
+        String outputAlias = redactor.redact("output-version", outputRef);
+        Map<String, Object> nestedResult = new java.util.LinkedHashMap<>(Map.of(
+                "kind", "DELIVERY_PACKAGE", "artifactVersionRef", outputAlias));
+        Map<String, Object> nestedTranscode = new java.util.LinkedHashMap<>(Map.of(
+                "operationRef", "media.deliver.transcode", "artifactType", "DELIVERY_PACKAGE",
+                "result", nestedResult));
+        Map<String, Object> completedData = new java.util.LinkedHashMap<>(projected.data());
+        completedData.put("transcodeResult", nestedTranscode);
+
+        MediaNativeLifecycleFeedRecord defensiveCopy =
+                new MediaNativeLifecycleFeedRecord(1, projected.event(), completedData);
+        nestedResult.put("artifactVersionRef", "raw-artifact-version");
+
+        Map<?, ?> frozenTranscode = (Map<?, ?>) defensiveCopy.data().get("transcodeResult");
+        Map<?, ?> frozenResult = (Map<?, ?>) frozenTranscode.get("result");
+        assertThat(frozenResult.get("artifactVersionRef")).isEqualTo(outputAlias);
     }
 
     @Test

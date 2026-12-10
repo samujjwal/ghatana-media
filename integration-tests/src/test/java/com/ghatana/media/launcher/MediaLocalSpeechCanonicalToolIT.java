@@ -6,7 +6,8 @@ import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
 import com.ghatana.agent.framework.tools.ToolExecutionResult;
 import com.ghatana.agent.framework.tools.ToolExecutionStatus;
 import com.ghatana.agent.framework.tools.ToolTransport;
-import com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory;
+import com.ghatana.audio.video.tools.MediaAgentToolHost;
+import com.ghatana.audio.video.tools.MediaJobSubmissionContext;
 import com.ghatana.audio.video.tools.MediaToolExecutionBinder;
 import com.ghatana.audio.video.tools.MediaToolExecutionBinder.ClaimResult;
 import com.ghatana.audio.video.tools.MediaToolExecutionBinder.InvocationLedger;
@@ -36,7 +37,13 @@ import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.stt.local.PcmWav;
 import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.ghatana.tools.testing.EventloopTestBase;
+import com.ghatana.toolruntime.DefaultToolExecutor;
+import com.ghatana.toolruntime.ToolExecutionMonitor;
+import com.ghatana.toolruntime.ToolPolicyDecision;
+import com.ghatana.toolruntime.ToolPolicyEvaluator;
+import com.ghatana.toolruntime.approval.ApprovalGateway;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
+import io.activej.promise.Promise;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -190,7 +197,8 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                      MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
                      MediaLifecyclePublisher.disabled(), List.of(stt, tts),
                      List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority,
-                     transcriptStore, Clock.systemUTC())) {
+                     transcriptStore, Clock.systemUTC());
+             var tools = newMediaToolRuntime()) {
 
             MediaArtifact source = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-1");
             MediaArtifact unregistered = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-2");
@@ -211,18 +219,18 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             assertThat(record.revoked()).isFalse();
 
             var profile = stt.speechToTextProfile().orElseThrow();
-            var bridge = new MediaToolJobBridge(new WorkspaceBoundTestSubmissionPort(runtime, WORKSPACE), "test",
+            var bridge = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "test",
                     new MediaToolJobBridge.SpeechProfilePin(profile.profileId(), profile.profileVersion(),
                             profile.configurationDigest()), Duration.ofMinutes(5),
                     Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT, governance()))
                     .withSupportedTtsEncodings(tts.supportedEncodings());
-            var factory = new AudioVideoToolHandlerFactory(new MediaToolExecutionBinder(new MemoryLedger(),
+            var host = new MediaAgentToolHost(tools, new MediaToolExecutionBinder(new MemoryLedger(),
                     bridge.readback(), (p, id) -> p.tenantId().equals(id.tenantId())
-                            && p.principalId().equals(id.callerAgentId())), bridge);
+                            && p.principalId().equals(id.callerAgentId())), bridge, mediaToolContracts());
             var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now());
 
             // ---- speech-to-text tool: real whisper.cpp, canonical admission, fenced commit, transcript store ----
-            ToolExecutionResult stto = runTool(factory, caller, "av.speech-to-text", Map.of(
+            ToolExecutionResult stto = runTool(host, caller, "av.speech-to-text", Map.of(
                     "audioSource", Map.of("mediaArtifactId", source.artifactId()), "languageCode", "en-US",
                     "sourceArtifactVersion", source.version().value()));
             assertThat(stto.status()).as("STT tool result: %s / %s", stto.status(), stto.failure())
@@ -250,14 +258,14 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             assertThat(transcript.draft().segments()).isEmpty();
 
             // ---- STT rights gate stays closed for a source with no registered rights ----
-            ToolExecutionResult denied = runTool(factory, caller, "av.speech-to-text", Map.of(
+            ToolExecutionResult denied = runTool(host, caller, "av.speech-to-text", Map.of(
                     "audioSource", Map.of("mediaArtifactId", unregistered.artifactId()), "languageCode", "en-US",
                     "sourceArtifactVersion", unregistered.version().value()));
             assertThat(denied.status()).isEqualTo(ToolExecutionStatus.FAILED);
             assertThat(denied.failure().code()).isEqualTo("MEDIA_NOT_ADMITTED");
 
             // ---- text-to-speech tool: real Kokoro through the same canonical job path ----
-            ToolExecutionResult ttso = runTool(factory, caller, "av.text-to-speech", Map.of(
+            ToolExecutionResult ttso = runTool(host, caller, "av.text-to-speech", Map.of(
                     "text", "Local speech, on this machine.", "voiceId", "af_heart", "audioEncoding", "LINEAR16",
                     "sourceArtifactId", source.artifactId(), "sourceArtifactVersion", source.version().value()));
             var ttsJob = jobStore.list(TENANT, 100).stream()
@@ -304,7 +312,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             Map<String, Object> mp3Input = new HashMap<>(Map.of(
                     "text", "Encoding check, as an MP3 file.", "voiceId", "af_heart",
                     "sourceArtifactId", source.artifactId(), "sourceArtifactVersion", source.version().value()));
-            ToolExecutionResult mp3 = runTool(factory, caller, "av.text-to-speech", mp3Input); // default MP3
+            ToolExecutionResult mp3 = runTool(host, caller, "av.text-to-speech", mp3Input); // default MP3
             if (tts.supportedEncodings().contains("MP3")) {
                 assertThat(mp3.status()).as("MP3 tool result: %s / %s", mp3.status(), mp3.failure())
                         .isEqualTo(ToolExecutionStatus.SUCCESS);
@@ -332,7 +340,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
             // ---- input the provider can prove it never acted on (a pitch shift Kokoro cannot do) is a typed
             //      no-effect failure of the job, never an endless OUTCOME_UNKNOWN ----
-            ToolExecutionResult pitch = runTool(factory, caller, "av.text-to-speech", Map.of(
+            ToolExecutionResult pitch = runTool(host, caller, "av.text-to-speech", Map.of(
                     "text", "Pitch check.", "voiceId", "af_heart", "audioEncoding", "LINEAR16", "pitch", 5.0,
                     "sourceArtifactId", source.artifactId(), "sourceArtifactVersion", source.version().value()));
             assertThat(pitch.status()).as("pitch refusal: %s / %s", pitch.status(), pitch.failure())
@@ -341,7 +349,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
             // ---- an encoding the host's profile cannot honour is refused before any job exists ----
             if (!tts.supportedEncodings().contains("OGG_OPUS")) {
-                ToolExecutionResult ogg = runTool(factory, caller, "av.text-to-speech", Map.of(
+                ToolExecutionResult ogg = runTool(host, caller, "av.text-to-speech", Map.of(
                         "text", "Encoding check.", "voiceId", "af_heart", "audioEncoding", "OGG_OPUS",
                         "sourceArtifactId", source.artifactId(), "sourceArtifactVersion", source.version().value()));
                 assertThat(ogg.status()).isEqualTo(ToolExecutionStatus.FAILED);
@@ -456,7 +464,8 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                     MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
                     MediaLifecyclePublisher.disabled(), List.of(stt, vision, multimodal),
                     List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority,
-                    transcriptStore, Clock.systemUTC())) {
+                    transcriptStore, Clock.systemUTC());
+                 var tools = newMediaToolRuntime()) {
                 String metadata = "{\"sourceClockId\":\"fixture-clock\","
                         + "\"sourceClockMappingEvidenceRef\":\"fixture-clock-evidence\","
                         + "\"sourceClockTicksPerSecond\":1,\"sourceDurationTicks\":10}";
@@ -496,26 +505,23 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                         Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT, governance,
                                 com.ghatana.media.runtime.MediaRuntimeContracts.JobType.VISION, governance,
                                 com.ghatana.media.runtime.MediaRuntimeContracts.JobType.MULTIMODAL, governance));
-                var factory = new AudioVideoToolHandlerFactory(new MediaToolExecutionBinder(new MemoryLedger(),
+                var host = new MediaAgentToolHost(tools, new MediaToolExecutionBinder(new MemoryLedger(),
                         bridge.readback(), (p, id) -> p.tenantId().equals(id.tenantId())
-                                && p.principalId().equals(id.callerAgentId())), bridge);
+                                && p.principalId().equals(id.callerAgentId())), bridge, mediaToolContracts());
                 var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL,
                         Instant.now());
 
-                // ---- rights PROCESSING stays required: an unregistered source is refused, nothing runs ----
-                ToolExecutionResult denied = runTool(factory, caller, "av.multimodal-inference", Map.of(
-                        "mediaArtifactId", unregistered.artifactId(), "languageCode", "en-US",
-                        "sourceArtifactVersion", unregistered.version().value()));
-                System.out.println("LOCAL_MULTIMODAL_UNREGISTERED_SOURCE status=" + denied.status()
-                        + " failure=" + denied.failure());
-                assertThat(denied.status()).isIn(ToolExecutionStatus.FAILED, ToolExecutionStatus.DENIED);
-                assertThat(String.valueOf(denied.failure())).contains("MEDIA_");
+                // ---- exact canonical input stays NOT_ADMITTED before the Media port, even for a source without
+                //      rights; this host boundary does not bypass Media's owner resolvers or runtime admission ----
+                ToolExecutionResult unregisteredResult = runTool(host, caller, "av.multimodal-inference",
+                        canonicalMultimodalInput(unregistered));
+                assertThat(unregisteredResult.status()).isEqualTo(ToolExecutionStatus.FAILED);
+                assertThat(unregisteredResult.failure().code()).isEqualTo("MULTIMODAL_NOT_ADMITTED");
+                assertThat(jobStore.list(TENANT, 100)).as("unadmitted source creates no jobs").isEmpty();
 
-                // ---- registered rights pass, but mapped multimodal work remains NOT_ADMITTED ----
-                ToolExecutionResult result = runTool(factory, caller, "av.multimodal-inference", Map.of(
-                        "mediaArtifactId", source.artifactId(), "languageCode", "en-US",
-                        "enableTranscription", true, "enableVisionAnalysis", true,
-                        "sourceArtifactVersion", source.version().value()));
+                // ---- registered rights do not substitute for the missing cross-modal result/profile authorities ----
+                ToolExecutionResult result = runTool(host, caller, "av.multimodal-inference",
+                        canonicalMultimodalInput(source));
                 assertThat(result.status()).as("multimodal tool result: %s / %s", result.status(), result.failure())
                         .isEqualTo(ToolExecutionStatus.FAILED);
                 assertThat(result.failure().code()).isEqualTo("MULTIMODAL_NOT_ADMITTED");
@@ -551,15 +557,72 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
     // ---- helpers ----
 
-    private ToolExecutionResult runTool(AudioVideoToolHandlerFactory factory,
+    private ToolExecutionResult runTool(MediaAgentToolHost host,
                                         MediaSourceAuthorizationContracts.AuthenticatedPrincipal caller,
                                         String toolId, Map<String, Object> input) {
         ToolExecutionEnvelope envelope = ToolExecutionEnvelope.of(toolId, "1.0.0", PRINCIPAL, null, TENANT,
                 ToolActionClass.CALL_EXTERNAL, "1.0", input);
-        ToolContract contract = new ToolContract(toolId, "1.0.0", "test", "test", envelope.actionClass(), false, true,
-                Map.of(), Map.of(), Set.of(), ToolTransport.IN_PROCESS, null, Map.of());
-        return runPromise(() -> factory.createAuthenticated(toolId).handle(envelope, contract, caller),
+        return runPromise(() -> host.execute(envelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")),
                 Duration.ofMinutes(6));
+    }
+
+    private static DefaultToolExecutor newMediaToolRuntime() {
+        ApprovalGateway approvals = new ApprovalGateway() {
+            @Override
+            public Promise<Boolean> requiresApproval(String tenantId, String agentId, String actionType) {
+                return Promise.of(false);
+            }
+
+            @Override
+            public Promise<ApprovalSubmission> requestApproval(
+                    String tenantId, String agentId, String actionType, Object context) {
+                return Promise.ofException(new IllegalStateException("unexpected approval request in test"));
+            }
+        };
+        ToolExecutionMonitor monitor = new ToolExecutionMonitor() {
+            @Override
+            public Promise<Void> record(String tenantId, String agentId, String toolName,
+                                        Duration duration, long outputBytes, boolean success) {
+                return Promise.complete();
+            }
+
+            @Override
+            public Promise<com.ghatana.toolruntime.ToolExecutionStats> getStats(String tenantId, String toolName) {
+                return Promise.ofException(new UnsupportedOperationException("statistics are not used by this fixture"));
+            }
+        };
+        ToolPolicyEvaluator policy = (policyName, request) ->
+                Promise.of(new ToolPolicyDecision.Allowed(policyName));
+        return new DefaultToolExecutor(approvals, monitor, policy);
+    }
+
+    private static Map<String, ToolContract> mediaToolContracts() {
+        var contracts = new java.util.LinkedHashMap<String, ToolContract>();
+        for (String toolId : List.of(
+                com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory.TOOL_ID_STT,
+                com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory.TOOL_ID_TTS,
+                com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory.TOOL_ID_VISION,
+                com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL)) {
+            contracts.put(toolId, new ToolContract(toolId, "1.0.0", toolId, "Media agent tool",
+                    ToolActionClass.CALL_EXTERNAL, false, true, Map.of(), Map.of(), Set.of(),
+                    ToolTransport.IN_PROCESS, null, Map.of()));
+        }
+        return Map.copyOf(contracts);
+    }
+
+    private static Map<String, Object> canonicalMultimodalInput(MediaArtifact source) {
+        return Map.of(
+                "input1", Map.of("artifactType", "authorized-media-artifacts",
+                        "payload", Map.of("artifactId", source.artifactId(), "versionId", source.versionId(),
+                                "declaredMediaType", source.contentType(), "declaredByteLength", source.sizeBytes())),
+                "input2", Map.of("artifactType", "analysis-request",
+                        "payload", Map.of("dimensions", List.of("dimension-ref-a", "dimension-ref-b"),
+                                "criteria", Map.of("subjectRefs", List.of("subject-version-ref-1"),
+                                        "analysisMethodRef", "analysis-method-ref-1",
+                                        "profileRef", "profile-version-ref-1",
+                                        "configurationDigest", "sha256:" + "a".repeat(64),
+                                        "purposeRef", "purpose-ref-1"))));
     }
 
     private static final class MemoryLedger implements InvocationLedger {
@@ -598,31 +661,6 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 "sourceDurationTicks", samples)), key, caller, key + "-origin", WORKSPACE);
         runtime.appendChunk(TENANT, PRINCIPAL, upload.uploadId(), 0, wav);
         return runtime.completeUpload(TENANT, PRINCIPAL, upload.uploadId());
-    }
-
-    /** Test host seam: carries the source's already persisted workspace into canonical job admission. */
-    private static final class WorkspaceBoundTestSubmissionPort
-            implements com.ghatana.audio.video.tools.MediaJobSubmissionPort {
-        private final MediaRuntime runtime;
-        private final String workspaceId;
-
-        private WorkspaceBoundTestSubmissionPort(MediaRuntime runtime, String workspaceId) {
-            this.runtime = runtime;
-            this.workspaceId = workspaceId;
-        }
-
-        @Override
-        public com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob submit(
-                com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest request,
-                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
-            return runtime.submit(request, authenticated, workspaceId);
-        }
-
-        @Override
-        public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob> findByRequestId(
-                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String requestId) {
-            return runtime.jobByRequestId(requestId, authenticated);
-        }
     }
 
     /** Mirrors the artifact store's durable admission record for the fixture upload (as the existing STT IT does). */

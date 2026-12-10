@@ -110,7 +110,7 @@ class MediaCanonicalProjectListHttpTest {
             assertThat(records).hasSize(1);
             assertThat(records.getFirst()).containsEntry("projectId", allowed.projectId());
             assertThat(listed.body()).doesNotContain(denied.projectId());
-            assertThat(gateway.resolveCalls).isEqualTo(1);
+            assertThat(gateway.resolveCalls).isEqualTo(2);
             assertThat(auditSink.decisions).hasSize(2);
             assertThat(auditSink.decisions).allSatisfy(decision -> {
                 assertThat(decision.context().actionClass()).isEqualTo("READ");
@@ -127,7 +127,7 @@ class MediaCanonicalProjectListHttpTest {
             HttpResponse<String> nextRequest = send(base, "GET", "/api/v1/projects?workspaceId=" + WORKSPACE,
                     null, TENANT, clock);
             assertThat(nextRequest.statusCode()).isEqualTo(200);
-            assertThat(gateway.resolveCalls).isEqualTo(2);
+            assertThat(gateway.resolveCalls).isEqualTo(4);
         } finally {
             server.stop(0);
             projectRuntime.close();
@@ -348,6 +348,40 @@ class MediaCanonicalProjectListHttpTest {
     }
 
     @Test
+    void membershipRevisionChangeBeforePageReleaseReturnsNoRowsOrContinuation(@TempDir Path directory)
+            throws Exception {
+        TestClock clock = currentClock();
+        String principalId = principalId();
+        ManagedStore store = new ManagedStore();
+        Actor actor = new Actor(TENANT, principalId);
+        ProjectTimelineEngine engine = new ProjectTimelineEngine(store);
+        Project project = engine.createProject(actor, WORKSPACE, "Visible project", "create-visible").project();
+        store.replaceConfirmedSelection(actor, WORKSPACE);
+        RecordingAuditSink auditSink = new RecordingAuditSink();
+        MediaSharedPolicyRuntime policyRuntime = policyRuntime(directory, List.of(
+                policyRule("allow-visible", "ALLOW", attributes(principalId, project, clock))), auditSink);
+        MediaRuntime runtime = mediaRuntime(directory);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store);
+        AllowedGateway gateway = new AllowedGateway(clock);
+        gateway.membershipRevisionOnSecondResolve = "membership-revoked-during-page";
+        HttpServer server = server(runtime, projectRuntime, policyRuntime, gateway, clock);
+        try {
+            HttpResponse<String> response = send(base(server), "GET",
+                    "/api/v1/projects?workspaceId=" + WORKSPACE, null, TENANT, clock);
+            assertThat(response.statusCode()).isEqualTo(403);
+            assertThat(response.body()).contains("ACCESS_DENIED");
+            assertThat(response.body()).doesNotContain(project.projectId(), "records", "nextPageToken");
+            assertThat(gateway.resolveCalls).isEqualTo(2);
+            assertThat(auditSink.decisions).hasSize(1);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            runtime.close();
+            policyRuntime.close();
+        }
+    }
+
+    @Test
     void listAssertsPreferenceAndReturnsEmptyUnknownForUnavailableMembershipOrPolicy(@TempDir Path directory)
             throws Exception {
         TestClock clock = currentClock();
@@ -453,7 +487,10 @@ class MediaCanonicalProjectListHttpTest {
         OidcAccessTokenVerifier verifier = verifier(clock);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", new MediaSecurityFilter(handler, "production",
-                Map.of("MEDIA_API_KEY", "test-only"), clock, verifier));
+                Map.of(OidcConfig.REQUIRED, "true",
+                        OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                        OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE,
+                        "MEDIA_API_KEY", "test-only"), clock, verifier));
         server.start();
         return server;
     }
@@ -609,6 +646,7 @@ class MediaCanonicalProjectListHttpTest {
         private int resolveCalls;
         private AuthGatewayClient.MembershipDecision selectionDecision = AuthGatewayClient.MembershipDecision.ALLOWED;
         private AuthGatewayClient.MembershipDecision directDecision = AuthGatewayClient.MembershipDecision.ALLOWED;
+        private String membershipRevisionOnSecondResolve;
         private AllowedGateway(Clock clock) { this.clock = clock; }
         @Override public boolean isEnabled() { return true; }
         @Override public Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
@@ -619,8 +657,10 @@ class MediaCanonicalProjectListHttpTest {
                         directDecision, null, List.of(), null, null));
             }
             Instant now = clock.instant();
+            String revision = membershipRevisionOnSecondResolve != null && resolveCalls == 2
+                    ? membershipRevisionOnSecondResolve : MEMBERSHIP_REVISION;
             return Optional.of(new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(directDecision,
-                    MEMBERSHIP_REVISION, request.requestedScopes(), now, now.plusSeconds(120)));
+                    revision, request.requestedScopes(), now, now.plusSeconds(120)));
         }
         @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
                 AuthGatewayClient.ContinuationCreateRequest request) {

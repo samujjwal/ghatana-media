@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -385,6 +386,71 @@ class MediaSharedPolicyRuntimeTest {
     }
 
     @Test
+    void jobReconciliationPolicyMustBindExactOperationJobPermissionAndPurpose(@TempDir Path directory)
+            throws Exception {
+        String broad = """
+                {"schemaVersion":"media.policy-snapshot.v1","source":"test-policy-fixture","version":"%s",
+                 "rules":[{"id":"broad-job-reconcile","name":"broad job reconcile","priority":1,
+                 "applicableActionClasses":["WRITE_IRREVERSIBLE"],"applicableCriticalities":["HIGH"],
+                 "tenantScopes":["tenant-a"],"decision":"ALLOW","conditions":{
+                 "actorPrincipalId":"principal-a","operation":"%s","policyTargetType":"MEDIA_JOB",
+                 "policyTargetId":"job-a"},"enabled":true}]}
+                """.formatted(VERSION, MediaSharedJobReconciliationPolicy.OPERATION);
+        RecordingAuditSink sink = new RecordingAuditSink();
+
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, broad), List.of(sink)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("tenant, principal, operation, permission, purpose, and exact job");
+        assertThat(sink.closeCount()).isZero();
+    }
+
+    @Test
+    void jobReconciliationPolicyResolvesExactCurrentScopeAndDeniesAnotherJob(@TempDir Path directory)
+            throws Exception {
+        String exact = """
+                {"schemaVersion":"media.policy-snapshot.v1","source":"test-policy-fixture","version":"%s",
+                 "rules":[{"id":"exact-job-reconcile","name":"exact job reconcile","priority":1,
+                 "applicableActionClasses":["WRITE_IRREVERSIBLE"],"applicableCriticalities":["HIGH"],
+                 "tenantScopes":["tenant-a"],"decision":"ALLOW","conditions":{
+                 "actorPrincipalId":"principal-a","operation":"%s","policyTargetType":"MEDIA_JOB",
+                 "policyTargetId":"job-a","jobId":"job-a","permission":"%s","purpose":"%s"},
+                 "enabled":true}]}
+                """.formatted(VERSION, MediaSharedJobReconciliationPolicy.OPERATION,
+                        MediaSharedJobReconciliationPolicy.PERMISSION, MediaSharedJobReconciliationPolicy.PURPOSE);
+        RecordingAuditSink sink = new RecordingAuditSink();
+        MediaSharedPolicyRuntime sharedPolicy = MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, exact), List.of(sink)).orElseThrow();
+        var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                "tenant-a", "principal-a", Clock.systemUTC().instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+
+        try (sharedPolicy) {
+            MediaSharedJobReconciliationPolicy policy = new MediaSharedJobReconciliationPolicy(
+                    sharedPolicy, Clock.systemUTC());
+            var allowed = policy.requireCurrent(authenticated, "job-a", "reconcile-a", VERSION);
+            assertThat(allowed.policyVersion()).isEqualTo(VERSION);
+            assertThat(allowed.decisionId()).isNotBlank();
+            assertThat(sink.lastDecision().context().correlationId()).isEqualTo("reconcile-a");
+
+            assertThatThrownBy(() -> policy.requireCurrent(authenticated, "job-b", "reconcile-a", VERSION))
+                    .isInstanceOf(MediaSharedJobReconciliationPolicy.DeniedException.class);
+            assertThat(sink.recordCount()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void jobReconciliationPolicyWithoutPinnedSharedRuntimeIsUnavailable() {
+        var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                "tenant-a", "principal-a", Clock.systemUTC().instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+        MediaSharedJobReconciliationPolicy policy = new MediaSharedJobReconciliationPolicy(null, Clock.systemUTC());
+
+        assertThatThrownBy(() -> policy.requireCurrent(authenticated, "job-a", "reconcile-a", null))
+                .isInstanceOf(MediaSharedJobReconciliationPolicy.UnavailableException.class);
+    }
+
+    @Test
     void mediaRuntimeStopsPolicyAdaptersBeforeClosingTheSharedEngineAndAuditSink(@TempDir Path directory)
             throws Exception {
         List<String> closeOrder = new ArrayList<>();
@@ -475,14 +541,18 @@ class MediaSharedPolicyRuntimeTest {
         private final AtomicInteger records = new AtomicInteger();
         private final AtomicInteger closes = new AtomicInteger();
         private final AtomicBoolean ready = new AtomicBoolean(true);
+        private final AtomicReference<com.ghatana.governance.PolicyDecisionRecord> lastDecision =
+                new AtomicReference<>();
 
         @Override public CompletableFuture<Void> record(com.ghatana.governance.PolicyDecisionRecord decision) {
             records.incrementAndGet();
+            lastDecision.set(decision);
             return CompletableFuture.completedFuture(null);
         }
 
         int recordCount() { return records.get(); }
         int closeCount() { return closes.get(); }
+        com.ghatana.governance.PolicyDecisionRecord lastDecision() { return lastDecision.get(); }
         void setReady(boolean value) { ready.set(value); }
         @Override public boolean auditReady() { return ready.get(); }
         @Override public void close() { closes.incrementAndGet(); }

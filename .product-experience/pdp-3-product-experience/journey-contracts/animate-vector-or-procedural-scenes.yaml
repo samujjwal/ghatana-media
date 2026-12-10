@@ -18,6 +18,78 @@ actors:
 channels:
   - media.channel.web
 channelBindingState: "PDP-3 binding registry records source references and explicit UNBOUND dispositions; exact channel equivalence and runtime admission remain pending (NOT_ADMITTED)."
+pdp1ResultEvidence:
+  status: SOURCE_BOUND_DEFINITION_ONLY; J12_CANONICAL_COMPOSITED_VIDEO_BINDING;
+    RUNTIME_NOT_ADMITTED
+  sourceRefs:
+    - .product-experience/decision-log.md#PXD-298
+    - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-animation-output-output-composited-video
+    - .product-experience/pdp-0-product-truth/capabilities.yaml#media.animation.output.output.composited-video
+    - launcher/src/main/java/com/ghatana/media/launcher/MediaDevAnimationRuntime.java
+    - launcher/src/main/java/com/ghatana/media/launcher/MediaDevAnimationRoutes.java
+    - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java#canonicalCompositedVideoJobPersistsExactResultAndOutputAcrossLauncherRestart
+  canonicalOperationBinding:
+    status: SOURCE_BOUND_TECHNICAL_BINDING_ONLY; INDEPENDENT_PDP_REVIEW_AND_RUNTIME_ADMISSION_OPEN
+    decisionRef: .product-experience/decision-log.md#PXD-298
+    journeyOutcomeRef: .product-experience/pdp-3-product-experience/journey-contracts/animate-vector-or-procedural-scenes.yaml#terminalSuccess
+    operationRef: media.operation.capability.media-animation-output-output-composited-video
+    operationVersion: 1
+    operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-animation-output-output-composited-video
+    request:
+      route: POST /dev/v1/projects/{projectId}/revisions/{revisionId}/animation-output
+      contextBinding: Exact authenticated tenant, principal, current workspace and project revision; the revision's attached scene source must equal input1.
+      input1:
+        artifactType: versioned-animation-scene
+        exactReference: artifactId@versionId
+        declaredMediaType: application/json
+        scene:
+          width: 320
+          height: 180
+          background: '#101828'
+          fps: { numerator: 24, denominator: 1 }
+          frameCount: 48
+          assets: []
+          shapes:
+            - id: moving-box
+              primitive: RECTANGLE
+              x: 20
+              y: 64
+              width: 42
+              height: 36
+              color: '#FFB020'
+              keyframes:
+                - { frame: 0, x: 0, y: 0, scaleX: 1, scaleY: 1, opacity: 1, easing: LINEAR }
+                - { frame: 47, x: 180, y: 12, scaleX: 1, scaleY: 1, opacity: 1, easing: LINEAR }
+      input2:
+        artifactType: requested-output-profile
+        profileRef: media.dev.animation.j12-h264-320x180-24fps-48f@1
+        configuration: 320x180, 48 frames, 24/1 fps, H.264/libx264, MP4, yuv420p,
+          BT.709 TV range, CRF 14; exact FFmpeg and ffprobe versions are included in
+          the accepted profile configuration digest.
+      parameters: {}
+    successResult:
+      outcome: SUCCEEDED
+      outputCount: 1
+      output:
+        artifactType: declared-animation-output-artifact
+        exactReference: artifactId@versionId
+        declaredMediaType: video/mp4
+        integrity: Exact byte length and SHA-256 from the canonical result and immutable content readback.
+      provenance:
+        operationRef: media.operation.capability.media-animation-output-output-composited-video
+        sourceRef: Exact input1 artifactId@versionId
+        profileRef: media.dev.animation.j12-h264-320x180-24fps-48f@1
+      stateClaims: { implementation: UNKNOWN, qualification: NOT_EVALUATED, runtimeAvailability: UNKNOWN }
+    nonSuccess:
+      REJECTED: No output claims.
+      UNKNOWN_OUTCOME: No output claims; reconcile the same requestId/job before any retry.
+    authorityBoundary: Current source-read and PROCESSING rights, project/workspace policy,
+      and canonical job authority are checked at their effect boundaries. Isolated TEST
+      fixtures do not supply production rights or admission.
+    executionAdmission: NOT_ADMITTED
+  acceptanceBoundary: This binding selects one deterministic J12 output path. It does not
+    accept the broader PDP-3 journey, bind its unresolved screen actions/states/channels,
+    establish real owner rights, qualify the renderer/profile, or admit production runtime.
 preconditions:
   - Animation controls and exact timing/export subset are declared.
 steps:

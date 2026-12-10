@@ -11,7 +11,13 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeInputVersionRef;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -75,6 +82,13 @@ final class MediaDevAnimationRuntime {
     static final String KIND_VIDEO = "ANIMATION_RENDER_VIDEO";
     static final String KIND_MANIFEST = "ANIMATION_RENDER_MANIFEST";
     static final String LANE = "animation.render";
+    static final String COMPOSITED_VIDEO_OPERATION =
+            "media.operation.capability.media-animation-output-output-composited-video";
+    static final String COMPOSITED_VIDEO_LANE = "animation.composited-video.v1";
+    static final String COMPOSITED_VIDEO_PROFILE_ID = "media.dev.animation.j12-h264-320x180-24fps-48f";
+    static final String COMPOSITED_VIDEO_PROFILE_VERSION = "1";
+    static final String COMPOSITED_VIDEO_PROFILE_ID_ENV = "MEDIA_ANIMATION_OUTPUT_PROFILE_ID";
+    static final String COMPOSITED_VIDEO_PROFILE_VERSION_ENV = "MEDIA_ANIMATION_OUTPUT_PROFILE_VERSION";
     static final int DEFAULT_CRF = 14;
     static final int MIN_CRF = 10;
     static final int MAX_CRF = 30;
@@ -89,7 +103,8 @@ final class MediaDevAnimationRuntime {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final List<String> LINEAGE_KEYS = List.of("animationSchema", "scope", "kind", "requestId", "specSha256",
             "frameSetSha256", "frameCount", "width", "height", "fps", "sources", "parent", "siblings", "encoder",
-            "rightsDecision", "resultSha256", "claims");
+            "rightsDecision", "resultSha256", "claims", "operationRef", "executionLane", "operationBinding",
+            "canonicalJobId");
 
     static {
         // The renderer uses java.awt only for off-screen rasters; never touch a display.
@@ -143,9 +158,13 @@ final class MediaDevAnimationRuntime {
      * the first {@code source}/{@code parent} of the video so downstream rights checks and erasure follow it; it never
      * replaces the PROCESSING check of any image asset.
      */
-    record RenderRequest(String requestId, Object spec, int crf, MediaArtifact anchor) {
+    record RenderRequest(String requestId, Object spec, int crf, MediaArtifact anchor, OperationBinding operation) {
         RenderRequest(String requestId, Object spec, int crf) {
-            this(requestId, spec, crf, null);
+            this(requestId, spec, crf, null, null);
+        }
+
+        RenderRequest(String requestId, Object spec, int crf, MediaArtifact anchor) {
+            this(requestId, spec, crf, anchor, null);
         }
 
         RenderRequest {
@@ -155,6 +174,40 @@ final class MediaDevAnimationRuntime {
             }
         }
     }
+
+    /** Exact project/input/profile correspondence for the DEV_ONLY P1 composited-video operation. */
+    record OperationBinding(String projectId, String projectRevisionId, String sceneArtifactId,
+                            String sceneVersionId, String sceneSha256, String profileId, String profileVersion,
+                            String profileConfigurationDigest, String canonicalJobId) {
+        OperationBinding {
+            projectId = MediaDevDubSupport.boundedId(projectId, "projectId");
+            projectRevisionId = MediaDevDubSupport.boundedId(projectRevisionId, "projectRevisionId");
+            sceneArtifactId = MediaDevDubSupport.boundedId(sceneArtifactId, "sceneArtifactId");
+            sceneVersionId = MediaDevDubSupport.boundedId(sceneVersionId, "sceneVersionId");
+            if (sceneSha256 == null || !sceneSha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("sceneSha256 must be a lowercase SHA-256 digest");
+            }
+            profileId = MediaDevDubSupport.boundedId(profileId, "profileId");
+            profileVersion = MediaDevDubSupport.boundedId(profileVersion, "profileVersion");
+            if (profileConfigurationDigest == null
+                    || !profileConfigurationDigest.matches("sha256:[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("profileConfigurationDigest must be sha256:<64 lowercase hex>");
+            }
+            canonicalJobId = MediaDevDubSupport.boundedId(canonicalJobId, "canonicalJobId");
+        }
+
+        Map<String, Object> lineage() {
+            return Map.of("operationRef", COMPOSITED_VIDEO_OPERATION,
+                    "executionLane", COMPOSITED_VIDEO_LANE,
+                    "project", Map.of("projectId", projectId, "revisionId", projectRevisionId),
+                    "scene", Map.of("artifactId", sceneArtifactId, "versionId", sceneVersionId,
+                            "sha256", sceneSha256),
+                    "profile", Map.of("profileId", profileId, "profileVersion", profileVersion,
+                            "configurationDigest", profileConfigurationDigest));
+        }
+    }
+
+    record VersionedScene(MediaArtifact artifact, Object spec) { }
 
     /** Both registered artifacts of one render plus the manifest read back from the stored manifest artifact. */
     record Render(MediaArtifact video, MediaArtifact manifest, Map<String, Object> manifestDocument,
@@ -170,11 +223,29 @@ final class MediaDevAnimationRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevProjectTimelineRuntime projects;
+    private final String outputProfileId;
+    private final String outputProfileVersion;
     private final ConcurrentMap<String, MediaDevRenderCancellation> inFlight = new ConcurrentHashMap<>();
     private volatile String ffmpegVersion;
+    private volatile String ffprobeVersion;
 
     MediaDevAnimationRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
                              MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger) {
+        this(runtime, ffmpeg, ffprobe, rights, registrar, ledger, null);
+    }
+
+    MediaDevAnimationRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
+                             MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                             MediaDevProjectTimelineRuntime projects) {
+        this(runtime, ffmpeg, ffprobe, rights, registrar, ledger, projects,
+                COMPOSITED_VIDEO_PROFILE_ID, COMPOSITED_VIDEO_PROFILE_VERSION);
+    }
+
+    MediaDevAnimationRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
+                             MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                             MediaDevProjectTimelineRuntime projects, String outputProfileId,
+                             String outputProfileVersion) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         if (ffmpeg == null || ffprobe == null || !ffmpeg.isAbsolute() || !ffprobe.isAbsolute()) {
             throw new IllegalArgumentException("ffmpeg and ffprobe must be absolute paths");
@@ -184,16 +255,160 @@ final class MediaDevAnimationRuntime {
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.projects = projects;
+        this.outputProfileId = MediaDevDubSupport.boundedId(outputProfileId, "outputProfileId");
+        this.outputProfileVersion = MediaDevDubSupport.boundedId(outputProfileVersion, "outputProfileVersion");
     }
 
     /** Null when no absolute FFmpeg and FFprobe pair is configured; tools are never resolved through PATH. */
     static MediaDevAnimationRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                             RightsConsentResolver rights, MediaDevRequestLedger ledger) {
+        return compose(runtime, environment, rights, ledger, null);
+    }
+
+    static MediaDevAnimationRuntime compose(MediaRuntime runtime, Map<String, String> environment,
+                                            RightsConsentResolver rights, MediaDevRequestLedger ledger,
+                                            MediaDevProjectTimelineRuntime projects) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
         if (ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) return null;
         return new MediaDevAnimationRuntime(runtime, Path.of(ffmpeg), Path.of(ffprobe), rights,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), ledger);
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), ledger, projects,
+                environment.getOrDefault(COMPOSITED_VIDEO_PROFILE_ID_ENV, COMPOSITED_VIDEO_PROFILE_ID),
+                environment.getOrDefault(COMPOSITED_VIDEO_PROFILE_VERSION_ENV, COMPOSITED_VIDEO_PROFILE_VERSION));
+    }
+
+    String outputProfileId() { return outputProfileId; }
+    String outputProfileVersion() { return outputProfileVersion; }
+
+    boolean supportsOutputProfile(String profileId, String profileVersion) {
+        return outputProfileId.equals(profileId) && outputProfileVersion.equals(profileVersion)
+                && COMPOSITED_VIDEO_PROFILE_ID.equals(outputProfileId)
+                && COMPOSITED_VIDEO_PROFILE_VERSION.equals(outputProfileVersion);
+    }
+
+    int outputProfileCrf() { return ((Number) outputProfileConfiguration().get("crf")).intValue(); }
+
+    /** The exact profile configuration hashed into the accepted job and consumed by renderer/probe checks. */
+    Map<String, Object> outputProfileConfiguration() {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("profileId", outputProfileId);
+        config.put("profileVersion", outputProfileVersion);
+        config.put("width", 320);
+        config.put("height", 180);
+        config.put("frameCount", 48);
+        config.put("fpsNumerator", 24);
+        config.put("fpsDenominator", 1);
+        config.put("codec", "h264");
+        config.put("encoder", "libx264");
+        config.put("container", "mp4");
+        config.put("pixelFormat", "yuv420p");
+        config.put("colorMatrix", COLOR_MATRIX);
+        config.put("range", "tv");
+        config.put("crf", DEFAULT_CRF);
+        config.put("ffmpegVersion", ffmpegVersion());
+        config.put("ffprobeVersion", ffprobeVersion());
+        return Map.copyOf(config);
+    }
+
+    /** Current source admission for an already registered scene and its exact image versions. */
+    List<CreativeInputVersionRef> preflightCanonicalInputs(
+            MediaDevProjectRenderRuntime.RegistrationContext context, VersionedScene scene) {
+        admit(context.tenantId(), scene.artifact(), "$.input1.payload");
+        MediaDevAnimationSpec.Parsed parsed = MediaDevAnimationSpec.parse(scene.spec());
+        List<ResolvedAsset> assets = resolveAssets(context, context.tenantId(), context.principalId(), parsed,
+                new MediaDevRenderCancellation());
+        List<CreativeInputVersionRef> inputs = new ArrayList<>();
+        inputs.add(new CreativeInputVersionRef("scene", "versioned-animation-scene", scene.artifact().artifactId(),
+                scene.artifact().versionId(), "sha256:" + scene.artifact().sha256(), scene.artifact().contentType(), ""));
+        for (ResolvedAsset asset : assets) {
+            inputs.add(new CreativeInputVersionRef("asset-" + asset.ref().id(), "source-image-artifact",
+                    asset.artifact().artifactId(), asset.artifact().versionId(), "sha256:" + asset.artifact().sha256(),
+                    asset.artifact().contentType(), ""));
+        }
+        return List.copyOf(inputs);
+    }
+
+    /** Resolves an immutable JSON scene only after exact workspace and current PROCESSING checks. */
+    VersionedScene readVersionedScene(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String artifactId, String versionId, String declaredMediaType,
+                                      Long declaredByteLength) {
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaArtifact artifact = runtime.artifact(context.tenantId(), context.principalId(), artifactId)
+                .filter(found -> found.versionId().equals(versionId))
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        requireSourceWorkspace(context, artifact);
+        if (!"application/json".equalsIgnoreCase(artifact.contentType())) {
+            throw new AnimationRefusedException(422, "ANIMATION_SCENE_MEDIA_TYPE_UNSUPPORTED",
+                    "the exact animation scene artifact must be application/json", Map.of());
+        }
+        if (declaredMediaType != null && !declaredMediaType.equalsIgnoreCase(artifact.contentType())) {
+            throw new AnimationRefusedException(409, "ANIMATION_SCENE_REFERENCE_MISMATCH",
+                    "declared scene media type does not match the exact registered artifact version", Map.of());
+        }
+        if (declaredByteLength != null && declaredByteLength.longValue() != artifact.sizeBytes()) {
+            throw new AnimationRefusedException(409, "ANIMATION_SCENE_REFERENCE_MISMATCH",
+                    "declared scene byte length does not match the exact registered artifact version", Map.of());
+        }
+        if (artifact.sizeBytes() > MAX_DOCUMENT_BYTES) {
+            throw new AnimationRefusedException(422, "ANIMATION_SCENE_TOO_LARGE",
+                    "the animation scene exceeds the byte ceiling", Map.of());
+        }
+        admit(context.tenantId(), artifact, "$.input1.payload");
+        ByteArrayOutputStream content = new ByteArrayOutputStream((int) artifact.sizeBytes());
+        try {
+            runtime.copyArtifactContent(context.tenantId(), context.principalId(), artifact.artifactId(),
+                    artifact.version(), content, MAX_DOCUMENT_BYTES)
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            byte[] bytes = content.toByteArray();
+            if (bytes.length != artifact.sizeBytes()
+                    || !artifact.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                throw new IOException("scene bytes do not match the exact registered artifact digest");
+            }
+            return new VersionedScene(artifact,
+                    JSON.readValue(bytes, new TypeReference<LinkedHashMap<String, Object>>() { }));
+        } catch (IOException | RuntimeException unreadable) {
+            if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) throw missing;
+            if (unreadable instanceof AnimationRefusedException refused) throw refused;
+            throw new AnimationRefusedException(422, "ANIMATION_SCENE_INVALID",
+                    "the exact scene artifact is not readable as bounded JSON", Map.of());
+        }
+    }
+
+    /** Requires the exact current owner project revision to contain this exact immutable scene version. */
+    void requireProjectSceneBinding(MediaDevProjectRenderRuntime.RegistrationContext context, String projectId,
+                                    String revisionId, String artifactId, String versionId) {
+        if (projects == null) {
+            throw new AnimationRefusedException(503, "ANIMATION_PROJECT_AUTHORITY_UNAVAILABLE",
+                    "the DEV_ONLY project revision authority is unavailable", Map.of());
+        }
+        try {
+            Project project = projects.project(context.tenantId(), context.principalId(), projectId);
+            if (!project.workspaceId().equals(context.workspaceId())
+                    || !project.ownerPrincipalId().equals(context.principalId())) {
+                throw new ProjectNotFoundException();
+            }
+            if (!project.headRevisionId().equals(revisionId)) {
+                throw new AnimationRefusedException(409, "ANIMATION_PROJECT_REVISION_STALE",
+                        "the selected project revision is no longer the current head", Map.of());
+            }
+            Revision revision = projects.revision(context.tenantId(), context.principalId(), projectId, revisionId);
+            boolean exactSceneInRevision = revision.timelines().stream()
+                    .flatMap(timeline -> timeline.graph().clips().stream())
+                    .anyMatch(clip -> new SourceVersion(artifactId, versionId).equals(clip.source()));
+            if (!revision.projectId().equals(projectId) || !revision.revisionId().equals(revisionId)
+                    || !exactSceneInRevision) {
+                throw new AnimationRefusedException(409, "ANIMATION_SCENE_NOT_IN_PROJECT_REVISION",
+                        "the exact scene version is not bound by the selected project revision", Map.of());
+            }
+        } catch (ProjectNotFoundException missing) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        } catch (AnimationRefusedException refusal) {
+            throw refusal;
+        } catch (RuntimeException unavailable) {
+            throw new AnimationRefusedException(503, "ANIMATION_PROJECT_AUTHORITY_UNAVAILABLE",
+                    "the exact project revision could not be confirmed", Map.of());
+        }
     }
 
     Map<String, Object> status() {
@@ -221,8 +436,13 @@ final class MediaDevAnimationRuntime {
         out.put("primitives", List.of("RECTANGLE", "ELLIPSE", "LINE", "RASTER_ASSET"));
         out.put("easings", List.of("LINEAR", "EASE_IN", "EASE_OUT", "EASE_IN_OUT"));
         out.put("text", "NOT_SUPPORTED");
-        out.put("encoder", Map.of("codec", "libx264", "container", "mp4", "pixelFormat", "yuv420p",
-                "colorMatrix", COLOR_MATRIX, "range", "tv", "defaultCrf", DEFAULT_CRF, "minCrf", MIN_CRF, "maxCrf", MAX_CRF));
+        out.put("encoder", outputProfileConfiguration());
+        out.put("compositedVideoOperation", Map.of("operationRef", COMPOSITED_VIDEO_OPERATION,
+                "scope", "DEV_ONLY", "profileId", outputProfileId,
+                "profileVersion", outputProfileVersion,
+                "profile", outputProfileConfiguration(),
+                "implementationState", "UNKNOWN", "qualificationState", "NOT_EVALUATED",
+                "runtimeAvailability", "UNKNOWN"));
         out.put("rightsAuthority", Map.of("resolverId", rights.resolverId(), "ready", rights.ready(),
                 "scope", Scope.PROCESSING.name(), "appliesTo", "image assets"));
         return out;
@@ -253,6 +473,20 @@ final class MediaDevAnimationRuntime {
                     "the stored manifest does not bind the exact video and timeline", Map.of());
         }
         return Optional.of(new Render(video.get(), manifest.get(), document, lineageOf(video.get()), true));
+    }
+
+    Optional<MediaArtifact> reopenCompositedVideo(String tenantId, String principalId, String canonicalJobId,
+                                                  String artifactId, String versionId) {
+        return runtime.artifact(tenantId, principalId, new MediaArtifactVersionReference(artifactId, versionId))
+                .filter(artifact -> SCHEMA.equals(artifact.metadata().get("animationSchema"))
+                        && KIND_VIDEO.equals(artifact.metadata().get("kind"))
+                        && COMPOSITED_VIDEO_OPERATION.equals(artifact.metadata().get("operationRef"))
+                        && COMPOSITED_VIDEO_LANE.equals(artifact.metadata().get("executionLane"))
+                        && canonicalJobId.equals(artifact.metadata().get("canonicalJobId"))
+                        && artifact.metadata().get("operationBinding") instanceof Map<?, ?> binding
+                        && binding.get("scene") instanceof Map<?, ?>
+                        && binding.get("project") instanceof Map<?, ?>
+                        && binding.get("profile") instanceof Map<?, ?>);
     }
 
     private static boolean matchesTimeline(Map<String, Object> document, Map<String, Object> manifest,
@@ -344,7 +578,8 @@ final class MediaDevAnimationRuntime {
         if (!context.requestId().equals(request.requestId())) {
             throw new SecurityException("animation request does not match its server-resolved registration context");
         }
-        String key = requestKey(context.tenantId(), context.principalId(), context.workspaceId(), request.requestId());
+        String lane = request.operation() == null ? LANE : COMPOSITED_VIDEO_LANE;
+        String key = requestKey(context.tenantId(), context.principalId(), context.workspaceId(), lane, request.requestId());
         MediaDevRenderCancellation cancellation = inFlight.computeIfAbsent(key, ignored -> new MediaDevRenderCancellation());
         try {
             return render(context, context.tenantId(), context.principalId(), request, cancellation);
@@ -360,6 +595,19 @@ final class MediaDevAnimationRuntime {
         Objects.requireNonNull(request, "request");
         // Parse and budget first: an invalid or over-budget spec costs no permit, no lookup and no rights call.
         MediaDevAnimationSpec.Parsed parsed = MediaDevAnimationSpec.parse(request.spec());
+        if (request.operation() != null) {
+            if (request.anchor() == null) throw new IllegalArgumentException("canonical animation operation requires its exact scene artifact");
+            requireProfileBounds(parsed, request.crf());
+            OperationBinding binding = request.operation();
+            requireProjectSceneBinding(context, binding.projectId(), binding.projectRevisionId(),
+                    binding.sceneArtifactId(), binding.sceneVersionId());
+            if (!binding.sceneArtifactId().equals(request.anchor().artifactId())
+                    || !binding.sceneVersionId().equals(request.anchor().versionId())
+                    || !binding.sceneSha256().equals(request.anchor().sha256())) {
+                throw new AnimationRefusedException(409, "ANIMATION_SCENE_REFERENCE_MISMATCH",
+                        "the operation input does not match its exact registered scene version", Map.of());
+            }
+        }
         requireNotCancelled(cancellation);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "animation_render", tenantId,
@@ -371,9 +619,24 @@ final class MediaDevAnimationRuntime {
                                   MediaDevAnimationSpec.Parsed parsed, MediaDevRenderCancellation cancellation) {
         requireNotCancelled(cancellation);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        String lane = request.operation() == null ? LANE : COMPOSITED_VIDEO_LANE;
+        Resolution anchorResolution = null;
+        if (request.operation() != null) {
+            OperationBinding binding = request.operation();
+            requireProjectSceneBinding(context, binding.projectId(), binding.projectRevisionId(),
+                    binding.sceneArtifactId(), binding.sceneVersionId());
+            anchorResolution = admit(tenantId, request.anchor(), "$.input1.payload");
+        }
         List<ResolvedAsset> assets = resolveAssets(context, tenantId, principalId, parsed, cancellation);
         String specJson = canonicalJson(parsed.canonical());
         String specSha = MediaDevProjectRenderRuntime.sha256Hex(specJson);
+        final Resolution sourceAnchorResolution = anchorResolution;
+        if (request.operation() != null) {
+            // The canonical Media job owns request identity and replay. Registration idempotency remains the
+            // artifact commit receipt if a launcher exits between output registration and job completion.
+            return produce(context, tenantId, principalId, request, parsed, specSha, assets,
+                    sourceAnchorResolution, cancellation);
+        }
         StringBuilder assetDigests = new StringBuilder();
         for (ResolvedAsset asset : assets) {
             assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
@@ -383,10 +646,14 @@ final class MediaDevAnimationRuntime {
                 ? MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
                         assetDigests.toString())
                 : MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
-                        assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId());
-        return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(context, tenantId, principalId, request.requestId(), specSha, outputs),
-                () -> produce(context, tenantId, principalId, request, parsed, specSha, assets, cancellation),
+                        assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId(),
+                        request.anchor().sha256());
+        final String requestFingerprint = fingerprint;
+        return ledger.run(tenantId, principalId, lane, request.requestId(), requestFingerprint,
+                outputs -> replay(context, tenantId, principalId, request.requestId(), specSha, lane,
+                        request.operation(), outputs),
+                () -> produce(context, tenantId, principalId, request, parsed, specSha, assets,
+                        sourceAnchorResolution, cancellation),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
                         new OutputRef("video", render.video().artifactId(), render.video().versionId())),
@@ -398,25 +665,39 @@ final class MediaDevAnimationRuntime {
                                                    String requestId) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaDevRenderCancellation cancellation = inFlight.get(requestKey(context.tenantId(), context.principalId(),
-                context.workspaceId(), requestId));
+                context.workspaceId(), LANE, requestId));
         return cancellation == null ? null : cancellation.cancel();
     }
 
-    private static String requestKey(String tenantId, String principalId, String workspaceId, String requestId) {
-        return tenantId + "\u0000" + principalId + "\u0000" + workspaceId + "\u0000" + requestId;
+    private static String requestKey(String tenantId, String principalId, String workspaceId, String lane, String requestId) {
+        return tenantId + "\u0000" + principalId + "\u0000" + workspaceId + "\u0000" + lane + "\u0000" + requestId;
     }
 
     private static void requireNotCancelled(MediaDevRenderCancellation cancellation) {
         if (cancellation.isCancelled()) throw new AnimationCancelledException();
     }
 
+    private void requireProfileBounds(MediaDevAnimationSpec.Parsed parsed, int crf) {
+        Map<String, Object> profile = outputProfileConfiguration();
+        if (!supportsOutputProfile(outputProfileId, outputProfileVersion)
+                || parsed.width() != ((Number) profile.get("width")).intValue()
+                || parsed.height() != ((Number) profile.get("height")).intValue()
+                || parsed.frameCount() != ((Number) profile.get("frameCount")).intValue()
+                || parsed.fpsNumerator() != ((Number) profile.get("fpsNumerator")).intValue()
+                || parsed.fpsDenominator() != ((Number) profile.get("fpsDenominator")).intValue()
+                || crf != ((Number) profile.get("crf")).intValue()) {
+            throw new AnimationRefusedException(422, "ANIMATION_PROFILE_UNSUPPORTED",
+                    "the selected DEV_ONLY profile requires 320x180, 48 frames at 24/1 fps, H.264 CRF 14", Map.of());
+        }
+    }
+
     private Render replay(MediaDevProjectRenderRuntime.RegistrationContext context,
                           String tenantId, String principalId, String requestId, String specSha,
-                          List<OutputRef> outputs) {
+                          String lane, OperationBinding operation, List<OutputRef> outputs) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.size() != 2 || !"manifest".equals(outputs.getFirst().role())
                 || !"video".equals(outputs.get(1).role())) {
-            throw MediaDevRequestLedger.outputUnavailable(LANE);
+            throw MediaDevRequestLedger.outputUnavailable(lane);
         }
         requireReplayWorkspace(context, tenantId, principalId, outputs);
         OutputRef ref = outputs.getFirst();
@@ -424,8 +705,12 @@ final class MediaDevAnimationRuntime {
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
                         && MediaDevRequestLedger.matchesOutput(found.video(), outputs.get(1))
                         && requestId.equals(found.manifestDocument().get("requestId"))
-                        && specSha.equals(found.manifestDocument().get("specSha256")))
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+                        && specSha.equals(found.manifestDocument().get("specSha256"))
+                        && (operation == null || (operation.lineage().equals(found.manifestDocument().get("operationBinding"))
+                        && operation.lineage().equals(found.videoLineage().get("operationBinding"))
+                        && operation.canonicalJobId().equals(found.manifestDocument().get("canonicalJobId"))
+                        && operation.canonicalJobId().equals(found.videoLineage().get("canonicalJobId")))))
+                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
 
     private void requireReplayWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -514,7 +799,7 @@ final class MediaDevAnimationRuntime {
         details.put("reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
         throw new AnimationRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
-                "an image asset has no current PROCESSING rights and consent admission; no output was registered", details);
+                "a source artifact has no current PROCESSING rights and consent admission; no output was registered", details);
     }
 
     /** Recheck exact immutable source versions after encoding and before output registration starts. */
@@ -534,6 +819,7 @@ final class MediaDevAnimationRuntime {
     private Render produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                            String tenantId, String principalId, RenderRequest request,
                            MediaDevAnimationSpec.Parsed parsed, String specSha, List<ResolvedAsset> assets,
+                           Resolution anchorResolution,
                            MediaDevRenderCancellation cancellation) {
         List<RasterAsset> raster = new ArrayList<>();
         for (ResolvedAsset asset : assets) {
@@ -583,14 +869,20 @@ final class MediaDevAnimationRuntime {
             String frameSetSha = MediaDevProjectRenderRuntime.sha256Hex(frameSet.toString());
             long timescale = timescale(parsed.fpsNumerator());
             long ticksPerFrame = timescale / parsed.fpsNumerator() * parsed.fpsDenominator();
+            Map<String, Object> profile = outputProfileConfiguration();
+            String encoder = (String) profile.get("encoder");
+            String pixelFormat = (String) profile.get("pixelFormat");
+            String colorMatrix = (String) profile.get("colorMatrix");
+            String colorRange = (String) profile.get("range");
             Path out = dir.resolve("out.mp4");
             List<String> command = new ArrayList<>(List.of(ffmpeg.toString(), "-nostdin", "-hide_banner", "-v", "error",
                     "-xerror", "-framerate", parsed.fpsNumerator() + "/" + parsed.fpsDenominator(), "-i",
                     framesDir.resolve("f%05d.png").toString(),
-                    "-vf", "scale=out_color_matrix=" + COLOR_MATRIX + ":out_range=tv:flags=accurate_rnd+bitexact,format=yuv420p",
-                    "-c:v", "libx264", "-preset", "medium", "-crf", Integer.toString(request.crf()), "-profile:v", "high",
-                    "-bf", "0", "-threads", "1", "-colorspace", COLOR_MATRIX, "-color_primaries", COLOR_MATRIX,
-                    "-color_trc", COLOR_MATRIX, "-color_range", "tv", "-movflags", "+faststart",
+                    "-vf", "scale=out_color_matrix=" + colorMatrix + ":out_range=" + colorRange
+                            + ":flags=accurate_rnd+bitexact,format=" + pixelFormat,
+                    "-c:v", encoder, "-preset", "medium", "-crf", Integer.toString(request.crf()), "-profile:v", "high",
+                    "-bf", "0", "-threads", "1", "-colorspace", colorMatrix, "-color_primaries", colorMatrix,
+                    "-color_trc", colorMatrix, "-color_range", colorRange, "-movflags", "+faststart",
                     "-fflags", "+bitexact", "-flags:v", "+bitexact", "-map_metadata", "-1",
                     "-metadata", "comment=media.dev.animation request=" + request.requestId() + " spec=" + specSha,
                     "-video_track_timescale", Long.toString(timescale), "-fps_mode", "passthrough", "-an", "-y",
@@ -608,8 +900,14 @@ final class MediaDevAnimationRuntime {
             }
             byte[] mp4 = Files.readAllBytes(out);
             assets = revalidateAssets(tenantId, assets, cancellation);
+            if (request.operation() != null) {
+                requireProjectSceneBinding(context, request.operation().projectId(),
+                        request.operation().projectRevisionId(), request.operation().sceneArtifactId(),
+                        request.operation().sceneVersionId());
+                anchorResolution = admit(tenantId, request.anchor(), "$.input1.payload");
+            }
             return register(context, tenantId, principalId, request, parsed, specSha, frameSetSha, frames, verification, timescale,
-                    assets, mp4, cancellation);
+                    assets, anchorResolution, mp4, cancellation);
         } catch (IOException failure) {
             throw new AnimationRefusedException(503, "ANIMATION_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered", Map.of());
@@ -692,11 +990,12 @@ final class MediaDevAnimationRuntime {
         try {
             JsonNode root = JSON.readTree(new String(probe.stdout(), StandardCharsets.UTF_8));
             JsonNode stream = root.path("streams").path(0);
+            Map<String, Object> profile = outputProfileConfiguration();
             List<Long> pts = new ArrayList<>();
             for (JsonNode frame : root.path("frames")) pts.add(frame.path("pts").asLong(Long.MIN_VALUE));
             String problem = null;
-            if (!"h264".equals(stream.path("codec_name").asString())) problem = "codec";
-            else if (!"yuv420p".equals(stream.path("pix_fmt").asString())) problem = "pixel format";
+            if (!profile.get("codec").equals(stream.path("codec_name").asString())) problem = "codec";
+            else if (!profile.get("pixelFormat").equals(stream.path("pix_fmt").asString())) problem = "pixel format";
             else if (stream.path("width").asInt() != parsed.width() || stream.path("height").asInt() != parsed.height()) problem = "geometry";
             else if (pts.size() != parsed.frameCount()) problem = "frame count";
             else if (!rationalEquals(stream.path("avg_frame_rate").asString(""), parsed.fpsNumerator(), parsed.fpsDenominator())) problem = "frame rate";
@@ -712,9 +1011,10 @@ final class MediaDevAnimationRuntime {
             }
             Map<String, Object> verification = new LinkedHashMap<>();
             verification.put("verifiedBy", "ffprobe -show_entries stream,frame=pts on the encoded MP4");
-            verification.put("codec", "h264");
+            verification.put("codec", profile.get("codec"));
             verification.put("profile", stream.path("profile").asString(""));
-            verification.put("pixelFormat", "yuv420p");
+            verification.put("pixelFormat", profile.get("pixelFormat"));
+            verification.put("ffprobeVersion", profile.get("ffprobeVersion"));
             verification.put("colorSpace", stream.path("color_space").asString(""));
             verification.put("width", parsed.width());
             verification.put("height", parsed.height());
@@ -772,21 +1072,49 @@ final class MediaDevAnimationRuntime {
         return known;
     }
 
+    private String ffprobeVersion() {
+        String known = ffprobeVersion;
+        if (known != null) return known;
+        try {
+            BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-version"), null,
+                    Map.of(), Duration.ofSeconds(20), 8192, 8192, BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+            String first = new String(result.stdout(), StandardCharsets.UTF_8).lines().findFirst().orElse("ffprobe");
+            known = first.length() > 120 ? first.substring(0, 120) : first;
+        } catch (IOException failure) {
+            known = "ffprobe (version unavailable)";
+        }
+        ffprobeVersion = known;
+        return known;
+    }
+
     // ------------------------------------------------------------------ registration
 
     private Render register(MediaDevProjectRenderRuntime.RegistrationContext context,
                             String tenantId, String principalId, RenderRequest request,
                             MediaDevAnimationSpec.Parsed parsed, String specSha, String frameSetSha,
                             List<Map<String, Object>> frames, Map<String, Object> verification, long timescale,
-                            List<ResolvedAsset> assets, byte[] mp4, MediaDevRenderCancellation cancellation) {
+                            List<ResolvedAsset> assets, Resolution anchorResolution, byte[] mp4,
+                            MediaDevRenderCancellation cancellation) {
         if (!cancellation.beginCommit()) throw new AnimationCancelledException();
         String mp4Sha = MediaDevProjectRenderRuntime.sha256Hex(mp4);
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
+        boolean canonicalOperation = request.operation() != null;
         if (request.anchor() != null) {
             Map<String, Object> anchorRef = MediaDevDubSupport.ref(request.anchor());
             anchorRef.put("assetId", "authored-anchor");
             anchorRef.put("contentType", request.anchor().contentType());
+            if (anchorResolution != null) {
+                Map<String, Object> rightsDecision = new LinkedHashMap<>();
+                rightsDecision.put("scope", Scope.PROCESSING.name());
+                rightsDecision.put("verdict", anchorResolution.verdict().name());
+                if (!canonicalOperation) {
+                    rightsDecision.put("resolverId", anchorResolution.resolverId());
+                    rightsDecision.put("attestationIds", anchorResolution.attestationIds());
+                    attestations.addAll(anchorResolution.attestationIds());
+                }
+                anchorRef.put("rights", rightsDecision);
+            }
             assetRefs.add(anchorRef);
         }
         for (ResolvedAsset asset : assets) {
@@ -796,28 +1124,31 @@ final class MediaDevAnimationRuntime {
             Map<String, Object> admission = new LinkedHashMap<>();
             admission.put("scope", "PROCESSING");
             admission.put("verdict", asset.resolution().verdict().name());
-            admission.put("resolverId", asset.resolution().resolverId());
-            admission.put("attestationIds", asset.resolution().attestationIds());
+            if (!canonicalOperation) {
+                admission.put("resolverId", asset.resolution().resolverId());
+                admission.put("attestationIds", asset.resolution().attestationIds());
+                attestations.addAll(asset.resolution().attestationIds());
+            }
             ref.put("rights", admission);
             assetRefs.add(ref);
-            attestations.addAll(asset.resolution().attestationIds());
         }
+        Map<String, Object> outputProfile = outputProfileConfiguration();
         Map<String, Object> encoder = new LinkedHashMap<>();
-        encoder.put("videoCodec", "libx264");
+        encoder.put("videoCodec", outputProfile.get("encoder"));
         encoder.put("preset", "medium");
         encoder.put("crf", request.crf());
         encoder.put("profile", "high");
         encoder.put("bFrames", 0);
         encoder.put("threads", 1);
-        encoder.put("pixelFormat", "yuv420p");
-        encoder.put("colorMatrix", COLOR_MATRIX);
-        encoder.put("range", "tv");
+        encoder.put("pixelFormat", outputProfile.get("pixelFormat"));
+        encoder.put("colorMatrix", outputProfile.get("colorMatrix"));
+        encoder.put("range", outputProfile.get("range"));
         encoder.put("timescale", timescale);
-        encoder.put("tool", ffmpegVersion());
+        encoder.put("tool", outputProfile.get("ffmpegVersion"));
         Map<String, Object> rightsDecision = new LinkedHashMap<>();
-        rightsDecision.put("kind", "RIGHTS_CONSENT_ATTESTATION");
+        rightsDecision.put("kind", canonicalOperation ? "CURRENT_PROCESSING_ADMISSION" : "RIGHTS_CONSENT_ATTESTATION");
         rightsDecision.put("scope", Scope.PROCESSING.name());
-        rightsDecision.put("assetCount", assets.size());
+        rightsDecision.put("assetCount", assets.size() + (anchorResolution == null ? 0 : 1));
         rightsDecision.put("attestationIds", attestations);
         rightsDecision.put("productionGrant", false);
         Map<String, Object> fps = Map.of("numerator", parsed.fpsNumerator(), "denominator", parsed.fpsDenominator());
@@ -841,6 +1172,13 @@ final class MediaDevAnimationRuntime {
         shared.put("encoder", encoder);
         shared.put("rightsDecision", rightsDecision);
         shared.put("claims", claims);
+        if (request.operation() != null) {
+            Map<String, Object> operationBinding = request.operation().lineage();
+            shared.put("operationRef", COMPOSITED_VIDEO_OPERATION);
+            shared.put("executionLane", COMPOSITED_VIDEO_LANE);
+            shared.put("operationBinding", operationBinding);
+            shared.put("canonicalJobId", request.operation().canonicalJobId());
+        }
 
         Map<String, Object> videoLineage = new LinkedHashMap<>(shared);
         videoLineage.put("kind", KIND_VIDEO);
@@ -869,6 +1207,10 @@ final class MediaDevAnimationRuntime {
         manifest.put("frameSetDefinition", "SHA-256 over lines 'index:pngSha256:pixelSha256' (pixelSha256 = SHA-256 of the "
                 + "big-endian ARGB ints of the decoded PNG)");
         manifest.put("encoder", encoder);
+        if (request.operation() != null) {
+            manifest.put("operationBinding", request.operation().lineage());
+            manifest.put("canonicalJobId", request.operation().canonicalJobId());
+        }
         manifest.put("verification", verification);
         manifest.put("assets", assetRefs);
         manifest.put("claims", claims);
@@ -892,8 +1234,9 @@ final class MediaDevAnimationRuntime {
         metadata.put("purpose", "animation-render-output");
         UploadRequest upload = new UploadRequest(tenantId, principalId, namePrefix + "." + extension, contentType,
                 bytes.length, sha256, "INTERNAL", Duration.ofDays(30), metadata);
-        String idempotencyKey = "dev-anim:" + role + ":" + MediaDevProjectRenderRuntime.sha256Hex(
-                tenantId + "\u0000" + principalId + "\u0000" + requestId);
+        String lane = lineage.containsKey("operationRef") ? COMPOSITED_VIDEO_LANE : LANE;
+        String idempotencyKey = "dev-anim:" + lane + ":" + role + ":" + MediaDevProjectRenderRuntime.sha256Hex(
+                tenantId + "\u0000" + principalId + "\u0000" + lane + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
             registered = registrar.register(context, upload, idempotencyKey, bytes);

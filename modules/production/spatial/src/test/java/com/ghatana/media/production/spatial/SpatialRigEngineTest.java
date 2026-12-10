@@ -823,6 +823,19 @@ class SpatialRigEngineTest {
     }
 
     @Test
+    void producerExtrasCannotShadowCanonicalMediaSpatialMetadata() {
+        var source = new SpatialRigEngine.SourceVersionRef("tenant-a", "artifact-rig", "version-v1");
+        var rig = new SpatialRigEngine.Rig("rig-extra", glbFrame(), "UNIT_QUATERNION_XYZW", List.of(source),
+                List.of(bone("root", null, SpatialRigEngine.LocalTransform.identity(), Math.PI)), Map.of(),
+                "project:revision:producer-extras");
+
+        assertThatThrownBy(() -> engine.exportGlb(rig,
+                ignored -> SpatialRigEngine.RightsOutcome.ELIGIBLE, Map.of("mediaSpatial", "shadow")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("invalid or reserved spatial extra");
+    }
+
+    @Test
     void spatialExportFailsClosedForMissingRightsRevisionAndUnrepresentableTime() {
         var source = new SpatialRigEngine.SourceVersionRef("tenant-a", "artifact-rig", "version-4");
         var bone = bone("root", null, SpatialRigEngine.LocalTransform.identity(), Math.PI);

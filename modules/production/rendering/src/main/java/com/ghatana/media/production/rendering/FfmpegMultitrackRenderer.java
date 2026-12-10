@@ -41,7 +41,8 @@ import java.util.regex.Pattern;
  *       timeline from 0, each first frame at the clip's source start, all PNGs one even-sized geometry,
  *       every frame boundary an exact multiple of one microsecond. Each frame is shown from its mapped
  *       timeline PTS until the next frame (or the clip end); variable frame durations are preserved.</li>
- *   <li>At most one AUDIO clip: 16-bit PCM mono/stereo WAV starting at timeline 0, any source start.</li>
+ *   <li>One AUDIO clip, or multiple clips that form a contiguous, non-overlapping sequence from timeline 0:
+ *       16-bit PCM mono/stereo WAVs at one common accepted rate, with sample-aligned source ranges.</li>
  *   <li>Non-overlapping captions with millisecond-exact times, emitted as embedded mov_text and a
  *       sidecar WebVTT file.</li>
  *   <li>CROSSFADE transitions between two adjacent VIDEO clips, with these exact semantics. The planner's
@@ -60,8 +61,8 @@ import java.util.regex.Pattern;
  *       PNGs with every alpha 255. Transitions must not overlap, each must join consecutive clips, and all
  *       times must be whole microseconds; the blended frame count is bounded.</li>
  * </ul>
- * WIPE transitions, GRAPHIC clips, any other overlapping/gapped video, multiple audio clips, and
- * sub-resolution times return a typed {@link Outcome#UNSUPPORTED} result; nothing is approximated.
+ * WIPE transitions, GRAPHIC clips, any other overlapping/gapped video, audio gaps/overlaps, mismatched audio
+ * formats, and sub-resolution times return a typed {@link Outcome#UNSUPPORTED} result; nothing is approximated.
  *
  * <p>Source binding: for a VIDEO clip {@code sourceSha256} is the SHA-256 of the concatenated PNG bytes
  * in frame order; for an AUDIO clip it is the SHA-256 of the WAV file. The host {@link SourceProvider}
@@ -71,6 +72,8 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
     public static final int MAX_STDOUT_BYTES = 8 * 1024 * 1024;
     public static final int MAX_STDERR_BYTES = 16 * 1024;
     public static final long MAX_TOTAL_SOURCE_BYTES = 256L * 1024 * 1024;
+    public static final long DEFAULT_MAX_STAGING_BYTES = 1024L * 1024 * 1024;
+    public static final long MAX_STAGING_BYTES = 2L * 1024 * 1024 * 1024;
     private static final long MICROS_PER_SECOND = 1_000_000L;
     private static final Set<Integer> AAC_RATES = Set.of(8000, 11025, 16000, 22050, 24000, 32000, 44100,
             48000, 64000, 88200, 96000);
@@ -84,7 +87,8 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         UNSUPPORTED_TIME_PRECISION, UNSUPPORTED_FRAME_GEOMETRY, UNSUPPORTED_CAPTIONS, UNSUPPORTED_AUDIO_FORMAT,
         NO_VIDEO,
         SOURCE_UNAVAILABLE, SOURCE_DIGEST_MISMATCH, SOURCE_INVALID,
-        TIMEOUT, OUTPUT_BUDGET_EXCEEDED, CANCELLED, PROCESS_FAILED, VERIFICATION_FAILED, OUTPUT_EXISTS, IO_ERROR
+        TIMEOUT, OUTPUT_BUDGET_EXCEEDED, STAGING_BUDGET_EXCEEDED, CANCELLED, PROCESS_FAILED, VERIFICATION_FAILED,
+        OUTPUT_EXISTS, IO_ERROR
     }
 
     /**
@@ -95,7 +99,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
      * @param admitted host admission decision for this pipeline
      */
     public record Config(Path ffmpeg, Path ffprobe, Path tempRoot, Map<String, String> environment,
-            Duration probeTimeout, Duration renderTimeout, boolean admitted) {
+            Duration probeTimeout, Duration renderTimeout, boolean admitted, long maxStagingBytes) {
         public Config {
             Objects.requireNonNull(ffmpeg, "ffmpeg");
             Objects.requireNonNull(ffprobe, "ffprobe");
@@ -110,6 +114,16 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                     || renderTimeout.isNegative()) {
                 throw new IllegalArgumentException("timeouts must be positive");
             }
+            if (maxStagingBytes < 1 || maxStagingBytes > MAX_STAGING_BYTES) {
+                throw new IllegalArgumentException("maxStagingBytes must be between 1 and " + MAX_STAGING_BYTES);
+            }
+        }
+
+        /** Compatibility constructor preserving the original renderer config shape. */
+        public Config(Path ffmpeg, Path ffprobe, Path tempRoot, Map<String, String> environment,
+                Duration probeTimeout, Duration renderTimeout, boolean admitted) {
+            this(ffmpeg, ffprobe, tempRoot, environment, probeTimeout, renderTimeout, admitted,
+                    DEFAULT_MAX_STAGING_BYTES);
         }
     }
 
@@ -163,6 +177,11 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         } catch (Unsupported u) {
             return refuse(Outcome.UNSUPPORTED, u.reason, u.getMessage());
         }
+        // AUDIO source seconds are offsets into the exact WAV bytes supplied by the source provider.
+        // Reject intervals before probing or invoking FFmpeg when they precede the file origin.
+        if (analysis.audioClips.stream().anyMatch(clip -> clip.sourceStart.numerator() < 0)) {
+            return fail(Reason.SOURCE_INVALID, "audio source interval precedes the WAV file origin");
+        }
 
         Result unavailable = probeTools();
         if (unavailable != null) return unavailable;
@@ -185,6 +204,8 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
             return renderIn(temp, analysis, plan, sources, token, finalVideo, finalCaptions);
         } catch (Unsupported u) {
             return refuse(Outcome.UNSUPPORTED, u.reason, u.getMessage());
+        } catch (StagingBudgetExceeded exceeded) {
+            return fail(Reason.STAGING_BUDGET_EXCEEDED, "Java staging bytes exceed configured bound");
         } catch (IOException e) {
             return fail(Reason.IO_ERROR, "temporary storage failure");
         } finally {
@@ -195,6 +216,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
     private Result renderIn(Path temp, Analysis a, Plan plan, SourceProvider sources, CancellationToken token,
             Path finalVideo, Path finalCaptions) throws IOException {
         // 1. Source acquisition and validation.
+        StagingBudget staging = new StagingBudget(config.maxStagingBytes());
         long totalBytes = 0;
         // The image2 demuxer inside concat otherwise quantizes PTS to 1/25 s; a 1 MHz frame rate keeps the
         // microsecond-exact durations. "option" directives require -safe 0, which is acceptable because the
@@ -243,7 +265,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                 else if (width != dims[0] || height != dims[1]) {
                     return refuse(Outcome.UNSUPPORTED, Reason.UNSUPPORTED_FRAME_GEOMETRY, "frame dimensions differ");
                 }
-                Files.write(temp.resolve("f" + frameNo + ".png"), pngs.get(i));
+                staging.write(temp.resolve("f" + frameNo + ".png"), pngs.get(i));
                 frameNo++;
             }
             clipPngs.add(pngs);
@@ -266,7 +288,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                 }
                 byte[] blended = encodeBlend(left, right, of.alphaNum(), of.alphaDen(), width, height);
                 name = "x" + (blendNo++) + ".png";
-                Files.write(temp.resolve(name), blended);
+                staging.write(temp.resolve(name), blended);
             }
             concat.add("file '" + name + "'");
             concat.add("option framerate " + MICROS_PER_SECOND);
@@ -276,39 +298,66 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         // Repeat the last file so its duration is honoured; -t trims the repeated frame.
         concat.add("file '" + lastName + "'");
         concat.add("option framerate " + MICROS_PER_SECOND);
-        Files.write(temp.resolve("video.ffconcat"), concat, StandardCharsets.UTF_8);
+        byte[] concatBytes = (String.join(System.lineSeparator(), concat) + System.lineSeparator())
+                .getBytes(StandardCharsets.UTF_8);
+        staging.write(temp.resolve("video.ffconcat"), concatBytes);
 
         WavInfo wav = null;
-        if (a.audio != null) {
-            ClipSource ref = new ClipSource(a.audio.id, a.audio.artifact, a.audio.version, a.audio.sha, 1);
-            byte[] wavBytes;
-            try {
-                wavBytes = sources.readAudio(ref);
-            } catch (IOException | RuntimeException e) {
-                return fail(Reason.SOURCE_UNAVAILABLE, "audio source unavailable");
+        if (!a.audioClips.isEmpty()) {
+            List<byte[]> audioSources = new ArrayList<>(a.audioClips.size());
+            for (ClipLine audioClip : a.audioClips) {
+                ClipSource ref = new ClipSource(audioClip.id, audioClip.artifact, audioClip.version, audioClip.sha, 1);
+                byte[] wavBytes;
+                try {
+                    wavBytes = sources.readAudio(ref);
+                } catch (IOException | RuntimeException e) {
+                    return fail(Reason.SOURCE_UNAVAILABLE, "audio source unavailable");
+                }
+                if (wavBytes == null) return fail(Reason.SOURCE_INVALID, "audio source missing");
+                totalBytes += wavBytes.length;
+                if (totalBytes > MAX_TOTAL_SOURCE_BYTES) return fail(Reason.SOURCE_INVALID, "source bytes exceed bound");
+                if (!HexFormat.of().formatHex(sha256Digest().digest(wavBytes)).equals(audioClip.sha)) {
+                    return fail(Reason.SOURCE_DIGEST_MISMATCH, "audio source digest differs from plan");
+                }
+                WavInfo sourceWav;
+                try {
+                    sourceWav = parseWav(wavBytes);
+                } catch (IllegalArgumentException invalid) {
+                    return fail(Reason.SOURCE_INVALID, "audio source is not valid PCM WAV");
+                }
+                if (!AAC_RATES.contains(sourceWav.rate)) {
+                    return refuse(Outcome.UNSUPPORTED, Reason.UNSUPPORTED_AUDIO_FORMAT, "unsupported sample rate");
+                }
+                if (wav != null && (sourceWav.rate != wav.rate || sourceWav.channels != wav.channels)) {
+                    return refuse(Outcome.UNSUPPORTED, Reason.UNSUPPORTED_AUDIO_FORMAT,
+                            "audio clips must use one PCM rate and channel layout");
+                }
+                // sourceEnd must lie inside the WAV: sourceEnd * rate <= frames
+                if (BigInteger.valueOf(audioClip.sourceEnd.numerator()).multiply(BigInteger.valueOf(sourceWav.rate))
+                        .compareTo(BigInteger.valueOf(sourceWav.frames)
+                                .multiply(BigInteger.valueOf(audioClip.sourceEnd.denominator()))) > 0) {
+                    return fail(Reason.SOURCE_INVALID, "audio source shorter than the selected interval");
+                }
+                if (wav == null) wav = sourceWav;
+                if (a.audioClips.size() > 1) {
+                    try {
+                        long startFrame = sampleFrame(audioClip.sourceStart, sourceWav.rate);
+                        long endFrame = sampleFrame(audioClip.sourceEnd, sourceWav.rate);
+                        if (endFrame <= startFrame || endFrame > sourceWav.frames) {
+                            return fail(Reason.SOURCE_INVALID, "audio source interval is outside the WAV samples");
+                        }
+                    } catch (IllegalArgumentException unaligned) {
+                        return fail(Reason.SOURCE_INVALID, "audio source interval is not sample aligned");
+                    }
+                }
+                audioSources.add(wavBytes);
             }
-            if (wavBytes == null) return fail(Reason.SOURCE_INVALID, "audio source missing");
-            totalBytes += wavBytes.length;
-            if (totalBytes > MAX_TOTAL_SOURCE_BYTES) return fail(Reason.SOURCE_INVALID, "source bytes exceed bound");
-            if (!HexFormat.of().formatHex(sha256Digest().digest(wavBytes)).equals(a.audio.sha)) {
-                return fail(Reason.SOURCE_DIGEST_MISMATCH, "audio source digest differs from plan");
+            for (int i = 0; i < audioSources.size(); i++) {
+                staging.write(temp.resolve(audioFileName(i, audioSources.size())), audioSources.get(i));
             }
-            try {
-                wav = parseWav(wavBytes);
-            } catch (IllegalArgumentException invalid) {
-                return fail(Reason.SOURCE_INVALID, "audio source is not valid PCM WAV");
-            }
-            if (!AAC_RATES.contains(wav.rate)) {
-                return refuse(Outcome.UNSUPPORTED, Reason.UNSUPPORTED_AUDIO_FORMAT, "unsupported sample rate");
-            }
-            // sourceEnd must lie inside the WAV: sourceEnd * rate <= frames
-            if (a.audio.sourceEnd.numerator() * wav.rate > wav.frames * a.audio.sourceEnd.denominator()) {
-                return fail(Reason.SOURCE_INVALID, "audio source shorter than the selected interval");
-            }
-            Files.write(temp.resolve("audio.wav"), wavBytes);
         }
         if (!a.captions.isEmpty()) {
-            Files.writeString(temp.resolve("captions.vtt"), webVtt(a.captions), StandardCharsets.UTF_8);
+            staging.write(temp.resolve("captions.vtt"), webVtt(a.captions).getBytes(StandardCharsets.UTF_8));
         }
 
         // 2. Encode.
@@ -320,19 +369,31 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         List<String> cmd = new ArrayList<>(List.of(config.ffmpeg().toString(), "-nostdin", "-hide_banner",
                 "-loglevel", "error", "-nostats", "-f", "concat", "-safe", "0", "-protocol_whitelist", "file", "-i", "video.ffconcat"));
         int next = 1;
-        int audioIdx = -1, subIdx = -1;
-        if (wav != null) { cmd.addAll(List.of("-i", "audio.wav")); audioIdx = next++; }
+        int subIdx = -1;
+        List<Integer> audioInputIndexes = new ArrayList<>(a.audioClips.size());
+        for (int i = 0; i < a.audioClips.size(); i++) {
+            cmd.addAll(List.of("-i", audioFileName(i, a.audioClips.size())));
+            audioInputIndexes.add(next++);
+        }
         if (!a.captions.isEmpty()) { cmd.addAll(List.of("-f", "webvtt", "-i", "captions.vtt")); subIdx = next++; }
         cmd.addAll(List.of("-map", "0:v:0"));
-        if (audioIdx >= 0) cmd.addAll(List.of("-map", audioIdx + ":a:0"));
+        if (audioInputIndexes.size() == 1) {
+            cmd.addAll(List.of("-map", audioInputIndexes.get(0) + ":a:0"));
+        } else if (audioInputIndexes.size() > 1) {
+            cmd.addAll(List.of("-filter_complex", audioConcatFilter(a.audioClips, audioInputIndexes),
+                    "-map", "[audioout]"));
+        }
         if (subIdx >= 0) cmd.addAll(List.of("-map", subIdx + ":s:0"));
         cmd.addAll(List.of("-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-bf", "0", "-g", "250",
                 "-fps_mode", "passthrough", "-video_track_timescale", String.valueOf(MICROS_PER_SECOND)));
-        if (audioIdx >= 0) {
+        if (audioInputIndexes.size() == 1) {
             cmd.addAll(List.of("-c:a", "aac", "-b:a", "128k", "-af",
-                    "atrim=start=" + nanos(a.audio.sourceStart) + ":end=" + nanos(a.audio.sourceEnd)
+                    "atrim=start=" + nanos(a.audioClips.get(0).sourceStart) + ":end="
+                            + nanos(a.audioClips.get(0).sourceEnd)
                             + ",asetpts=PTS-STARTPTS"));
+        } else if (audioInputIndexes.size() > 1) {
+            cmd.addAll(List.of("-c:a", "aac", "-b:a", "128k"));
         }
         if (subIdx >= 0) cmd.addAll(List.of("-c:s", "mov_text"));
         cmd.addAll(List.of("-t", nanos(plan.duration()), "-fs", String.valueOf(videoBudget + 1),
@@ -560,7 +621,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         }
         if (audio != null) {
             double audioDuration = Double.parseDouble(audio.getOrDefault("duration", "NaN"));
-            double expectedAudio = toDouble(a.audio.sourceEnd.minus(a.audio.sourceStart));
+            double expectedAudio = toDouble(a.audioDuration);
             if (!(Math.abs(audioDuration - expectedAudio) <= tolerance)) {
                 throw new VerificationFailure("audio duration differs from the plan beyond one frame");
             }
@@ -632,6 +693,22 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         Unsupported(Reason reason, String message) { super(message); this.reason = reason; }
     }
 
+    private static final class StagingBudgetExceeded extends RuntimeException { }
+
+    /** Counts bytes passed to Java-created staging-file writes for one render. */
+    private static final class StagingBudget {
+        private final long maximumBytes;
+        private long usedBytes;
+
+        StagingBudget(long maximumBytes) { this.maximumBytes = maximumBytes; }
+
+        void write(Path path, byte[] bytes) throws IOException {
+            if (bytes.length > maximumBytes - usedBytes) throw new StagingBudgetExceeded();
+            usedBytes += bytes.length;
+            Files.write(path, bytes);
+        }
+    }
+
     private record ClipLine(String id, Modality modality, String artifact, String version, String sha,
             Time timelineStart, Time sourceStart, Time sourceEnd) {
         Time timelineEnd() { return timelineStart.plus(sourceEnd.minus(sourceStart)); }
@@ -655,7 +732,8 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
     private static final class Analysis {
         List<VideoClip> videoClips = new ArrayList<>();
         List<OutFrame> out = new ArrayList<>();         // timeline order
-        ClipLine audio;
+        List<ClipLine> audioClips = new ArrayList<>();
+        Time audioDuration;
         List<CaptionCue> captions = new ArrayList<>();
         Time duration;
     }
@@ -687,16 +765,21 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                 throw new Unsupported(Reason.UNSUPPORTED_GRAPHIC_CLIP, "graphic clips are not rendered");
             }
         }
-        List<ClipLine> audioClips = clips.stream().filter(c -> c.modality == Modality.AUDIO).toList();
-        if (audioClips.size() > 1) throw new Unsupported(Reason.UNSUPPORTED_AUDIO_LAYOUT, "only one audio clip is supported");
-        if (audioClips.size() == 1) {
-            ClipLine au = audioClips.get(0);
-            if (au.timelineStart.numerator() != 0) {
-                throw new Unsupported(Reason.UNSUPPORTED_AUDIO_LAYOUT, "audio must start at timeline zero");
+        List<ClipLine> audioClips = clips.stream().filter(c -> c.modality == Modality.AUDIO)
+                .sorted(Comparator.comparing(ClipLine::timelineStart).thenComparing(ClipLine::id)).toList();
+        if (!audioClips.isEmpty()) {
+            Time audioCursor = new Time(0, 1);
+            for (ClipLine audio : audioClips) {
+                if (audio.timelineStart.compareTo(audioCursor) != 0) {
+                    throw new Unsupported(Reason.UNSUPPORTED_AUDIO_LAYOUT,
+                            "audio clips must form one contiguous sequence from timeline zero");
+                }
+                nanos(audio.sourceStart);
+                nanos(audio.sourceEnd);
+                audioCursor = audio.timelineEnd();
             }
-            nanos(au.sourceStart);
-            nanos(au.sourceEnd);
-            a.audio = au;
+            a.audioClips = audioClips;
+            a.audioDuration = audioCursor;
         }
         List<ClipLine> videos = clips.stream().filter(c -> c.modality == Modality.VIDEO)
                 .sorted(Comparator.comparing(ClipLine::timelineStart)).toList();
@@ -954,6 +1037,37 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
 
     private record WavInfo(int rate, int channels, long frames) { }
 
+    private static String audioFileName(int index, int count) {
+        return count == 1 ? "audio.wav" : "audio" + index + ".wav";
+    }
+
+    /** Trims and serially concatenates clips. No gap filling, overlap, resampling, or mixing is performed. */
+    private static String audioConcatFilter(List<ClipLine> clips, List<Integer> inputIndexes) {
+        if (clips.size() < 2 || clips.size() != inputIndexes.size()) {
+            throw new IllegalArgumentException("audio concat requires matching multi-clip inputs");
+        }
+        List<String> filters = new ArrayList<>(clips.size() + 1);
+        StringBuilder concatInputs = new StringBuilder();
+        for (int i = 0; i < clips.size(); i++) {
+            ClipLine clip = clips.get(i);
+            filters.add("[" + inputIndexes.get(i) + ":a:0]atrim=start=" + nanos(clip.sourceStart)
+                    + ":end=" + nanos(clip.sourceEnd) + ",asetpts=PTS-STARTPTS[aseg" + i + "]");
+            concatInputs.append("[aseg").append(i).append(']');
+        }
+        filters.add(concatInputs + "concat=n=" + clips.size() + ":v=0:a=1[audioout]");
+        return String.join(";", filters);
+    }
+
+    private static long sampleFrame(Time time, int rate) {
+        BigInteger[] samplePosition = BigInteger.valueOf(time.numerator()).multiply(BigInteger.valueOf(rate))
+                .divideAndRemainder(BigInteger.valueOf(time.denominator()));
+        if (samplePosition[1].signum() != 0 || samplePosition[0].signum() < 0
+                || samplePosition[0].bitLength() > 63) {
+            throw new IllegalArgumentException("time is not an exact non-negative audio sample position");
+        }
+        return samplePosition[0].longValueExact();
+    }
+
     private static WavInfo parseWav(byte[] data) {
         ByteBuffer b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         if (data.length < 44 || b.getInt(0) != 0x46464952 || b.getInt(8) != 0x45564157) {
@@ -961,7 +1075,7 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         }
         int pos = 12;
         int rate = -1, channels = -1;
-        while (pos + 8 <= data.length) {
+        while (pos <= data.length - 8) {
             int id = b.getInt(pos);
             long size = b.getInt(pos + 4) & 0xFFFFFFFFL;
             int body = pos + 8;

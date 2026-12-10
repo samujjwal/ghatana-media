@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -61,6 +62,8 @@ public final class MediaRuntimeContracts {
     public enum AttemptExecutionKind { PROVIDER, LOCAL_RENDER }
     public enum JobAttemptStatus { DISPATCH_INTENT, DISPATCHED, RUNNING, COMPLETED, FAILED, OUTCOME_UNKNOWN }
     public enum StreamKind { AUDIO, VIDEO, MULTIMODAL }
+    /** Per-frame modality within one globally sequenced MULTIMODAL stream. */
+    public enum StreamFrameModality { AUDIO, VIDEO }
     public enum StreamState { OPEN, CONNECTED, DEGRADED, DRAINING, CLOSED, FAILED }
     public enum ProcessingBoundary { LOCAL, EXTERNAL }
     public enum ProviderDataRetention { UNKNOWN, NONE, TRANSIENT, PERSISTENT }
@@ -2010,6 +2013,335 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Immutable durable binding for non-recorder creative operations executed by a Media-owned renderer. */
+    public record CreativeOperationSubmissionSnapshot(
+            String version,
+            String requestId,
+            String requestFingerprint,
+            String operationRef,
+            long operationVersion,
+            String tenantId,
+            String principalId,
+            String workspaceId,
+            String projectId,
+            String projectRevisionId,
+            String projectRevisionDigest,
+            List<CreativeOperationStageSnapshot> stages) {
+        public static final String VERSION = "media.creative-operation-submission.v1";
+        public static final String ANIMATION_3D_OPERATION_REF = "media.operation.capability.media-animation-3d";
+        public static final String COMPOSITED_VIDEO_OPERATION_REF =
+                "media.operation.capability.media-animation-output-output-composited-video";
+        public static final String SPATIAL_EXPORT_OPERATION_REF = "media.operation.spatial-export.execute.v1";
+
+        public CreativeOperationSubmissionSnapshot {
+            if (!VERSION.equals(version)) throw new IllegalArgumentException("unsupported creative operation snapshot version");
+            requestId = boundedSnapshotText(requestId, "requestId", 128);
+            requestFingerprint = requireSha256(requestFingerprint);
+            operationRef = boundedSnapshotText(operationRef, "operationRef", 192);
+            if (!supportedJobOperation(operationRef, operationVersion)) {
+                throw new IllegalArgumentException("creative operation is not in the supported exact operation registry");
+            }
+            tenantId = boundedSnapshotText(tenantId, "tenantId", 255);
+            principalId = boundedSnapshotText(principalId, "principalId", 255);
+            workspaceId = boundedSnapshotText(workspaceId, "workspaceId", 255);
+            projectId = boundedSnapshotText(projectId, "projectId", 255);
+            projectRevisionId = boundedSnapshotText(projectRevisionId, "projectRevisionId", 255);
+            projectRevisionDigest = requirePrefixedSha256(projectRevisionDigest, "project revision digest");
+            stages = List.copyOf(Objects.requireNonNull(stages, "stages"));
+            if (stages.isEmpty() || stages.size() > 3 || !stages.getLast().operationRef().equals(operationRef)
+                    || stages.getLast().operationVersion() != operationVersion) {
+                throw new IllegalArgumentException("creative submission must bind its exact ordered P1 operation stages");
+            }
+            Map<String, CreativeOutputSlot> completedOutputSlots = new LinkedHashMap<>();
+            List<String> stageOperations = new ArrayList<>();
+            for (CreativeOperationStageSnapshot stage : stages) {
+                stageOperations.add(stage.operationRef());
+                if (!supportedOperation(stage.operationRef(), stage.operationVersion())) {
+                    throw new IllegalArgumentException("creative stage operation is not in the supported exact operation registry");
+                }
+                for (CreativeInputVersionRef input : stage.inputs()) {
+                    if (!input.sourceOutputSlotRef().isBlank()) {
+                        CreativeOutputSlot source = completedOutputSlots.get(input.sourceOutputSlotRef());
+                        if (source == null || !source.sourceArtifactType().equals(input.artifactType())
+                                || !source.mediaType().equals(input.mediaType())) {
+                            throw new IllegalArgumentException(
+                                    "creative stage input must match an exact prior typed stage output slot");
+                        }
+                    }
+                }
+                for (CreativeOutputSlot output : stage.outputSlots()) {
+                    if (completedOutputSlots.putIfAbsent(output.slotId(), output) != null) {
+                        throw new IllegalArgumentException("creative operation output slots must be unique across stages");
+                    }
+                }
+            }
+            List<String> fullStageOrder = List.of(ANIMATION_3D_OPERATION_REF,
+                    COMPOSITED_VIDEO_OPERATION_REF, SPATIAL_EXPORT_OPERATION_REF);
+            boolean oneCompositedVideoStage = stageOperations.equals(List.of(COMPOSITED_VIDEO_OPERATION_REF));
+            boolean fullSpatialPipeline = stageOperations.equals(fullStageOrder)
+                    && SPATIAL_EXPORT_OPERATION_REF.equals(operationRef);
+            if (!oneCompositedVideoStage && !fullSpatialPipeline) {
+                throw new IllegalArgumentException(
+                        "creative stages must be one composited-video operation or the exact 3D/video/spatial pipeline");
+            }
+            if (MediaJobRequestFingerprint.canonicalJson(stages.stream()
+                    .map(CreativeOperationSubmissionSnapshot::canonicalStageValue).toList()).length() > 256 * 1024) {
+                throw new IllegalArgumentException("creative operation snapshot exceeds its bounded JSON size");
+            }
+        }
+
+        private static Map<String, Object> canonicalStageValue(CreativeOperationStageSnapshot stage) {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("operationRef", stage.operationRef());
+            value.put("operationVersion", stage.operationVersion());
+            value.put("inputs", stage.inputs().stream().map(input -> {
+                Map<String, Object> inputValue = new LinkedHashMap<>();
+                inputValue.put("slotId", input.slotId());
+                inputValue.put("artifactType", input.artifactType());
+                inputValue.put("artifactId", input.artifactId());
+                inputValue.put("versionId", input.versionId());
+                inputValue.put("sha256", input.sha256());
+                inputValue.put("mediaType", input.mediaType());
+                inputValue.put("sourceOutputSlotRef", input.sourceOutputSlotRef());
+                return Map.copyOf(inputValue);
+            }).toList());
+            value.put("profileRef", stage.profileRef());
+            value.put("profileVersion", stage.profileVersion());
+            value.put("profileConfigurationDigest", stage.profileConfigurationDigest());
+            value.put("binding", stage.binding());
+            value.put("outputSlots", stage.outputSlots().stream().map(output -> Map.of(
+                    "slotId", output.slotId(), "sourceArtifactType", output.sourceArtifactType(),
+                    "mediaType", output.mediaType())).toList());
+            return Map.copyOf(value);
+        }
+
+        public static boolean supportedOperation(String operationRef, long operationVersion) {
+            return operationVersion == 1L && (ANIMATION_3D_OPERATION_REF.equals(operationRef)
+                    || COMPOSITED_VIDEO_OPERATION_REF.equals(operationRef)
+                    || SPATIAL_EXPORT_OPERATION_REF.equals(operationRef));
+        }
+
+        public static boolean supportedJobOperation(String operationRef, long operationVersion) {
+            return operationVersion == 1L && (COMPOSITED_VIDEO_OPERATION_REF.equals(operationRef)
+                    || SPATIAL_EXPORT_OPERATION_REF.equals(operationRef));
+        }
+
+        /**
+         * Compares the immutable snapshot by its persisted JSON value. A JSON round trip may decode
+         * an integral number into a narrower Java number type, so generated record equality is not
+         * suitable for validating durable readback. Identity fields and stage order remain exact.
+         */
+        public boolean samePersistedValue(CreativeOperationSubmissionSnapshot other) {
+            if (other == null || !version.equals(other.version) || !requestId.equals(other.requestId)
+                    || !requestFingerprint.equals(other.requestFingerprint) || !operationRef.equals(other.operationRef)
+                    || operationVersion != other.operationVersion || !tenantId.equals(other.tenantId)
+                    || !principalId.equals(other.principalId) || !workspaceId.equals(other.workspaceId)
+                    || !projectId.equals(other.projectId) || !projectRevisionId.equals(other.projectRevisionId)
+                    || !projectRevisionDigest.equals(other.projectRevisionDigest)
+                    || stages.size() != other.stages.size()) {
+                return false;
+            }
+            for (int index = 0; index < stages.size(); index++) {
+                CreativeOperationStageSnapshot left = stages.get(index);
+                CreativeOperationStageSnapshot right = other.stages.get(index);
+                if (!left.operationRef().equals(right.operationRef())
+                        || left.operationVersion() != right.operationVersion()
+                        || !left.inputs().equals(right.inputs())
+                        || !left.profileRef().equals(right.profileRef())
+                        || !left.profileVersion().equals(right.profileVersion())
+                        || !left.profileConfigurationDigest().equals(right.profileConfigurationDigest())
+                        || !samePersistedJsonValue(left.binding(), right.binding())
+                        || !left.outputSlots().equals(right.outputSlots())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean samePersistedJsonValue(Object left, Object right) {
+            if (left == right) return true;
+            if (left == null || right == null) return false;
+            if (left instanceof Number leftNumber && right instanceof Number rightNumber) {
+                try {
+                    return new java.math.BigDecimal(leftNumber.toString())
+                            .compareTo(new java.math.BigDecimal(rightNumber.toString())) == 0;
+                } catch (NumberFormatException malformedNumber) {
+                    return false;
+                }
+            }
+            if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
+                if (!leftMap.keySet().equals(rightMap.keySet())) return false;
+                for (Object key : leftMap.keySet()) {
+                    if (!samePersistedJsonValue(leftMap.get(key), rightMap.get(key))) return false;
+                }
+                return true;
+            }
+            if (isPersistedJsonArray(left) || isPersistedJsonArray(right)) {
+                if (!isPersistedJsonArray(left) || !isPersistedJsonArray(right)) return false;
+                int leftSize = persistedJsonArraySize(left);
+                if (leftSize != persistedJsonArraySize(right)) return false;
+                for (int index = 0; index < leftSize; index++) {
+                    if (!samePersistedJsonValue(persistedJsonArrayValue(left, index),
+                            persistedJsonArrayValue(right, index))) return false;
+                }
+                return true;
+            }
+            return left.equals(right);
+        }
+
+        private static boolean isPersistedJsonArray(Object value) {
+            return value instanceof List<?> || value.getClass().isArray();
+        }
+
+        private static int persistedJsonArraySize(Object value) {
+            return value instanceof List<?> list ? list.size() : java.lang.reflect.Array.getLength(value);
+        }
+
+        private static Object persistedJsonArrayValue(Object value, int index) {
+            return value instanceof List<?> list ? list.get(index) : java.lang.reflect.Array.get(value, index);
+        }
+    }
+
+    /** One ordered immutable creative pipeline stage. Output slots are logical until exact versions are registered. */
+    public record CreativeOperationStageSnapshot(
+            String operationRef,
+            long operationVersion,
+            List<CreativeInputVersionRef> inputs,
+            String profileRef,
+            String profileVersion,
+            String profileConfigurationDigest,
+            Map<String, Object> binding,
+            List<CreativeOutputSlot> outputSlots) {
+        public CreativeOperationStageSnapshot {
+            operationRef = boundedSnapshotText(operationRef, "stage operationRef", 192);
+            if (!CreativeOperationSubmissionSnapshot.supportedOperation(operationRef, operationVersion)) {
+                throw new IllegalArgumentException("creative stage operation is not in the supported exact operation registry");
+            }
+            inputs = List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+            if (inputs.isEmpty() || inputs.size() > 64) throw new IllegalArgumentException("creative stage input count is outside bounds");
+            profileRef = boundedSnapshotText(profileRef, "profileRef", 384);
+            profileVersion = boundedSnapshotText(profileVersion, "profileVersion", 128);
+            profileConfigurationDigest = requirePrefixedSha256(
+                    profileConfigurationDigest, "profile configuration digest");
+            binding = immutableJsonObject(Objects.requireNonNull(binding, "binding"));
+            outputSlots = List.copyOf(Objects.requireNonNull(outputSlots, "outputSlots"));
+            if (outputSlots.isEmpty() || outputSlots.size() > 8
+                    || outputSlots.stream().map(CreativeOutputSlot::slotId).distinct().count() != outputSlots.size()) {
+                throw new IllegalArgumentException("creative stage output slots must be bounded and unique");
+            }
+        }
+    }
+
+    /** Exact source version or a prior-stage output slot consumed by one creative stage. */
+    public record CreativeInputVersionRef(
+            String slotId,
+            String artifactType,
+            String artifactId,
+            String versionId,
+            String sha256,
+            String mediaType,
+            String sourceOutputSlotRef) {
+        public CreativeInputVersionRef {
+            slotId = boundedSnapshotText(slotId, "input slotId", 128);
+            artifactType = boundedSnapshotText(artifactType, "input artifactType", 128);
+            artifactId = optionalSnapshotText(artifactId, "input artifactId", 128);
+            versionId = optionalSnapshotText(versionId, "input versionId", 128);
+            sha256 = optionalSnapshotText(sha256, "input SHA-256", 71);
+            mediaType = boundedSnapshotText(mediaType, "input mediaType", 127);
+            sourceOutputSlotRef = optionalSnapshotText(sourceOutputSlotRef, "source output slot", 160);
+            boolean exactSource = !artifactId.isBlank() && !versionId.isBlank() && sha256.matches("sha256:[0-9a-f]{64}");
+            boolean priorOutput = !sourceOutputSlotRef.isBlank() && artifactId.isBlank() && versionId.isBlank() && sha256.isBlank();
+            if (exactSource == priorOutput) {
+                throw new IllegalArgumentException("creative input must bind exactly one immutable source or prior output slot");
+            }
+        }
+    }
+
+    /** Typed logical output slot declared before execution. */
+    public record CreativeOutputSlot(String slotId, String artifactType, String sourceArtifactType, String mediaType) {
+        public CreativeOutputSlot(String slotId, String artifactType, String mediaType) {
+            this(slotId, artifactType, artifactType, mediaType);
+        }
+
+        public CreativeOutputSlot {
+            slotId = boundedSnapshotText(slotId, "output slotId", 128);
+            artifactType = boundedSnapshotText(artifactType, "output artifactType", 128);
+            sourceArtifactType = boundedSnapshotText(sourceArtifactType, "source artifactType", 128);
+            mediaType = boundedSnapshotText(mediaType, "output mediaType", 127);
+        }
+    }
+
+    /** Exact immutable output readback returned by the operation-specific result route. */
+    public record CreativeOutputVersionRef(
+            String slotId, String artifactType, String artifactId, String versionId, String sha256,
+            String mediaType, long byteLength) {
+        public CreativeOutputVersionRef {
+            slotId = boundedSnapshotText(slotId, "output slotId", 128);
+            artifactType = boundedSnapshotText(artifactType, "output artifactType", 128);
+            artifactId = boundedSnapshotText(artifactId, "output artifactId", 128);
+            versionId = boundedSnapshotText(versionId, "output versionId", 128);
+            sha256 = requirePrefixedSha256(sha256, "output digest");
+            mediaType = boundedSnapshotText(mediaType, "output mediaType", 127);
+            if (byteLength < 0 || byteLength > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+                throw new IllegalArgumentException("creative output byteLength is outside bounds");
+            }
+        }
+    }
+
+    public enum CreativeStageDisposition { SUCCEEDED, NOT_ADMITTED, UNKNOWN }
+
+    /** Separate durable output.register owner result resolved by spatial-export references. */
+    public record CreativeOutputRegistrationReceipt(String resultRef, Map<String, Object> operationResult) {
+        public CreativeOutputRegistrationReceipt {
+            resultRef = boundedSnapshotText(resultRef, "output registration resultRef", 384);
+            operationResult = immutableJsonObject(Objects.requireNonNull(operationResult, "operationResult"));
+        }
+    }
+
+    /** Exact result disposition for one declared stage in an ordered creative operation. */
+    public record CreativeOperationStageResult(
+            String operationRef,
+            long operationVersion,
+            CreativeStageDisposition disposition,
+            List<CreativeOutputVersionRef> outputs,
+            Map<String, Object> operationResult,
+            CreativeOutputRegistrationReceipt outputRegistrationReceipt) {
+        public CreativeOperationStageResult(String operationRef, long operationVersion,
+                CreativeStageDisposition disposition, List<CreativeOutputVersionRef> outputs,
+                Map<String, Object> operationResult) {
+            this(operationRef, operationVersion, disposition, outputs, operationResult, null);
+        }
+
+        public CreativeOperationStageResult {
+            operationRef = boundedSnapshotText(operationRef, "result operationRef", 192);
+            if (!CreativeOperationSubmissionSnapshot.supportedOperation(operationRef, operationVersion)) {
+                throw new IllegalArgumentException("creative result operation is not in the supported exact operation registry");
+            }
+            disposition = Objects.requireNonNull(disposition, "disposition");
+            outputs = List.copyOf(Objects.requireNonNull(outputs, "outputs"));
+            if (outputs.size() > 8) {
+                throw new IllegalArgumentException("creative result outputs must be bounded");
+            }
+            operationResult = immutableJsonObject(Objects.requireNonNull(operationResult, "operationResult"));
+            if (disposition == CreativeStageDisposition.SUCCEEDED) {
+                String expectedOutcome = CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF
+                        .equals(operationRef) ? "EXPORTED" : "SUCCEEDED";
+                if (outputs.isEmpty() || !expectedOutcome.equals(operationResult.get("outcome"))) {
+                    throw new IllegalArgumentException("successful creative stage must retain its typed result and exact outputs");
+                }
+                if (CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF.equals(operationRef)
+                        != (outputRegistrationReceipt != null)) {
+                    throw new IllegalArgumentException(
+                            "spatial export requires its separate output-registration result; other stages cannot claim one");
+                }
+            } else if (!outputs.isEmpty() || !operationResult.isEmpty()) {
+                throw new IllegalArgumentException("non-success creative stage cannot claim outputs or an operation result");
+            } else if (outputRegistrationReceipt != null) {
+                throw new IllegalArgumentException("non-success creative stage cannot claim an output-registration result");
+            }
+        }
+    }
+
     /**
      * Typed child-dispatch boundary handed to an admitted multimodal provider inside its
      * fenced attempt. The runtime implements this over the canonical job store and the
@@ -2677,7 +3009,9 @@ public final class MediaRuntimeContracts {
             SourcePresentationTime sourcePresentationTime,
             String clockDomainRef,
             String sourceRef,
-            long sequenceStart) {
+            long sequenceStart,
+            StreamFrameModality inFlightFrameModality,
+            StreamFrameModality lastFrameModality) {
         public StreamSession {
             tenantId = required(tenantId, "tenantId");
             sessionId = required(sessionId, "sessionId");
@@ -2700,14 +3034,27 @@ public final class MediaRuntimeContracts {
             sequenceTokenHash = optional(sequenceTokenHash);
             finality = finality == null ? StreamFinality.NONE : finality;
             inFlightAttemptId = optional(inFlightAttemptId);
+            if (streamKind != StreamKind.MULTIMODAL
+                    && (inFlightFrameModality != null || lastFrameModality != null)) {
+                throw new IllegalArgumentException("per-frame modality is only valid for MULTIMODAL sessions");
+            }
+            if (inFlightFrameModality != null && inFlightSequence == null) {
+                throw new IllegalArgumentException("in-flight frame modality requires a reserved sequence");
+            }
+            if (lastFrameModality != null && lastSequence < sequenceStart) {
+                throw new IllegalArgumentException("last frame modality requires an acknowledged sequence");
+            }
             if ((sourceVersion == null) != (sourceCursor == null)
                     || sourceVersion != null && (!validSourceVersion(sourceVersion) || sourceCursor < 0
                             || sourceCursor == Long.MAX_VALUE)) {
                 throw new IllegalArgumentException("stream source checkpoint must contain a bounded version and nonnegative cursor");
             }
             if (sourcePresentationTime != null
-                    && (streamKind != StreamKind.VIDEO || sourceVersion == null)) {
-                throw new IllegalArgumentException("source presentation time requires a source-bound VIDEO session");
+                    && (sourceVersion == null || (streamKind != StreamKind.VIDEO
+                            && (streamKind != StreamKind.MULTIMODAL
+                                    || lastFrameModality != StreamFrameModality.VIDEO)))) {
+                throw new IllegalArgumentException(
+                        "source presentation time requires a source-bound VIDEO frame or MULTIMODAL VIDEO ACK");
             }
             if (clockDomainRef != null && !validStreamClockDomainRef(clockDomainRef)) {
                 throw new IllegalArgumentException("clockDomainRef must be a bounded opaque source-clock identifier");
@@ -2729,6 +3076,22 @@ public final class MediaRuntimeContracts {
                 throw new IllegalArgumentException("stream acknowledgement fields exceed bounds");
             }
             if (version < 1) throw new IllegalArgumentException("version must be positive");
+        }
+
+        /** Compatibility constructor retaining the pre-modality canonical record signature. */
+        public StreamSession(String tenantId, String sessionId, String principalId, StreamKind streamKind,
+                String providerId, StreamState state, long lastSequence, long bufferedBytes,
+                long maximumBufferedBytes, int reconnectCount, Instant leaseExpiresAt, Instant createdAt,
+                Instant updatedAt, Instant closedAt, Map<String, Object> metadata, long version,
+                String sequenceTokenHash, long acknowledgementRevision, StreamFinality finality,
+                Long inFlightSequence, String inFlightAttemptId, String sourceVersion, Long sourceCursor,
+                SourcePresentationTime sourcePresentationTime, String clockDomainRef, String sourceRef,
+                long sequenceStart) {
+            this(tenantId, sessionId, principalId, streamKind, providerId, state, lastSequence, bufferedBytes,
+                    maximumBufferedBytes, reconnectCount, leaseExpiresAt, createdAt, updatedAt, closedAt,
+                    metadata, version, sequenceTokenHash, acknowledgementRevision, finality,
+                    inFlightSequence, inFlightAttemptId, sourceVersion, sourceCursor, sourcePresentationTime,
+                    clockDomainRef, sourceRef, sequenceStart, null, null);
         }
 
         public StreamSession(String tenantId, String sessionId, String principalId, StreamKind streamKind,
@@ -2839,7 +3202,8 @@ public final class MediaRuntimeContracts {
             Instant receivedAt,
             String sourceVersion,
             Long sourceCursor,
-            SourcePresentationTime sourcePresentationTime) {
+            SourcePresentationTime sourcePresentationTime,
+            StreamFrameModality modality) {
         public StreamFrame {
             tenantId = required(tenantId, "tenantId");
             sessionId = required(sessionId, "sessionId");
@@ -2856,6 +3220,12 @@ public final class MediaRuntimeContracts {
                 throw new IllegalArgumentException("source presentation time requires an exact source-bound frame");
             }
             receivedAt = receivedAt == null ? Instant.now() : receivedAt;
+        }
+        public StreamFrame(String tenantId, String sessionId, String connectionToken, long sequence,
+                byte[] payload, boolean endOfStream, Instant receivedAt,
+                String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime) {
+            this(tenantId, sessionId, connectionToken, sequence, payload, endOfStream, receivedAt,
+                    sourceVersion, sourceCursor, sourcePresentationTime, null);
         }
         public StreamFrame(String tenantId, String sessionId, String connectionToken, long sequence,
                 byte[] payload, boolean endOfStream, Instant receivedAt,
@@ -3374,6 +3744,17 @@ public final class MediaRuntimeContracts {
             requireWorkspaceAttributionSupport(workspaceId);
             return createRenderJob(job, submissionDigest, renderSnapshot);
         }
+        /** Creates/replays one exact non-recorder creative operation without a submit-render snapshot. */
+        default ProcessingJob createCreativeOperationJob(
+                ProcessingJob job, String submissionDigest, CreativeOperationSubmissionSnapshot snapshot,
+                MediaLifecycleEvent acceptedEvent, String workspaceId) {
+            throw new UnsupportedOperationException("durable creative operation submission is not supported");
+        }
+        /** Reconstructs the immutable creative operation binding for restart and exact result readback. */
+        default Optional<CreativeOperationSubmissionSnapshot> findCreativeOperationSubmissionSnapshot(
+                String tenantId, String jobId) {
+            return Optional.empty();
+        }
         /** Reconstructs the exact accepted submit-render request for restart and replay. */
         default Optional<RenderSubmissionSnapshot> findRenderSubmissionSnapshot(String tenantId, String jobId) {
             throw new UnsupportedOperationException("durable render submission snapshot readback is not supported");
@@ -3798,6 +4179,7 @@ public final class MediaRuntimeContracts {
         /**
          * Claims the only provider close dispatch for this exact session snapshot.
          * Durable implementations must keep the claim across process restarts, including when the outcome is unknown.
+         * FAILED/UNKNOWN snapshots may claim one cleanup close without changing their unresolved state.
          */
         default boolean reserveProviderClose(StreamSession expected) { return !durable(); }
         /** Whether this store atomically persists the stream-close intent with the CLOSED transition. */
@@ -3830,6 +4212,16 @@ public final class MediaRuntimeContracts {
         default StreamSession beginFrame(StreamSession expected, long sequence, String attemptId) {
             throw new UnsupportedOperationException("Durable stream frame reservation is unavailable");
         }
+        /** Whether this store atomically persists modality with frame reservation and acknowledgement. */
+        default boolean supportsPerFrameModalityCheckpoint() { return false; }
+        /** Reserves the globally next sequence with its exact modality when supported. */
+        default StreamSession beginFrame(
+                StreamSession expected, long sequence, String attemptId, StreamFrameModality modality) {
+            if (modality != null) {
+                throw new UnsupportedOperationException("Durable per-frame modality checkpoint is unavailable");
+            }
+            return beginFrame(expected, sequence, attemptId);
+        }
         StreamSession recordFrame(StreamSession expected, long sequence, long payloadBytes, boolean endOfStream);
         /** Whether this store can preserve raw VIDEO source PTS with the frame ACK and EOS. */
         default boolean supportsSourcePresentationTimeCheckpoint() { return false; }
@@ -3851,6 +4243,17 @@ public final class MediaRuntimeContracts {
                         "Durable source presentation-time checkpoint is unavailable");
             }
             return recordFrame(expected, sequence, payloadBytes, endOfStream, sourceVersion, sourceCursor);
+        }
+        /** Commits modality with source position, raw VIDEO time, and the Media ACK in one transaction. */
+        default StreamSession recordFrame(
+                StreamSession expected, long sequence, long payloadBytes, boolean endOfStream,
+                String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+                StreamFrameModality modality) {
+            if (modality != null) {
+                throw new UnsupportedOperationException("Durable per-frame modality checkpoint is unavailable");
+            }
+            return recordFrame(expected, sequence, payloadBytes, endOfStream,
+                    sourceVersion, sourceCursor, sourcePresentationTime);
         }
         /** Records a provider timeout/crash/ambiguous acknowledgement and prevents blind replay. */
         default StreamSession markFrameOutcomeUnknown(StreamSession expected) {
@@ -4469,8 +4872,11 @@ public final class MediaRuntimeContracts {
                     "canonical target operation reference and version must be supplied together");
         }
         if (jobType == JobType.RENDER) {
-            if (!"media.operation.action.submit-render".equals(operationRef) || operationVersion != 1L) {
-                throw new IllegalArgumentException("RENDER jobs must bind submit-render v1");
+            boolean recorderRender = "media.operation.action.submit-render".equals(operationRef) && operationVersion == 1L;
+            boolean creativeOperation = CreativeOperationSubmissionSnapshot.supportedJobOperation(
+                    operationRef, operationVersion);
+            if (!recorderRender && !creativeOperation) {
+                throw new IllegalArgumentException("RENDER job must bind one supported exact render operation");
             }
         } else if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL
                 && !(jobType == JobType.TRANSCODE

@@ -947,6 +947,126 @@ async function verifyInstalledConsumer(zodVersion) {
     assert.equal(JSON.stringify(requests).includes(submitDevToken), false);
   }
 
+  const installedBatchPlan = async (name, items) => {
+    const planPath = path.join(consumerRoot, name);
+    const source = JSON.stringify({ schemaVersion: 'media.dev.batch.v1', items });
+    await writeFile(planPath, source);
+    return {
+      path: planPath,
+      fingerprint: `sha256:${createHash('sha256').update(source).digest('hex')}`,
+    };
+  };
+  const installedBatchFixture = path.join(consumerRoot, 'installed-batch-outcomes.mjs');
+  await writeFile(installedBatchFixture, [
+    "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';",
+    "const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });",
+    "const now = '2026-12-08T12:00:00.000Z';",
+    "const readState = () => { try { return JSON.parse(readFileSync(process.env.GHATANA_MEDIA_CLI_TEST_STATE, 'utf8')); } catch { return { effectCount: 0, requests: {} }; } };",
+    "const toJob = (request, status, version) => ({ jobId: 'job-' + request.requestId, requestId: request.requestId, tenantId: request.tenantId, principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType, providerId: null, status, createdAt: now, startedAt: status === 'ACCEPTED' ? null : now, completedAt: status === 'COMPLETED' ? now : null, result: {}, failureCode: null, version, expectedArtifactVersion: '', requestFingerprint: 'sha256:' + 'f'.repeat(64) });",
+    "globalThis.fetch = async (input, init = {}) => {",
+    "  const url = new URL(String(input));",
+    "  const method = init.method ?? 'GET';",
+    "  const request = method === 'POST' ? JSON.parse(String(init.body)) : null;",
+    "  appendFileSync(process.env.GHATANA_MEDIA_CLI_TEST_LOG, JSON.stringify({ method, path: url.pathname, requestId: request?.requestId ?? null }) + '\\n');",
+    "  if (method === 'POST' && url.pathname === '/api/v1/jobs') {",
+    "    const state = readState();",
+    "    const prior = state.requests[request.requestId];",
+    "    if (prior && (prior.artifactId !== request.artifactId || prior.jobType !== request.jobType)) return json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: 'changed request', retryable: false } }, 409);",
+    "    if (!prior) { state.requests[request.requestId] = request; state.effectCount += 1; writeFileSync(process.env.GHATANA_MEDIA_CLI_TEST_STATE, JSON.stringify(state)); }",
+    "    return json(toJob(state.requests[request.requestId], 'ACCEPTED', 1), 202);",
+    "  }",
+    "  if (method === 'GET' && url.pathname.startsWith('/api/v1/jobs/')) {",
+    "    const requestId = decodeURIComponent(url.pathname.slice('/api/v1/jobs/'.length)).slice('job-'.length);",
+    "    const request = readState().requests[requestId];",
+    "    if (!request) return json({ error: { code: 'JOB_NOT_FOUND', message: 'not found', retryable: false } }, 404);",
+    "    if (process.env.GHATANA_MEDIA_CLI_TEST_BATCH_MODE === 'timeout') return await new Promise((resolve, reject) => { const signal = init.signal; const abort = () => reject(signal?.reason ?? new DOMException('request timed out', 'AbortError')); if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true }); });",
+    "    const status = process.env.GHATANA_MEDIA_CLI_TEST_BATCH_MODE === 'restart' ? process.env.GHATANA_MEDIA_CLI_TEST_RESTART_STATUS : 'COMPLETED';",
+    "    const job = toJob(request, status, status === 'COMPLETED' ? 3 : 2);",
+    "    if (process.env.GHATANA_MEDIA_CLI_TEST_BATCH_MODE === 'malformed-readback') delete job.requestFingerprint;",
+    "    return json(job, 200);",
+    "  }",
+    "  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected fixture route', retryable: false } }, 500);",
+    "};",
+  ].join('\n'));
+  const invokeInstalledBatch = (plan, mode, extraEnvironment = {}) => spawnSync(installedDevBin, [
+    'batch', 'run', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'fixture-tenant',
+    '--principal', 'fixture-principal', '--file', plan.path, '--confirm-sha256', plan.fingerprint,
+  ], {
+    cwd: consumerRoot,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...process.env,
+      NODE_OPTIONS: `--import="${installedBatchFixture}"`,
+      GHATANA_MEDIA_BEARER_TOKEN: submitDevToken,
+      GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: submitDevToken,
+      GHATANA_MEDIA_CLI_TEST_BATCH_MODE: mode,
+      GHATANA_MEDIA_CLI_TEST_LOG: path.join(consumerRoot, `installed-batch-${mode}.jsonl`),
+      GHATANA_MEDIA_CLI_TEST_STATE: path.join(consumerRoot, `installed-batch-${mode}-state.json`),
+      ...extraEnvironment,
+    },
+  });
+  const installedItem = (id, requestId, awaitFinalityMs = 500) => ({
+    id, command: 'job submit',
+    options: { artifact: cliJob.artifactId, 'request-id': requestId, 'job-type': 'TRANSCODE', 'await-finality-ms': awaitFinalityMs },
+  });
+
+  for (const command of ['capture start', 'recorder start']) {
+    const plan = await installedBatchPlan(`forbidden-${command.replaceAll(' ', '-')}.json`, [{ id: 'item-a', command, options: {} }]);
+    const result = invokeInstalledBatch(plan, 'unused');
+    assert.ifError(result.error);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.equal(JSON.parse(result.stderr.trim()).code, 'BATCH_UNKNOWN_COMMAND');
+    await assert.rejects(access(path.join(consumerRoot, 'installed-batch-unused.jsonl'), constants.F_OK), { code: 'ENOENT' });
+  }
+
+  const invalidInstalledPlan = await installedBatchPlan('installed-invalid-schema.json', [installedItem('invalid', 'invalid-request', 0)]);
+  const invalidInstalledPlanResult = invokeInstalledBatch(invalidInstalledPlan, 'unused');
+  assert.ifError(invalidInstalledPlanResult.error);
+  assert.equal(invalidInstalledPlanResult.status, 2);
+  assert.equal(invalidInstalledPlanResult.stdout, '');
+  assert.equal(JSON.parse(invalidInstalledPlanResult.stderr.trim()).code, 'BATCH_SCHEMA_INVALID');
+  await assert.rejects(access(path.join(consumerRoot, 'installed-batch-unused.jsonl'), constants.F_OK), { code: 'ENOENT' });
+
+  const timeoutPlan = await installedBatchPlan('installed-timeout.json', [installedItem('timeout', 'packed-timeout-request', 5_000)]);
+  const timeoutResult = invokeInstalledBatch(timeoutPlan, 'timeout', { GHATANA_MEDIA_REQUEST_TIMEOUT_MS: '25' });
+  assert.ifError(timeoutResult.error);
+  assert.equal(timeoutResult.status, 10);
+  assert.equal(timeoutResult.stderr, '');
+  assert.equal(JSON.parse(timeoutResult.stdout).items[0].status, 'OUTCOME_UNKNOWN');
+  assert.equal(JSON.parse(timeoutResult.stdout).items[0].finality, 'UNKNOWN');
+  assert.equal(JSON.parse(timeoutResult.stdout).items[0].exitCode, 10);
+  assert.equal(timeoutResult.stdout.includes(submitDevToken), false);
+  const timeoutRequests = (await readFile(path.join(consumerRoot, 'installed-batch-timeout.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(timeoutRequests.map(request => request.method), ['POST', 'GET']);
+
+  const malformedReadbackPlan = await installedBatchPlan('installed-malformed-readback.json', [installedItem('malformed', 'packed-malformed-request')]);
+  const malformedReadbackResult = invokeInstalledBatch(malformedReadbackPlan, 'malformed-readback');
+  assert.ifError(malformedReadbackResult.error);
+  assert.equal(malformedReadbackResult.status, 10);
+  assert.equal(JSON.parse(malformedReadbackResult.stdout).items[0].status, 'OUTCOME_UNKNOWN');
+  assert.equal(JSON.parse(malformedReadbackResult.stdout).items[0].finality, 'UNKNOWN');
+  assert.equal(malformedReadbackResult.stdout.includes(submitDevToken), false);
+
+  const restartPlan = await installedBatchPlan('installed-restart.json', [installedItem('restart', 'packed-restart-request')]);
+  const firstRestartResult = invokeInstalledBatch(restartPlan, 'restart', { GHATANA_MEDIA_CLI_TEST_RESTART_STATUS: 'RUNNING' });
+  assert.ifError(firstRestartResult.error);
+  assert.equal(firstRestartResult.status, 10);
+  assert.equal(JSON.parse(firstRestartResult.stdout).items[0].status, 'OUTCOME_UNKNOWN');
+  const resumedRestartResult = invokeInstalledBatch(restartPlan, 'restart', { GHATANA_MEDIA_CLI_TEST_RESTART_STATUS: 'COMPLETED' });
+  assert.ifError(resumedRestartResult.error);
+  assert.equal(resumedRestartResult.status, 0, JSON.stringify({ stdout: resumedRestartResult.stdout, stderr: resumedRestartResult.stderr }));
+  assert.equal(JSON.parse(resumedRestartResult.stdout).items[0].status, 'SUCCESS');
+  assert.equal(JSON.parse(resumedRestartResult.stdout).items[0].finality, 'COMPLETED');
+  assert.equal(JSON.parse(await readFile(path.join(consumerRoot, 'installed-batch-restart-state.json'), 'utf8')).effectCount, 1);
+  const restartRequests = (await readFile(path.join(consumerRoot, 'installed-batch-restart.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(restartRequests.filter(request => request.method === 'POST').map(request => request.requestId),
+    ['packed-restart-request', 'packed-restart-request']);
+  assert.equal(firstRestartResult.stdout.includes(submitDevToken) || resumedRestartResult.stdout.includes(submitDevToken), false);
+
   const packedDevMalformedJobLog = path.join(consumerRoot, 'packed-dev-malformed-job.jsonl');
   const packedDevMalformedJob = spawnSync(process.execPath, ['--import', cliFetchFixture, cliDev,
     'job', 'get', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'fixture-tenant',

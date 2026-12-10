@@ -29,6 +29,44 @@ class MediaRuntimeConfigValidationTest {
     }
 
     @Test
+    void stagingBudgetIsConfigurationDrivenAcrossRuntimeProfiles() {
+        String configuredBudget = Long.toString(64L * 1024 * 1024);
+        assertThat(MediaRuntimeConfig.fromEnvironment(localEnvironment()).renderMaxStagingBytes())
+                .isEqualTo(MediaRuntimeConfig.DEFAULT_RENDER_MAX_STAGING_BYTES);
+
+        Map<String, String> dev = localEnvironment();
+        dev.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+        dev.put("MEDIA_RENDER_MAX_STAGING_BYTES", configuredBudget);
+
+        Map<String, String> production = localEnvironment();
+        production.put("MEDIA_RUNTIME_ENVIRONMENT", "production");
+        production.put("MEDIA_LOCAL_STORES_ENABLED", "false");
+        production.put("MEDIA_LOCAL_PROVIDER_ENABLED", "false");
+        production.put("MEDIA_ARTIFACT_STORE_ID", "artifact-store");
+        production.put("MEDIA_JOB_STORE_ID", "job-store");
+        production.put("MEDIA_RENDER_MAX_STAGING_BYTES", configuredBudget);
+
+        assertThat(MediaRuntimeConfig.fromEnvironment(dev).renderMaxStagingBytes())
+                .isEqualTo(64L * 1024 * 1024);
+        assertThat(MediaRuntimeConfig.fromEnvironment(production).renderMaxStagingBytes())
+                .isEqualTo(64L * 1024 * 1024);
+
+        Map<String, String> belowMinimum = localEnvironment();
+        belowMinimum.put("MEDIA_RENDER_MAX_STAGING_BYTES",
+                Long.toString(MediaRuntimeConfig.MIN_RENDER_MAX_STAGING_BYTES - 1));
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(belowMinimum))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("MEDIA_RENDER_MAX_STAGING_BYTES");
+
+        Map<String, String> aboveMaximum = localEnvironment();
+        aboveMaximum.put("MEDIA_RENDER_MAX_STAGING_BYTES",
+                Long.toString(MediaRuntimeConfig.MAX_RENDER_MAX_STAGING_BYTES + 1));
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(aboveMaximum))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("MEDIA_RENDER_MAX_STAGING_BYTES");
+    }
+
+    @Test
     void eventPlaneDefaultsOffAndRejectsInvalidOrAmbiguousLegacyConfiguration() {
         assertThat(MediaRuntimeConfig.fromEnvironment(localEnvironment()).eventPlaneEnabled()).isFalse();
 

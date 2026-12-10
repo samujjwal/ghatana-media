@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class HttpMediaStreamingCloseFenceTest {
     private HttpServer server;
     private ExecutorService executor;
+    private final AtomicReference<String> observedFrameModality = new AtomicReference<>();
 
     @AfterEach
     void stopServer() {
@@ -95,6 +98,21 @@ class HttpMediaStreamingCloseFenceTest {
         assertThat(ack.acceptedSequence()).isZero();
         assertThat(ack.bufferedBytes()).isEqualTo(3);
         assertThat(ack.backpressured()).isTrue();
+        assertThat(observedFrameModality.get()).isNull();
+    }
+
+    @Test
+    void forwardsModalityHeaderOnlyForTaggedCanonicalFrames() throws Exception {
+        AtomicInteger frameCalls = new AtomicInteger();
+        AtomicInteger closeCalls = new AtomicInteger();
+        startServer(frameCalls, closeCalls, null, null,
+                "{\"acceptedSequence\":0,\"bufferedBytes\":3,\"backpressured\":false}");
+
+        provider().accept(context("session-a", new Cancellation(), StreamKind.MULTIMODAL),
+                taggedVideoFrame("session-a", 0)).join();
+
+        assertThat(frameCalls).hasValue(1);
+        assertThat(observedFrameModality.get()).isEqualTo("VIDEO");
     }
 
     @Test
@@ -155,6 +173,10 @@ class HttpMediaStreamingCloseFenceTest {
     }
 
     private StreamContext context(String sessionId, Cancellation cancellation) {
+        return context(sessionId, cancellation, StreamKind.VIDEO);
+    }
+
+    private StreamContext context(String sessionId, Cancellation cancellation, StreamKind streamKind) {
         Instant now = Instant.now();
         MediaGovernanceContext governance = new MediaGovernanceContext(
                 "consent-a",
@@ -173,7 +195,7 @@ class HttpMediaStreamingCloseFenceTest {
                 "tenant-a",
                 sessionId,
                 "principal-a",
-                StreamKind.VIDEO,
+                streamKind,
                 "http-media-streaming",
                 StreamState.CONNECTED,
                 -1,
@@ -210,6 +232,12 @@ class HttpMediaStreamingCloseFenceTest {
                 Instant.now());
     }
 
+    private StreamFrame taggedVideoFrame(String sessionId, long sequence) {
+        return new StreamFrame(
+                "tenant-a", sessionId, "connection-token", sequence, new byte[] {1, 2, 3}, false,
+                Instant.now(), null, null, null, StreamFrameModality.VIDEO);
+    }
+
     private void startServer(
             AtomicInteger frameCalls,
             AtomicInteger closeCalls,
@@ -235,11 +263,13 @@ class HttpMediaStreamingCloseFenceTest {
             CountDownLatch releaseFrame,
             String frameResponse,
             java.util.function.IntSupplier closeStatus) throws IOException {
+        observedFrameModality.set(null);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         executor = Executors.newCachedThreadPool();
         server.setExecutor(executor);
         server.createContext("/v1/streams/session-a/frames/0", exchange -> {
             frameCalls.incrementAndGet();
+            observedFrameModality.set(exchange.getRequestHeaders().getFirst("X-Stream-Modality"));
             respond(exchange, 200, frameResponse);
         });
         server.createContext("/v1/streams/session-a/close", exchange -> {

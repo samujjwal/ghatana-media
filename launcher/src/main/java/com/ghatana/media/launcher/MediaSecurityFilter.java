@@ -53,6 +53,7 @@ public final class MediaSecurityFilter implements HttpHandler {
     private final OidcAccessTokenVerifier oidc;
     private final boolean devIdentityEnabled;
     private final boolean productionLike;
+    private final boolean oidcRequired;
     private final boolean bootstrapApiKeyEnabled;
     private final String bootstrapApiKeyTenant;
     private final String bootstrapServiceId;
@@ -83,13 +84,22 @@ public final class MediaSecurityFilter implements HttpHandler {
         Map<String, String> immutable = Map.copyOf(environment);
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
         this.productionLike = MediaDeploymentProfiles.productionLike(deploymentProfile);
-        if (productionLike && oidc == null && OidcConfig.required(immutable)) {
-            throw new IllegalArgumentException(OidcConfig.REQUIRED + "=true requires " + OidcConfig.ISSUER
-                    + " and " + OidcConfig.AUDIENCE + " in a production-like profile");
-        }
         this.devIdentityEnabled = parseDevIdentityEnabled(immutable);
         if (devIdentityEnabled && !"dev".equals(MediaDeploymentProfiles.canonical(deploymentProfile))) {
             throw new IllegalArgumentException("MEDIA_DEV_IDENTITY_ENABLED is supported only for the dev profile");
+        }
+        this.oidcRequired = OidcConfig.required(immutable);
+        if (this.oidcRequired && devIdentityEnabled) {
+            throw new IllegalArgumentException("MEDIA_DEV_IDENTITY_ENABLED cannot be enabled when "
+                    + OidcConfig.REQUIRED + "=true");
+        }
+        if (this.oidcRequired && (oidc == null || OidcConfig.fromEnvironment(immutable).isEmpty())) {
+            throw new IllegalArgumentException(OidcConfig.REQUIRED + "=true requires " + OidcConfig.ISSUER
+                    + " and " + OidcConfig.AUDIENCE);
+        }
+        if (productionLike && !this.oidcRequired) {
+            throw new IllegalArgumentException(OidcConfig.REQUIRED
+                    + "=true is required in a production-like profile");
         }
         Map<String, String> devVerifierEnvironment = devVerifierEnvironment(immutable, devIdentityEnabled);
         this.devJwtVerifier = devVerifierEnvironment == null
@@ -133,9 +143,13 @@ public final class MediaSecurityFilter implements HttpHandler {
                 SecurityFilterSupport.sendError(exchange, 401, "UNAUTHENTICATED", "Unsupported authorization scheme");
                 return;
             }
+            if (oidcRequired && (hasApiKey || authorization == null)) {
+                SecurityFilterSupport.sendError(exchange, 401, "UNAUTHENTICATED", "An OIDC bearer token is required");
+                return;
+            }
             if (!devIdentityEnabled && oidc != null) {
-                // With an identity provider configured, production-like profiles accept only its tokens: no
-                // shared-secret JWT and no API key. Non-production profiles use it whenever a bearer is sent.
+                // When OIDC is required, every profile accepts only its bearer: no DEV_ONLY, shared-secret JWT,
+                // synthetic local identity, or API-key fallback. Optional non-production OIDC is used if supplied.
                 if (productionLike && (hasApiKey || authorization == null)) {
                     SecurityFilterSupport.sendError(exchange, 401, "UNAUTHENTICATED", "An OIDC bearer token is required");
                     return;

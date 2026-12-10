@@ -130,7 +130,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     const fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, text]);
     if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
     const requestId = attempt.current.requestId;
-    setPending("synthesize"); setFailure(null); setPlacement({ phase: "idle" });
+    setPending("synthesize"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
     try {
       const request = { requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate };
       const response = await voice.synthesize(request);

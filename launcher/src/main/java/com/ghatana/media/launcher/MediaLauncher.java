@@ -90,7 +90,8 @@ public final class MediaLauncher {
             MediaDevFileNarrationApprovalRuntime finalDevFileNarrationApprovals = devFileNarrationApprovals;
             MediaDevAnimationRuntime devAnimation = finalDevLedger == null ? null
                     : MediaDevAnimationRuntime.compose(runtime, environment,
-                            finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
+                            finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger,
+                            finalDevProjectTimeline);
             MediaDevRigRuntime devRig = finalDevLedger == null ? null
                     : MediaDevRigRuntime.compose(runtime, environment,
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);

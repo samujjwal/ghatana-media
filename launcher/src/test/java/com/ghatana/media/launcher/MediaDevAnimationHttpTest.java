@@ -6,7 +6,17 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationStageSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationStageResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeInputVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOutputSlot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOutputVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CreativeStageDisposition;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaJobResultSanitizer;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,7 +33,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -263,6 +275,161 @@ class MediaDevAnimationHttpTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void compositedVideoRequiresDurableJobAuthorityBeforeRenderingAndRejectsStaleProjectRevision() throws Exception {
+        MediaRuntime runtime = runtime();
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(store);
+        MediaDevAnimationRuntime animation = new MediaDevAnimationRuntime(runtime, ffmpeg, ffprobe, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory(), projects);
+        HttpServer server = server(runtime, animation, projects);
+        try {
+            Map<String, Object> spec = baseSpec();
+            spec.put("frameCount", 48);
+            key(spec, 0, 1).put("frame", 47);
+            byte[] sceneBytes = JSON.writeValueAsBytes(spec);
+            MediaArtifact scene = upload(runtime, "j12-scene.json", "application/json", sceneBytes);
+            admitted.add(scene.artifactId());
+
+            var created = projects.createProject(TENANT, OWNER, projects.workspaceId(TENANT, OWNER),
+                    "J12 operation binding", "j12-project-create");
+            String projectId = created.project().projectId();
+            String revisionId = "j12-project-revision-1";
+            var timeline = new com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot(
+                    "j12-timeline-version-1", j12Graph(scene));
+            store.commit(new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(TENANT, OWNER),
+                    projectId, created.initialRevision().revisionId(), revisionId, List.of(timeline));
+
+            String path = "/dev/v1/projects/" + projectId + "/revisions/" + revisionId + "/animation-output";
+            String request = compositedVideoBody("j12-composited-video", scene, sceneBytes.length,
+                    MediaDevAnimationRuntime.COMPOSITED_VIDEO_PROFILE_ID,
+                    MediaDevAnimationRuntime.COMPOSITED_VIDEO_PROFILE_VERSION);
+            int beforeAttempt = artifactCount(runtime);
+            HttpResponse<String> createdOutput = send(base(server), "POST", path, request, OWNER, PERMISSIONS);
+            assertThat(createdOutput.statusCode()).as(createdOutput.body()).isEqualTo(503);
+            assertThat(createdOutput.body()).contains("ANIMATION_JOB_STORE_UNAVAILABLE");
+            assertThat(artifactCount(runtime)).as("non-durable fixture starts no render and registers no output")
+                    .isEqualTo(beforeAttempt);
+
+            String unsupportedProfile = compositedVideoBody("j12-unsupported-profile", scene, sceneBytes.length,
+                    "unknown-animation-profile", "1");
+            HttpResponse<String> unsupported = send(base(server), "POST", path, unsupportedProfile, OWNER, PERMISSIONS);
+            assertThat(unsupported.statusCode()).as(unsupported.body()).isEqualTo(422);
+            assertThat(unsupported.body()).contains("ANIMATION_PROFILE_UNSUPPORTED");
+            assertThat(artifactCount(runtime)).isEqualTo(beforeAttempt);
+
+            int beforeRefusals = artifactCount(runtime);
+            HttpResponse<String> stale = send(base(server), "POST",
+                    "/dev/v1/projects/" + projectId + "/revisions/" + created.initialRevision().revisionId()
+                            + "/animation-output", request, OWNER, PERMISSIONS);
+            assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
+            assertThat(stale.body()).contains("ANIMATION_PROJECT_REVISION_STALE");
+            assertThat(artifactCount(runtime)).isEqualTo(beforeRefusals);
+        } finally {
+            server.stop(0);
+            projects.close();
+        }
+    }
+
+    @Test
+    void canonicalVideoValidatorRejectsP1PointerThatNamesAnotherOutputVersion() {
+        String sha = "sha256:" + "a".repeat(64);
+        String profileDigest = "sha256:" + "b".repeat(64);
+        CreativeInputVersionRef scene = new CreativeInputVersionRef("scene", "versioned-animation-scene",
+                "scene-artifact", "scene-version", sha, "application/json", "");
+        Map<String, Object> binding = Map.of("profile", Map.of("profileId", "profile-id",
+                "profileVersion", "profile-version", "configurationDigest", profileDigest));
+        CreativeOperationStageSnapshot stage = new CreativeOperationStageSnapshot(
+                MediaDevAnimationRuntime.COMPOSITED_VIDEO_OPERATION, 1, List.of(scene),
+                "profile-id", "profile-version", profileDigest, binding,
+                List.of(new CreativeOutputSlot("video", "declared-animation-output-artifact", "video/mp4")));
+        CreativeOperationSubmissionSnapshot submission = new CreativeOperationSubmissionSnapshot(
+                CreativeOperationSubmissionSnapshot.VERSION, "request-1", "a".repeat(64),
+                MediaDevAnimationRuntime.COMPOSITED_VIDEO_OPERATION, 1, TENANT, OWNER, "workspace-1",
+                "project-1", "revision-1", sha, List.of(stage));
+        CreativeOutputVersionRef exact = new CreativeOutputVersionRef("video",
+                "declared-animation-output-artifact", "video-artifact", "video-version", sha,
+                "video/mp4", 10);
+        Map<String, Object> p1Result = Map.of(
+                "outcome", "SUCCEEDED", "observedAt", "2026-12-09T00:00:00Z",
+                "outputs", List.of(Map.of("artifactType", "declared-animation-output-artifact",
+                        "payload", Map.of("artifactId", "video-artifact", "versionId", "other-version",
+                                "sourceRef", "video-artifact@other-version", "declaredMediaType", "video/mp4",
+                                "declaredByteLength", 10))),
+                "provenance", Map.of("operationRef", MediaDevAnimationRuntime.COMPOSITED_VIDEO_OPERATION,
+                        "observedAt", "2026-12-09T00:00:00Z", "sourceRefs",
+                        List.of("scene-artifact@scene-version"),
+                        "inputDigest", sha, "outputDigest", sha, "profileRef", "profile-id@profile-version"),
+                "implementationState", "UNKNOWN", "qualificationState", "NOT_EVALUATED",
+                "runtimeAvailability", "UNKNOWN");
+        CreativeOperationStageResult stageResult = new CreativeOperationStageResult(
+                MediaDevAnimationRuntime.COMPOSITED_VIDEO_OPERATION, 1, CreativeStageDisposition.SUCCEEDED,
+                List.of(exact), p1Result);
+
+        assertThatThrownBy(() -> MediaRuntime.validateCreativeOperationResultEnvelope(
+                submission, stage, stageResult, Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exact registered output version");
+    }
+
+    @Test
+    void creativeOutputSnapshotKeepsExactTypedReferenceThroughJobResultSanitizing() {
+        String sha = "sha256:" + "c".repeat(64);
+        CreativeOutputVersionRef exact = new CreativeOutputVersionRef("animation-video",
+                "declared-animation-output-artifact", "video-artifact", "av1_opaque-version", sha,
+                "video/mp4", 42);
+        CreativeOperationStageResult stage = new CreativeOperationStageResult(
+                MediaDevAnimationRuntime.COMPOSITED_VIDEO_OPERATION, 1, CreativeStageDisposition.SUCCEEDED,
+                List.of(exact), Map.of("outcome", "SUCCEEDED"));
+
+        Map<String, Object> sanitized = MediaJobResultSanitizer.sanitize(Map.of(
+                "creativeOperationStageResults", MediaRuntime.creativeStageResultSnapshots(List.of(stage))));
+        Map<?, ?> retainedStage = (Map<?, ?>) ((List<?>) sanitized.get("creativeOperationStageResults")).getFirst();
+        Object retainedOutputValue = ((List<?>) retainedStage.get("outputs")).getFirst();
+
+        assertThat(retainedOutputValue).isInstanceOf(Map.class);
+        Map<String, Object> retainedOutput = object(retainedOutputValue);
+        assertThat(retainedOutput.keySet()).containsExactlyInAnyOrder("slotId", "artifactType", "artifactId",
+                "versionId", "sha256", "mediaType", "byteLength");
+        assertThat(retainedOutput).containsEntry("slotId", "animation-video")
+                .containsEntry("artifactType", "declared-animation-output-artifact")
+                .containsEntry("artifactId", "video-artifact")
+                .containsEntry("versionId", "av1_opaque-version")
+                .containsEntry("sha256", sha)
+                .containsEntry("mediaType", "video/mp4")
+                .containsEntry("byteLength", 42L);
+    }
+
+    private static com.ghatana.media.runtime.MediaProjectTimelineContracts.Graph j12Graph(MediaArtifact scene) {
+        return new com.ghatana.media.runtime.MediaProjectTimelineContracts.Graph("timeline-j12",
+                List.of(new com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene("scene-j12", 0)),
+                List.of(new com.ghatana.media.runtime.MediaProjectTimelineContracts.Track("track-j12", "scene-j12",
+                        com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind.VIDEO, 0)),
+                List.of(new com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip("clip-j12", "scene-j12",
+                        "track-j12", new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(
+                        scene.artifactId(), scene.versionId()),
+                        new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 24, 1,
+                                com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                        new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(48, 24, 1,
+                                com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                        new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 24, 1,
+                                com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY),
+                        new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(48, 24, 1,
+                                com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY))));
+    }
+
+    private static String compositedVideoBody(String requestId, MediaArtifact scene, long byteLength,
+                                               String profileId, String profileVersion) throws Exception {
+        return JSON.writeValueAsString(Map.of("requestId", requestId,
+                "input1", Map.of("artifactType", "versioned-animation-scene", "payload", Map.of(
+                        "artifactId", scene.artifactId(), "versionId", scene.versionId(),
+                        "sourceRef", scene.artifactId() + "@" + scene.versionId(),
+                        "declaredMediaType", "application/json", "declaredByteLength", byteLength)),
+                "input2", Map.of("artifactType", "requested-output-profile", "payload", Map.of(
+                        "profileId", profileId, "profileVersion", profileVersion)),
+                "parameters", Map.of()));
     }
 
     @Test
@@ -627,6 +794,11 @@ class MediaDevAnimationHttpTest {
 
     private HttpServer server(MediaRuntime runtime, MediaDevAnimationRuntime animation) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        return server(runtime, animation, projects);
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevAnimationRuntime animation,
+                              MediaDevProjectTimelineRuntime projects) throws Exception {
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevAnimation(animation);
@@ -663,11 +835,51 @@ class MediaDevAnimationHttpTest {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 64L * 1024 * 1024, Duration.ofSeconds(2),
                         2, "", "", true, false, store, 0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
-                        MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                artifactStore, new LocalMediaRuntimeSupport.JobStore(false),
+                        MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT, false, true),
+                artifactStore, testCreativeJobStore(),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
+    /** Local HTTP fixture only; the real durable job/outbox provider is covered by its provider integration tests. */
+    private static MediaJobStore testCreativeJobStore() {
+        LocalMediaRuntimeSupport.JobStore delegate = new LocalMediaRuntimeSupport.JobStore(false);
+        ConcurrentMap<String, CreativeOperationSubmissionSnapshot> snapshots = new ConcurrentHashMap<>();
+        ConcurrentMap<String, String> workspaces = new ConcurrentHashMap<>();
+        return (MediaJobStore) java.lang.reflect.Proxy.newProxyInstance(MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class}, (proxy, method, args) -> {
+                    return switch (method.getName()) {
+                        case "durable", "supportsAtomicAcceptedLifecycleEvent" -> false;
+                        case "productionEligible" -> false;
+                        case "createCreativeOperationJob" -> {
+                            ProcessingJob candidate = (ProcessingJob) args[0];
+                            String digest = (String) args[1];
+                            CreativeOperationSubmissionSnapshot snapshot =
+                                    (CreativeOperationSubmissionSnapshot) args[2];
+                            String workspaceId = (String) args[4];
+                            ProcessingJob saved = delegate.create(candidate, digest);
+                            String key = saved.tenantId() + "\u0000" + saved.jobId();
+                            CreativeOperationSubmissionSnapshot previous = snapshots.putIfAbsent(key, snapshot);
+                            if (previous != null && !previous.equals(snapshot)) {
+                                throw new IllegalStateException("test creative snapshot changed for an existing job");
+                            }
+                            workspaces.putIfAbsent(key, workspaceId);
+                            yield saved;
+                        }
+                        case "findCreativeOperationSubmissionSnapshot" -> Optional.ofNullable(
+                                snapshots.get(args[0] + "\u0000" + args[1]));
+                        case "lifecycleWorkspaceId" -> args.length == 2
+                                ? Optional.ofNullable(workspaces.get(args[0] + "\u0000" + args[1]))
+                                : invoke(delegate, method, args);
+                        default -> invoke(delegate, method, args);
+                    };
+                });
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        try { return method.invoke(target, args); }
+        catch (java.lang.reflect.InvocationTargetException wrapped) { throw wrapped.getCause(); }
     }
 
     private static int artifactCount(MediaRuntime runtime) throws Exception {

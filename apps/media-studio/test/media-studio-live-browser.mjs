@@ -59,29 +59,44 @@ const visualBaselineContract = {
   runtime: { platform: process.platform, architecture: process.arch },
   render: {
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
-    colorScheme: "light", reducedMotion: "reduce", fullPage: true, animations: "disabled", caret: "hidden",
+    colorScheme: "light", reducedMotion: "reduce", fullPage: false, animations: "disabled", caret: "hidden",
     maskColor: "#ff00ff",
   },
-  snapshots: ["project-upload-setup.png", "completed-upload.png"],
+  snapshots: ["project-upload-setup.png", "completed-upload.png", "exact-artifact-version.png", "unknown-job-status.png",
+    "recent-jobs-observed.png"],
+  snapshotCapture: {
+    "project-upload-setup.png": "project-create-form-region",
+    "completed-upload.png": "artifact-intake-region",
+    "exact-artifact-version.png": "exact-artifact-version-region",
+    "unknown-job-status.png": "canonical-status-read-region",
+    "recent-jobs-observed.png": "recent-jobs-observed-region",
+  },
 };
-const updateVisualBaseline = process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "true";
-assert.ok(process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === undefined
-  || process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "true"
-  || process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE === "false",
-"MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, true, or false.");
+const updateVisualBaselineSetting = process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE;
+const requestedBaselineUpdates = updateVisualBaselineSetting === undefined
+  || updateVisualBaselineSetting === "true" || updateVisualBaselineSetting === "false"
+  ? new Set() : new Set(updateVisualBaselineSetting.split(",").map((name) => name.trim()));
+const knownSnapshotNames = new Set(visualBaselineContract.snapshots);
+assert.ok(updateVisualBaselineSetting === undefined || updateVisualBaselineSetting === "true"
+  || updateVisualBaselineSetting === "false"
+  || (requestedBaselineUpdates.size > 0
+    && [...requestedBaselineUpdates].every((name) => knownSnapshotNames.has(name))),
+"MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, true, false, or a comma-separated list of named snapshots.");
+const updatesVisualBaseline = (name) => updateVisualBaselineSetting === "true" || requestedBaselineUpdates.has(name);
 
-async function checkVisualBaseline(name, page, masks) {
-  await page.evaluate(async () => {
+async function checkVisualRegionBaseline(name, region, masks = []) {
+  await region.evaluate(async (element) => {
     await document.fonts.ready;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (element instanceof HTMLElement) element.blur();
   });
-  const image = await page.screenshot({
-    fullPage: true, animations: "disabled", caret: "hide",
-    mask: [...masks, page.getByText(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu)],
-    maskColor: "#ff00ff",
-  });
+  const image = await region.screenshot({ animations: "disabled", caret: "hide", mask: masks, maskColor: "#ff00ff" });
+  await compareVisualBaseline(name, image);
+}
+
+async function compareVisualBaseline(name, image) {
   const imagePath = resolve(visualBaselineDirectory, name);
-  if (updateVisualBaseline) {
+  if (updatesVisualBaseline(name)) {
     await mkdir(visualBaselineDirectory, { recursive: true });
     await writeFile(imagePath, image);
     await writeFile(visualBaselineContractPath, `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
@@ -94,7 +109,8 @@ async function checkVisualBaseline(name, page, masks) {
     recordedContract = JSON.parse(await readFile(visualBaselineContractPath, "utf8"));
   } catch (error) {
     throw new Error(`Media Studio visual baseline contract is missing or unreadable at ${visualBaselineContractPath}; `
-      + "run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=true to review and regenerate it.", { cause: error });
+      + `run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=${name} to review and regenerate it.`,
+    { cause: error });
   }
   assert.deepEqual(recordedContract, visualBaselineContract,
     "unsupported visual-baseline browser, platform, viewport, or render settings; use the pinned Linux x64 Chromium setup");
@@ -102,7 +118,9 @@ async function checkVisualBaseline(name, page, masks) {
   try {
     expected = await readFile(imagePath);
   } catch (error) {
-    throw new Error(`Media Studio visual baseline image is missing or unreadable at ${imagePath}.`, { cause: error });
+    throw new Error(`Media Studio visual baseline image is missing or unreadable at ${imagePath}; `
+      + `run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=${name} to create only this snapshot.`,
+    { cause: error });
   }
   assert.ok(image.equals(expected), `${name} differs from the reviewed pixel baseline `
     + `(expected sha256=${createHash("sha256").update(expected).digest("hex")}, `
@@ -249,7 +267,8 @@ function observeApi(page) {
     const id = requestId(request);
     const headers = request.headers();
     requests.push({ id, method: request.method(), url: `${url.origin}${url.pathname}${url.search}`, path: url.pathname,
-      body: request.postData(), authorization: headers.authorization, principal: headers["x-principal-id"] });
+      body: request.postData(), authorization: headers.authorization, tenant: headers["x-tenant-id"],
+      principal: headers["x-principal-id"] });
   });
   page.on("response", (response) => {
     let url;
@@ -350,7 +369,9 @@ try {
   assert.equal(narrowLayout.viewportWidth, 375, "the existing Studio screen is evaluated at a narrow viewport");
   assert.ok(narrowLayout.documentWidth <= narrowLayout.viewportWidth && narrowLayout.bodyWidth <= narrowLayout.viewportWidth,
     `the project screen must not overflow horizontally at 375px: ${JSON.stringify(narrowLayout)}`);
-  await checkVisualBaseline("project-upload-setup.png", contextPage, [contextPage.locator("#workspace-selection")]);
+  const projectWorkspaceRegion = contextPage.getByRole("region", { name: "Project workspace" });
+  await checkVisualRegionBaseline("project-upload-setup.png",
+    projectWorkspaceRegion.locator('section[aria-labelledby="create-project-title"]'));
 
   const title = "Media Studio browser project";
   const projectName = contextPage.getByLabel("Project name");
@@ -453,6 +474,12 @@ try {
     assert.equal((await authorizedSelection).status(), 204);
     await Promise.race([authorizedListHeld, holdTimeout]);
     holdTimeoutController.abort();
+    const pendingWorkspaceSelection = contextPage.getByRole("button", { name: "Confirming workspace…", exact: true });
+    assert.equal(await pendingWorkspaceSelection.isDisabled(), true,
+      "workspace selection cannot be submitted again while its exact project snapshot is pending");
+    assert.equal(await pendingWorkspaceSelection.getAttribute("aria-busy"), "true",
+      "the pending workspace handoff is exposed to assistive technology");
+    await contextPage.getByRole("status").filter({ hasText: "Confirming the workspace and reading its current project list…" }).waitFor();
     await contextPage.getByLabel("Workspace ID").fill(`${workspaceId}-stale`);
     await contextPage.getByText(
       "Confirm the selected workspace through the Shared handoff before project data is shown.",
@@ -562,6 +589,8 @@ try {
       && new URL(response.url()).pathname === "/dev/v1/context");
     const reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse);
     assert.equal(reopenedContext.principalId, principalId);
+    assert.equal(reopenedContext.tenantId, verifiedContext.tenantId,
+      "reauthentication must resolve the same host-verified tenant before reading job observations");
     assert.equal(reopenedContext.selectedAuthorizedWorkspaceId, workspaceId);
     const reopenedSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
       && new URL(response.url()).pathname === "/api/v1/workspace-context");
@@ -578,6 +607,205 @@ try {
     assert.equal((await reopenedProjectRead).status(), 200);
     assert.equal((await reopenedRevisionRead).status(), 200);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+
+    const recentJobsRegion = contextPage.getByRole("region", { name: "Recent job observations" });
+    const refreshRecentJobs = recentJobsRegion.getByRole("button", { name: "Refresh recent jobs", exact: true });
+    await refreshRecentJobs.waitFor({ state: "visible" });
+    assert.equal(observed.requests.filter(({ path }) => path === "/api/v1/jobs").length, 0,
+      "the recent-jobs panel does not read before the caller explicitly requests a snapshot");
+    const recentJobsInterception = {
+      matched: false,
+      fetchStarted: false,
+      fetchResolved: false,
+      responseStatus: null,
+      fulfillStarted: false,
+      fulfillResolved: false,
+      failure: null,
+    };
+    const isRecentJobsResponse = (response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/api/v1/jobs"
+      && new URL(response.url()).search === "?limit=50";
+    // The response is intentionally held below. Disable Playwright's default 30-second
+    // timeout until after the pending-state assertions release that held response.
+    const recentJobsResponsePromise = contextPage.waitForResponse(isRecentJobsResponse, { timeout: 0 }).then(
+      (response) => ({ type: "response", response }),
+      (error) => ({ type: "response-failure", failure: String(error).replace(
+        /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "<redacted-jwt>") }),
+    );
+    let releaseRecentJobs;
+    let markRecentJobsHeld;
+    let rejectRecentJobsHeld;
+    let reportRecentJobsRouteFailure;
+    const recentJobsGate = new Promise((resolve) => { releaseRecentJobs = resolve; });
+    const recentJobsHeld = new Promise((resolve, reject) => {
+      markRecentJobsHeld = resolve;
+      rejectRecentJobsHeld = reject;
+    });
+    const recentJobsRouteFailure = new Promise((resolve) => { reportRecentJobsRouteFailure = resolve; });
+    const recentJobsHoldTimeoutController = new AbortController();
+    const recentJobsResponseTimeoutController = new AbortController();
+    const recentJobsHoldTimeout = delay(30_000, undefined, { signal: recentJobsHoldTimeoutController.signal }).then(() => {
+      throw new Error("The live recent-jobs response was not held within 30 seconds.");
+    });
+    let heldRecentJobs = false;
+    const holdRecentJobsResponse = async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (!heldRecentJobs && request.method() === "GET" && url.pathname === "/api/v1/jobs"
+        && url.search === "?limit=50") {
+        heldRecentJobs = true;
+        recentJobsInterception.matched = true;
+        try {
+          recentJobsInterception.fetchStarted = true;
+          const backendResponse = await route.fetch();
+          recentJobsInterception.fetchResolved = true;
+          recentJobsInterception.responseStatus = backendResponse.status();
+          markRecentJobsHeld(backendResponse);
+          await recentJobsGate;
+          recentJobsInterception.fulfillStarted = true;
+          await route.fulfill({ response: backendResponse });
+          recentJobsInterception.fulfillResolved = true;
+        } catch (error) {
+          const failure = String(error).replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu,
+            "<redacted-jwt>");
+          recentJobsInterception.failure = failure;
+          reportRecentJobsRouteFailure(failure);
+          rejectRecentJobsHeld(new Error(failure));
+        }
+        return;
+      }
+      await route.continue();
+    };
+    await contextPage.route("**/api/v1/jobs**", holdRecentJobsResponse);
+    let recentJobsResponse;
+    try {
+      await refreshRecentJobs.click();
+      const backendResponse = await Promise.race([recentJobsHeld, recentJobsHoldTimeout]);
+      recentJobsHoldTimeoutController.abort();
+      assert.equal(backendResponse.status(), 200,
+        "the held response came from the real authenticated local job-list backend");
+      const loadingStatus = recentJobsRegion.getByRole("status").filter({
+        hasText: "Reading the current caller-scoped job snapshot…",
+      });
+      try {
+        await loadingStatus.waitFor({ timeout: 5_000 });
+      } catch (error) {
+        const panelCount = await recentJobsRegion.count();
+        const panelText = panelCount === 1
+          ? await recentJobsRegion.innerText({ timeout: 500 }).catch(() => "<unavailable>") : "<not-mounted>";
+        const refreshCount = panelCount === 1 ? await refreshRecentJobs.count() : 0;
+        const refreshDisabled = refreshCount === 1
+          ? await refreshRecentJobs.isDisabled({ timeout: 500 }).catch(() => null) : null;
+        const statusTexts = await contextPage.locator('[role="status"]').allTextContents();
+        const pagePath = new URL(contextPage.url()).pathname;
+        const cause = String(error).replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu,
+          "<redacted-jwt>");
+        throw new Error(`The authenticated job-list loading state did not appear within 5 seconds; `
+          + `panel=${JSON.stringify(panelText)}; refreshDisabled=${refreshDisabled}; `
+          + `statusTexts=${JSON.stringify(statusTexts)}; pagePath=${pagePath}; `
+          + `interception=${JSON.stringify(recentJobsInterception)}; cause=${cause}`);
+      }
+      assert.equal(await loadingStatus.getAttribute("aria-live"), "polite",
+        "the unresolved job-list request announces its pending state politely");
+      assert.equal(await recentJobsRegion.getByRole("button", { name: "Refreshing recent jobs…", exact: true }).isDisabled(), true,
+        "refresh cannot start a duplicate request while the real response is pending");
+      releaseRecentJobs();
+      const recentJobsResponseTimeout = delay(30_000, undefined, {
+        signal: recentJobsResponseTimeoutController.signal,
+      }).then(() => {
+        const diagnostics = {
+          jobRequests: observed.requests.filter(({ path }) => path === "/api/v1/jobs")
+            .map(({ method, url }) => ({ method, url })),
+          jobResponses: observed.responses.filter(({ path }) => path === "/api/v1/jobs"),
+          failedRequests: observed.failures.filter(({ url }) => new URL(url).pathname === "/api/v1/jobs")
+            .map(({ method, url, error: failure }) => ({ method, url, failure })),
+          interception: recentJobsInterception,
+          pageErrors: observed.pageErrors,
+        };
+        throw new Error(`Timed out waiting for the released Media job-list response; diagnostics=${JSON.stringify(diagnostics)}`);
+      });
+      try {
+        const responseOutcome = await Promise.race([
+          recentJobsResponsePromise,
+          recentJobsRouteFailure.then((failure) => ({ type: "route-failure", failure })),
+          recentJobsResponseTimeout,
+        ]);
+        if (responseOutcome.type === "route-failure") {
+          throw new Error(`The held real job-list route failed: ${responseOutcome.failure}`);
+        }
+        if (responseOutcome.type === "response-failure") {
+          throw new Error(`The authenticated job-list response waiter failed: ${responseOutcome.failure}`);
+        }
+        recentJobsResponse = responseOutcome.response;
+      } finally {
+        recentJobsResponseTimeoutController.abort();
+      }
+    } finally {
+      recentJobsHoldTimeoutController.abort();
+      recentJobsResponseTimeoutController.abort();
+      releaseRecentJobs();
+      await contextPage.unroute("**/api/v1/jobs**", holdRecentJobsResponse);
+    }
+    const recentJobsRequest = observed.requests.filter(({ method, path }) => method === "GET" && path === "/api/v1/jobs");
+    assert.equal(recentJobsRequest.length, 1, "the action makes one bounded job-list request");
+    assert.equal(new URL(recentJobsRequest[0].url).search, "?limit=50");
+    assert.ok(recentJobsRequest[0].authorization?.startsWith("Bearer "), "job listing uses the TEST OIDC bearer");
+    assert.equal(recentJobsRequest[0].tenant, reopenedContext.tenantId,
+      "job listing is scoped to the host-verified tenant");
+    assert.equal(recentJobsRequest[0].principal, reopenedContext.principalId,
+      "job listing is scoped to the host-verified principal");
+    const expectedListState = recentJobsResponse.status() === 200 ? "observed"
+      : recentJobsResponse.status() === 401 || recentJobsResponse.status() === 403 ? "denied"
+        : "unknown";
+    await recentJobsRegion.locator(`[role="status"][data-state="${expectedListState}"]`).waitFor({ timeout: 30_000 });
+    assert.equal(await recentJobsRegion.locator(`[role="status"][data-state="${expectedListState}"]`).count(), 1,
+      `HTTP ${recentJobsResponse.status()} is represented as ${expectedListState} in the live panel`);
+    if (recentJobsResponse.status() === 200) {
+      const recentJobsBody = await recentJobsResponse.json();
+      assert.ok(Array.isArray(recentJobsBody.jobs), "the real list route returns a job snapshot");
+      assert.equal(typeof recentJobsBody.observedAt, "string");
+      assert.ok(recentJobsBody.observedAt.length > 0);
+      assert.equal(typeof recentJobsBody.readVersion, "string");
+      assert.ok(recentJobsBody.readVersion.length > 0);
+      assert.equal(await recentJobsRegion.getByRole("status").filter({
+        hasText: `Caller-scoped job snapshot observed at ${recentJobsBody.observedAt}.`,
+      }).count(), 1);
+      assert.equal(await recentJobsRegion.getByText(recentJobsBody.readVersion, { exact: true }).count(), 1,
+        "the opaque snapshot read version is rendered without interpretation");
+      assert.deepEqual(await recentJobsRegion.locator("tbody tr td:first-child code").allTextContents(),
+        recentJobsBody.jobs.map(({ jobId }) => jobId), "visible job IDs match the observed snapshot");
+      if (recentJobsBody.jobs.length === 0) {
+        await recentJobsRegion.getByText("No jobs were observed in this snapshot.", { exact: true }).waitFor();
+      }
+    } else if (recentJobsResponse.status() === 401 || recentJobsResponse.status() === 403) {
+      await recentJobsRegion.getByText("Current job-list access was denied. No prior rows are shown.", { exact: true }).waitFor();
+    } else {
+      await recentJobsRegion.getByText("The job-list observation is unavailable or invalid. No prior rows are shown.",
+        { exact: true }).waitFor();
+    }
+    assert.equal(await recentJobsRegion.getByText(
+      "Read a bounded snapshot of jobs in the signed-in caller scope. Job status alone does not prove provider or output finality.",
+      { exact: true }).count(), 1, "the panel keeps observed job state separate from provider/output finality");
+    const recentJobsLayout = await contextPage.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+    }));
+    assert.equal(recentJobsLayout.viewportWidth, 375);
+    assert.ok(recentJobsLayout.documentWidth <= recentJobsLayout.viewportWidth
+      && recentJobsLayout.bodyWidth <= recentJobsLayout.viewportWidth,
+    `the authenticated recent-jobs panel must not overflow at 375px: ${JSON.stringify(recentJobsLayout)}`);
+    assert.ok([200, 401, 403, 503].includes(recentJobsResponse.status()),
+      `job list must render only an observed, denied, or unknown response; got HTTP ${recentJobsResponse.status()}`);
+    assert.equal(recentJobsResponse.status(), 200,
+      "the owner OIDC fixture's media-dev-workspace composite grants media:job:read, so the live list must be observed");
+    assert.equal(observed.requests.filter(({ path }) => path === "/api/v1/jobs").length, 1,
+      "the read-only panel makes exactly one job-list request");
+    await checkVisualRegionBaseline("recent-jobs-observed.png", recentJobsRegion, [
+      recentJobsRegion.locator("code"),
+      recentJobsRegion.locator('[role="status"] time'),
+      recentJobsRegion.locator("tbody time"),
+    ]);
 
     await contextPage.getByLabel("Classification").selectOption("INTERNAL");
     await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
@@ -670,26 +898,64 @@ try {
     assert.equal(uploadLayout.viewportWidth, 375);
     assert.ok(uploadLayout.documentWidth <= uploadLayout.viewportWidth && uploadLayout.bodyWidth <= uploadLayout.viewportWidth,
       `the completed-upload and exact-version screen must not overflow at 375px: ${JSON.stringify(uploadLayout)}`);
-    const selectedProjectRegion = contextPage.getByRole("region", { name: "Selected project workspace" });
-    const exactVersionRows = exactVersionDetails.locator("div");
     const uploadRegion = contextPage.getByRole("region", { name: "Artifact intake" });
-    await checkVisualBaseline("completed-upload.png", contextPage, [
-      contextPage.locator("#workspace-selection"),
-      selectedProjectRegion.locator("h2"),
-      selectedProjectRegion.locator("p").filter({ hasText: "Current head:" }),
-      selectedProjectRegion.locator("p").filter({ hasText: "Read back exact revision:" }),
-      contextPage.getByLabel("Project name"),
-      contextPage.getByRole("button", { name: /^Open /u }),
-      contextPage.locator("main.media-studio > p").filter({ hasText: /^Artifact .* · SHA-256 /u }),
-      contextPage.locator("#existing-upload-id"),
-      uploadRegion.locator("p:has-text('Upload ID:') code"),
-      uploadRegion.locator("p:has-text('Upload request identity:') code"),
-      uploadRegion.locator('dl[aria-label="Scoped upload observation"]'),
-      uploadRegion.locator('dl[aria-label="Observed upload available for recovery"]'),
+    const completedUploadMasks = [
+      ["upload-id", uploadRegion.locator("p:has-text('Upload ID:') code")],
+      ["request-identity", uploadRegion.locator("p:has-text('Upload request identity:') code")],
+      ["recovery-upload-input", uploadRegion.locator("#existing-upload-id")],
+      ["completed-artifact-id", uploadRegion.getByTestId("completed-upload-artifact-id")],
+      ["recovery-observed-upload-id", uploadRegion.locator('dl[aria-label="Observed upload available for recovery"] dd code')],
+    ];
+    await checkVisualRegionBaseline("completed-upload.png", uploadRegion, completedUploadMasks.map(([, locator]) => locator));
+    const exactVersionRows = exactVersionRegion.locator('dl[aria-label="Exact artifact version"] > div');
+    await checkVisualRegionBaseline("exact-artifact-version.png", exactVersionRegion, [
       exactVersionRows.nth(0).locator("dd"),
       exactVersionRows.nth(1).locator("dd"),
       exactVersionRows.nth(4).locator("dd"),
     ]);
+    const unknownJobId = `studio-unknown-${crypto.randomUUID()}`;
+    const jobIdInput = contextPage.getByLabel("Exact Media job ID");
+    const loadJobButton = contextPage.getByRole("button", { name: "Load job status", exact: true });
+    await jobIdInput.fill(unknownJobId);
+    await tabToVisibleButton(contextPage, jobIdInput, loadJobButton, "Load job status");
+    await contextPage.keyboard.press("Enter");
+    const canonicalJobRegion = contextPage.getByRole("region", { name: "Canonical job status" });
+    const refreshJobButton = canonicalJobRegion.getByRole("button", { name: "Refresh canonical status", exact: true });
+    await tabToVisibleButton(contextPage, loadJobButton, refreshJobButton, "Refresh canonical status");
+    const unknownJobResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === `/api/v1/jobs/${unknownJobId}`);
+    await contextPage.keyboard.press("Enter");
+    const unknownJobRead = await unknownJobResponse;
+    assert.equal(unknownJobRead.status(), 404,
+      "the authenticated caller-scoped lookup returns its not-visible response for this opaque job ID");
+    const canonicalStatusRegion = canonicalJobRegion.getByRole("region", { name: "Canonical status read" });
+    const unknownJobStatus = canonicalStatusRegion.getByRole("status");
+    await unknownJobStatus.getByText("Canonical job status is unknown. Reconcile the same job before taking another action.",
+      { exact: true }).waitFor();
+    assert.equal(await unknownJobStatus.getAttribute("aria-live"), "polite");
+    assert.equal(await unknownJobStatus.getAttribute("aria-atomic"), "true");
+    assert.equal(await unknownJobStatus.getAttribute("data-state"), "unknown");
+    assert.equal(await canonicalJobRegion.getByRole("region", { name: "Canonical status read" })
+      .getByText(/Terminal status observed:/u).count(), 0,
+    "a missing job remains unknown and cannot appear successful");
+    const jobReadRequest = observed.requests.find(({ method, path }) => method === "GET" && path === `/api/v1/jobs/${unknownJobId}`);
+    assert.ok(jobReadRequest?.authorization?.startsWith("Bearer "), "job read uses the TEST OIDC bearer");
+    assert.equal(jobReadRequest?.tenant, verifiedContext.tenantId, "job read is scoped to the host-verified tenant");
+    assert.equal(jobReadRequest?.principal, verifiedContext.principalId, "job read is scoped to the host-verified principal");
+    assert.equal(observed.requests.filter(({ method, path }) => path === `/api/v1/jobs/${unknownJobId}`).length, 1,
+      "the read-only view makes one exact job lookup");
+    assert.equal(observed.requests.some(({ method, path }) => method !== "GET" && path.startsWith("/api/v1/jobs")), false,
+      "the Studio job-status view exposes no job mutation");
+    const jobStatusLayout = await contextPage.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+    }));
+    assert.equal(jobStatusLayout.viewportWidth, 375);
+    assert.ok(jobStatusLayout.documentWidth <= jobStatusLayout.viewportWidth
+      && jobStatusLayout.bodyWidth <= jobStatusLayout.viewportWidth,
+    `the authenticated job-status view must not overflow at 375px: ${JSON.stringify(jobStatusLayout)}`);
+    await checkVisualRegionBaseline("unknown-job-status.png", canonicalStatusRegion);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>

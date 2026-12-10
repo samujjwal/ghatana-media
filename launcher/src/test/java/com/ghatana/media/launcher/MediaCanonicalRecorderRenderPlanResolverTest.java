@@ -347,6 +347,15 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
                     .satisfies(error -> assertThat(((MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure) error)
                             .errorCode()).isEqualTo("SOURCE_UNAVAILABLE"));
 
+            Map<String, Object> wrongOuterTypedInputs = mutableObject(valid.canonicalRequest());
+            wrongOuterTypedInputs.put("typedInputs", owner.typedInputs());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    new MediaCanonicalJobSubmitRequest(wrongOuterTypedInputs),
+                    fixture.authenticated(), fixture.projects(), OBSERVED_AT))
+                    .isInstanceOf(MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure.class)
+                    .satisfies(error -> assertThat(((MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure) error)
+                            .errorCode()).isEqualTo("SOURCE_UNAVAILABLE"));
+
             Map<String, Object> wrongProfile = mutableObject(valid.canonicalRequest());
             Map<String, Object> profile = mutableObject(wrongProfile.get("profile"));
             profile.put("configurationDigest", "sha256:" + "c".repeat(64));
@@ -445,7 +454,7 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
         canonical.put("directRequestFields", direct);
         canonical.put("parameters", Map.of());
         canonical.put("requestId", requestId);
-        canonical.put("typedInputs", owner.typedInputs());
+        canonical.put("typedInputs", List.of());
         canonical.put("profile", owner.expectedProfileValue());
         canonical.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
         canonical.put("deadline", Map.of("maximumDurationMs", 60_000));

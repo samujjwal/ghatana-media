@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
@@ -49,6 +50,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
 
     @Override public String storeId() { return "postgresql"; }
     @Override public boolean supportsSourcePresentationTimeCheckpoint() { return true; }
+    @Override public boolean supportsPerFrameModalityCheckpoint() { return true; }
     @Override public boolean supportsAtomicStreamOpenedLifecycleEvent() { return true; }
 
     @Override
@@ -75,7 +77,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         ensureOpen();
         java.util.Objects.requireNonNull(session, "session");
         requireHash(connectionTokenHash);
-        if (session.finality() != StreamFinality.NONE || session.inFlightSequence() != null) {
+        if (session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
+                || session.inFlightFrameModality() != null || session.lastFrameModality() != null) {
             throw new IllegalArgumentException("New Media stream sessions cannot contain provider outcome state");
         }
         if (session.sourceVersion() != null) {
@@ -94,7 +97,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.createdAt(), session.updatedAt(), session.closedAt(), session.metadata(),
                 session.version(), connectionTokenHash, session.acknowledgementRevision(), session.finality(),
                 session.inFlightSequence(), session.inFlightAttemptId(), null, null, null,
-                session.clockDomainRef(), session.sourceRef(), session.sequenceStart()));
+                session.clockDomainRef(), session.sourceRef(), session.sequenceStart(), null, null));
         try (Connection connection = state.connection()) {
             if (event == null) {
                 insertSession(connection, persistable, connectionTokenHash, workspaceId);
@@ -141,10 +144,11 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         + "sequence_token_hash,acknowledgement_revision,finality,in_flight_sequence,"
                         + "in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,source_pts_ticks,"
                         + "source_pts_timebase_numerator,source_pts_timebase_denominator,source_pts_clock_id,"
-                        + "source_pts_unknown_reason,source_ref,sequence_start,workspace_id) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        + "source_pts_unknown_reason,source_ref,sequence_start,in_flight_frame_modality,"
+                        + "last_frame_modality,workspace_id) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             bindInsert(statement, session, connectionTokenHash);
-            statement.setString(35, workspaceId);
+            statement.setString(37, workspaceId);
             statement.executeUpdate();
         }
     }
@@ -183,7 +187,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.sequenceTokenHash(), session.acknowledgementRevision(), session.finality(),
                 session.inFlightSequence(), session.inFlightAttemptId(), session.sourceVersion(),
                 session.sourceCursor(), session.sourcePresentationTime(), session.clockDomainRef(),
-                session.sourceRef(), session.sequenceStart()));
+                session.sourceRef(), session.sequenceStart(), session.inFlightFrameModality(),
+                session.lastFrameModality()));
     }
 
     @Override
@@ -316,7 +321,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.createdAt(), now, null, expected.metadata(), expected.version() + 1,
                         expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
                         null, "", expected.sourceVersion(), expected.sourceCursor(),
-                        expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                        expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                        expected.inFlightFrameModality(), expected.lastFrameModality()));
                 update(connection, expected, updated, "connection_token_hash=?",
                         statement -> statement.setString(1, tokenHash), true, now,
                         "Media stream connection lease is absent or expired");
@@ -391,7 +397,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.sequenceTokenHash(), expected.acknowledgementRevision(), expected.finality(),
                         expected.inFlightSequence(), expected.inFlightAttemptId(),
                         expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
-                        expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                        expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                        expected.inFlightFrameModality(), expected.lastFrameModality()));
                 update(connection, expected, renewedSession, null, null, true, now,
                         "Expired Media stream lease cannot be renewed");
                 StreamRow renewed = read(connection, expected.tenantId(), expected.sessionId(), false);
@@ -459,13 +466,30 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 && current.sessionId().equals(expected.sessionId())
                 && current.finality() == StreamFinality.UNKNOWN
                 && java.util.Objects.equals(current.inFlightSequence(), expected.inFlightSequence())
-                && current.inFlightAttemptId().equals(expected.inFlightAttemptId());
+                && current.inFlightAttemptId().equals(expected.inFlightAttemptId())
+                && current.inFlightFrameModality() == expected.inFlightFrameModality()
+                && current.lastFrameModality() == expected.lastFrameModality();
     }
 
     @Override
     public StreamSession beginFrame(StreamSession expected, long sequence, String attemptId) {
+        return beginFrame(expected, sequence, attemptId, null);
+    }
+
+    @Override
+    public StreamSession beginFrame(
+            StreamSession expected, long sequence, String attemptId, StreamFrameModality modality) {
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
+        if (expected.streamKind() != StreamKind.MULTIMODAL && modality != null) {
+            throw new IllegalArgumentException("Per-frame modality is only valid for MULTIMODAL sessions");
+        }
+        if (expected.streamKind() == StreamKind.MULTIMODAL
+                && (expected.sourceRef() != null || expected.sourceVersion() != null
+                        || expected.lastFrameModality() != null)
+                && modality == null) {
+            throw new IllegalArgumentException("Source-bound MULTIMODAL frames require an exact modality");
+        }
         if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
             throw new IllegalStateException("Media stream must be connected before reserving a frame");
         }
@@ -490,7 +514,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 expected.createdAt(), now, expected.closedAt(), expected.metadata(),
                 expected.version() + 1, expected.sequenceTokenHash(), expected.acknowledgementRevision(),
                 expected.finality(), sequence, boundedAttemptId, expected.sourceVersion(), expected.sourceCursor(),
-                expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                modality, expected.lastFrameModality()));
     }
 
     @Override
@@ -510,8 +535,31 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     public StreamSession recordFrame(
             StreamSession expected, long sequence, long bufferedBytes, boolean endOfStream,
             String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime) {
+        return recordFrame(expected, sequence, bufferedBytes, endOfStream,
+                sourceVersion, sourceCursor, sourcePresentationTime,
+                expected == null ? null : expected.inFlightFrameModality());
+    }
+
+    @Override
+    public StreamSession recordFrame(
+            StreamSession expected, long sequence, long bufferedBytes, boolean endOfStream,
+            String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+            StreamFrameModality modality) {
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
+        StreamFrameModality reservedModality = expected.inFlightFrameModality();
+        if (!java.util.Objects.equals(reservedModality, modality)) {
+            throw new IllegalArgumentException("Acknowledged modality does not match its durable reservation");
+        }
+        if (expected.streamKind() != StreamKind.MULTIMODAL && modality != null) {
+            throw new IllegalArgumentException("Per-frame modality is only valid for MULTIMODAL sessions");
+        }
+        if (expected.streamKind() == StreamKind.MULTIMODAL
+                && (expected.sourceRef() != null || expected.sourceVersion() != null
+                        || expected.lastFrameModality() != null)
+                && modality == null) {
+            throw new IllegalArgumentException("Source-bound MULTIMODAL frames require an exact modality");
+        }
         if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
             throw new IllegalStateException("Media stream must be connected before accepting frames");
         }
@@ -536,10 +584,13 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 throw new IllegalArgumentException("Media stream EOS cannot advance a source checkpoint");
             }
         } else {
-            if (expected.streamKind() == StreamKind.VIDEO) {
+            boolean videoFrame = expected.streamKind() == StreamKind.VIDEO
+                    || (expected.streamKind() == StreamKind.MULTIMODAL
+                            && modality == StreamFrameModality.VIDEO);
+            if (videoFrame) {
                 if ((sourceVersion != null) != (sourcePresentationTime != null)) {
                     throw new IllegalArgumentException(
-                            "Source-bound VIDEO frame requires one source presentation-time observation");
+                            "Source-bound VIDEO modality requires one source presentation-time observation");
                 }
                 if (sourceVersion != null && expected.clockDomainRef() == null) {
                     throw new IllegalArgumentException(
@@ -555,8 +606,11 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 throw new IllegalArgumentException("AUDIO stream frames do not carry source presentation time");
             }
             if (sourcePresentationTime != null && (sourceVersion == null
-                    || expected.streamKind() != StreamKind.VIDEO)) {
-                throw new IllegalArgumentException("Source presentation time requires a source-bound VIDEO frame");
+                    || !(expected.streamKind() == StreamKind.VIDEO
+                            || expected.streamKind() == StreamKind.MULTIMODAL
+                                    && modality == StreamFrameModality.VIDEO))) {
+                throw new IllegalArgumentException(
+                        "Source presentation time requires a source-bound VIDEO modality frame");
             }
         }
         if (!endOfStream && (sourceVersion != null || sourceCursor != null)) {
@@ -576,9 +630,17 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             }
             committedSourceVersion = sourceVersion;
             committedSourceCursor = sourceCursor;
-            committedPresentationTime = sourcePresentationTime;
+            committedPresentationTime = expected.streamKind() == StreamKind.MULTIMODAL
+                    && modality == StreamFrameModality.AUDIO ? null : sourcePresentationTime;
         } else if (expected.sourceVersion() != null && !endOfStream) {
             throw new IllegalStateException("Source-bound Media stream frame requires its next source position");
+        }
+        if (expected.streamKind() == StreamKind.MULTIMODAL && modality == StreamFrameModality.AUDIO) {
+            committedPresentationTime = null;
+        }
+        if (endOfStream && expected.streamKind() == StreamKind.MULTIMODAL
+                && modality == StreamFrameModality.AUDIO) {
+            committedPresentationTime = null;
         }
         StreamState target = endOfStream ? StreamState.DRAINING : expected.state();
         String nextSourceVersion = committedSourceVersion;
@@ -591,7 +653,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 expected.closedAt(), expected.metadata(), expected.version() + 1,
                 expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
                 null, "", nextSourceVersion, nextSourceCursor, nextPresentationTime,
-                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(), null,
+                expected.streamKind() == StreamKind.MULTIMODAL ? modality : null));
     }
 
     @Override
@@ -613,7 +676,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1,
                 StreamFinality.UNKNOWN, expected.inFlightSequence(), expected.inFlightAttemptId(),
                 expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
-                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                expected.inFlightFrameModality(), expected.lastFrameModality()));
     }
 
     @Override
@@ -638,7 +702,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         ? StreamFinality.UNKNOWN : expected.finality(),
                 expected.inFlightSequence(), expected.inFlightAttemptId(),
                 expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
-                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
+                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                expected.inFlightFrameModality(), expected.lastFrameModality()));
     }
 
     @Override
@@ -653,7 +718,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 if (current == null || !current.session().equals(expected)) {
                     throw new IllegalStateException("Media stream session version or ownership changed");
                 }
-                if (!allowed(expected.state(), StreamState.CLOSED) || hasProviderCloseReservation(connection, expected)) {
+                boolean terminalUnknownCleanup = expected.state() == StreamState.FAILED
+                        && expected.finality() == StreamFinality.UNKNOWN;
+                if ((!allowed(expected.state(), StreamState.CLOSED) && !terminalUnknownCleanup)
+                        || hasProviderCloseReservation(connection, expected)) {
                     connection.commit();
                     return false;
                 }
@@ -742,7 +810,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                                 ? StreamFinality.UNKNOWN : expected.finality(),
                         expected.inFlightSequence(), expected.inFlightAttemptId(), expected.sourceVersion(),
                         expected.sourceCursor(), expected.sourcePresentationTime(), expected.clockDomainRef(),
-                        expected.sourceRef(), expected.sequenceStart()));
+                        expected.sourceRef(), expected.sequenceStart(), expected.inFlightFrameModality(),
+                        expected.lastFrameModality()));
                 MediaLifecycleEvent origin = PostgresqlMediaLifecycleOutboxWriter.findOrigin(
                         connection, state.mapper(), expected.tenantId(), "media.stream.opened",
                         "stream-session", expected.sessionId());
@@ -883,7 +952,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 + "sequence_token_hash=?,acknowledgement_revision=?,finality=?,in_flight_sequence=?,"
                 + "in_flight_attempt_id=?,source_version=?,source_cursor=?,clock_domain_ref=?,source_pts_status=?,source_pts_ticks=?,"
                 + "source_pts_timebase_numerator=?,source_pts_timebase_denominator=?,source_pts_clock_id=?,"
-                + "source_pts_unknown_reason=? "
+                + "source_pts_unknown_reason=?,in_flight_frame_modality=?,last_frame_modality=? "
                 + "WHERE tenant_id=? AND session_id=? AND version=?"
                 + (extraPredicate == null ? "" : " AND " + extraPredicate)
                 + (databaseClockLeaseFence
@@ -909,10 +978,12 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             nullableLongValue(statement, 16, updated.sourceCursor());
             statement.setString(17, updated.clockDomainRef());
             bindSourcePresentationTime(statement, 18, updated.sourcePresentationTime());
-            statement.setString(24, expected.tenantId());
-            statement.setString(25, expected.sessionId());
-            statement.setLong(26, expected.version());
-            OffsetPreparedStatement extras = new OffsetPreparedStatement(statement, 26);
+            statement.setString(24, enumName(updated.inFlightFrameModality()));
+            statement.setString(25, enumName(updated.lastFrameModality()));
+            statement.setString(26, expected.tenantId());
+            statement.setString(27, expected.sessionId());
+            statement.setLong(28, expected.version());
+            OffsetPreparedStatement extras = new OffsetPreparedStatement(statement, 28);
             if (extraBinder != null) extraBinder.bind(extras);
             if (bindApplicationClock) {
                 statement.setLong(extras.nextIndex(), applicationClockFallback.toEpochMilli());
@@ -930,7 +1001,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 + "closed_at,metadata_json,version,sequence_token_hash,acknowledgement_revision,finality,"
                 + "in_flight_sequence,in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,"
                 + "source_pts_ticks,source_pts_timebase_numerator,source_pts_timebase_denominator,"
-                + "source_pts_clock_id,source_pts_unknown_reason,source_ref,sequence_start "
+                + "source_pts_clock_id,source_pts_unknown_reason,source_ref,sequence_start,"
+                + "in_flight_frame_modality,last_frame_modality "
                 + "FROM media_stream_sessions "
                 + "WHERE tenant_id=? AND session_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -958,7 +1030,9 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                                 nullable(result, "in_flight_sequence"), result.getString("in_flight_attempt_id"),
                                 result.getString("source_version"), nullable(result, "source_cursor"),
                                 readSourcePresentationTime(result), result.getString("clock_domain_ref"),
-                                result.getString("source_ref"), result.getLong("sequence_start")),
+                                result.getString("source_ref"), result.getLong("sequence_start"),
+                                enumValue(result.getString("in_flight_frame_modality")),
+                                enumValue(result.getString("last_frame_modality"))),
                         result.getString("connection_token_hash"));
             }
         }
@@ -995,6 +1069,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         bindSourcePresentationTime(statement, 27, session.sourcePresentationTime());
         statement.setString(33, session.sourceRef());
         statement.setLong(34, session.sequenceStart());
+        statement.setString(35, enumName(session.inFlightFrameModality()));
+        statement.setString(36, enumName(session.lastFrameModality()));
     }
 
     private static boolean allowed(StreamState current, StreamState target) {
@@ -1039,7 +1115,16 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.acknowledgementRevision(), session.finality(),
                 session.inFlightSequence(), session.inFlightAttemptId(), session.sourceVersion(), session.sourceCursor(),
                 session.sourcePresentationTime(), session.clockDomainRef(),
-                session.sourceRef(), session.sequenceStart());
+                session.sourceRef(), session.sequenceStart(), session.inFlightFrameModality(),
+                session.lastFrameModality());
+    }
+
+    private static String enumName(StreamFrameModality modality) {
+        return modality == null ? null : modality.name();
+    }
+
+    private static StreamFrameModality enumValue(String value) {
+        return value == null ? null : StreamFrameModality.valueOf(value);
     }
 
     private static void bindSourcePresentationTime(

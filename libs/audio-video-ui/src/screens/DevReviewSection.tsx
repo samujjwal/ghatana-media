@@ -174,7 +174,12 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         || view.caseRevision < receipt.caseRevision
         || view.subjectReference !== review.subjectReference || view.subjectKind !== review.subjectKind
         || savedComment?.kind !== "COMMENT" || savedComment.requestId !== attempt.requestId
-        || savedComment.caseRevision !== receipt.caseRevision || savedComment.text !== commentText
+        // The host sanitizes review text before storage and readback (for example, redacting email
+        // addresses). Confirm the exact append identity and metadata, then display the sanitized
+        // text returned by the host; comparing it with the raw input would misreport a valid write
+        // as an unknown outcome.
+        || savedComment.caseRevision !== receipt.caseRevision || typeof savedComment.text !== "string"
+        || savedComment.text.trim() === ""
         || savedComment.disposition !== disposition) {
         throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "Exact review comment readback is unavailable.");
       }

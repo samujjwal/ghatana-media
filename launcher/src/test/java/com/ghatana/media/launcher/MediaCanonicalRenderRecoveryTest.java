@@ -202,7 +202,7 @@ class MediaCanonicalRenderRecoveryTest {
                     scenario.request, scenario.authenticated, scenario.projects, scenario.composite,
                     workspaceId, "owner-bearer-for-test");
 
-            assertThat(uncertain).containsEntry("outcome", "UNKNOWN_OUTCOME");
+            assertUnknownSubmitResponse(uncertain, scenario.request, scenario.authenticated);
             assertThat(scenario.store.job().status()).isEqualTo(JobStatus.ACCEPTED);
             assertThat(scenario.store.workloadDelegationRef()).isEmpty();
             assertThat(scenario.store.attemptStarts()).isZero();
@@ -237,7 +237,7 @@ class MediaCanonicalRenderRecoveryTest {
 
             Map<String, Object> replay = scenario.runtime.submitCanonicalRenderJob(
                     scenario.request, scenario.authenticated, scenario.projects, protectedHost);
-            assertThat(replay).containsEntry("outcome", "UNKNOWN_OUTCOME");
+            assertUnknownSubmitResponse(replay, scenario.request, scenario.authenticated);
             assertThat(scenario.store.attemptStarts()).isZero();
 
             var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(
@@ -267,8 +267,7 @@ class MediaCanonicalRenderRecoveryTest {
 
             Map<String, Object> ownerUnavailableReplay = scenario.runtime.submitCanonicalRenderJob(
                     scenario.request, scenario.authenticated, null, null);
-            assertThat(ownerUnavailableReplay).containsEntry("outcome", "UNKNOWN_OUTCOME")
-                    .doesNotContainKey("durableAdmissionReceipt");
+            assertUnknownSubmitResponse(ownerUnavailableReplay, scenario.request, scenario.authenticated);
 
             allowAttemptStartToReturn.countDown();
             assertThat(scenario.store.awaitAttemptFinish()).isTrue();
@@ -640,7 +639,7 @@ class MediaCanonicalRenderRecoveryTest {
         canonical.put("directRequestFields", direct);
         canonical.put("parameters", Map.of());
         canonical.put("requestId", requestId);
-        canonical.put("typedInputs", owner.typedInputs());
+        canonical.put("typedInputs", List.of());
         canonical.put("profile", owner.expectedProfileValue());
         canonical.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
         canonical.put("deadline", Map.of("maximumDurationMs", 120_000));
@@ -665,6 +664,23 @@ class MediaCanonicalRenderRecoveryTest {
                         "identity", owner.expectedExactTargetRef().get("identity")),
                 "effectDigest", effectDigest));
         return new MediaCanonicalJobSubmitRequest(canonical);
+    }
+
+    private static void assertUnknownSubmitResponse(
+            Map<String, Object> response,
+            MediaCanonicalJobSubmitRequest request,
+            AuthenticatedPrincipal authenticated) {
+        assertThat(response).containsOnlyKeys("outcome", "operationRef", "operationVersion", "requestId",
+                "requestFingerprint", "observedAt", "uncertaintyReason")
+                .containsEntry("outcome", "UNKNOWN_OUTCOME")
+                .containsEntry("operationRef", "media.operation.job.submit.v1")
+                .containsEntry("operationVersion", 1)
+                .containsEntry("requestId", request.requestId())
+                .containsEntry("requestFingerprint", MediaRuntime.canonicalRenderSubmissionFingerprint(
+                        request.canonicalRequest(), request.directRequestFields(), authenticated));
+        assertThat(response.get("uncertaintyReason")).isInstanceOf(String.class);
+        assertThat((String) response.get("uncertaintyReason")).isNotBlank();
+        assertThat(Instant.parse((String) response.get("observedAt"))).isNotNull();
     }
 
     private static List<SourceRightsDecisionRef> rightsFor(

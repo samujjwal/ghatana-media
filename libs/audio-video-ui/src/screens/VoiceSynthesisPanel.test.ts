@@ -154,6 +154,28 @@ describe("VoiceSynthesisPanel", () => {
     expect(document.querySelector("[data-verified-preview]")).toBeNull();
   });
 
+  it("clears the previous result while a different synthesis request is pending", async () => {
+    let finishSecond!: (response: DevVoiceHostResponse) => void;
+    const synthesize = vi.fn()
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })))
+      .mockImplementationOnce(() => new Promise<DevVoiceHostResponse>((resolve) => { finishSecond = resolve; }));
+    const port = fakePort({ synthesize });
+    await mounted(port);
+
+    type("First clip.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+
+    type("Second clip.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy();
+
+    finishSecond({ status: 201, body: synthBody({ request: synthesize.mock.calls[1]![0] }) });
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+  });
+
   it("reuses the same request identifier for an unchanged retry after an unknown outcome", async () => {
     const synthesize = vi.fn()
       .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended")))

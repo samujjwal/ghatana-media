@@ -176,9 +176,111 @@ class MediaNativeLifecycleSubscriberServiceTest {
                 "effect-authorize", "ack", "pull");
     }
 
+    @Test
+    void terminalEventUsesCanonicalReadbackScopeAndKeepsAppendNonfinalUntilConfirmed() {
+        List<String> operations = new ArrayList<>();
+        FeedRecord terminalRecord = record("media.job.completed");
+        FeedStore feedStore = new FeedStore(terminalRecord, operations);
+        var projection = new MemoryProjection(operations, false);
+        var subscriber = subscriber(feedStore, projection, true, operations, null);
+
+        var result = subscriber.consumeOnce(operation -> scope(operation, WORKSPACE), 10, "");
+
+        assertThat(result.observations()).hasSize(1);
+        assertThat(result.observations().getFirst().appendFinality())
+                .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+        assertThat(result.observations().getFirst().terminalReadbackRequired()).isTrue();
+        assertThat(result.terminalReadbacks()).singleElement().satisfies(observation -> {
+            assertThat(observation.aggregateRef()).isEqualTo(terminalRecord.record().event().aggregateRef());
+            assertThat(observation.result().disposition()).isEqualTo(
+                    MediaLifecycleEventConsumer.TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED);
+            assertThat(observation.result().terminalStatus())
+                    .isEqualTo(com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus.COMPLETED);
+        });
+        assertThat(feedStore.lastTerminalReadbackScope.operationScope())
+                .isEqualTo(Operation.TERMINAL_JOB_READBACK.membershipScope());
+        assertThat(feedStore.lastTerminalReadbackScope.tenantId()).isEqualTo(TENANT);
+        assertThat(feedStore.lastTerminalAggregateRef).isEqualTo(terminalRecord.record().event().aggregateRef());
+        assertThat(operations).containsExactly("pull", "effect-authorize", "projection-commit", "effect-authorize",
+                "terminal-target", "terminal-readback", "ack");
+        assertThat(result.acknowledgedCheckpoint()).isPresent();
+    }
+
+    @Test
+    void canonicalReadbackPreservesNonterminalAndUnknownWithoutChangingAckOutcome() {
+        for (var expected : List.of(
+                new ReadbackExpectation("RUNNING", MediaLifecycleEventConsumer.TerminalReadbackDisposition.NOT_TERMINAL,
+                        com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus.RUNNING),
+                new ReadbackExpectation("OUTCOME_UNKNOWN",
+                        MediaLifecycleEventConsumer.TerminalReadbackDisposition.OUTCOME_UNKNOWN,
+                        com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus.OUTCOME_UNKNOWN))) {
+            List<String> operations = new ArrayList<>();
+            FeedStore feedStore = new FeedStore(record("media.job.completed"), operations);
+            feedStore.jobReadbackState = expected.jobState();
+            var projection = new MemoryProjection(operations, false);
+            var subscriber = subscriber(feedStore, projection, true, operations, null);
+
+            var result = subscriber.consumeOnce(operation -> scope(operation, WORKSPACE), 10, "");
+
+            assertThat(result.terminalReadbacks()).singleElement().satisfies(observation -> {
+                assertThat(observation.result().disposition()).isEqualTo(expected.disposition());
+                assertThat(observation.result().terminalStatus()).isEqualTo(expected.status());
+            });
+            assertThat(result.acknowledgedCheckpoint()).isPresent();
+            assertThat(operations).endsWith("ack");
+        }
+    }
+
+    @Test
+    void terminalReadbackPolicyDenialHasNoCanonicalStoreEffectsAndDoesNotBlockProjectionAck() {
+        List<String> operations = new ArrayList<>();
+        FeedStore feedStore = new FeedStore(record("media.job.completed"), operations);
+        var projection = new MemoryProjection(operations, false);
+        var subscriber = subscriber(feedStore, projection, true, operations, Operation.TERMINAL_JOB_READBACK);
+
+        var result = subscriber.consumeOnce(operation -> scope(operation, WORKSPACE), 10, "");
+
+        assertThat(result.terminalReadbacks()).singleElement().satisfies(observation ->
+                assertThat(observation.result().disposition())
+                        .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.DENIED));
+        assertThat(result.acknowledgedCheckpoint()).isPresent();
+        assertThat(feedStore.terminalTargetResolutions).isZero();
+        assertThat(feedStore.terminalReadbacks).isZero();
+        assertThat(operations).containsExactly("pull", "effect-authorize", "projection-commit", "effect-authorize", "ack");
+    }
+
+    @Test
+    void terminalMembershipRevocationHasNoCanonicalStoreEffectsAndAckRemainsIndependent() {
+        List<String> operations = new ArrayList<>();
+        FeedStore feedStore = new FeedStore(record("media.job.completed"), operations);
+        var projection = new MemoryProjection(operations, false);
+        var subscriber = subscriber(feedStore, projection, true, operations, null);
+
+        var result = subscriber.consumeOnce(operation -> {
+            if (operation == Operation.TERMINAL_JOB_READBACK) {
+                throw new FeedException(Failure.FORBIDDEN, "terminal readback membership was revoked");
+            }
+            return scope(operation, WORKSPACE);
+        }, 10, "");
+
+        assertThat(result.terminalReadbacks()).singleElement().satisfies(observation ->
+                assertThat(observation.result().disposition())
+                        .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.DENIED));
+        assertThat(result.acknowledgedCheckpoint()).isPresent();
+        assertThat(feedStore.terminalTargetResolutions).isZero();
+        assertThat(feedStore.terminalReadbacks).isZero();
+        assertThat(operations).containsExactly("pull", "effect-authorize", "projection-commit", "effect-authorize", "ack");
+    }
+
     private static MediaNativeLifecycleSubscriberService subscriber(
             FeedStore feedStore, MemoryProjection projection, boolean effectAllowed, List<String> operations) {
-        var feed = new MediaNativeLifecycleFeedService(feedStore, new AllowFeedPolicy());
+        return subscriber(feedStore, projection, effectAllowed, operations, null);
+    }
+
+    private static MediaNativeLifecycleSubscriberService subscriber(
+            FeedStore feedStore, MemoryProjection projection, boolean effectAllowed, List<String> operations,
+            Operation deniedOperation) {
+        var feed = new MediaNativeLifecycleFeedService(feedStore, new AllowFeedPolicy(deniedOperation));
         feed.configureWorkspaceAuthorization(true);
         var authorization = new MediaLifecycleEventConsumer.Authorization() {
             @Override public boolean mayObserve(String principal, String tenant, String eventPrincipal) { return false; }
@@ -191,7 +293,8 @@ class MediaNativeLifecycleSubscriberServiceTest {
             @Override public boolean mayReadTerminalJob(String principal, String tenant, String jobRef) { return false; }
         };
         var consumer = new MediaLifecycleEventConsumer(REDACTOR, authorization, projection,
-                (principal, tenant, jobRef) -> Optional.empty());
+                (principal, tenant, jobRef) -> Optional.empty(),
+                MediaNativeLifecycleSubscriberService.canonicalTerminalJobReadback(feed));
         return new MediaNativeLifecycleSubscriberService(feed, consumer, projection, Clock.systemUTC());
     }
 
@@ -208,22 +311,38 @@ class MediaNativeLifecycleSubscriberServiceTest {
                 9L, workspace, operation.membershipScope(), REVISION, now, now.plusSeconds(600));
     }
 
-    private static FeedRecord record() {
+    private static FeedRecord record() { return record("media.job.accepted"); }
+
+    private static FeedRecord record(String eventType) {
+        Map<String, Object> attributes = eventType.equals("media.job.completed")
+                ? Map.of("jobId", "job-1", "attemptId", "media-attempt-v1:" + "a".repeat(64),
+                        "jobState", "COMPLETED", "outputVersionRefs", List.of())
+                : Map.of("jobId", "job-1", "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED");
         MediaLifecycleEvent source = new MediaLifecycleEvent(
-                "event-accepted-1", "media.job.accepted", TENANT, PRINCIPAL, "correlation-1", "",
+                "event-" + eventType.substring("media.job.".length()), eventType, TENANT, PRINCIPAL, "correlation-1", "",
                 "processing-job", "job-1", 1, "INTERNAL", Instant.now(),
-                Map.of("jobId", "job-1", "operationRef", "media.operation-slice.submit-job",
-                        "admissionState", "ACCEPTED"));
+                attributes);
         return new FeedRecord(1, MediaNativeLifecycleFeedRecord.fromInternal(source, REDACTOR));
     }
 
     private static final class AllowFeedPolicy implements Policy {
+        private final Operation deniedOperation;
+        private AllowFeedPolicy() { this(null); }
+        private AllowFeedPolicy(Operation deniedOperation) { this.deniedOperation = deniedOperation; }
         @Override public AuthorizationDecision authorize(Operation operation, Scope scope, String target) {
-            return new AuthorizationDecision(AuthorizationStatus.ALLOW, "policy-decision-1");
+            return operation == deniedOperation
+                    ? new AuthorizationDecision(AuthorizationStatus.DENY, "")
+                    : new AuthorizationDecision(AuthorizationStatus.ALLOW, "policy-decision-1");
         }
         @Override public boolean ready() { return true; }
         @Override public boolean workspaceAuthorizationReady() { return true; }
     }
+
+    private record ReadbackExpectation(
+            String jobState,
+            MediaLifecycleEventConsumer.TerminalReadbackDisposition disposition,
+            com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus status) { }
 
     private static final class FeedStore implements Store {
         private final FeedPage page;
@@ -232,6 +351,11 @@ class MediaNativeLifecycleSubscriberServiceTest {
         private boolean loseFirstAck;
         private boolean commitFirstAckBeforeLosingResponse;
         private Scope lastAckScope;
+        private Scope lastTerminalReadbackScope;
+        private String lastTerminalAggregateRef;
+        private int terminalTargetResolutions;
+        private int terminalReadbacks;
+        private String jobReadbackState = "COMPLETED";
         private Checkpoint checkpoint = new Checkpoint(SUBSCRIPTION, 0, 0, "");
 
         private FeedStore(FeedRecord record, List<String> operations) {
@@ -263,9 +387,20 @@ class MediaNativeLifecycleSubscriberServiceTest {
         }
 
         @Override public Checkpoint readCheckpoint(Scope scope) { return checkpoint; }
-        @Override public String resolveTerminalJobPolicyTarget(Scope scope, String ref) { return ""; }
+        @Override public String resolveTerminalJobPolicyTarget(Scope scope, String ref) {
+            operations.add("terminal-target");
+            lastTerminalReadbackScope = scope;
+            lastTerminalAggregateRef = ref;
+            terminalTargetResolutions++;
+            return "job-1";
+        }
         @Override public JobReadback readTerminalJob(Scope scope, String ref, String jobId) {
-            throw new UnsupportedOperationException();
+            operations.add("terminal-readback");
+            lastTerminalReadbackScope = scope;
+            lastTerminalAggregateRef = ref;
+            terminalReadbacks++;
+            boolean terminal = List.of("COMPLETED", "FAILED", "CANCELLED").contains(jobReadbackState);
+            return new JobReadback(ref, jobReadbackState, 7, terminal);
         }
         @Override public boolean ready() { return true; }
     }

@@ -2,6 +2,7 @@ package com.ghatana.media.integration;
 
 import com.ghatana.media.production.AnimationSpecCompiler;
 import com.ghatana.media.production.animation.AnimationRenderer;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -23,6 +24,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -69,6 +71,214 @@ class MediaDevAnimationIT {
     @Container
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+
+    @Test
+    void canonicalCompositedVideoJobPersistsExactResultAndOutputAcrossLauncherRestart() throws Exception {
+        assertThat(ffmpeg()).as("MEDIA_DEV_RENDER_FFMPEG").isNotBlank();
+        assertThat(ffprobe()).as("MEDIA_DEV_RENDER_FFPROBE").isNotBlank();
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-dev-anim-job-" + run;
+        String principal = "media-dev-anim-job-" + run;
+        String bucket = "media-dev-anim-job-" + run.substring(0, 16);
+        String schema = "media_dev_anim_job_" + run.substring(0, 28);
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        Path services = Files.createTempDirectory("media-dev-anim-job-services-");
+        Path log = Files.createTempFile("media-dev-anim-job-process-", ".log");
+        Process launcher = null;
+        boolean passed = false;
+        try {
+            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            environment.put("MEDIA_ANIMATION_OUTPUT_PROFILE_ID", "media.dev.animation.j12-h264-320x180-24fps-48f");
+            environment.put("MEDIA_ANIMATION_OUTPUT_PROFILE_VERSION", "1");
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            String token = issueDevToken(tenant, principal);
+
+            Map<String, Object> scene = new LinkedHashMap<>();
+            scene.put("width", W);
+            scene.put("height", H);
+            scene.put("background", "#101828");
+            scene.put("fps", Map.of("numerator", 24, "denominator", 1));
+            scene.put("frameCount", FRAMES);
+            scene.put("assets", List.of());
+            scene.put("shapes", List.of(shapeJson("moving-box", "RECTANGLE", 20, 64, 42, 36, "#FFB020",
+                    List.of(new K(0, 0, 0, 1, 1, 1, "LINEAR"),
+                            new K(47, 180, 12, 1, 1, 1, "LINEAR")))));
+            byte[] sceneBytes = JSON.writeValueAsBytes(scene);
+            String sceneArtifactId = upload(port, tenant, principal, token, run + "-scene",
+                    "j12-canonical-scene-" + run + ".json", "application/json", sceneBytes);
+            MediaDevLiveFixtures.StoredArtifact sceneRow = storedArtifact(POSTGRES, tenant, principal, sceneArtifactId);
+            String sceneVersion = sceneRow.versionId();
+            String sceneRef = sceneArtifactId + "@" + sceneVersion;
+            String testProcessingAttestation = attest(port, tenant, token, sceneArtifactId, sceneVersion,
+                    "canonical generated scene");
+            assertThat(testProcessingAttestation).as("explicit TEST-only PROCESSING statement").isNotBlank();
+
+            String workspaceId = get(port, tenant, token, "/dev/v1/context", 200)
+                    .path("selectedAuthorizedWorkspaceId").asString();
+            JsonNode createdProject = post(port, tenant, token, "/dev/v1/projects", Map.of(
+                    "selectedAuthorizedWorkspaceId", workspaceId,
+                    "title", "J12 canonical animation " + run,
+                    "requestId", "j12-project-" + run), 201);
+            String projectId = createdProject.path("project").path("projectId").asString();
+            String initialRevisionId = createdProject.path("initialRevision").path("revisionId").asString();
+            assertThat(projectId).isNotBlank();
+            assertThat(initialRevisionId).isNotBlank();
+
+            JsonNode timelineCreated = post(port, tenant, token,
+                    "/dev/v1/projects/" + projectId + "/timelines", Map.of(
+                            "expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-main",
+                            "requestId", "j12-timeline-" + run), 201);
+            String timelineRevisionId = timelineCreated.path("revision").path("revisionId").asString();
+            Map<String, Object> sourceIn = Map.of("ticks", "0", "rateNumerator", "24",
+                    "rateDenominator", "1", "clock", "SOURCE_PRESENTATION");
+            Map<String, Object> sourceOut = Map.of("ticks", "48", "rateNumerator", "24",
+                    "rateDenominator", "1", "clock", "SOURCE_PRESENTATION");
+            JsonNode scaffold = post(port, tenant, token,
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+                            "expectedHeadRevisionId", timelineRevisionId,
+                            "requestId", "j12-scaffold-scene-" + run,
+                            "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
+                                            "trackKind", "VIDEO", "order", 0))), 201);
+            String baselineRevisionId = scaffold.path("revision").path("revisionId").asString();
+            JsonNode baselineRevision = get(port, tenant, token,
+                    "/dev/v1/projects/" + projectId + "/revisions/" + baselineRevisionId, 200).path("revision");
+            String timelineSemanticVersionId = baselineRevision.path("timelines").get(0)
+                    .path("semanticVersionId").asString();
+            String sceneWorkspaceId = artifactWorkspaceId(tenant, principal, sceneArtifactId, sceneVersion);
+            assertThat(sceneWorkspaceId).isEqualTo(workspaceId);
+            String sourceClockRef = "TEST_FIXTURE:j12-generated-scene-clock:" + run;
+            String provenanceRef = "TEST_FIXTURE:j12-generated-scene-provenance:" + run;
+            insertTestOnlySceneSourceRecord(tenant, principal, workspaceId, sceneArtifactId, sceneVersion,
+                    sceneRow.sha256(), sourceClockRef, provenanceRef);
+            Path policySnapshot = services.resolve("j12-test-only-exact-attach-policy.json");
+            writeJ12TestOnlyAttachPolicy(policySnapshot, environment, run, tenant, principal, workspaceId,
+                    sceneArtifactId, sceneVersion, sceneRow.sha256(), provenanceRef,
+                    projectId, baselineRevisionId, "timeline-main", timelineSemanticVersionId);
+
+            // The test-only exact policy/source fixture is local to this disposable Testcontainers run. The live
+            // Media source authority performs its normal exact lookup; no production policy or owner grant is changed.
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+
+            Map<String, Object> clip = Map.of(
+                    "clipId", "scene-source", "sceneId", "scene-main", "trackId", "video-main",
+                    "source", Map.of("artifactId", sceneArtifactId, "artifactVersionId", sceneVersion),
+                    "sourceIn", sourceIn, "sourceOut", sourceOut,
+                    "storyStart", Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"),
+                    "storyDuration", Map.of("ticks", "48", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"));
+            JsonNode authored = post(port, tenant, token,
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+                            "expectedHeadRevisionId", baselineRevisionId,
+                            "requestId", "j12-bind-scene-" + run,
+                            "edits", List.of(Map.of("type", "putClip", "clip", clip))), 201);
+            String projectRevisionId = authored.path("revision").path("revisionId").asString();
+            assertThat(projectRevisionId).isNotBlank();
+            JsonNode projectRevision = get(port, tenant, token,
+                    "/dev/v1/projects/" + projectId + "/revisions/" + projectRevisionId, 200).path("revision");
+            assertThat(projectRevision.path("timelines").get(0).path("graph").path("clips").get(0)
+                    .path("source").path("artifactId").asString()).isEqualTo(sceneArtifactId);
+            assertThat(projectRevision.path("timelines").get(0).path("graph").path("clips").get(0)
+                    .path("source").path("artifactVersionId").asString()).isEqualTo(sceneVersion);
+
+            String requestId = "j12-composited-video-" + run;
+            String profileId = "media.dev.animation.j12-h264-320x180-24fps-48f";
+            String operationPath = "/dev/v1/projects/" + projectId + "/revisions/" + projectRevisionId
+                    + "/animation-output";
+            Map<String, Object> operationRequest = Map.of(
+                    "requestId", requestId,
+                    "input1", Map.of("artifactType", "versioned-animation-scene", "payload", Map.of(
+                            "artifactId", sceneArtifactId, "versionId", sceneVersion, "sourceRef", sceneRef,
+                            "declaredMediaType", "application/json", "declaredByteLength", sceneBytes.length)),
+                    "input2", Map.of("artifactType", "requested-output-profile", "payload", Map.of(
+                            "profileId", profileId, "profileVersion", "1")),
+                    "parameters", Map.of());
+            JsonNode created = post(port, tenant, token, operationPath, operationRequest, 201);
+            JsonNode job = created.path("job");
+            JsonNode result = created.path("result");
+            assertThat(job.path("requestId").asString()).isEqualTo(requestId);
+            assertThat(job.path("operationRef").asString())
+                    .isEqualTo("media.operation.capability.media-animation-output-output-composited-video");
+            assertThat(job.path("operationVersion").asInt()).isEqualTo(1);
+            assertThat(job.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(result.path("outcome").asString()).isEqualTo("SUCCEEDED");
+            assertThat(result.path("implementationState").asString()).isEqualTo("UNKNOWN");
+            assertThat(result.path("qualificationState").asString()).isEqualTo("NOT_EVALUATED");
+            assertThat(result.path("runtimeAvailability").asString()).isEqualTo("UNKNOWN");
+            assertThat(result.path("provenance").path("profileRef").asString()).isEqualTo(profileId + "@1");
+            assertThat(result.path("provenance").path("sourceRefs").get(0).asString()).isEqualTo(sceneRef);
+            JsonNode output = result.path("outputs").get(0).path("payload");
+            String outputArtifactId = output.path("artifactId").asString();
+            String outputVersionId = output.path("versionId").asString();
+            String outputDigest = result.path("provenance").path("outputDigest").asString();
+            assertThat(output.path("declaredMediaType").asString()).isEqualTo("video/mp4");
+            assertThat(output.path("declaredByteLength").asLong()).isPositive();
+            assertThat(outputArtifactId).isNotBlank();
+            assertThat(outputVersionId).isNotBlank();
+            assertThat(outputDigest).matches("sha256:[0-9a-f]{64}");
+
+            String jobId = job.path("jobId").asString();
+            String resultPath = "/dev/v1/animation-jobs/" + jobId + "/result";
+            JsonNode firstReadback = get(port, tenant, token, resultPath, 200);
+            assertThat(firstReadback.path("job").path("jobId").asString()).isEqualTo(jobId);
+            assertThat(firstReadback.path("result").path("outputs").get(0).path("payload").path("artifactId").asString())
+                    .isEqualTo(outputArtifactId);
+            assertThat(firstReadback.path("result").path("outputs").get(0).path("payload").path("versionId").asString())
+                    .isEqualTo(outputVersionId);
+
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+            JsonNode reopened = get(port, tenant, token, resultPath, 200);
+            assertThat(reopened.path("job").path("jobId").asString()).isEqualTo(jobId);
+            assertThat(reopened.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(reopened.path("result").path("outputs").get(0).path("payload").path("artifactId").asString())
+                    .isEqualTo(outputArtifactId);
+            assertThat(reopened.path("result").path("outputs").get(0).path("payload").path("versionId").asString())
+                    .isEqualTo(outputVersionId);
+            assertThat(reopened.path("result").path("provenance").path("outputDigest").asString())
+                    .isEqualTo(outputDigest);
+            JsonNode replay = post(port, tenant, token, operationPath, operationRequest, 200);
+            assertThat(replay.path("job").path("jobId").asString()).isEqualTo(jobId);
+            assertThat(replay.path("result").path("outputs").get(0).path("payload").path("versionId").asString())
+                    .isEqualTo(outputVersionId);
+
+            MediaDevLiveFixtures.StoredArtifact outputRow = storedArtifact(
+                    POSTGRES, tenant, principal, outputArtifactId);
+            assertThat(outputRow.versionId()).isEqualTo(outputVersionId);
+            assertThat("sha256:" + outputRow.sha256()).isEqualTo(outputDigest);
+            byte[] outputBytes = s3Bytes(LOCALSTACK, bucket, outputRow);
+            assertThat(outputBytes).hasSize(Math.toIntExact(output.path("declaredByteLength").asLong()));
+            assertThat(sha256(outputBytes)).isEqualTo(outputRow.sha256());
+            assertThat(rows(tenant, principal, "video/mp4")).isEqualTo(1);
+            passed = true;
+        } finally {
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            dropSchema(POSTGRES, schema);
+            deleteBucket(LOCALSTACK, bucket);
+            if (passed) Files.deleteIfExists(log);
+            else System.err.println("J-12 canonical animation job IT failure log retained at " + log);
+            deleteTree(services);
+        }
+    }
 
     @Test
     void realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite() throws Exception {
@@ -897,6 +1107,137 @@ class MediaDevAnimationIT {
                 "basis", "TEST: sticker " + label + " is a synthetic image generated inside an automated test; a statement by a "
                         + "synthetic test principal, not a legal determination"), 201);
         return attested.path("attestationId").asString();
+    }
+
+    /** Inserts only a disposable adapter fixture; this is not an owner attestation or production rights record. */
+    private static void insertTestOnlySceneSourceRecord(
+            String tenant, String principal, String workspace, String artifactId, String versionId,
+            String sha256, String sourceClockRef, String provenanceRef) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     INSERT INTO media_source_records
+                       (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,
+                        source_workspace_id,source_kind,human_consent_disposition,consent_decision_id,
+                        allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
+                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
+                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                     """)) {
+            long registeredAt = Instant.now().toEpochMilli();
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, versionId);
+            statement.setString(4, sha256);
+            statement.setString(5, principal);
+            statement.setString(6, principal);
+            statement.setString(7, workspace);
+            statement.setString(8, MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN.name());
+            statement.setString(9,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT.name());
+            statement.setString(10, "");
+            statement.setString(11, MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+            statement.setString(12, MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+            statement.setString(13, "local");
+            statement.setString(14, "NONE");
+            statement.setString(15, sourceClockRef);
+            statement.setString(16, provenanceRef);
+            statement.setString(17, principal);
+            statement.setLong(18, registeredAt);
+            statement.setLong(19, registeredAt + Duration.ofMinutes(20).toMillis());
+            statement.setLong(20, 0);
+            assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    /** Exact, local test policy only; the file lives under this Testcontainers run's temporary directory. */
+    private static void writeJ12TestOnlyAttachPolicy(
+            Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
+            String workspace, String sourceArtifactId, String sourceVersionId, String sourceSha256,
+            String provenanceRef, String projectId, String baselineRevisionId,
+            String timelineId, String timelineSemanticVersionId) throws Exception {
+        Map<String, Object> sourceConditions = j12AttachConditions(
+                "MEDIA_SOURCE_ARTIFACT", sourceArtifactId, principal, workspace, sourceVersionId, sourceSha256,
+                provenanceRef, projectId, baselineRevisionId, timelineId, timelineSemanticVersionId);
+        Map<String, Object> projectConditions = j12AttachConditions(
+                "MEDIA_PROJECT", projectId, principal, workspace, sourceVersionId, sourceSha256,
+                provenanceRef, projectId, baselineRevisionId, timelineId, timelineSemanticVersionId);
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:j12-canonical-animation",
+                "version", "j12-test-only-exact-attach-" + run,
+                "rules", List.of(
+                        j12PolicyRule("j12-source-read-" + run, "READ", tenant, sourceConditions),
+                        j12PolicyRule("j12-project-write-" + run, "WRITE_REVERSIBLE", tenant, projectConditions))));
+        Files.write(snapshotPath, snapshot);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
+    }
+
+    private static Map<String, Object> j12AttachConditions(
+            String targetType, String targetId, String principal, String workspace,
+            String sourceVersionId, String sourceSha256, String provenanceRef, String projectId,
+            String baselineRevisionId, String timelineId, String timelineSemanticVersionId) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("sourceVersion", sourceVersionId);
+        conditions.put("sourceSha256", sourceSha256);
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", "NONE");
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("provenanceRef", provenanceRef);
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("workspaceId", workspace);
+        conditions.put("sourceWorkspaceId", workspace);
+        conditions.put("projectWorkspaceId", workspace);
+        conditions.put("projectId", projectId);
+        conditions.put("expectedHeadRevisionId", baselineRevisionId);
+        conditions.put("projectRevisionId", baselineRevisionId);
+        conditions.put("timelineId", timelineId);
+        conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
+        conditions.put("consentDisposition",
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT.name());
+        conditions.put("revocationEpoch", "0");
+        return conditions;
+    }
+
+    private static Map<String, Object> j12PolicyRule(
+            String id, String actionClass, String tenant, Map<String, Object> conditions) {
+        return Map.of(
+                "id", id,
+                "name", "J12 TEST fixture exact source attach " + actionClass,
+                "priority", 1,
+                "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenant),
+                "decision", "ALLOW",
+                "conditions", conditions,
+                "enabled", true);
+    }
+
+    private static String artifactWorkspaceId(String tenant, String principal, String artifactId, String versionId)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT workspace_id FROM media_artifacts
+                      WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?
+                     """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, versionId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact uploaded scene workspace row").isTrue();
+                String workspace = row.getString(1);
+                assertThat(row.next()).isFalse();
+                return workspace;
+            }
+        }
     }
 
     /** Durable artifact rows of the principal whose content type or metadata mentions {@code needle}. */

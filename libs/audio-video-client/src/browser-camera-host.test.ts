@@ -447,6 +447,17 @@ describe("concrete browser camera host", () => {
     expect(h.counts().stops).toBe(1);
   });
 
+  it("checks converted frame bytes against the host bound even when Blob.size disagrees", async () => {
+    const h = setup("granted", { maxFrameBytes: 2, frame: (done) => done({
+      size: 1,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    } as Blob) });
+    const session = await h.adapter.openSession(request);
+
+    await expect(session.nextFrame()).rejects.toMatchObject({ name: "CameraCaptureError" });
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 1, draws: 1 });
+  });
+
   it("stops a camera whose live frame size drifts from the bound source profile", async () => {
     const h = setup("granted");
     const session = await h.adapter.openSession(request);

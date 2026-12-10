@@ -13,6 +13,7 @@ import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
 import { MediaStudioProjectWorkspace } from "./project-workspace";
 import { createVerifiedStudioCanonicalClient } from "./verified-canonical-client";
 import { JobStatusLookup } from "./job-status-lookup";
+import { JobListLookup } from "./job-list-lookup";
 
 type Env = { VITE_MEDIA_OIDC_ISSUER?: string; VITE_MEDIA_OIDC_CLIENT_ID?: string; VITE_MEDIA_OIDC_SCOPE?: string; VITE_MEDIA_HOST_URL?: string };
 const env = (import.meta as ImportMeta & { env: Env }).env;
@@ -45,6 +46,7 @@ function App(): React.ReactElement {
   const [access, setAccess] = React.useState<"loading" | "resolved" | "denied" | "unknown">("loading");
   const [context, setContext] = React.useState<DevProjectContext | null>(null);
   const [workspaceCandidate, setWorkspaceCandidate] = React.useState("");
+  const [workspaceSelectionPending, setWorkspaceSelectionPending] = React.useState(false);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = React.useState<string | null>(null);
   const [projects, setProjects] = React.useState<readonly DevProjectListRecord[] | undefined>();
   const [projectMessage, setProjectMessage] = React.useState("");
@@ -103,6 +105,7 @@ function App(): React.ReactElement {
     const requestEpoch = ++contextRequestEpoch.current;
     const candidateEditEpoch = workspaceCandidateEditEpoch.current;
     workspaceRequestEpoch.current += 1;
+    setWorkspaceSelectionPending(false);
     projectReadEpoch.current += 1;
     clearExactVersionRead();
     setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setSelectedWorkspaceId(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
@@ -147,7 +150,8 @@ function App(): React.ReactElement {
     projectReadEpoch.current += 1;
     clearExactVersionRead();
     const workspaceId = workspaceCandidate.trim();
-    setAccess("loading"); setProjects(undefined); setSelected(null); setRevision(null); setSelectedWorkspaceId(null); setUploadCapability(undefined); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
+    setWorkspaceSelectionPending(true);
+    setAccess("loading"); setProjectMessage("Confirming the workspace and reading its current project list…"); setProjects(undefined); setSelected(null); setRevision(null); setSelectedWorkspaceId(null); setUploadCapability(undefined); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
       await workspaceContextClient.confirmWorkspaceSelection({ accessToken: token, verifiedTenantId: context.tenantId, workspaceId });
       if (workspaceRequestEpoch.current !== requestEpoch) return;
@@ -169,11 +173,13 @@ function App(): React.ReactElement {
       setSelectedWorkspaceId(null); setProjects(undefined); setUploadCapability(undefined); setUploadPolicy(null);
       setAccess(error instanceof MediaWorkspaceSelectionError && error.outcome === "DENIED" || (error as { statusCode?: number })?.statusCode === 403 ? "denied" : "unknown");
       setProjectMessage(error instanceof MediaWorkspaceSelectionError ? error.message : safeMessage(error));
+    } finally {
+      if (workspaceRequestEpoch.current === requestEpoch) setWorkspaceSelectionPending(false);
     }
   }
   React.useEffect(() => {
     if (!expiresAt) return;
-    const expire = () => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
+    const expire = () => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; setWorkspaceSelectionPending(false); clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) { expire(); return; }
     const timer = window.setTimeout(expire, remaining);
@@ -284,6 +290,7 @@ function App(): React.ReactElement {
   function updateWorkspaceCandidate(value: string) {
     workspaceRequestEpoch.current += 1;
     projectReadEpoch.current += 1;
+    setWorkspaceSelectionPending(false);
     workspaceCandidateEditEpoch.current += 1;
     clearExactVersionRead();
     setWorkspaceCandidate(value); setSelectedWorkspaceId(null); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setAccess("unknown"); setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
@@ -298,8 +305,8 @@ function App(): React.ReactElement {
   return <main className="media-studio">
     <header><h1>Media Studio</h1><p>OIDC bearer verified by the Media host · host-derived DEV_ONLY context · development operations</p></header>
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
-      <button onClick={() => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
-      <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim()}>Confirm workspace</button></section>
+      <button onClick={() => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; setWorkspaceSelectionPending(false); clearExactVersionRead(); setToken(null); setExpiresAt(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
+      <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button type="button" onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim() || access === "loading" || workspaceSelectionPending} aria-busy={workspaceSelectionPending}>{workspaceSelectionPending ? "Confirming workspace…" : "Confirm workspace"}</button></section>
       <FirstUseProjectScreen data={projectWorkflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
         landmark="section" landmarkLabel="Project workspace" />
       {access === "resolved" && projects?.map((project) => canOpenObservedDevProject(project.projectId, selectedWorkspaceId, context?.selectedAuthorizedWorkspaceId, projects) ? <button key={project.projectId} onClick={() => void openProject(project.projectId)}>Open {project.title}</button> : null)}
@@ -315,7 +322,9 @@ function App(): React.ReactElement {
         onArtifactCompleted={(artifact) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
         onUploadCompleted={(artifact, uploadId) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
         onUploadStateChange={onUploadStateChange} />
-      <JobStatusLookup readClient={canonicalClient} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
+      <JobStatusLookup readClient={canonicalClient} tenantId={context?.tenantId ?? null}
+        principalId={context?.principalId ?? null} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
+      <JobListLookup readClient={canonicalClient} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>

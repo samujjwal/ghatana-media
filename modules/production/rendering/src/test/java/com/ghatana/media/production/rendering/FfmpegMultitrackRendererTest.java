@@ -130,6 +130,17 @@ class FfmpegMultitrackRendererTest {
         return b.array();
     }
 
+    private static byte[] silentWav(int rate, int channels, int frames) {
+        int dataBytes = frames * channels * Short.BYTES;
+        ByteBuffer b = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN);
+        int blockAlign = channels * Short.BYTES;
+        b.put("RIFF".getBytes()).putInt(36 + dataBytes).put("WAVE".getBytes()).put("fmt ".getBytes()).putInt(16)
+                .putShort((short) 1).putShort((short) channels).putInt(rate).putInt(rate * blockAlign)
+                .putShort((short) blockAlign).putShort((short) 16).put("data".getBytes()).putInt(dataBytes);
+        while (b.hasRemaining()) b.put((byte) 0);
+        return b.array();
+    }
+
     private static String sha(byte[]... parts) {
         try {
             MessageDigest d = MessageDigest.getInstance("SHA-256");
@@ -144,7 +155,7 @@ class FfmpegMultitrackRendererTest {
 
     private static final class Fixture implements SourceProvider {
         final Map<String, List<byte[]>> video = new HashMap<>();
-        byte[] audio;
+        final Map<String, byte[]> audio = new HashMap<>();
         final List<Clip> clips = new ArrayList<>();
         final List<Caption> captions = new ArrayList<>();
         final List<Transition> transitions = new ArrayList<>();
@@ -157,8 +168,12 @@ class FfmpegMultitrackRendererTest {
         }
 
         Fixture audio(String id, Time ss, Time se, byte[] wav) {
-            audio = wav;
-            clips.add(new Clip(id, Modality.AUDIO, "art-" + id, "v1", sha(wav), t(0, 1), ss, se, List.of(ss)));
+            return audio(id, t(0, 1), ss, se, wav);
+        }
+
+        Fixture audio(String id, Time timelineStart, Time ss, Time se, byte[] wav) {
+            audio.put(id, wav);
+            clips.add(new Clip(id, Modality.AUDIO, "art-" + id, "v1", sha(wav), timelineStart, ss, se, List.of(ss)));
             return this;
         }
 
@@ -167,7 +182,7 @@ class FfmpegMultitrackRendererTest {
         }
 
         @Override public List<byte[]> readVideoFrames(ClipSource clip) { return video.get(clip.clipId()); }
-        @Override public byte[] readAudio(ClipSource clip) { return audio; }
+        @Override public byte[] readAudio(ClipSource clip) { return audio.get(clip.clipId()); }
     }
 
     /** red 0-0.2, green 0.2-0.3 | blue 0.3-0.4, white 0.4-0.6 (second clip's source clock starts at 10 s). */
@@ -601,6 +616,23 @@ class FfmpegMultitrackRendererTest {
     }
 
     @Test
+    void stagingBudgetCountsCumulativelyAndCleansPartialStagingWithoutPublishing() throws Exception {
+        requireTools();
+        Fixture f = standard(false, false);
+        long budget = f.video.get("a").get(0).length;
+        Config bounded = new Config(ffmpeg, ffprobe, root(), ENV, Duration.ofSeconds(30),
+                Duration.ofSeconds(30), true, budget);
+
+        var result = new FfmpegMultitrackRenderer(bounded).render(f.plan(), f, out(), null);
+
+        assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(result.reason()).isEqualTo(Reason.STAGING_BUDGET_EXCEEDED);
+        assertThat(result.outputPath()).isNull();
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
+    }
+
+    @Test
     void toolStderrIsCountedAndDigestedButNeverSurfaced() throws Exception {
         requireTools();
         Path fake = fakeFfmpeg("echo SECRET-STDERR-MARKER-/home/someone/private >&2\nexit 1");
@@ -760,6 +792,24 @@ class FfmpegMultitrackRendererTest {
         audio2.audio("m2", t(0, 1), t(1, 5), wav());
         assertThat(r.render(audio2.plan(), audio2, out(), null).reason()).isEqualTo(Reason.UNSUPPORTED_AUDIO_LAYOUT);
 
+        // audio gaps are not filled with implicit silence
+        Fixture audioGap = new Fixture();
+        audioGap.video("a", t(0, 1), t(0, 1), t(2, 5), List.of(t(0, 1), t(1, 5)),
+                List.of(png(64, 48, RED), png(64, 48, BLUE)));
+        audioGap.audio("m1", t(0, 1), t(0, 1), t(1, 5), wav());
+        audioGap.audio("m2", t(3, 10), t(0, 1), t(1, 10), wav());
+        assertThat(r.render(audioGap.plan(), audioGap, out(), null).reason())
+                .isEqualTo(Reason.UNSUPPORTED_AUDIO_LAYOUT);
+
+        // audio overlap would require an undefined mix policy
+        Fixture audioOverlap = new Fixture();
+        audioOverlap.video("a", t(0, 1), t(0, 1), t(2, 5), List.of(t(0, 1), t(1, 5)),
+                List.of(png(64, 48, RED), png(64, 48, BLUE)));
+        audioOverlap.audio("m1", t(0, 1), t(0, 1), t(1, 5), wav());
+        audioOverlap.audio("m2", t(1, 10), t(0, 1), t(1, 10), wav());
+        assertThat(r.render(audioOverlap.plan(), audioOverlap, out(), null).reason())
+                .isEqualTo(Reason.UNSUPPORTED_AUDIO_LAYOUT);
+
         // overlapping captions
         Fixture caps = new Fixture();
         caps.video("a", t(0, 1), t(0, 1), t(1, 2), List.of(t(0, 1)), List.of(png(64, 48, RED)));
@@ -767,6 +817,50 @@ class FfmpegMultitrackRendererTest {
         caps.captions.add(new Caption("c2", t(1, 8), t(1, 2), "two"));
         assertThat(r.render(caps.plan(), caps, out(), null).reason()).isEqualTo(Reason.UNSUPPORTED_CAPTIONS);
         assertThat(out()).isEmptyDirectory();
+    }
+
+    @Test
+    void contiguousSampleAlignedAudioClipsAreConcatenatedWithoutMixing() throws Exception {
+        requireTools();
+        Fixture fixture = new Fixture();
+        fixture.video("v", t(0, 1), t(0, 1), t(2, 5), List.of(t(0, 1), t(1, 5)),
+                List.of(png(64, 48, RED), png(64, 48, BLUE)));
+        fixture.audio("tone", t(0, 1), t(2, 5), t(3, 5), wav());
+        fixture.audio("silence", t(1, 5), t(0, 1), t(1, 5), wav());
+
+        var result = renderer().render(fixture.plan(), fixture, out(), null);
+
+        assertThat(result.outcome()).as(result.toString()).isEqualTo(Outcome.COMPLETED);
+        assertThat(result.verification().audioCodec()).isEqualTo("aac");
+        assertThat(audioRms(result.outputPath(), 0.05, 0.15)[0]).isGreaterThan(1_000);
+        assertThat(audioRms(result.outputPath(), 0.25, 0.35)[0]).isLessThan(200);
+        assertTempEmpty();
+    }
+
+    @Test
+    void rejectsMisalignedAndMismatchedAudioSlicesBeforeEncoding() throws Exception {
+        requireTools();
+        Fixture misaligned = new Fixture();
+        misaligned.video("v", t(0, 1), t(0, 1), t(2, 5), List.of(t(0, 1), t(1, 5)),
+                List.of(png(64, 48, RED), png(64, 48, BLUE)));
+        misaligned.audio("first", t(0, 1), t(1, 100_000), t(1, 5), wav());
+        misaligned.audio("second", t(19_999, 100_000), t(0, 1), t(1, 5), wav());
+        var invalid = renderer().render(misaligned.plan(), misaligned, out(), null);
+        assertThat(invalid.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(invalid.reason()).isEqualTo(Reason.SOURCE_INVALID);
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
+
+        Fixture mismatched = new Fixture();
+        mismatched.video("v", t(0, 1), t(0, 1), t(2, 5), List.of(t(0, 1), t(1, 5)),
+                List.of(png(64, 48, RED), png(64, 48, BLUE)));
+        mismatched.audio("first", t(0, 1), t(0, 1), t(1, 5), wav());
+        mismatched.audio("second", t(1, 5), t(0, 1), t(1, 5), silentWav(44_100, 1, 44_100));
+        var unsupported = renderer().render(mismatched.plan(), mismatched, out(), null);
+        assertThat(unsupported.outcome()).isEqualTo(Outcome.UNSUPPORTED);
+        assertThat(unsupported.reason()).isEqualTo(Reason.UNSUPPORTED_AUDIO_FORMAT);
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
     }
 
     @Test
@@ -856,6 +950,69 @@ class FfmpegMultitrackRendererTest {
             assertThat(out()).isEmptyDirectory();
             assertTempEmpty();
         }
+    }
+
+    @Test
+    void rejectsWavWithOversizedUnknownChunkWithoutEscapingAsRuntimeError() throws Exception {
+        requireTools();
+        byte[] malformed = new byte[44];
+        ByteBuffer.wrap(malformed).order(ByteOrder.LITTLE_ENDIAN)
+                .put("RIFF".getBytes()).putInt(36).put("WAVE".getBytes())
+                .put("JUNK".getBytes()).putInt(-1);
+        Fixture fixture = new Fixture();
+        fixture.video("v", t(0, 1), t(0, 1), t(1, 5), List.of(t(0, 1)), List.of(png(64, 48, RED)));
+        fixture.audio("a", t(0, 1), t(1, 5), malformed);
+
+        var result = renderer().render(fixture.plan(), fixture, out(), null);
+
+        assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(result.reason()).isEqualTo(Reason.SOURCE_INVALID);
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
+    }
+
+    @Test
+    void rejectsOutOfFileAudioSourceIntervalWithoutOverflowingRationalBounds() throws Exception {
+        requireTools();
+        Fixture fixture = new Fixture();
+        fixture.video("v", t(0, 1), t(0, 1), t(1, 5), List.of(t(0, 1)), List.of(png(64, 48, RED)));
+        Time sourceEnd = t(Long.MAX_VALUE, 1_000_000_000L);
+        Time sourceStart = t(Long.MAX_VALUE - 200_000_000L, 1_000_000_000L);
+        fixture.audio("a", sourceStart, sourceEnd, wav());
+
+        Path renderInvoked = tmp.resolve("ffmpeg-render-invoked");
+        Path fake = fakeFfmpeg("touch \"" + renderInvoked + "\"\nexit 0");
+        var result = new FfmpegMultitrackRenderer(new Config(fake, ffprobe, root(), ENV,
+                Duration.ofSeconds(30), Duration.ofSeconds(30), true))
+                .render(fixture.plan(), fixture, out(), null);
+
+        assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(result.reason()).isEqualTo(Reason.SOURCE_INVALID);
+        assertThat(result.outputPath()).isNull();
+        assertThat(renderInvoked).doesNotExist();
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
+    }
+
+    @Test
+    void rejectsAudioSourceIntervalBeforeWavOriginBeforeInvokingFfmpeg() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.video("v", t(0, 1), t(0, 1), t(1, 5), List.of(t(0, 1)), List.of(png(64, 48, RED)));
+        fixture.audio("a", t(-1, 10), t(1, 10), wav());
+
+        Path ffmpegInvoked = tmp.resolve("ffmpeg-invoked");
+        Path fakeFfmpeg = tmp.resolve("ffmpeg-must-not-run.sh");
+        Files.writeString(fakeFfmpeg, "#!/bin/sh\n: > \"" + ffmpegInvoked + "\"\nexit 0\n");
+        Files.setPosixFilePermissions(fakeFfmpeg, PosixFilePermissions.fromString("rwx------"));
+        var result = new FfmpegMultitrackRenderer(new Config(fakeFfmpeg, Path.of("/not-used/ffprobe"), root(), ENV,
+                Duration.ofSeconds(30), Duration.ofSeconds(30), true))
+                .render(fixture.plan(), fixture, out(), null);
+
+        assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(result.reason()).isEqualTo(Reason.SOURCE_INVALID);
+        assertThat(ffmpegInvoked).doesNotExist();
+        assertThat(out()).isEmptyDirectory();
+        assertTempEmpty();
     }
 
     @Test

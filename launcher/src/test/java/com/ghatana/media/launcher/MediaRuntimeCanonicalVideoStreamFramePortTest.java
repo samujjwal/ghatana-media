@@ -1,16 +1,19 @@
 package com.ghatana.media.launcher;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ghatana.audio.streaming.AudioStreamSession;
+import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
-import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -163,6 +166,123 @@ class MediaRuntimeCanonicalVideoStreamFramePortTest {
             assertThat(storedUnknown.timebaseDenominator()).isNull();
             assertThat(storedUnknown.clockId()).isNull();
             assertThat(storedUnknown.unknownReason()).isEqualTo("source omitted presentation time");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void audioAndVideoBridgesShareOneTaggedMultimodalSessionAndAudioEosClearsVideoPts() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-multimodal-stream-");
+        var provider = new MultimodalStreamingProvider();
+        var runtime = runtime(root, provider, Duration.ofSeconds(2));
+
+        try {
+            String sourceRef = "capture://camera-microphone/stream@v1";
+            var canonicalRequest = new CanonicalStreamSessionOpenRequest(
+                    request(provider, StreamKind.MULTIMODAL, "canonical-multimodal"), sourceRef, 0);
+            var registration = runtime.openCanonicalStreamSession(canonicalRequest,
+                    new AuthenticatedPrincipal("tenant-video", "principal-video", Instant.now()),
+                    "workspace-multimodal");
+            runtime.connectStream("tenant-video", registration.session().sessionId(), registration.connectionToken());
+
+            assertThatThrownBy(() -> runtime.acceptFrame(new com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame(
+                            "tenant-video", registration.session().sessionId(), registration.connectionToken(),
+                            0, new byte[] {9}, false, Instant.now(), "av@v1", 0L, null, null)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("requires an AUDIO or VIDEO modality tag");
+            assertThatThrownBy(() -> runtime.acceptFrame(new com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame(
+                            "tenant-video", registration.session().sessionId(), registration.connectionToken(),
+                            0, new byte[] {9}, false, Instant.now(), "av@v1", 0L,
+                            com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime.known(
+                                    20L, 1, 90_000, "camera.clock.v1"), StreamFrameModality.AUDIO)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("AUDIO stream frames do not carry source presentation time");
+            var beforeDispatch = runtime.stream(
+                    "tenant-video", "principal-video", registration.session().sessionId()).orElseThrow();
+            assertThat(beforeDispatch.lastSequence()).isEqualTo(-1L);
+            assertThat(beforeDispatch.inFlightSequence()).isNull();
+            assertThat(provider.modalities()).isEmpty();
+
+            var audioPort = runtime.audioStreamFramePort(
+                    "tenant-video", "principal-video", registration.session().sessionId(), registration.connectionToken());
+            var audioBinding = audioPort.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            var audioResult = audioPort.offerWithFeedback(audioBinding,
+                    new AudioStreamSession.DecodedFrame(0, 20L, new byte[] {1, 2, 3}, "av@v1", 0L));
+            assertThat(audioResult.result()).isEqualTo(CanonicalStreamFramePort.Result.acknowledged(0));
+            var afterAudio = runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow();
+            assertThat(afterAudio.lastFrameModality()).isEqualTo(StreamFrameModality.AUDIO);
+            assertThat(afterAudio.sourcePresentationTime()).isNull();
+
+            var videoPort = runtime.videoStreamFramePort(
+                    "tenant-video", "principal-video", registration.session().sessionId(), registration.connectionToken());
+            var videoBinding = videoPort.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            var videoPts = VideoFrameTimebase.SourceTimestamp.known(21L, 1, 90_000, "camera.clock.v1");
+            var videoResult = videoPort.offerWithFeedback(videoBinding,
+                    new VideoStreamSession.DecodedFrame(1, true, 33L, new byte[] {4, 5},
+                            "av@v1", 1L, videoPts));
+            assertThat(videoResult.result()).isEqualTo(CanonicalVideoStreamFramePort.Result.acknowledged(1));
+            var afterVideo = runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow();
+            assertThat(afterVideo.lastFrameModality()).isEqualTo(StreamFrameModality.VIDEO);
+            assertThat(afterVideo.sourcePresentationTime().ticks()).isEqualTo(21L);
+            assertThat(afterVideo.sourceCursor()).isEqualTo(1L);
+
+            var eosBinding = audioPort.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            var eos = audioPort.endOfStreamWithFeedback(eosBinding);
+            assertThat(eos.result()).isEqualTo(CanonicalStreamFramePort.Result.acknowledged(2));
+            var afterEos = runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow();
+            assertThat(afterEos.lastFrameModality()).isEqualTo(StreamFrameModality.AUDIO);
+            assertThat(afterEos.sourcePresentationTime()).isNull();
+            assertThat(afterEos.sourceVersion()).isEqualTo("av@v1");
+            assertThat(afterEos.sourceCursor()).isEqualTo(1L);
+            assertThat(afterEos.lastSequence()).isEqualTo(2L);
+
+            assertThat(provider.modalities()).containsExactly(
+                    StreamFrameModality.AUDIO, StreamFrameModality.VIDEO, StreamFrameModality.AUDIO);
+            assertThat(provider.sessions()).containsOnly(registration.session().sessionId());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void ambiguousMultimodalFrameRetainsReservedModalityAndCannotReplay() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-multimodal-unknown-");
+        var provider = new MultimodalStreamingProvider(true);
+        var runtime = runtime(root, provider, Duration.ofMillis(100));
+
+        try {
+            var canonicalRequest = new CanonicalStreamSessionOpenRequest(
+                    request(provider, StreamKind.MULTIMODAL, "multimodal-unknown"),
+                    "capture://camera-microphone/stream@v1", 0);
+            var registration = runtime.openCanonicalStreamSession(canonicalRequest,
+                    new AuthenticatedPrincipal("tenant-video", "principal-video", Instant.now()),
+                    "workspace-multimodal");
+            runtime.connectStream("tenant-video", registration.session().sessionId(), registration.connectionToken());
+            var audioPort = runtime.audioStreamFramePort(
+                    "tenant-video", "principal-video", registration.session().sessionId(), registration.connectionToken());
+            var binding = audioPort.currentBinding(
+                    "tenant-video", registration.session().sessionId(), "principal-video").orElseThrow();
+            var frame = new AudioStreamSession.DecodedFrame(0, 20L, new byte[] {1}, "av@v1", 0L);
+
+            assertThat(audioPort.offer(binding, frame).disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.OUTCOME_UNKNOWN);
+            var unknown = runtime.stream("tenant-video", "principal-video", registration.session().sessionId())
+                    .orElseThrow();
+            assertThat(unknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
+            assertThat(unknown.inFlightSequence()).isEqualTo(0L);
+            assertThat(unknown.inFlightFrameModality()).isEqualTo(StreamFrameModality.AUDIO);
+            assertThat(unknown.lastFrameModality()).isNull();
+
+            assertThat(audioPort.offer(binding, frame).disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.OUTCOME_UNKNOWN);
+            assertThat(provider.modalities()).containsExactly(StreamFrameModality.AUDIO);
         } finally {
             runtime.close();
         }
@@ -520,7 +640,7 @@ class MediaRuntimeCanonicalVideoStreamFramePortTest {
                 provider.providerId(), 512, Duration.ofSeconds(30), java.util.Map.of(),
                 new MediaGovernanceContext("consent-video", purpose,
                         "local", Set.of("local"), false, false),
-                kind == StreamKind.VIDEO ? "camera.clock.v1" : null);
+                kind == StreamKind.VIDEO || kind == StreamKind.MULTIMODAL ? "camera.clock.v1" : null);
     }
 
     private static String tokenHash(String token) throws Exception {
@@ -591,5 +711,34 @@ class MediaRuntimeCanonicalVideoStreamFramePortTest {
                 com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame frame) {
             return CompletableFuture.completedFuture(new StreamAck(frame.sequence(), frame.payload().length, false));
         }
+    }
+
+    private static final class MultimodalStreamingProvider implements MediaStreamingProvider {
+        private final List<StreamFrameModality> modalities = new ArrayList<>();
+        private final List<String> sessions = new ArrayList<>();
+        private final boolean unresolved;
+
+        private MultimodalStreamingProvider() { this(false); }
+
+        private MultimodalStreamingProvider(boolean unresolved) { this.unresolved = unresolved; }
+
+        @Override public String providerId() { return "local-multimodal-stream-provider"; }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.MULTIMODAL); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+        @Override public CompletableFuture<StreamAck> accept(
+                StreamContext context,
+                com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame frame) {
+            modalities.add(frame.modality());
+            sessions.add(context.session().sessionId());
+            if (unresolved) return new CompletableFuture<>();
+            return CompletableFuture.completedFuture(
+                    new StreamAck(frame.sequence(), frame.payload().length, false));
+        }
+        List<StreamFrameModality> modalities() { return List.copyOf(modalities); }
+        List<String> sessions() { return List.copyOf(sessions); }
     }
 }

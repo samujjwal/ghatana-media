@@ -301,6 +301,8 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
             boolean workspaceProcessing = MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION
                     .equals(policy.conditions().get("operation"));
             boolean projectBoundUse = localReference || workspaceProcessing;
+            boolean jobReconciliation = MediaSharedJobReconciliationPolicy.OPERATION
+                    .equals(policy.conditions().get("operation"));
             if (projectBoundUse) {
                 String expectedTargetType = sourceUseTarget ? "MEDIA_SOURCE_ARTIFACT" : "MEDIA_PROJECT";
                 String expectedAction = sourceUseTarget ? "READ"
@@ -311,9 +313,19 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                             "Media project-bound ALLOW policy must bind its exact target and effect action");
                 }
             }
-            Set<String> required = sourceUseTarget
-                    ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId")
-                    : Set.of("actorPrincipalId", "workspaceId", "operation", "policyTargetType", "policyTargetId");
+            if (jobReconciliation
+                    && (!MediaSharedJobReconciliationPolicy.TARGET_TYPE.equals(targetType)
+                    || !policy.applicableActionClasses().equals(List.of("WRITE_IRREVERSIBLE"))
+                    || !policy.applicableCriticalities().equals(List.of("HIGH")))) {
+                throw new IllegalArgumentException(
+                        "Media job reconciliation ALLOW policy must bind its exact job and irreversible action");
+            }
+            Set<String> required = jobReconciliation
+                    ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId", "jobId",
+                            "permission", "purpose")
+                    : sourceUseTarget
+                            ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId")
+                            : Set.of("actorPrincipalId", "workspaceId", "operation", "policyTargetType", "policyTargetId");
             if (projectBoundUse) {
                 java.util.Set<String> referenceContext = new java.util.HashSet<>(Set.of(
                         "effectMode", "workspaceId", "sourceWorkspaceId",
@@ -329,9 +341,11 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                     || policy.applicableActionClasses().isEmpty()
                     || policy.applicableCriticalities().isEmpty()
                     || !policy.conditions().keySet().containsAll(required)) {
-                String scope = sourceUseTarget
-                        ? "tenant, principal, operation, and exact target"
-                        : "tenant, principal, workspace, operation, and exact target";
+                String scope = jobReconciliation
+                        ? "tenant, principal, operation, permission, purpose, and exact job"
+                        : sourceUseTarget
+                                ? "tenant, principal, operation, and exact target"
+                                : "tenant, principal, workspace, operation, and exact target";
                 throw new IllegalArgumentException("Media ALLOW policy must bind " + scope);
             }
             for (String key : required) {
@@ -339,6 +353,16 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                 if (value == null || value.isBlank() || value.equals("*") || value.equals("?")) {
                     throw new IllegalArgumentException("Media ALLOW policy scope values must be exact and nonempty");
                 }
+            }
+            if (jobReconciliation
+                    && (!MediaSharedJobReconciliationPolicy.OPERATION.equals(policy.conditions().get("operation"))
+                    || !MediaSharedJobReconciliationPolicy.TARGET_TYPE.equals(
+                            policy.conditions().get("policyTargetType"))
+                    || !MediaSharedJobReconciliationPolicy.PERMISSION.equals(policy.conditions().get("permission"))
+                    || !MediaSharedJobReconciliationPolicy.PURPOSE.equals(policy.conditions().get("purpose"))
+                    || !policy.conditions().get("policyTargetId").equals(policy.conditions().get("jobId")))) {
+                throw new IllegalArgumentException(
+                        "Media job reconciliation ALLOW policy must bind the exact operation, job, permission, and purpose");
             }
             if (sourceUseTarget) {
                 Set<String> sourceScope = new java.util.HashSet<>(Set.of(

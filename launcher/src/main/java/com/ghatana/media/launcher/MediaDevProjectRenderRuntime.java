@@ -153,9 +153,14 @@ public final class MediaDevProjectRenderRuntime {
                          java.io.OutputStream target, long maxBytes) throws IOException;
     }
 
-    /** Registered artifact and whether a durable completed registration already existed for this request. */
-    record Registered(MediaArtifact artifact, boolean replayed) {
-        Registered { Objects.requireNonNull(artifact, "artifact"); }
+    /** Registered artifact, replay disposition, and exact owner/workspace upload receipt when supported. */
+    record Registered(MediaArtifact artifact, boolean replayed,
+                      java.util.Optional<com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt> receipt) {
+        Registered(MediaArtifact artifact, boolean replayed) { this(artifact, replayed, java.util.Optional.empty()); }
+        Registered {
+            Objects.requireNonNull(artifact, "artifact");
+            receipt = receipt == null ? java.util.Optional.empty() : receipt;
+        }
     }
 
     private record AuthorizedSource(MediaArtifact artifact, MediaRuntime.WorkspaceBoundSourceUse authority) {
@@ -307,6 +312,10 @@ public final class MediaDevProjectRenderRuntime {
     }
 
     static FfmpegMultitrackRenderer mp4RendererFrom(Map<String, String> environment) {
+        return mp4RendererFrom(environment, MediaRuntimeConfig.DEFAULT_RENDER_MAX_STAGING_BYTES);
+    }
+
+    static FfmpegMultitrackRenderer mp4RendererFrom(Map<String, String> environment, long maxStagingBytes) {
         String ffmpeg = environment.get(FFMPEG_ENV);
         String ffprobe = environment.get(FFPROBE_ENV);
         if (ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) return null;
@@ -317,7 +326,7 @@ public final class MediaDevProjectRenderRuntime {
         }
         java.nio.file.Path tempRoot = java.nio.file.Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
         return new FfmpegMultitrackRenderer(new FfmpegMultitrackRenderer.Config(ffmpegPath, ffprobePath, tempRoot,
-                Map.of(), Duration.ofSeconds(10), renderTimeoutFrom(environment), true));
+                Map.of(), Duration.ofSeconds(10), renderTimeoutFrom(environment), true, maxStagingBytes));
     }
 
     /**
@@ -1039,7 +1048,9 @@ public final class MediaDevProjectRenderRuntime {
                 var artifact = runtime.completeUpload(principal, session.uploadId());
                 requireUploadWorkspace(runtime, context, session.uploadId());
                 context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
-                return new Registered(artifact, replayed);
+                var receipt = runtime.creativeUploadReceipt(context.tenantId(), context.principalId(),
+                        context.workspaceId(), idempotencyKey);
+                return new Registered(artifact, replayed, receipt);
             }
         };
     }

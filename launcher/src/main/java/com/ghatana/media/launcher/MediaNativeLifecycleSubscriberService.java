@@ -9,9 +9,11 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.CheckpointAck
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Failure;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedException;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedPage;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.JobReadback;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedRecord;
+import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.messaging.EventEnvelope;
 import com.ghatana.messaging.SimpleEventId;
@@ -64,7 +66,8 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
             }
             MediaLifecycleEventConsumer consumer = new MediaLifecycleEventConsumer(
                     resources.identifierRedactor(), authorization, resources,
-                    (principal, tenant, jobRef) -> Optional.empty());
+                    (principal, tenant, jobRef) -> Optional.empty(),
+                    canonicalTerminalJobReadback(feed));
             return new MediaNativeLifecycleSubscriberService(feed, consumer, resources, Clock.systemUTC());
         } catch (RuntimeException | ServiceConfigurationError unavailable) {
             closeCandidate(resources, unavailable instanceof RuntimeException runtime
@@ -82,11 +85,7 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         }
     }
 
-    /**
-     * Executes one page only when the caller supplies three independently resolved, fresh Shared scopes.
-     * The scopes are neither retained nor renewed here; the opt-in workload worker resolves them from its
-     * rotated OIDC credential and current Shared membership before each cycle.
-     */
+    /** Executes one page using fresh, operation-specific Shared scopes at every native boundary. */
     CycleResult consumeOnce(
             Scope feedReadScope,
             Scope projectionEffectScope,
@@ -106,6 +105,9 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
             case FEED_READ -> feedReadScope;
             case PROJECTION_APPLY -> projectionEffectScope;
             case CHECKPOINT_ACK -> checkpointAckScope;
+            // This compatibility overload has no terminal-readback authority. The projection ACK remains
+            // independent; callers that need terminal truth use the operation resolver overload.
+            case TERMINAL_JOB_READBACK -> null;
             default -> throw new IllegalArgumentException("operation is outside the subscriber cycle");
         }, limit, cursor);
     }
@@ -120,16 +122,22 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         requireCurrent(feedReadScope, Operation.FEED_READ);
 
         FeedPage page = feed.pull(feedReadScope, limit, cursor).value();
-        if (page.records().isEmpty()) return new CycleResult(List.of(), Optional.empty());
+        if (page.records().isEmpty()) return new CycleResult(List.of(), Optional.empty(), List.of());
 
         List<Observation> observations = new java.util.ArrayList<>(page.records().size());
+        List<TerminalReadbackObservation> terminalReadbacks = new java.util.ArrayList<>();
         for (var feedRecord : page.records()) {
             Scope projectionEffectScope = resolveScope(scopeResolver, Operation.PROJECTION_APPLY);
             requireSameWorkspace(feedReadScope, projectionEffectScope);
             requireSameMembershipRevision(feedReadScope, projectionEffectScope);
             requireCurrent(projectionEffectScope, Operation.PROJECTION_APPLY);
-            observations.add(consumer.consume(projectionEffectScope, SUBSCRIPTION_ID,
-                    envelope(feedRecord.record(), feedReadScope.tenantId())));
+            Observation observation = consumer.consume(projectionEffectScope, SUBSCRIPTION_ID,
+                    envelope(feedRecord.record(), feedReadScope.tenantId()));
+            observations.add(observation);
+            if (observation.terminalReadbackRequired()) {
+                terminalReadbacks.add(readTerminalJob(scopeResolver, feedReadScope,
+                        feedRecord.record().event().aggregateRef()));
+            }
         }
 
         // Every durable projection must commit before this independently authorized ACK can advance.
@@ -138,7 +146,48 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         requireCurrent(checkpointAckScope, Operation.CHECKPOINT_ACK);
         Checkpoint acknowledged = feed.acknowledge(checkpointAckScope,
                 new CheckpointAck(page.checkpointVersion(), page.deliveryReceipt())).value();
-        return new CycleResult(observations, Optional.of(acknowledged));
+        return new CycleResult(observations, Optional.of(acknowledged), terminalReadbacks);
+    }
+
+    private TerminalReadbackObservation readTerminalJob(
+            ScopeResolver scopeResolver, Scope feedReadScope, String aggregateRef) {
+        try {
+            Scope terminalReadbackScope = resolveScope(scopeResolver, Operation.TERMINAL_JOB_READBACK);
+            requireSameWorkspace(feedReadScope, terminalReadbackScope);
+            requireCurrent(terminalReadbackScope, Operation.TERMINAL_JOB_READBACK);
+            return new TerminalReadbackObservation(aggregateRef,
+                    consumer.readTerminalJob(terminalReadbackScope, aggregateRef));
+        } catch (RuntimeException unavailableOrDenied) {
+            var disposition = unavailableOrDenied instanceof FeedException feedFailure
+                    && feedFailure.failure() == Failure.FORBIDDEN
+                    ? MediaLifecycleEventConsumer.TerminalReadbackDisposition.DENIED
+                    : MediaLifecycleEventConsumer.TerminalReadbackDisposition.UNAVAILABLE;
+            return new TerminalReadbackObservation(aggregateRef,
+                    new MediaLifecycleEventConsumer.TerminalReadbackResult(disposition, null, 0));
+        }
+    }
+
+    static MediaLifecycleEventConsumer.ScopedTerminalJobReadback canonicalTerminalJobReadback(
+            MediaNativeLifecycleFeedService feed) {
+        Objects.requireNonNull(feed, "feed");
+        return (scope, aggregateRef) -> {
+            JobReadback readback = feed.readTerminalJob(scope, aggregateRef).value();
+            return Optional.of(new MediaLifecycleEventConsumer.TerminalJobSnapshot(
+                    logicalJobStatus(readback.jobState()), readback.aggregateVersion()));
+        };
+    }
+
+    private static LogicalJobStatus logicalJobStatus(String jobState) {
+        return switch (jobState) {
+            case "ACCEPTED" -> LogicalJobStatus.QUEUED;
+            case "RUNNING" -> LogicalJobStatus.RUNNING;
+            case "OUTCOME_UNKNOWN" -> LogicalJobStatus.OUTCOME_UNKNOWN;
+            case "COMPLETED" -> LogicalJobStatus.COMPLETED;
+            case "FAILED" -> LogicalJobStatus.FAILED;
+            case "CANCELLED" -> LogicalJobStatus.CANCELLED;
+            default -> throw new FeedException(Failure.UNAVAILABLE,
+                    "canonical lifecycle readback returned an unsupported job status");
+        };
     }
 
     private static Scope resolveScope(ScopeResolver scopeResolver, Operation operation) {
@@ -206,13 +255,26 @@ final class MediaNativeLifecycleSubscriberService implements AutoCloseable {
         closeCandidate(projectionResources, null);
     }
 
-    record CycleResult(List<Observation> observations, Optional<Checkpoint> acknowledgedCheckpoint) {
+    record CycleResult(
+            List<Observation> observations,
+            Optional<Checkpoint> acknowledgedCheckpoint,
+            List<TerminalReadbackObservation> terminalReadbacks) {
         CycleResult {
             observations = List.copyOf(observations);
             acknowledgedCheckpoint = acknowledgedCheckpoint == null ? Optional.empty() : acknowledgedCheckpoint;
+            terminalReadbacks = List.copyOf(terminalReadbacks);
             if (observations.isEmpty() != acknowledgedCheckpoint.isEmpty()) {
                 throw new IllegalArgumentException("a checkpoint is acknowledged exactly for non-empty pages");
             }
+        }
+    }
+
+    record TerminalReadbackObservation(
+            String aggregateRef,
+            MediaLifecycleEventConsumer.TerminalReadbackResult result) {
+        TerminalReadbackObservation {
+            Objects.requireNonNull(aggregateRef, "aggregateRef");
+            Objects.requireNonNull(result, "result");
         }
     }
 }

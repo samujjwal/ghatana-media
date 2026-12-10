@@ -67,7 +67,7 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
         java.util.Objects.requireNonNull(frame, "frame");
         context.cancellation().throwIfCancelled();
         requireActiveExternalGovernance(context);
-        HttpRequest request = client.request(client.resolve(
+        HttpRequest.Builder requestBuilder = client.request(client.resolve(
                         "v1/streams/" + url(frame.sessionId()) + "/frames/" + frame.sequence()))
                 .header("Content-Type", "application/octet-stream")
                 .header("Accept", "application/json")
@@ -76,7 +76,11 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
                 .header("X-End-Of-Stream", Boolean.toString(frame.endOfStream()))
                 .header("X-Consent-Id", context.consentDecision().consentId())
                 .header("X-Processing-Region", processingRegion())
-                .timeout(client.timeout())
+                .timeout(client.timeout());
+        if (frame.modality() != null) {
+            requestBuilder.header("X-Stream-Modality", frame.modality().name());
+        }
+        HttpRequest request = requestBuilder
                 .POST(HttpRequest.BodyPublishers.ofByteArray(frame.payload()))
                 .build();
         String sessionKey = sessionKey(frame.tenantId(), frame.sessionId());

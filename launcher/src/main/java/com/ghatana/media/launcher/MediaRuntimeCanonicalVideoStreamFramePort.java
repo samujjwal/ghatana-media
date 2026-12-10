@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
@@ -49,7 +50,10 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
         }
         StreamSession session = runtime.stream(tenantId, principalId, streamId).orElse(null);
         if (session == null
-                || session.streamKind() != StreamKind.VIDEO
+                || (session.streamKind() != StreamKind.VIDEO
+                        && session.streamKind() != StreamKind.MULTIMODAL)
+                || session.streamKind() == StreamKind.MULTIMODAL
+                        && !runtime.supportsPerFrameModalityCheckpoint()
                 || !connected(session.state())
                 || session.leaseExpiresAt() == null
                 || !session.leaseExpiresAt().isAfter(Instant.now())
@@ -153,7 +157,9 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
                             sequence, payload, endOfStream, Instant.now(), sourceVersion, sourceCursor,
-                            toRuntimeSourcePresentationTime(presentationPts)),
+                            toRuntimeSourcePresentationTime(presentationPts), runtime.frameModalityForSession(
+                                    expected.tenantId(), expected.principalId(), expected.streamId(),
+                                    StreamFrameModality.VIDEO)),
                     Math.toIntExact(expected.sessionRevision()), expected.storeVersion(),
                     expected.lastAcknowledgedSequence(), expected.leaseExpiresAt());
             if (acknowledgement.acceptedSequence() != sequence) {
@@ -200,7 +206,11 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
         return persisted.tenantId().equals(expected.tenantId())
                 && persisted.sessionId().equals(expected.streamId())
                 && persisted.principalId().equals(expected.principalId())
-                && persisted.streamKind() == StreamKind.VIDEO
+                && (persisted.streamKind() == StreamKind.VIDEO
+                        || persisted.streamKind() == StreamKind.MULTIMODAL)
+                && (persisted.streamKind() == StreamKind.MULTIMODAL
+                        ? persisted.lastFrameModality() == StreamFrameModality.VIDEO
+                        : persisted.lastFrameModality() == null)
                 && persisted.reconnectCount() == expected.sessionRevision()
                 && persisted.version() == expected.storeVersion() + 2
                 && persisted.lastSequence() == sequence

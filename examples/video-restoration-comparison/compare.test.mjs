@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertAlignedClocks, createVideoRestorationComparison, verifyClock } from "./compare.mjs";
+import { assertAlignedClocks, createVideoRestorationComparison, finitePsnrDifference, verifyClock } from "./compare.mjs";
 
 const ffmpeg = process.env.GHATANA_MEDIA_FFMPEG;
 const ffprobe = process.env.GHATANA_MEDIA_FFPROBE;
@@ -38,6 +38,13 @@ test("clock verification rejects sub-nanosecond schedule drift and malformed PTS
   const malformed = Array.from({ length: 8 }, (_, i) => (i / 10).toFixed(6));
   malformed[4] = "N/A";
   assert.throws(() => verifyClock(probe(malformed)), /unexpected frame PTS at ordinal 4/u);
+});
+
+test("PSNR delta stays unavailable when either exact-match metric represents infinity as null", () => {
+  assert.equal(finitePsnrDifference(30, 20), 10);
+  assert.equal(finitePsnrDifference(null, 20), null);
+  assert.equal(finitePsnrDifference(20, null), null);
+  assert.equal(finitePsnrDifference(null, null), null);
 });
 
 test("pinned codec pair produces independently decoded candidate and synthetic PSNR comparison", { skip: !havePinnedPair }, async () => {

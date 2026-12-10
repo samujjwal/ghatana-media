@@ -75,11 +75,11 @@ export interface DraftReview {
   /** True when the project head moved past the draft's base revision. */
   readonly stale: boolean;
   /**
-   * For OUTCOME_UNKNOWN drafts: what the head readback and exact receipt establish.
-   * A current base allows an explicit retry with the original request identity.
-   * A moved head supplies comparison context only until the host confirms the exact request outcome.
+   * For OUTCOME_UNKNOWN drafts: what the exact owner receipt establishes.
+   * The head supplies comparison context, but an unchanged head cannot prove that an
+   * ambiguous request had no effect.
    */
-  readonly reconciliation?: "NOT_APPLIED_CONFIRMED" | "POSSIBLY_APPLIED" | "APPLIED_CONFIRMED" | "IDEMPOTENCY_CONFLICT";
+  readonly reconciliation?: "OUTCOME_UNKNOWN" | "APPLIED_CONFIRMED" | "IDEMPOTENCY_CONFLICT";
   readonly appliedRevisionId?: string;
   /** For a stale draft: what changed on the server between the draft's base and the current head ("theirs"). */
   readonly theirs?: RevisionChanges;
@@ -225,7 +225,10 @@ export class OfflineTimelineDrafts {
     let reconciliation: DraftReview["reconciliation"];
     let appliedRevisionId: string | undefined;
     if (draft.state === "OUTCOME_UNKNOWN") {
-      reconciliation = stale ? "POSSIBLY_APPLIED" : "NOT_APPLIED_CONFIRMED";
+      // A moved head is useful comparison context, not proof that this request
+      // committed. An unchanged head is likewise not proof of no effect. Only
+      // the operation owner's exact receipt can resolve this request identity.
+      reconciliation = "OUTCOME_UNKNOWN";
       try {
         const receipt = await this.options.port.readEditReceipt?.(this.editScope.projectId, draft.timelineId, {
           requestId: draft.requestId, expectedHeadRevisionId: draft.baseRevisionId, edits: draft.edits,
@@ -253,19 +256,10 @@ export class OfflineTimelineDrafts {
     if (!getRevision) return undefined;
     try {
       const read = await getRevision.call(this.options.port, this.editScope.projectId, revisionId);
-      return read.revision.projectId === this.editScope.projectId && read.revision.revisionId === revisionId ? read.revision : undefined;
+      return read.revision.tenantId === this.editScope.tenantId
+        && read.revision.projectId === this.editScope.projectId
+        && read.revision.revisionId === revisionId ? read.revision : undefined;
     } catch { return undefined; }
-  }
-
-  /**
-   * Re-arms an OUTCOME_UNKNOWN draft with the same editId, requestId and base
-   * revision once the head readback proves it did not commit. Does not send.
-   */
-  public async rearmUnknown(review: DraftReview): Promise<void> {
-    if (review.draft.state !== "OUTCOME_UNKNOWN" || review.reconciliation !== "NOT_APPLIED_CONFIRMED") {
-      throw new Error("Only an unknown-outcome draft whose base head is still current can be re-armed.");
-    }
-    await this.rearmSame(review.draft);
   }
 
   private async rearmSame(draft: TimelineDraft): Promise<void> {

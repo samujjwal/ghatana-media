@@ -72,7 +72,11 @@ class MediaSecurityFilterOidcTest {
     }
 
     private MediaSecurityFilter production(HttpHandler delegate) {
-        return new MediaSecurityFilter(delegate, "production", Map.of("MEDIA_API_KEY", "k"), clock, verifier);
+        return new MediaSecurityFilter(delegate, "production", Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, ISSUER,
+                OidcConfig.AUDIENCE, AUDIENCE,
+                "MEDIA_API_KEY", "k"), clock, verifier);
     }
 
     private MediaSecurityFilter dev(HttpHandler delegate) {
@@ -744,6 +748,19 @@ class MediaSecurityFilterOidcTest {
     }
 
     @Test
+    void productionLikeProfilesRequireOidcAtStartupWhenRequiredIsUnsetOrFalse() {
+        assertThatThrownBy(() -> new MediaSecurityFilter(mock(HttpHandler.class), "production", Map.of(), clock))
+                .as("an unset requirement cannot enable the shared-secret or API-key fallback")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(OidcConfig.REQUIRED + "=true is required");
+        assertThatThrownBy(() -> new MediaSecurityFilter(mock(HttpHandler.class), "production",
+                Map.of(OidcConfig.REQUIRED, "false"), clock, verifier))
+                .as("a configured verifier still cannot override an explicit production opt-out")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(OidcConfig.REQUIRED + "=true is required");
+    }
+
+    @Test
     void requiredOidcMakesAProductionLikeProfileRefuseToStartWithoutAnIdentityProvider() {
         Map<String, String> environment = Map.of(OidcConfig.REQUIRED, "true");
         assertThatThrownBy(() -> new MediaSecurityFilter(mock(HttpHandler.class), "production", environment, clock))
@@ -753,5 +770,74 @@ class MediaSecurityFilterOidcTest {
                 Map.of(OidcConfig.ISSUER, ISSUER), clock))
                 .as("an issuer without an audience is a startup failure, not silently disabled verification")
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void oidcRequiredMustBeABooleanEvenWhenAnIdentityProviderIsConfigured() {
+        Map<String, String> invalid = Map.of(OidcConfig.REQUIRED, "enabled");
+
+        assertThatThrownBy(() -> new MediaSecurityFilter(
+                mock(HttpHandler.class), "production", invalid, clock, verifier))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(OidcConfig.REQUIRED + " must be true or false");
+        assertThatThrownBy(() -> new MediaSecurityFilter(
+                mock(HttpHandler.class), "dev", invalid, clock, verifier))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(OidcConfig.REQUIRED + " must be true or false");
+    }
+
+    @Test
+    void requiredOidcRequiresCompleteConfigurationInDevProfile() {
+        Map<String, String> missing = Map.of(OidcConfig.REQUIRED, "true");
+        assertThatThrownBy(() -> new MediaSecurityFilter(
+                mock(HttpHandler.class), "dev", missing, clock, verifier))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(OidcConfig.ISSUER)
+                .hasMessageContaining(OidcConfig.AUDIENCE);
+
+        Map<String, String> issuerOnly = Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, ISSUER);
+        assertThatThrownBy(() -> new MediaSecurityFilter(
+                mock(HttpHandler.class), "dev", issuerOnly, clock, verifier))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void requiredOidcInDevRejectsMissingBearerAndAdmitsConfiguredIssuerIdentity() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        Map<String, String> environment = Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, ISSUER,
+                OidcConfig.AUDIENCE, AUDIENCE);
+        MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "dev", environment, clock, verifier);
+
+        HttpExchange missingBearer = exchange("GET", "/api/v1/jobs", Map.of("X-Tenant-Id", "tenant-a"));
+        filter.handle(missingBearer);
+        verify(missingBearer).sendResponseHeaders(eq(401), anyLong());
+        verify(delegate, never()).handle(any());
+
+        HttpExchange validBearer = exchange("GET", "/api/v1/jobs", bearer(token(claims().build())));
+        filter.handle(validBearer);
+
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        AuthenticatedPrincipal principal = MediaSecurityFilter.authenticatedPrincipal(seen.getValue());
+        assertThat(principal.assurance()).isEqualTo(AssuranceSource.OIDC_VERIFIED);
+        assertThat(principal.tenantId()).isEqualTo("tenant-a");
+    }
+
+    @Test
+    void requiredOidcCannotBeCombinedWithDevOnlyIdentityOptIn() {
+        Map<String, String> environment = Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, ISSUER,
+                OidcConfig.AUDIENCE, AUDIENCE,
+                "MEDIA_DEV_IDENTITY_ENABLED", "true");
+
+        assertThatThrownBy(() -> new MediaSecurityFilter(
+                mock(HttpHandler.class), "dev", environment, clock, verifier))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cannot be enabled");
     }
 }

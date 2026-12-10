@@ -1174,14 +1174,6 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     connection.setAutoCommit(false);
                     insertWorkspaceEvent(connection, state.mapper(), event,
                             state.lifecycleIdentifierRedactor(), workspace);
-                    try (var update = connection.prepareStatement(
-                            "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,version=2 "
-                                    + "WHERE tenant_id=? AND job_id=?")) {
-                        update.setLong(1, Instant.now().toEpochMilli());
-                        update.setString(2, tenant);
-                        update.setString(3, jobId);
-                        assertThat(update.executeUpdate()).isEqualTo(1);
-                    }
                     connection.commit();
                 }
                 String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", jobId);
@@ -1190,10 +1182,36 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     var ownerScope = testScope(tenant, principal, workspace,
                             MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK, "revision-1");
                     assertThat(store.resolveTerminalJobPolicyTarget(ownerScope, aggregateRef)).isEqualTo(jobId);
+
+                    var accepted = store.readTerminalJob(ownerScope, aggregateRef, jobId);
+                    assertThat(accepted.jobState()).isEqualTo("ACCEPTED");
+                    assertThat(accepted.terminal()).isFalse();
+
+                    try (var connection = state.connection();
+                         var update = connection.prepareStatement(
+                                 "UPDATE media_processing_jobs SET status='OUTCOME_UNKNOWN',version=2 "
+                                         + "WHERE tenant_id=? AND job_id=?")) {
+                        update.setString(1, tenant);
+                        update.setString(2, jobId);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    var unknown = store.readTerminalJob(ownerScope, aggregateRef, jobId);
+                    assertThat(unknown.jobState()).isEqualTo("OUTCOME_UNKNOWN");
+                    assertThat(unknown.terminal()).isFalse();
+
+                    try (var connection = state.connection();
+                         var update = connection.prepareStatement(
+                                 "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,version=3 "
+                                         + "WHERE tenant_id=? AND job_id=?")) {
+                        update.setLong(1, Instant.now().toEpochMilli());
+                        update.setString(2, tenant);
+                        update.setString(3, jobId);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
                     var readback = store.readTerminalJob(ownerScope, aggregateRef, jobId);
                     assertThat(readback.terminal()).isTrue();
                     assertThat(readback.jobState()).isEqualTo("COMPLETED");
-                    assertThat(readback.aggregateVersion()).isEqualTo(2);
+                    assertThat(readback.aggregateVersion()).isEqualTo(3);
 
                     var otherWorkspace = testScope(tenant, principal, "different-workspace-" + suffix,
                             MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK, "revision-1");

@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
-/** AS-03 runtime/store recovery through the canonical private audio frame adapter. */
+/** TEST-only PostgreSQL restart coverage for canonical stream adapters; no provider, rights, or clock qualification. */
 @Testcontainers(disabledWithoutDocker = true)
 class MediaRuntimePostgresqlAudioStreamRestartTest {
     @Container
@@ -114,6 +114,51 @@ class MediaRuntimePostgresqlAudioStreamRestartTest {
         try {
             awaitMarker(recovery, recoveryMarker,
                     "VIDEO_DURABLE_SOURCE_PTS_ACK_AND_REPLAY_FENCE_VERIFIED", recoveryLog);
+            assertThat(recovery.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            assertThat(recovery.exitValue()).isZero();
+        } finally {
+            if (recovery.isAlive()) recovery.destroyForcibly().waitFor(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void freshRuntimeReconnectsOneMultimodalSessionWithSharedAudioVideoAckAndSourceCursor(@TempDir Path tempDir)
+            throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String tenantId = "tenant-multimodal-restart-" + runId;
+        String bucket = "media-multimodal-restart-" + runId;
+        createBucket(bucket);
+        Path bindingFile = tempDir.resolve("caller-held-multimodal-stream-binding.properties");
+        Path seedMarker = tempDir.resolve("multimodal-seed-acked.marker");
+        Path seedLog = tempDir.resolve("multimodal-seed-worker.log");
+        Map<String, String> environment = environment(bucket);
+
+        Process seed = startWorker(environment, "seed-multimodal", bindingFile, seedMarker, tenantId, seedLog);
+        try {
+            awaitMarker(seed, seedMarker,
+                    "MULTIMODAL_AUDIO_VIDEO_SHARED_ACK_SOURCE_CURSOR_AND_MODALITY_VERIFIED", seedLog);
+            seed.destroyForcibly();
+            assertThat(seed.waitFor(15, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            if (seed.isAlive()) seed.destroyForcibly().waitFor(15, TimeUnit.SECONDS);
+        }
+
+        Properties callerBinding = new Properties();
+        try (var input = Files.newInputStream(bindingFile)) {
+            callerBinding.load(input);
+        }
+        assertThat(callerBinding.getProperty("connectionToken")).isNotBlank();
+        assertThat(callerBinding.getProperty("lastAcknowledgedSequence")).isEqualTo("1");
+        assertThat(callerBinding.getProperty("sourceCursor")).isEqualTo("901");
+        assertThat(callerBinding.getProperty("lastFrameModality")).isEqualTo("VIDEO");
+
+        Path recoveryMarker = tempDir.resolve("multimodal-recovered.marker");
+        Path recoveryLog = tempDir.resolve("multimodal-recovery-worker.log");
+        Process recovery = startWorker(
+                environment, "recover-multimodal", bindingFile, recoveryMarker, tenantId, recoveryLog);
+        try {
+            awaitMarker(recovery, recoveryMarker,
+                    "MULTIMODAL_SHARED_SESSION_RECOVERED_AND_INTERLEAVED_ACK_ADVANCED", recoveryLog);
             assertThat(recovery.waitFor(15, TimeUnit.SECONDS)).isTrue();
             assertThat(recovery.exitValue()).isZero();
         } finally {

@@ -14,13 +14,14 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaLifecycleEventConsumerCancelRequestTest {
     private static final MediaLifecycleIdentifierRedactor REDACTOR =
             new HmacMediaLifecycleIdentifierRedactor(new byte[32]);
 
     @Test
-    void cancelRequestProjectionIsNonfinalAndDoesNotTriggerTerminalReadback() {
+    void contextlessCancelRequestCannotProjectOrTriggerTerminalReadback() {
         AtomicInteger projectionWrites = new AtomicInteger();
         AtomicInteger terminalReads = new AtomicInteger();
         var projection = new MediaLifecycleEventConsumer.ProjectionStore() {
@@ -62,12 +63,13 @@ class MediaLifecycleEventConsumerCancelRequestTest {
                 event.correlationRef(), MediaPublicLifecycleEvent.SCHEMA_URI, event.aggregateRef(),
                 event.eventRef(), Map.of(), "application/json");
 
-        var observation = consumer.consume("consumer-a", message);
-
-        assertThat(observation.disposition()).isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
-        assertThat(observation.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
-        assertThat(observation.terminalReadbackRequired()).isFalse();
-        assertThat(projectionWrites).hasValue(1);
+        assertThatThrownBy(() -> consumer.consume("consumer-a", message))
+                .isInstanceOf(MediaLifecycleEventConsumer.LifecycleEventException.class)
+                .satisfies(failure -> assertThat(
+                        ((MediaLifecycleEventConsumer.LifecycleEventException) failure).failure())
+                        .isEqualTo(MediaLifecycleEventConsumer.Failure.UNAVAILABLE))
+                .hasMessage("Workspace-scoped subscription context is required for lifecycle projection");
+        assertThat(projectionWrites).hasValue(0);
         assertThat(terminalReads).hasValue(0);
     }
 }

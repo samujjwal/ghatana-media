@@ -36,6 +36,12 @@ final class MediaDevOnlyRoutePermissions {
                 && path.matches("^/dev/v1/projects/[^/]+/storyboard-scene-graphs/resolve$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/restore$")) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/projects/[^/]+/revisions/[^/]+$")) return PROJECT_READ;
+        if ("POST".equals(method)
+                && path.matches("^/dev/v1/projects/[^/]+/revisions/[^/]+/animation-output$")) return PROJECT_WRITE;
+        if ("GET".equals(method)
+                && path.matches("^/dev/v1/animation-jobs/[^/]+/result$")) return PROJECT_READ;
+        if ("GET".equals(method)
+                && path.matches("^/dev/v1/animation-outputs/[^/]+/versions/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/renders$")) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/projects/[^/]+/renders/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/reviews$")) return PROJECT_WRITE;
@@ -124,6 +130,7 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && path.matches("^/dev/v1/reference-scenes/(reference-sets|runs)/[^/]+$")) return PROJECT_READ;
         // Deterministic 3D rig render (J-13); the routes additionally require media:artifact:{read,create}.
         if ("GET".equals(method) && "/dev/v1/rigs/status".equals(path)) return PROJECT_READ;
+        if ("POST".equals(method) && "/dev/v1/rigs/operation-bindings".equals(path)) return PROJECT_WRITE;
         if ("POST".equals(method) && "/dev/v1/rigs/renders".equals(path)) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/rigs/renders/[^/]+$")) return PROJECT_READ;
         // Scientific simulation (J-14/J-15); the routes additionally require media:artifact:{read,create}.

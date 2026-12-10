@@ -30,6 +30,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RecoveryCursor;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
@@ -1337,12 +1338,15 @@ public final class LocalMediaRuntimeSupport {
     public static final class StreamStore implements MediaStreamSessionStore {
         private final ConcurrentMap<String, StoredStream> sessions = new ConcurrentHashMap<>();
         private final ConcurrentMap<String, String> workspaceIds = new ConcurrentHashMap<>();
+        private final Set<String> providerCloseReservations = ConcurrentHashMap.newKeySet();
         @Override public String storeId() { return "local-stream-store"; }
         @Override public boolean supportsSourcePresentationTimeCheckpoint() { return true; }
+        @Override public boolean supportsPerFrameModalityCheckpoint() { return true; }
         int sessionCount() { return sessions.size(); }
         @Override public StreamSession create(StreamSession session, String tokenHash) {
             java.util.Objects.requireNonNull(session, "session");
-            if (session.finality() != StreamFinality.NONE || session.inFlightSequence() != null) {
+            if (session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
+                    || session.inFlightFrameModality() != null || session.lastFrameModality() != null) {
                 throw new IllegalArgumentException("New Media stream sessions cannot contain provider outcome state");
             }
             if (session.sourceVersion() != null) {
@@ -1360,7 +1364,7 @@ public final class LocalMediaRuntimeSupport {
                     session.leaseExpiresAt(), session.createdAt(), session.updatedAt(), session.closedAt(),
                     session.metadata(), session.version(), tokenHash, session.acknowledgementRevision(),
                     session.finality(), session.inFlightSequence(), session.inFlightAttemptId(), null, null,
-                    null, session.clockDomainRef(), session.sourceRef(), session.sequenceStart());
+                    null, session.clockDomainRef(), session.sourceRef(), session.sequenceStart(), null, null);
             if (sessions.putIfAbsent(key(session.tenantId(), session.sessionId()),
                     new StoredStream(session, tokenHash)) != null) {
                 throw new IllegalStateException("Media stream session already exists");
@@ -1434,7 +1438,8 @@ public final class LocalMediaRuntimeSupport {
                     expected.sequenceTokenHash(), expected.acknowledgementRevision(), expected.finality(),
                     expected.inFlightSequence(), expected.inFlightAttemptId(),
                     expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
-                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart());
+                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                    expected.inFlightFrameModality(), expected.lastFrameModality());
             StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
             replace(expected, updated, current == null ? "" : current.tokenHash());
             return updated;
@@ -1468,6 +1473,10 @@ public final class LocalMediaRuntimeSupport {
             }
         }
         @Override public StreamSession beginFrame(StreamSession expected, long sequence, String attemptId) {
+            return beginFrame(expected, sequence, attemptId, null);
+        }
+        @Override public StreamSession beginFrame(
+                StreamSession expected, long sequence, String attemptId, StreamFrameModality modality) {
             if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
                 throw new IllegalStateException("Media stream must be connected before reserving a frame");
             }
@@ -1484,6 +1493,15 @@ public final class LocalMediaRuntimeSupport {
                     || sequence != expected.lastSequence() + 1) {
                 throw new IllegalArgumentException("Media stream frame sequence is not contiguous");
             }
+            if (modality != null && expected.streamKind() != StreamKind.MULTIMODAL) {
+                throw new IllegalArgumentException("Per-frame modality is only valid for MULTIMODAL streams");
+            }
+            if (expected.streamKind() == StreamKind.MULTIMODAL
+                    && (expected.sourceRef() != null || expected.sourceVersion() != null)
+                    && modality == null) {
+                throw new IllegalArgumentException(
+                        "Source-bound MULTIMODAL frame reservation requires its modality");
+            }
             String boundedAttemptId = requireAttemptId(attemptId);
             StreamSession updated = new StreamSession(expected.tenantId(), expected.sessionId(),
                     expected.principalId(), expected.streamKind(), expected.providerId(), expected.state(),
@@ -1492,7 +1510,8 @@ public final class LocalMediaRuntimeSupport {
                     expected.closedAt(), expected.metadata(), expected.version() + 1,
                     expected.sequenceTokenHash(), expected.acknowledgementRevision(), expected.finality(),
                     sequence, boundedAttemptId, expected.sourceVersion(), expected.sourceCursor(),
-                    expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart());
+                    expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(),
+                    expected.sequenceStart(), modality, expected.lastFrameModality());
             StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
             replace(expected, updated, current == null ? "" : current.tokenHash());
             return updated;
@@ -1508,6 +1527,13 @@ public final class LocalMediaRuntimeSupport {
         @Override public StreamSession recordFrame(
                 StreamSession expected, long sequence, long buffered, boolean end,
                 String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime) {
+            return recordFrame(expected, sequence, buffered, end, sourceVersion, sourceCursor,
+                    sourcePresentationTime, null);
+        }
+        @Override public StreamSession recordFrame(
+                StreamSession expected, long sequence, long buffered, boolean end,
+                String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+                StreamFrameModality modality) {
             if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
                 throw new IllegalStateException("Media stream must be connected before accepting frames");
             }
@@ -1522,18 +1548,37 @@ public final class LocalMediaRuntimeSupport {
                     || expected.inFlightAttemptId().isBlank()) {
                 throw new IllegalStateException("Media stream frame has no durable provider reservation");
             }
+            if (expected.inFlightFrameModality() != modality) {
+                throw new IllegalStateException("Media stream modality does not match its durable reservation");
+            }
             if (buffered < 0 || buffered > expected.maximumBufferedBytes()) {
                 throw new IllegalStateException("Stream buffer limit exceeded");
             }
             String committedSourceVersion = expected.sourceVersion();
             Long committedSourceCursor = expected.sourceCursor();
             SourcePresentationTime committedPresentationTime = expected.sourcePresentationTime();
+            boolean videoFrame = expected.streamKind() == StreamKind.VIDEO
+                    || expected.streamKind() == StreamKind.MULTIMODAL
+                            && modality == StreamFrameModality.VIDEO;
+            boolean audioFrame = expected.streamKind() == StreamKind.AUDIO
+                    || expected.streamKind() == StreamKind.MULTIMODAL
+                            && modality == StreamFrameModality.AUDIO;
+            if (modality != null && expected.streamKind() != StreamKind.MULTIMODAL) {
+                throw new IllegalArgumentException("Per-frame modality is only valid for MULTIMODAL streams");
+            }
+            if (expected.streamKind() == StreamKind.MULTIMODAL
+                    && (expected.sourceRef() != null || expected.sourceVersion() != null
+                            || sourceVersion != null)
+                    && modality == null) {
+                throw new IllegalArgumentException(
+                        "Source-bound MULTIMODAL frame acknowledgement requires its modality");
+            }
             if (end) {
                 if (sourceVersion != null || sourceCursor != null || sourcePresentationTime != null) {
                     throw new IllegalArgumentException("Media stream EOS cannot advance a source checkpoint");
                 }
             } else {
-                if (expected.streamKind() == StreamKind.VIDEO) {
+                if (videoFrame) {
                     if ((sourceVersion != null) != (sourcePresentationTime != null)) {
                         throw new IllegalArgumentException(
                                 "Source-bound VIDEO frame requires one source presentation-time observation");
@@ -1551,8 +1596,7 @@ public final class LocalMediaRuntimeSupport {
                 } else if (sourcePresentationTime != null) {
                     throw new IllegalArgumentException("AUDIO stream frames do not carry source presentation time");
                 }
-                if (sourcePresentationTime != null && (sourceVersion == null
-                        || expected.streamKind() != StreamKind.VIDEO)) {
+                if (sourcePresentationTime != null && (sourceVersion == null || !videoFrame)) {
                     throw new IllegalArgumentException(
                             "Source presentation time requires a source-bound VIDEO frame");
                 }
@@ -1578,6 +1622,7 @@ public final class LocalMediaRuntimeSupport {
             } else if (expected.sourceVersion() != null && !end) {
                 throw new IllegalStateException("Source-bound Media stream frame requires its next source position");
             }
+            if (audioFrame) committedPresentationTime = null;
             Instant now = Instant.now();
             StreamSession updated = new StreamSession(expected.tenantId(), expected.sessionId(),
                     expected.principalId(), expected.streamKind(), expected.providerId(),
@@ -1586,7 +1631,7 @@ public final class LocalMediaRuntimeSupport {
                     expected.createdAt(), now, expected.closedAt(), expected.metadata(), expected.version() + 1,
                     expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
                     null, "", committedSourceVersion, committedSourceCursor, committedPresentationTime,
-                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart());
+                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(), null, modality);
             StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
             replace(expected, updated, current == null ? "" : current.tokenHash());
             return updated;
@@ -1607,7 +1652,8 @@ public final class LocalMediaRuntimeSupport {
                     expected.acknowledgementRevision() + 1, StreamFinality.UNKNOWN,
                     expected.inFlightSequence(), expected.inFlightAttemptId(),
                     expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
-                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart());
+                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                    expected.inFlightFrameModality(), expected.lastFrameModality());
             StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
             replace(expected, updated, current == null ? "" : current.tokenHash());
             return updated;
@@ -1631,10 +1677,24 @@ public final class LocalMediaRuntimeSupport {
                     value.tokenHash().getBytes(java.nio.charset.StandardCharsets.UTF_8),
                     tokenHash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
+        @Override public boolean reserveProviderClose(StreamSession expected) {
+            StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
+            if (current == null || !current.session().equals(expected)) {
+                throw new IllegalStateException("Media stream session version or ownership changed");
+            }
+            boolean terminalUnknownCleanup = expected.state() == StreamState.FAILED
+                    && expected.finality() == StreamFinality.UNKNOWN;
+            if (!allowed(expected.state(), StreamState.CLOSED) && !terminalUnknownCleanup) return false;
+            return providerCloseReservations.add(key(expected.tenantId(), expected.sessionId()));
+        }
         @Override public boolean durable() { return false; }
         @Override public boolean productionEligible() { return false; }
         @Override public boolean ready() { return true; }
-        @Override public void close() { sessions.clear(); workspaceIds.clear(); }
+        @Override public void close() {
+            sessions.clear();
+            workspaceIds.clear();
+            providerCloseReservations.clear();
+        }
 
         private void requireToken(StreamSession session, String tokenHash) {
             if (!tokenMatches(session.tenantId(), session.sessionId(), tokenHash)) {
@@ -1664,7 +1724,8 @@ public final class LocalMediaRuntimeSupport {
                             && (value.finality() == StreamFinality.NONE || value.inFlightSequence() != null)
                             ? StreamFinality.UNKNOWN : value.finality(), inFlightSequence, inFlightAttemptId,
                     value.sourceVersion(), value.sourceCursor(), value.sourcePresentationTime(),
-                    value.clockDomainRef(), value.sourceRef(), value.sequenceStart());
+                    value.clockDomainRef(), value.sourceRef(), value.sequenceStart(),
+                    value.inFlightFrameModality(), value.lastFrameModality());
         }
         private static String requireAttemptId(String value) {
             if (value == null || value.isBlank() || value.length() > 128

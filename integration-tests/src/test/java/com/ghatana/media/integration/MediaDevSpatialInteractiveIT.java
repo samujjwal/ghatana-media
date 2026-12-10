@@ -237,6 +237,19 @@ class MediaDevSpatialInteractiveIT {
                 assertThat(shown.path("fileMetadata").path("projection").asString()).isEqualTo("equirectangular");
                 assertThat(shown.path("fileMetadata").path("yawDegrees").asDouble()).isEqualTo(180.0);
             }
+            // The exact yaw endpoints are the two pixels at the same equirectangular seam.
+            assertThat(near(sourceFrame15.getRGB(0, H / 2), GRAY, 12)).as("source pixel at -180-degree seam").isTrue();
+            assertThat(near(sourceFrame15.getRGB(W - 1, H / 2), GRAY, 12)).as("source pixel at +180-degree seam").isTrue();
+            JsonNode negativeSeam = viewport(host, exportId, exportVersion, 15, -180, 0, 40, 200, 200);
+            JsonNode positiveSeam = viewport(host, exportId, exportVersion, 15, 180, 0, 40, 200, 200);
+            assertThat(negativeSeam.path("sourcePixel").path("x").asInt()).isZero();
+            assertThat(positiveSeam.path("sourcePixel").path("x").asInt()).isEqualTo(W - 1);
+            for (JsonNode seamView : List.of(negativeSeam, positiveSeam)) {
+                BufferedImage seamPng = ImageIO.read(new ByteArrayInputStream(
+                        Base64.getDecoder().decode(seamView.path("pngBase64").asString())));
+                assertThat(near(seamPng.getRGB(100, 100), GRAY, 12))
+                        .as("viewer centre at either representation of the equirectangular seam").isTrue();
+            }
             // timestamps: the red marker exists only from frame 10
             Marker red = MARKERS.get(0);
             int redX = (int) Math.floor((red.yaw() / 360.0 + 0.5) * W), redY = (int) Math.floor((0.5 - red.pitch() / 180.0) * H);

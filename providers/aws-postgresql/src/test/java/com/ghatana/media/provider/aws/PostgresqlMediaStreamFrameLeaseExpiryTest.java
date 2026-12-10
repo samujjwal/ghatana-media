@@ -5,7 +5,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import org.junit.jupiter.api.Test;
@@ -123,6 +125,7 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
         Instant lease = now.plusSeconds(60);
         StreamSession reservedOpen;
         StreamSession eos;
+        StreamSession failedUnknown;
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
              var first = new PostgresqlMediaStreamSessionStore();
              var contender = new PostgresqlMediaStreamSessionStore();
@@ -152,10 +155,21 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             var connected = first.connect(unreserved, TOKEN_HASH, lease);
             eos = first.recordFrame(first.beginFrame(connected, 0, "fixture-eos-attempt"), 0, 0, true);
             assertThat(eos.state()).isEqualTo(StreamState.DRAINING);
+
+            var unknownSession = first.create(new StreamSession(tenant,
+                    "unknown-" + UUID.randomUUID(), "owner", StreamKind.AUDIO,
+                    "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0,
+                    lease, now, now, null, Map.of(), 1), TOKEN_HASH);
+            var unknownConnected = first.connect(unknownSession, TOKEN_HASH, lease);
+            var unknownReservation = first.beginFrame(unknownConnected, 0, "fixture-unknown-attempt");
+            failedUnknown = first.markFrameOutcomeUnknown(unknownReservation);
+            assertThat(failedUnknown.state()).isEqualTo(StreamState.FAILED);
+            assertThat(failedUnknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
         }
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
-             var recovered = new PostgresqlMediaStreamSessionStore()) {
+             var recovered = new PostgresqlMediaStreamSessionStore();
+             var secondRecovered = new PostgresqlMediaStreamSessionStore()) {
             assertThat(recovered.reserveProviderClose(reservedOpen)).isFalse();
             assertThatThrownBy(() -> recovered.connect(reservedOpen, TOKEN_HASH, lease))
                     .isInstanceOf(com.ghatana.media.runtime.MediaStreamOutcomeUnknownException.class);
@@ -167,6 +181,13 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             assertThat(recovered.reserveProviderClose(eos)).isTrue();
             assertThat(recovered.reserveProviderClose(eos)).isFalse();
             assertThat(recovered.find(tenant, eos.sessionId())).contains(eos);
+            assertThat(recovered.reserveProviderClose(failedUnknown)).isTrue();
+            assertThat(recovered.reserveProviderClose(failedUnknown)).isFalse();
+            assertThat(secondRecovered.reserveProviderClose(failedUnknown)).isFalse();
+            assertThat(recovered.find(tenant, failedUnknown.sessionId())).contains(failedUnknown);
+            assertThat(secondRecovered.find(tenant, failedUnknown.sessionId())).contains(failedUnknown);
+            assertThat(failedUnknown.state()).isEqualTo(StreamState.FAILED);
+            assertThat(failedUnknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
         }
     }
 
@@ -295,6 +316,70 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                 assertThat(readback.sequenceStart()).isEqualTo(sequenceStart);
                 assertThat(readback.lastSequence()).isEqualTo(sequenceStart);
                 assertThat(readback.clockDomainRef()).isNull();
+            }
+        }
+    }
+
+    @Test
+    void persistsInterleavedMultimodalModalityAndAudioPtsClearAcrossStoreReconstruction() throws Exception {
+        String bucket = "media-mm-modality-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenantId = "tenant-multimodal-modality";
+        String sessionId = "stream-multimodal-modality-" + UUID.randomUUID();
+        String sourceRef = "capture://camera-12/shared-source@v3";
+        Instant createdAt = Instant.now();
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
+            assertThat(streams.supportsPerFrameModalityCheckpoint()).isTrue();
+            StreamSession opened = streams.create(new StreamSession(
+                    tenantId, sessionId, "principal-multimodal-modality", StreamKind.MULTIMODAL,
+                    "provider-multimodal-modality", StreamState.OPEN, -1, 0, 4096, 0,
+                    createdAt.plusSeconds(120), createdAt, createdAt, null, Map.of(), 1,
+                    "", 0, StreamFinality.NONE, null, "", null, null, null,
+                    "camera.clock.v3", sourceRef, 0), TOKEN_HASH);
+            StreamSession connected = streams.connect(opened, TOKEN_HASH, createdAt.plusSeconds(120));
+
+            assertThatThrownBy(() -> streams.beginFrame(connected, 0, "missing-modality"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Source-bound MULTIMODAL frames require an exact modality");
+            StreamSession videoPending = streams.beginFrame(
+                    connected, 0, "video-frame-0", StreamFrameModality.VIDEO);
+            assertThat(videoPending.inFlightFrameModality()).isEqualTo(StreamFrameModality.VIDEO);
+            StreamSession videoAck = streams.recordFrame(
+                    videoPending, 0, 256, false, "camera-source@v3", 0L,
+                    SourcePresentationTime.known(42, 1, 30, "camera.clock.v3"), StreamFrameModality.VIDEO);
+            assertThat(videoAck.lastFrameModality()).isEqualTo(StreamFrameModality.VIDEO);
+            assertThat(videoAck.sourcePresentationTime())
+                    .isEqualTo(SourcePresentationTime.known(42, 1, 30, "camera.clock.v3"));
+
+            StreamSession audioPending = streams.beginFrame(
+                    videoAck, 1, "audio-frame-1", StreamFrameModality.AUDIO);
+            assertThatThrownBy(() -> streams.recordFrame(
+                    audioPending, 1, 128, false, "camera-source@v3", 1L,
+                    null, StreamFrameModality.VIDEO))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Acknowledged modality does not match its durable reservation");
+            StreamSession audioAck = streams.recordFrame(
+                    audioPending, 1, 128, false, "camera-source@v3", 1L,
+                    null, StreamFrameModality.AUDIO);
+            assertThat(audioAck.lastSequence()).isEqualTo(1);
+            assertThat(audioAck.sourceVersion()).isEqualTo("camera-source@v3");
+            assertThat(audioAck.sourceCursor()).isEqualTo(1L);
+            assertThat(audioAck.lastFrameModality()).isEqualTo(StreamFrameModality.AUDIO);
+            assertThat(audioAck.sourcePresentationTime()).isNull();
+
+            StreamSession videoUnknownPending = streams.beginFrame(
+                    audioAck, 2, "video-unknown-2", StreamFrameModality.VIDEO);
+            StreamSession unknown = streams.markFrameOutcomeUnknown(videoUnknownPending);
+            assertThat(unknown.inFlightFrameModality()).isEqualTo(StreamFrameModality.VIDEO);
+
+            try (PostgresqlMediaStreamSessionStore restarted = new PostgresqlMediaStreamSessionStore()) {
+                assertThat(restarted.find(tenantId, sessionId)).contains(unknown);
+                assertThat(restarted.find(tenantId, sessionId).orElseThrow().inFlightFrameModality())
+                        .isEqualTo(StreamFrameModality.VIDEO);
+                assertThat(restarted.find(tenantId, sessionId).orElseThrow().lastFrameModality())
+                        .isEqualTo(StreamFrameModality.AUDIO);
             }
         }
     }

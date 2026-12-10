@@ -109,6 +109,7 @@ class MediaHttpDeclaredRouteParityTest {
     void canonicalTranscodeRouteRejectsMissingExactSourceBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
         var root = Files.createTempDirectory("media-pxd291-submit-guard-");
         var jobs = new LocalMediaRuntimeSupport.JobStore();
+        var artifactStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
         AtomicInteger jobWriteEffects = new AtomicInteger();
         MediaJobStore observedJobs = (MediaJobStore) Proxy.newProxyInstance(
                 MediaJobStore.class.getClassLoader(),
@@ -131,7 +132,7 @@ class MediaHttpDeclaredRouteParityTest {
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 4_096, 2_048, 4_096,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root), observedJobs,
+                artifactStore, observedJobs,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new InertProvider(providerEffects)),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
@@ -147,13 +148,19 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(jobWriteEffects).hasValue(0);
             assertThat(providerEffects).hasValue(0);
+            org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).artifact(
+                    org.mockito.ArgumentMatchers.eq(TENANT),
+                    org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class));
+            org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).lifecycleWorkspaceId(
+                    org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();
         }
     }
 
     @Test
-    void canonicalTranscodeRouteForwardsVerifiedBearerAndExactSourceWorkspace() throws Exception {
+    void canonicalTranscodeCandidateIsRejectedBeforeSourceReadOrWorkspaceResolution() throws Exception {
         String workspace = "workspace-source-owner";
         String bearerToken;
         String principalId = oidcPrincipalId();
@@ -179,41 +186,31 @@ class MediaHttpDeclaredRouteParityTest {
         when(runtime.artifactWorkspaceId(TENANT, principalId, "source-1", "source-v1"))
                 .thenReturn(Optional.of(workspace));
 
-        Map<String, Object> acknowledgment = Map.of(
-                "outcome", "REQUEST_ACKNOWLEDGED",
-                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
-                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
-                "requestId", "transcode-1",
-                "observedAt", CLOCK.instant().toString(),
-                "durableAdmissionReceipt", Map.of(
-                        "jobId", "job-transcode-1",
-                        "requestFingerprint", "sha256:" + "b".repeat(64),
-                        "snapshotSchemaVersion", MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION,
-                        "attemptNumber", 1));
-        when(runtime.submitCanonicalTranscodeJob(
-                org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(workspace),
-                org.mockito.ArgumentMatchers.eq(bearerToken))).thenReturn(acknowledgment);
-
         var membershipGateway = new LifecycleAllowedGateway(CLOCK);
         MediaHttpHandler mediaHandler = new MediaHttpHandler(runtime)
                 .withCanonicalProjectListAuthorities(
                         new MediaSharedWorkspaceMembership(membershipGateway, CLOCK),
                         new MediaSharedProjectListPolicy(null, CLOCK), CLOCK);
-        HttpHandler handler = new MediaSecurityFilter(mediaHandler, "production", jwtEnvironment(), CLOCK, verifier);
+        HttpHandler handler = new MediaSecurityFilter(mediaHandler, "production", Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE), CLOCK, verifier);
         ExchangeResult response = request(handler, "POST", "/api/v2/jobs", false, bearerToken,
                 pxd291TranscodeCandidate(), Map.of("Content-Type", "application/json"));
 
-        assertThat(response.status()).as(response.body()).isEqualTo(202);
-        assertThat(response.responseHeaders().getFirst("Location")).isEqualTo("/api/v2/jobs/job-transcode-1");
-        assertThat(membershipGateway.resolvedRequest.workspaceId()).isEqualTo(workspace);
-        assertThat(membershipGateway.resolvedRequest.requestedScopes())
-                .containsExactly(MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
-        assertThat(membershipGateway.resolvedBearer).isEqualTo(bearerToken);
-        org.mockito.Mockito.verify(runtime).submitCanonicalTranscodeJob(
+        assertThat(response.status()).as(response.body()).isEqualTo(400);
+        assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
+        assertThat(membershipGateway.resolvedRequest).isNull();
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).artifact(
+                org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.eq(principalId),
+                org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class));
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).artifactWorkspaceId(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).submitCanonicalTranscodeJob(
                 org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(workspace),
-                org.mockito.ArgumentMatchers.eq(bearerToken));
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -369,7 +366,7 @@ class MediaHttpDeclaredRouteParityTest {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
             String token = signedJwt(nativeLifecyclePermissions());
             ExchangeResult feed = request(handler, "GET", "/api/v1/lifecycle-events?limit=7",
                     false, token, "", Map.of());
@@ -405,11 +402,47 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void lifecycleJobReadbackDoesNotProjectANonterminalCanonicalStateAsTerminal() throws Exception {
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        fixture.store().readbackJobState = "RUNNING";
+        fixture.store().readbackTerminal = false;
+        fixture.policy().enableWorkspaceAuthorizationReadiness();
+        fixture.runtime().nativeLifecycleFeed().configureWorkspaceAuthorization(true);
+        MediaDevProjectTimelineRuntime projectRuntime = nativeLifecycleWorkspaceRuntime();
+        try {
+            RSAKey signingKey = OidcTestSupport.rsa("media-native-lifecycle-nonterminal-readback");
+            LifecycleAllowedGateway gateway = new LifecycleAllowedGateway(CLOCK);
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime(), null, null, projectRuntime,
+                            (MediaDevProjectRenderRuntime) null)
+                            .withCanonicalProjectListAuthorities(
+                                    new MediaSharedWorkspaceMembership(gateway, CLOCK),
+                                    new MediaSharedProjectListPolicy(null, CLOCK), CLOCK),
+                    "production", Map.of(
+                            OidcConfig.REQUIRED, "true",
+                            OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                            OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE), CLOCK,
+                    nativeLifecycleOidcVerifier(signingKey));
+            ExchangeResult result = request(handler, "GET",
+                    "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS,
+                    false, signedOidcJwt(nativeLifecyclePermissions(), signingKey), "", Map.of());
+
+            assertThat(result.status()).as(result.body()).isEqualTo(503);
+            assertThat(result.body()).contains("UNAVAILABLE")
+                    .doesNotContain("RUNNING", "\"terminal\":true");
+            assertThat(fixture.store().readTerminalJobCalls()).isEqualTo(1);
+        } finally {
+            projectRuntime.close();
+            fixture.runtime().close();
+        }
+    }
+
+    @Test
     void nativeLifecycleFeedRejectsLimitAboveOpenApiMaximumBeforePolicyOrStoreRead() throws Exception {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
             ExchangeResult result = request(handler, "GET", "/api/v1/lifecycle-events?limit=101", false,
                     signedJwt(nativeLifecyclePermissions()), "", Map.of(
                             "X-Tenant-Id", TENANT,
@@ -430,7 +463,7 @@ class MediaHttpDeclaredRouteParityTest {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
             String token = signedJwt(nativeLifecyclePermissions());
             String path = "/api/v1/lifecycle-events?limit=100&cursor=";
             String encodedCursor = "%41".repeat(16_384);
@@ -453,7 +486,7 @@ class MediaHttpDeclaredRouteParityTest {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
             ExchangeResult result = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint?cursor=x", false,
                     signedJwt(nativeLifecyclePermissions()), "", Map.of(
                             "X-Tenant-Id", TENANT,
@@ -534,7 +567,7 @@ class MediaHttpDeclaredRouteParityTest {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
             ExchangeResult mismatchedTenantHint = request(handler, "GET", "/api/v1/lifecycle-events", false,
                     signedJwt(nativeLifecyclePermissions()), "", Map.of(
                             "X-Tenant-Id", "forged-tenant", "X-Principal-Id", "forged-principal"));
@@ -845,7 +878,7 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void consentGrantUsesAuthenticatedPrincipalInsteadOfCallerHeader() throws Exception {
+    void v1ConsentGrantRejectsBeforeEffectWithoutCanonicalAuthorityAndReplayIdentity() throws Exception {
         var root = Files.createTempDirectory("media-http-consent-authenticated-principal-");
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
@@ -857,12 +890,6 @@ class MediaHttpDeclaredRouteParityTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
-        AtomicReference<MediaConsentAdministration.GrantRequest> captured = new AtomicReference<>();
-        doAnswer(invocation -> {
-            captured.set(invocation.getArgument(0));
-            return null;
-        }).when(administration).grant(org.mockito.ArgumentMatchers.any(
-                MediaConsentAdministration.GrantRequest.class));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             String grantBody = "{\"purposes\":[\"transcription\"],\"allowedRegions\":[],"
@@ -873,19 +900,27 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
             org.mockito.Mockito.verifyNoInteractions(administration);
 
-            ExchangeResult result = request(handler, "POST", "/api/v1/consents", true, null,
-                    grantBody, Map.of("X-Principal-Id", "forged-principal"));
+            ExchangeResult malformedBody = request(handler, "POST", "/api/v1/consents", true, null,
+                    "{", Map.of("Content-Type", "application/json"));
+            assertThat(malformedBody.status()).as(malformedBody.body()).isEqualTo(400);
+            assertThat(malformedBody.body()).contains("INVALID_REQUEST");
 
-            assertThat(result.status()).as(result.body()).isEqualTo(201);
-            assertThat(captured.get()).isNotNull();
-            assertThat(captured.get().principalId()).isEqualTo(PRINCIPAL);
+            ExchangeResult result = request(handler, "POST", "/api/v1/consents", true, null,
+                    grantBody, Map.of(
+                            "X-Principal-Id", "forged-principal",
+                            "X-Tenant-Id", "forged-tenant"));
+
+            assertThat(result.status()).as(result.body()).isEqualTo(422);
+            assertThat(result.body()).contains(
+                    "CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED", "V1_ADAPTER_NOT_ADMITTED", "NO_EFFECT");
+            org.mockito.Mockito.verifyNoInteractions(administration);
         } finally {
             runtime.close();
         }
     }
 
     @Test
-    void consentListReadAndRevokeUseAuthenticatedPrincipalInsteadOfCallerHeader() throws Exception {
+    void consentReadsUseAuthenticatedPrincipalAndRevokeRejectsBeforeEffect() throws Exception {
         var root = Files.createTempDirectory("media-http-consent-authenticated-principal-reads-");
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
@@ -899,8 +934,6 @@ class MediaHttpDeclaredRouteParityTest {
         when(administration.ready()).thenReturn(true);
         when(administration.list(TENANT, PRINCIPAL, 100)).thenReturn(List.of());
         when(administration.find(TENANT, PRINCIPAL, "consent-a")).thenReturn(java.util.Optional.empty());
-        when(administration.revoke(TENANT, PRINCIPAL, "consent-a", "correlation-a"))
-                .thenReturn(java.util.Optional.empty());
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             ExchangeResult listed = request(handler, "GET", "/api/v1/consents", true, null, "",
@@ -912,10 +945,14 @@ class MediaHttpDeclaredRouteParityTest {
 
             assertThat(listed.status()).as(listed.body()).isEqualTo(200);
             assertThat(read.status()).as(read.body()).isEqualTo(404);
-            assertThat(revoked.status()).as(revoked.body()).isEqualTo(404);
+            assertThat(revoked.status()).as(revoked.body()).isEqualTo(422);
+            assertThat(revoked.body()).contains(
+                    "CONSENT_REVOKE_REJECT_BEFORE_EFFECT", "REJECT_BEFORE_EFFECT", "NO_EFFECT");
             org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 100);
             org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-a");
-            org.mockito.Mockito.verify(administration).revoke(TENANT, PRINCIPAL, "consent-a", "correlation-a");
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();
         }
@@ -1015,8 +1052,6 @@ class MediaHttpDeclaredRouteParityTest {
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
         String maximumCorrelationId = "c".repeat(255);
-        when(administration.revoke(TENANT, PRINCIPAL, "consent-a", maximumCorrelationId))
-                .thenReturn(java.util.Optional.empty());
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             String path = "/api/v1/consents/consent-a";
@@ -1026,13 +1061,15 @@ class MediaHttpDeclaredRouteParityTest {
                     Map.of("X-Correlation-Id", "c".repeat(256)));
             ExchangeResult missing = request(handler, "DELETE", path, true, null, "", Map.of());
 
-            assertThat(atMaximum.status()).as(atMaximum.body()).isEqualTo(404);
+            assertThat(atMaximum.status()).as(atMaximum.body()).isEqualTo(422);
+            assertThat(atMaximum.body()).contains("CONSENT_REVOKE_REJECT_BEFORE_EFFECT", "NO_EFFECT");
             assertThat(oversized.status()).isEqualTo(400);
             assertThat(oversized.body()).contains("INVALID_REQUEST");
             assertThat(missing.status()).isEqualTo(400);
             assertThat(missing.body()).contains("INVALID_REQUEST");
-            org.mockito.Mockito.verify(administration, org.mockito.Mockito.times(1))
-                    .revoke(TENANT, PRINCIPAL, "consent-a", maximumCorrelationId);
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();
         }
@@ -1425,15 +1462,20 @@ class MediaHttpDeclaredRouteParityTest {
                 java.util.List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            RSAKey signingKey = OidcTestSupport.rsa("media-protected-route-matrix");
+            OidcAccessTokenVerifier oidcVerifier = nativeLifecycleOidcVerifier(signingKey);
             MediaSecurityFilter securityFilter = new MediaSecurityFilter(
-                    handler, "production", jwtEnvironment(), CLOCK);
-            String authorizedToken = signedJwt(MediaRouteManifest.all().stream()
+                    handler, "production", Map.of(
+                            OidcConfig.REQUIRED, "true",
+                            OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                            OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE), CLOCK, oidcVerifier);
+            String authorizedToken = signedOidcJwt(MediaRouteManifest.all().stream()
                     .filter(route -> !route.publicAccess())
                     .map(route -> MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
                     .filter(permission -> permission != null)
-                    .collect(java.util.stream.Collectors.toUnmodifiableSet()));
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet()), signingKey);
             ExchangeResult wrongPermission = request(securityFilter, "POST", "/api/v1/jobs", false,
-                    signedJwt(Set.of("media:job:read")));
+                    signedOidcJwt(Set.of("media:job:read"), signingKey));
             assertThat(wrongPermission.status()).isEqualTo(403);
             assertThat(wrongPermission.body()).contains("FORBIDDEN");
             for (var route : MediaRouteManifest.all()) {
@@ -1529,43 +1571,49 @@ class MediaHttpDeclaredRouteParityTest {
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 java.util.List.of(new InertProvider(new AtomicInteger())),
                 java.util.List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        StreamRouteFixture fixture = streamRouteFixture(runtime, "media-stream-status-test");
         try {
-            MediaHttpHandler handler = new MediaHttpHandler(runtime);
-            String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + PRINCIPAL
+            HttpHandler handler = fixture.handler();
+            String principalId = oidcPrincipalId();
+            String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + principalId
                     + "\",\"correlationId\":\"frame-status\",\"streamKind\":\"AUDIO\","
                     + "\"maximumBufferedBytes\":64,\"leaseDuration\":\"PT1M\",\"metadata\":{}}";
-            ExchangeResult opened = request(handler, "POST", "/api/v1/streams", true, null, openBody, Map.of());
+            ExchangeResult opened = request(handler, "POST", "/api/v1/streams", false,
+                    fixture.bearerToken(), openBody, Map.of("Content-Type", "application/json"));
             assertThat(opened.status()).isEqualTo(201);
             var registration = new tools.jackson.databind.ObjectMapper().readTree(opened.body());
             String sessionId = registration.path("session").path("sessionId").asText();
             String connectionToken = registration.path("connectionToken").asText();
             assertThat(sessionId).isNotBlank();
             assertThat(connectionToken).isNotBlank();
-            ExchangeResult connected = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/connect", true, null, "",
+            ExchangeResult connected = request(handler, "POST", "/api/v1/streams/" + sessionId + "/connect",
+                    false, fixture.bearerToken(), "",
                     Map.of("X-Stream-Token", connectionToken));
             assertThat(connected.status()).isEqualTo(200);
 
             ExchangeResult undersizedToken = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/frames/0", true, null, "frame-bytes",
+                    "/api/v1/streams/" + sessionId + "/frames/0", false, fixture.bearerToken(), "frame-bytes",
                     Map.of("X-Stream-Token", "x".repeat(31)));
             assertThat(undersizedToken.status()).isEqualTo(400);
             assertThat(undersizedToken.body()).contains("INVALID_REQUEST");
             ExchangeResult deniedFrame = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/frames/0", true, null, "frame-bytes",
+                    "/api/v1/streams/" + sessionId + "/frames/0", false, fixture.bearerToken(), "frame-bytes",
                     Map.of("X-Stream-Token", "x".repeat(32)));
             assertThat(deniedFrame.status()).isEqualTo(403);
-            assertThat(runtime.stream(TENANT, PRINCIPAL, sessionId).orElseThrow().lastSequence()).isEqualTo(-1);
+            assertThat(runtime.stream(TENANT, principalId, sessionId).orElseThrow().lastSequence()).isEqualTo(-1);
 
             ExchangeResult frame = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/frames/0", true, null, "frame-bytes",
+                    "/api/v1/streams/" + sessionId + "/frames/0", false, fixture.bearerToken(), "frame-bytes",
                     Map.of("X-Stream-Token", connectionToken));
             assertThat(frame.status()).isEqualTo(202);
             assertThat(frame.body()).contains("\"acceptedSequence\":0");
             assertThat(frame.responseHeaders().getFirst("Location"))
                     .isEqualTo("/api/v1/streams/" + sessionId);
             assertThat(frame.responseHeaders().getFirst("Retry-After")).isEqualTo("1");
+            assertThat(fixture.gateway().resolvedRequest.requestedScopes())
+                    .containsExactly(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
         } finally {
+            fixture.workspaceRuntime().close();
             runtime.close();
         }
     }
@@ -1581,30 +1629,36 @@ class MediaHttpDeclaredRouteParityTest {
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 java.util.List.of(new InertProvider(new AtomicInteger())),
                 java.util.List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        StreamRouteFixture fixture = streamRouteFixture(runtime, "media-stream-end-header-test");
         try {
-            MediaHttpHandler handler = new MediaHttpHandler(runtime);
-            String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + PRINCIPAL
+            HttpHandler handler = fixture.handler();
+            String principalId = oidcPrincipalId();
+            String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + principalId
                     + "\",\"correlationId\":\"invalid-end-header\",\"streamKind\":\"AUDIO\","
                     + "\"maximumBufferedBytes\":64,\"leaseDuration\":\"PT1M\",\"metadata\":{}}";
-            ExchangeResult opened = request(handler, "POST", "/api/v1/streams", true, null, openBody, Map.of());
+            ExchangeResult opened = request(handler, "POST", "/api/v1/streams", false,
+                    fixture.bearerToken(), openBody, Map.of("Content-Type", "application/json"));
             assertThat(opened.status()).isEqualTo(201);
             var registration = new tools.jackson.databind.ObjectMapper().readTree(opened.body());
             String sessionId = registration.path("session").path("sessionId").asText();
             String connectionToken = registration.path("connectionToken").asText();
 
             ExchangeResult rejected = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/frames/0", true, null, "frame-bytes",
+                    "/api/v1/streams/" + sessionId + "/frames/0", false, fixture.bearerToken(), "frame-bytes",
                     Map.of("X-Stream-Token", connectionToken, "X-End-Of-Stream", "sometimes"));
             ExchangeResult duplicate = request(handler, "POST",
-                    "/api/v1/streams/" + sessionId + "/frames/0", true, null, "frame-bytes",
+                    "/api/v1/streams/" + sessionId + "/frames/0", false, fixture.bearerToken(), "frame-bytes",
                     Map.of("X-Stream-Token", connectionToken, "X-End-Of-Stream", List.of("true", "false")));
 
             assertThat(rejected.status()).isEqualTo(400);
             assertThat(rejected.body()).contains("INVALID_REQUEST");
             assertThat(duplicate.status()).isEqualTo(400);
             assertThat(duplicate.body()).contains("INVALID_REQUEST");
-            assertThat(runtime.stream(TENANT, PRINCIPAL, sessionId).orElseThrow().lastSequence()).isEqualTo(-1);
+            assertThat(runtime.stream(TENANT, principalId, sessionId).orElseThrow().lastSequence()).isEqualTo(-1);
+            assertThat(fixture.gateway().resolvedRequest.requestedScopes())
+                    .containsExactly(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
         } finally {
+            fixture.workspaceRuntime().close();
             runtime.close();
         }
     }
@@ -1645,6 +1699,27 @@ class MediaHttpDeclaredRouteParityTest {
                     throw new AssertionError("unexpected workspace store call: " + method.getName());
                 });
         return new MediaDevProjectTimelineRuntime(store);
+    }
+
+    private static StreamRouteFixture streamRouteFixture(MediaRuntime runtime, String keyId) {
+        RSAKey signingKey = OidcTestSupport.rsa(keyId);
+        MediaDevProjectTimelineRuntime workspaceRuntime = nativeLifecycleWorkspaceRuntime();
+        LifecycleAllowedGateway gateway = new LifecycleAllowedGateway(CLOCK);
+        MediaHttpHandler mediaHandler = new MediaHttpHandler(runtime, null, null, workspaceRuntime)
+                .withCanonicalProjectListAuthorities(
+                        new MediaSharedWorkspaceMembership(gateway, CLOCK),
+                        new MediaSharedProjectListPolicy(null, CLOCK), CLOCK);
+        HttpHandler handler = new MediaSecurityFilter(mediaHandler, "production", Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE), CLOCK,
+                nativeLifecycleOidcVerifier(signingKey));
+        Set<String> permissions = MediaRouteManifest.all().stream()
+                .filter(route -> route.path().startsWith("/api/v1/streams"))
+                .map(route -> MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return new StreamRouteFixture(handler, workspaceRuntime, gateway, signedOidcJwt(permissions, signingKey));
     }
 
     private static final class LifecycleAllowedGateway implements IdentityContinuationGateway {
@@ -1761,6 +1836,7 @@ class MediaHttpDeclaredRouteParityTest {
 
     private static Map<String, String> jwtEnvironment() {
         return Map.of(
+                OidcConfig.REQUIRED, "true",
                 "MEDIA_JWT_HMAC_SECRET_REFERENCE", "secret:env:JWT_SECRET",
                 "MEDIA_JWT_ISSUER", "https://issuer.example",
                 "MEDIA_JWT_AUDIENCE", "ghatana-runtime",
@@ -1821,6 +1897,12 @@ class MediaHttpDeclaredRouteParityTest {
 
     private record ExchangeResult(Integer status, String body, Headers responseHeaders) { }
 
+    private record StreamRouteFixture(
+            HttpHandler handler,
+            MediaDevProjectTimelineRuntime workspaceRuntime,
+            LifecycleAllowedGateway gateway,
+            String bearerToken) { }
+
     private record NativeLifecycleFixture(
             MediaRuntime runtime,
             RecordingNativeLifecycleStore store,
@@ -1846,6 +1928,8 @@ class MediaHttpDeclaredRouteParityTest {
         private int readCheckpointCalls;
         private int acknowledgeCalls;
         private int readTerminalJobCalls;
+        private String readbackJobState = "COMPLETED";
+        private boolean readbackTerminal = true;
 
         private RecordingNativeLifecycleStore(List<String> trace) { this.trace = trace; }
 
@@ -1885,7 +1969,7 @@ class MediaHttpDeclaredRouteParityTest {
             record("readTerminalJob", scope);
             readTerminalJobCalls++;
             readbackJobId = canonicalJobId;
-            return new JobReadback(aggregateRef, "COMPLETED", 7, true);
+            return new JobReadback(aggregateRef, readbackJobState, 7, readbackTerminal);
         }
 
         @Override public boolean ready() {
@@ -1917,6 +2001,7 @@ class MediaHttpDeclaredRouteParityTest {
         private final AuthorizationStatus status;
         private final List<String> trace;
         private final List<AuthorizationObservation> observations = new ArrayList<>();
+        private boolean workspaceAuthorizationReadinessEnabled;
 
         private RecordingNativeLifecyclePolicy(AuthorizationStatus status, List<String> trace) {
             this.status = status;
@@ -1934,7 +2019,11 @@ class MediaHttpDeclaredRouteParityTest {
         }
 
         @Override public boolean ready() { return true; }
-        @Override public boolean workspaceAuthorizationReady() { return status != AuthorizationStatus.ALLOW; }
+        @Override public boolean workspaceAuthorizationReady() {
+            return status != AuthorizationStatus.ALLOW || workspaceAuthorizationReadinessEnabled;
+        }
+
+        void enableWorkspaceAuthorizationReadiness() { workspaceAuthorizationReadinessEnabled = true; }
 
         List<AuthorizationObservation> observations() { return List.copyOf(observations); }
     }

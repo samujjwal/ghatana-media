@@ -1,5 +1,11 @@
 package com.ghatana.media.launcher;
 
+import com.nimbusds.jose.jwk.RSAKey;
+import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
+import com.ghatana.media.launcher.oidc.OidcConfig;
+import com.ghatana.media.launcher.oidc.OidcJwksCache;
+import com.ghatana.media.launcher.oidc.OidcTestSupport;
+import com.ghatana.media.launcher.oidc.OidcTestSupport.FakeIdp;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import org.mockito.ArgumentCaptor;
@@ -44,6 +50,7 @@ class MediaSecurityFilterTest {
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-08-03T00:00:00Z"),
             ZoneOffset.UTC);
+    private static final OidcAccessTokenVerifier TEST_OIDC_VERIFIER = testOidcVerifier();
 
     private static Map<String, String> environment() {
         return Map.of(
@@ -104,6 +111,21 @@ class MediaSecurityFilterTest {
         return configured;
     }
 
+    private static MediaSecurityFilter productionFilter(HttpHandler delegate) {
+        Map<String, String> config = Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE);
+        return new MediaSecurityFilter(delegate, "production", config, CLOCK, TEST_OIDC_VERIFIER);
+    }
+
+    private static OidcAccessTokenVerifier testOidcVerifier() {
+        RSAKey signingKey = OidcTestSupport.rsa("media-security-filter-test");
+        OidcConfig config = OidcConfig.of(OidcTestSupport.ISSUER, OidcTestSupport.AUDIENCE, null);
+        return new OidcAccessTokenVerifier(config,
+                new OidcJwksCache(config, new FakeIdp(OidcTestSupport.jwks(signingKey.toPublicJWK())), CLOCK), CLOCK);
+    }
+
     private HttpExchange mockExchange(String path, Map<String, String> headers) throws IOException {
         HttpExchange exchange = mock(HttpExchange.class);
         when(exchange.getRequestURI()).thenReturn(URI.create(path));
@@ -140,7 +162,7 @@ class MediaSecurityFilterTest {
         @Test
         void healthPathBypassesAuth() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mockExchange("/health", noHeaders());
 
             filter.handle(exchange);
@@ -151,7 +173,7 @@ class MediaSecurityFilterTest {
         @Test
         void healthLivePathBypassesAuth() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mockExchange("/health/live", noHeaders());
 
             filter.handle(exchange);
@@ -162,7 +184,7 @@ class MediaSecurityFilterTest {
         @Test
         void metricsPathBypassesAuth() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mockExchange("/metrics", noHeaders());
 
             filter.handle(exchange);
@@ -173,7 +195,7 @@ class MediaSecurityFilterTest {
         @Test
         void infoPathBypassesAuth() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mockExchange("/info", noHeaders());
 
             filter.handle(exchange);
@@ -187,21 +209,21 @@ class MediaSecurityFilterTest {
     class ProductionProfile {
 
         @Test
-        void rejectsMissingTenantId() throws IOException {
+        void rejectsUnauthenticatedRequestBeforeTenantChecks() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mockExchange("/api/v1/jobs", noHeaders());
 
             filter.handle(exchange);
 
             verify(delegate, never()).handle(any());
-            verify(exchange).sendResponseHeaders(eq(400), anyLong());
+            verify(exchange).sendResponseHeaders(eq(401), anyLong());
         }
 
         @Test
         void rejectsMissingAuthCredentials() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             Map<String, String> headers = new HashMap<>();
             headers.put("X-Tenant-Id", "tenant-a");
             HttpExchange exchange = mockExchange("/api/v1/jobs", headers);
@@ -329,7 +351,7 @@ class MediaSecurityFilterTest {
         @Test
         void rejectsForgedPrincipalHintWithoutAuthenticatedHostContext() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             Map<String, String> headers = new HashMap<>();
             headers.put("X-Tenant-Id", "tenant-a");
             headers.put("X-Principal-Id", "forged-admin");
@@ -525,7 +547,29 @@ class MediaSecurityFilterTest {
         }
 
         @Test
-        void rejectsDevTokenEvenWhenProductionVerifierWouldOtherwiseAcceptIt() throws Exception {
+        void requiresAnInjectedHmacSecretWhenDevOnlyIdentityIsExplicitlyEnabled() {
+            Map<String, String> missingSecret = Map.of(
+                    OidcConfig.REQUIRED, "false",
+                    "MEDIA_DEV_IDENTITY_ENABLED", "true");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> new MediaSecurityFilter(
+                            mock(HttpHandler.class), "dev", missingSecret, CLOCK)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("MEDIA_DEV_JWT_HMAC_SECRET must contain at least 32 UTF-8 bytes");
+
+            Map<String, String> shortSecret = Map.of(
+                    OidcConfig.REQUIRED, "false",
+                    "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                    "MEDIA_DEV_JWT_HMAC_SECRET", "short-local-test-key");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> new MediaSecurityFilter(
+                            mock(HttpHandler.class), "dev", shortSecret, CLOCK)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("MEDIA_DEV_JWT_HMAC_SECRET must contain at least 32 UTF-8 bytes");
+        }
+
+        @Test
+        void rejectsHmacOnlyProductionAuthConfigurationAtStartup() {
             HttpHandler delegate = mock(HttpHandler.class);
             Map<String, String> configured = new HashMap<>(devIdentityEnvironment());
             configured.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
@@ -534,16 +578,10 @@ class MediaSecurityFilterTest {
             configured.put("MEDIA_JWT_HMAC_SECRET_REFERENCE", "secret:env:JWT_SECRET");
             configured.put("MEDIA_JWT_ISSUER", DEV_ISSUER);
             configured.put("MEDIA_JWT_AUDIENCE", DEV_AUDIENCE);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production", configured, CLOCK);
-            Map<String, String> headers = new HashMap<>();
-            headers.put("X-Tenant-Id", "signed-tenant");
-            headers.put("Authorization", "Bearer " + signedDevJwt("signed-tenant", "signed-subject"));
-            HttpExchange exchange = mockExchange("/api/v1/jobs", headers);
-
-            filter.handle(exchange);
-
-            verify(delegate, never()).handle(any());
-            verify(exchange).sendResponseHeaders(eq(401), anyLong());
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> new MediaSecurityFilter(delegate, "production", configured, CLOCK)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(OidcConfig.REQUIRED + "=true is required");
         }
     }
 
@@ -554,7 +592,7 @@ class MediaSecurityFilterTest {
         @Test
         void returns403OnUnexpectedError() throws IOException {
             HttpHandler delegate = mock(HttpHandler.class);
-            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "production");
+            MediaSecurityFilter filter = productionFilter(delegate);
             HttpExchange exchange = mock(HttpExchange.class);
             when(exchange.getRequestURI()).thenThrow(new RuntimeException("unexpected"));
             when(exchange.getResponseHeaders()).thenReturn(new com.sun.net.httpserver.Headers());

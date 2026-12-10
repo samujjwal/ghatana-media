@@ -103,6 +103,7 @@ class MediaOidcKeycloakIT {
         // Production-like filter profile: only OIDC tokens are accepted. The persisted runtime behind it is the
         // same real local runtime other launcher ITs use.
         Map<String, String> security = new HashMap<>();
+        security.put("MEDIA_OIDC_REQUIRED", "true");
         security.put("MEDIA_OIDC_ISSUER", issuer);
         security.put("MEDIA_OIDC_AUDIENCE", AUDIENCE);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

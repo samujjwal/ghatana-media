@@ -33,12 +33,20 @@ public record MediaRuntimeConfig(
         int devRenderMaxConcurrent,
         int devRenderMaxConcurrentPerTenant,
         boolean eventPlaneEnabled,
-        boolean isolatedDevelopmentExecution) {
+        boolean isolatedDevelopmentExecution,
+        Duration creativeOperationLeaseDuration,
+        long renderMaxStagingBytes) {
 
     /** Default global bound on concurrently executing DEV_ONLY render and creative-output operations. */
     public static final int DEFAULT_DEV_RENDER_MAX_CONCURRENT = 4;
     /** Default per-tenant bound on the same lane. */
     public static final int DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT = 2;
+    /** Minimum canonical creative lease covers the renderer's bounded encode, probe and output registration window. */
+    public static final Duration MIN_CREATIVE_OPERATION_LEASE_DURATION = Duration.ofMinutes(7);
+    public static final Duration DEFAULT_CREATIVE_OPERATION_LEASE_DURATION = Duration.ofMinutes(10);
+    public static final long MIN_RENDER_MAX_STAGING_BYTES = 16L * 1024 * 1024;
+    public static final long DEFAULT_RENDER_MAX_STAGING_BYTES = 1024L * 1024 * 1024;
+    public static final long MAX_RENDER_MAX_STAGING_BYTES = 2L * 1024 * 1024 * 1024;
 
     public MediaRuntimeConfig {
         profile = required(profile, "profile").toLowerCase(java.util.Locale.ROOT);
@@ -67,6 +75,16 @@ public record MediaRuntimeConfig(
         if (jobTimeout == null || jobTimeout.isZero() || jobTimeout.isNegative()
                 || jobTimeout.compareTo(Duration.ofHours(24)) > 0) {
             throw new IllegalArgumentException("MEDIA_JOB_TIMEOUT_MS must be between 1 and 86400000");
+        }
+        if (creativeOperationLeaseDuration == null
+                || creativeOperationLeaseDuration.compareTo(MIN_CREATIVE_OPERATION_LEASE_DURATION) < 0
+                || creativeOperationLeaseDuration.compareTo(Duration.ofHours(1)) > 0) {
+            throw new IllegalArgumentException("MEDIA_CREATIVE_OPERATION_LEASE_MS must be between 420000 and 3600000");
+        }
+        if (renderMaxStagingBytes < MIN_RENDER_MAX_STAGING_BYTES
+                || renderMaxStagingBytes > MAX_RENDER_MAX_STAGING_BYTES) {
+            throw new IllegalArgumentException("MEDIA_RENDER_MAX_STAGING_BYTES must be between "
+                    + MIN_RENDER_MAX_STAGING_BYTES + " and " + MAX_RENDER_MAX_STAGING_BYTES);
         }
         if (maximumConcurrentJobs < 1 || maximumConcurrentJobs > 10_000) {
             throw new IllegalArgumentException("MEDIA_MAX_CONCURRENT_JOBS must be between 1 and 10000");
@@ -98,6 +116,38 @@ public record MediaRuntimeConfig(
             throw new IllegalArgumentException(
                     "MEDIA_ARTIFACT_STORE_ID and MEDIA_JOB_STORE_ID are required for production-like profiles");
         }
+    }
+
+    /** Compatibility constructor preserving the prior canonical configuration shape. */
+    public MediaRuntimeConfig(
+            boolean runtimeEnabled, String profile, int httpPort, int maximumBodyBytes,
+            int maximumChunkBytes, long maximumArtifactBytes, Duration jobTimeout,
+            int maximumConcurrentJobs, String artifactStoreId, String jobStoreId,
+            boolean localStoresEnabled, boolean localProviderEnabled, Path localStorageRoot,
+            int maximumConcurrentJobsPerTenant, int devRenderMaxConcurrent,
+            int devRenderMaxConcurrentPerTenant, boolean eventPlaneEnabled,
+            boolean isolatedDevelopmentExecution, Duration creativeOperationLeaseDuration) {
+        this(runtimeEnabled, profile, httpPort, maximumBodyBytes, maximumChunkBytes, maximumArtifactBytes,
+                jobTimeout, maximumConcurrentJobs, artifactStoreId, jobStoreId, localStoresEnabled,
+                localProviderEnabled, localStorageRoot, maximumConcurrentJobsPerTenant, devRenderMaxConcurrent,
+                devRenderMaxConcurrentPerTenant, eventPlaneEnabled, isolatedDevelopmentExecution,
+                creativeOperationLeaseDuration, DEFAULT_RENDER_MAX_STAGING_BYTES);
+    }
+
+    /** Compatibility constructor preserving the prior canonical configuration shape. */
+    public MediaRuntimeConfig(
+            boolean runtimeEnabled, String profile, int httpPort, int maximumBodyBytes,
+            int maximumChunkBytes, long maximumArtifactBytes, Duration jobTimeout,
+            int maximumConcurrentJobs, String artifactStoreId, String jobStoreId,
+            boolean localStoresEnabled, boolean localProviderEnabled, Path localStorageRoot,
+            int maximumConcurrentJobsPerTenant, int devRenderMaxConcurrent,
+            int devRenderMaxConcurrentPerTenant, boolean eventPlaneEnabled,
+            boolean isolatedDevelopmentExecution) {
+        this(runtimeEnabled, profile, httpPort, maximumBodyBytes, maximumChunkBytes, maximumArtifactBytes,
+                jobTimeout, maximumConcurrentJobs, artifactStoreId, jobStoreId, localStoresEnabled,
+                localProviderEnabled, localStorageRoot, maximumConcurrentJobsPerTenant, devRenderMaxConcurrent,
+                devRenderMaxConcurrentPerTenant, eventPlaneEnabled, isolatedDevelopmentExecution,
+                DEFAULT_CREATIVE_OPERATION_LEASE_DURATION);
     }
 
     /** Compatibility constructor for callers that predate explicit isolated development execution. */
@@ -177,7 +227,10 @@ public record MediaRuntimeConfig(
                 integer(environment, "MEDIA_DEV_RENDER_MAX_CONCURRENT_PER_TENANT",
                         DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
                 eventPlaneEnabled(environment),
-                bool(environment, "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", false));
+                bool(environment, "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", false),
+                Duration.ofMillis(longValue(environment, "MEDIA_CREATIVE_OPERATION_LEASE_MS",
+                        DEFAULT_CREATIVE_OPERATION_LEASE_DURATION.toMillis())),
+                longValue(environment, "MEDIA_RENDER_MAX_STAGING_BYTES", DEFAULT_RENDER_MAX_STAGING_BYTES));
     }
 
     static boolean eventPlaneEnabled(Map<String, String> environment) {

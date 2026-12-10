@@ -297,6 +297,26 @@ describe("DevProjectOutputsPanel review", () => {
     await waitFor(() => expect(port.openReview).toHaveBeenCalledWith({ kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION }));
   });
 
+  it("accepts sanitized comment text after exact append readback", async () => {
+    const port = fakePort(); await openCase(port);
+    let commentRequestId = "";
+    port.addReviewComment.mockImplementation((_case, request) => {
+      commentRequestId = request.requestId;
+      return ok(201, receipt({ requestId: commentRequestId, appendRecordId: "comment-1", caseRevision: 1 }));
+    });
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+      records: [commentRecord(commentRequestId, "Contact [redacted-email]")] })));
+    fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Contact editor@example.test" } });
+
+    click("Add comment");
+
+    await waitFor(() => expect(status("review-status")).toContain("Recorded comment (HTTP 201)"));
+    const records = screen.getByRole("list", { name: "Review records" });
+    expect(records.textContent).toContain("Contact [redacted-email]");
+    expect(records.textContent).not.toContain("editor@example.test");
+    expect(status("review-status")).not.toContain("OUTCOME_UNKNOWN");
+  });
+
   it("adds a comment with a stable request identity, then records a confirmed decision that stays non-approval", async () => {
     const port = fakePort(); await openCase(port);
     let commentRequestId = "";

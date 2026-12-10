@@ -20,13 +20,23 @@
     "timezoneId": "UTC",
     "colorScheme": "light",
     "reducedMotion": "reduce",
-    "fullPage": true,
+    "fullPage": false,
     "animations": "disabled",
     "caret": "hidden",
     "maskColor": "#ff00ff"
   },
   "snapshots": [
     "project-upload-setup.png",
-    "completed-upload.png"
-  ]
+    "completed-upload.png",
+    "exact-artifact-version.png",
+    "unknown-job-status.png",
+    "recent-jobs-observed.png"
+  ],
+  "snapshotCapture": {
+    "project-upload-setup.png": "project-create-form-region",
+    "completed-upload.png": "artifact-intake-region",
+    "exact-artifact-version.png": "exact-artifact-version-region",
+    "unknown-job-status.png": "canonical-status-read-region",
+    "recent-jobs-observed.png": "recent-jobs-observed-region"
+  }
 }

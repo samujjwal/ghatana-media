@@ -11,7 +11,6 @@ import com.ghatana.media.production.spatial.SpatialRigEngine.LocalTransform;
 import com.ghatana.media.production.spatial.SpatialRigEngine.PoseKeyframe;
 import com.ghatana.media.production.spatial.SpatialRigEngine.Quaternion;
 import com.ghatana.media.production.spatial.SpatialRigEngine.RationalTime;
-import com.ghatana.media.production.spatial.SpatialRigEngine.RightsOutcome;
 import com.ghatana.media.production.spatial.SpatialRigEngine.Rig;
 import com.ghatana.media.production.spatial.SpatialRigEngine.SourceVersionRef;
 import com.ghatana.media.production.spatial.SpatialRigEngine.SpatialExportBlockedException;
@@ -25,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -74,10 +74,16 @@ final class MediaDevRigSpec {
     record Parsed(int width, int height, int backgroundRgb, int fpsNumerator, int fpsDenominator, int frameCount,
                   CameraSpec camera, List<BoneSpec> bones, MarkerSpec marker, FloorSpec floor, List<AssetRef> assets,
                   Map<String, Object> canonical, String specSha256) {
-        /** Engine rig for this spec. Rig source versions: the authored spec digest plus every asset version. */
+        /** Local inline renderer source versions are only the exact registered asset versions; the inline spec is not an artifact version. */
         Rig rig(String tenantId, String requestId) {
+            return rig(tenantId, requestId, null, null);
+        }
+
+        /** Engine rig with the exact registered rig-spec source and current project revision binding. */
+        Rig rig(String tenantId, String requestId, SpatialRigEngine.SourceVersionRef rigSpecSource,
+                String sourceProjectRevisionRef) {
             List<SourceVersionRef> sources = new ArrayList<>();
-            sources.add(authoredSource(tenantId));
+            if (rigSpecSource != null) sources.add(rigSpecSource);
             for (AssetRef asset : assets) sources.add(new SourceVersionRef(tenantId, asset.artifactId(), asset.artifactVersionId()));
             List<Bone> engineBones = new ArrayList<>();
             Map<String, List<PoseKeyframe>> tracks = new HashMap<>();
@@ -97,11 +103,7 @@ final class MediaDevRigSpec {
                 }
             }
             return new Rig("rig-" + specSha256.substring(0, 16), frame(), "UNIT_QUATERNION_XYZW", sources, engineBones,
-                    tracks, "rig-render:" + requestId + ":" + specSha256);
-        }
-
-        SourceVersionRef authoredSource(String tenantId) {
-            return new SourceVersionRef(tenantId, "authored-rig-spec", "sha256:" + specSha256);
+                    tracks, sourceProjectRevisionRef);
         }
 
         RationalTime time(int frameIndex) {
@@ -380,8 +382,9 @@ final class MediaDevRigSpec {
     }
 
     /**
-     * Interval-wise joint-limit check (the engine's analytic slerp bound, applied through its GLB export gate) and a
-     * per-frame forward-kinematics pass, both before any rights call, process or registration.
+     * Interval-wise joint-limit check (the engine's analytic slerp bound) and per-frame forward-kinematics pass,
+     * both before any rights call, process or registration. This preflight creates no GLB and grants no export
+     * authority; the renderer's later exact-source GLB export still uses the strict project-bound gate.
      */
     private static void validateMotion(String tenantId, Parsed parsed) {
         final Rig rig;
@@ -390,10 +393,15 @@ final class MediaDevRigSpec {
         } catch (IllegalArgumentException refused) {
             throw invalid("$.bones", refused.getMessage());
         }
+        SpatialRigEngine engine = new SpatialRigEngine();
         try {
-            new SpatialRigEngine().exportGlb(rig, source -> RightsOutcome.ELIGIBLE);
+            SpatialRigEngine.validateRigMotion(rig);
+            for (int frame = 0; frame < parsed.frameCount(); frame++) {
+                engine.evaluate(rig, parsed.time(frame), source -> true);
+            }
         } catch (SpatialExportBlockedException blocked) {
-            if (blocked.blocker() == SpatialRigEngine.ExportBlocker.MOTION_CONSTRAINT_INVALID) {
+            if (blocked.blocker() == SpatialRigEngine.ExportBlocker.MOTION_CONSTRAINT_INVALID
+                    || blocked.blocker() == SpatialRigEngine.ExportBlocker.NON_MONOTONIC_FLOAT_TIME) {
                 throw intervalViolation(parsed, rig);
             }
             throw invalid("$.bones", "the rig cannot be exported: " + blocked.blocker().name());

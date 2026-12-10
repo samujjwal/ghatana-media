@@ -383,7 +383,13 @@ public final class SpatialRigEngine {
 
     /** Exports a bounded, portable GLB skeleton animation; no third-party renderer/provider is invoked. */
     public GlbArtifact exportGlb(Rig rig, SourceRightsPort authority) {
+        return exportGlb(rig, authority, Map.of());
+    }
+
+    /** Exports a GLB with bounded producer-owned spatial extras, without assigning them Media-specific meaning. */
+    public GlbArtifact exportGlb(Rig rig, SourceRightsPort authority, Map<String, String> producerExtras) {
         Objects.requireNonNull(rig, "rig");
+        Map<String, String> safeProducerExtras = validateProducerExtras(producerExtras);
         requireSourceRights(rig, authority);
         if (rig.sourceProjectRevisionRef() == null) {
             throw new SpatialExportBlockedException(ExportBlocker.PROJECT_REVISION_MISSING);
@@ -400,7 +406,7 @@ public final class SpatialRigEngine {
             throw new SpatialExportBlockedException(ExportBlocker.COORDINATE_PROFILE_UNSUPPORTED);
         }
         validateRigMotion(rig);
-        byte[] bytes = encodeGlb(rig);
+        byte[] bytes = encodeGlb(rig, safeProducerExtras);
         if (bytes.length > MAX_GLB_BYTES) throw new SpatialExportBlockedException(ExportBlocker.OUTPUT_TOO_LARGE);
         return new GlbArtifact(rig.id(), rig.sourceProjectRevisionRef(), frame.frameRef(), frame.frameVersionRef(),
                 rig.sourceVersions().stream().sorted(Comparator.comparing(SourceVersionRef::tenantId)
@@ -421,7 +427,13 @@ public final class SpatialRigEngine {
         }
     }
 
-    private static void validateRigMotion(Rig rig) {
+    /**
+     * Performs the side-effect-free structural and analytic motion checks used by GLB export, without requiring
+     * project/source authority and without creating or registering an artifact. This is a preflight only; callers
+     * must still use {@link #exportGlb(Rig, SourceRightsPort)} for an authorized export.
+     */
+    public static void validateRigMotion(Rig rig) {
+        Objects.requireNonNull(rig, "rig");
         Map<String, Bone> byId = new HashMap<>(); rig.bones().forEach(bone -> byId.put(bone.id(), bone));
         for (Map.Entry<String, List<PoseKeyframe>> entry : rig.tracks().entrySet()) {
             Bone bone = byId.get(entry.getKey());
@@ -507,7 +519,7 @@ public final class SpatialRigEngine {
                 camera.height() / 2.0 - focal * local.y() / depth, depth);
     }
 
-    private static byte[] encodeGlb(Rig rig) {
+    private static byte[] encodeGlb(Rig rig, Map<String, String> producerExtras) {
         List<Bone> bones = rig.bones().stream().sorted(Comparator.comparing(Bone::id)).toList();
         Map<String, Integer> nodeIndex = new HashMap<>();
         for (int index = 0; index < bones.size(); index++) nodeIndex.put(bones.get(index).id(), index);
@@ -560,7 +572,7 @@ public final class SpatialRigEngine {
                     .append(String.join(",", bufferViews)).append("],\"accessors\":[")
                     .append(String.join(",", accessors)).append(']');
         }
-        appendSpatialMetadata(document, rig);
+        appendSpatialMetadata(document, rig, producerExtras);
         document.append('}');
         return glb(document.toString(), binary.toByteArray());
     }
@@ -608,7 +620,7 @@ public final class SpatialRigEngine {
         return accessorIndex;
     }
 
-    private static void appendSpatialMetadata(StringBuilder json, Rig rig) {
+    private static void appendSpatialMetadata(StringBuilder json, Rig rig, Map<String, String> producerExtras) {
         CoordinateFrame frame = rig.coordinateFrame();
         json.append(",\"extras\":{\"mediaSpatial\":{\"rigId\":").append(json(rig.id()))
                 .append(",\"sourceProjectRevisionRef\":").append(json(rig.sourceProjectRevisionRef()))
@@ -651,7 +663,29 @@ public final class SpatialRigEngine {
             }
             json.append("]}");
         }
-        json.append("]}}");
+        json.append(']');
+        producerExtras.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> json.append(',')
+                .append(json(entry.getKey())).append(':').append(json(entry.getValue())));
+        json.append("}}");
+    }
+
+    private static Map<String, String> validateProducerExtras(Map<String, String> extras) {
+        Objects.requireNonNull(extras, "producerExtras");
+        if (extras.size() > 8) throw new IllegalArgumentException("producerExtras exceeds the entry ceiling");
+        Set<String> reserved = Set.of("mediaSpatial", "rigId", "sourceProjectRevisionRef", "frameRef", "frameVersionRef",
+                "handedness", "axisDirections", "positionUnitRef", "orientationUnitRef", "timeEncoding",
+                "lossDisposition", "float32LossFields", "sourceVersions", "exactKeyframeTimes");
+        Map<String, String> copy = new java.util.TreeMap<>();
+        for (Map.Entry<String, String> entry : extras.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || !key.matches("[A-Za-z][A-Za-z0-9._-]{0,63}") || reserved.contains(key)
+                    || value == null || value.isBlank() || value.codePointCount(0, value.length()) > 256) {
+                throw new IllegalArgumentException("producerExtras contains an invalid or reserved spatial extra");
+            }
+            copy.put(key, value);
+        }
+        return Map.copyOf(copy);
     }
 
     private static byte[] glb(String jsonDocument, byte[] binaryData) {

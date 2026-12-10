@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authenticated
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.InvocationTargetException;
@@ -287,8 +288,9 @@ class MediaCanonicalJobSubmitRequestTest {
         assertThat(parsed.directRequestFields()).containsOnlyKeys(
                 "exactTargetRefs", "admittedOperationRef", "explicitConfirmation", "sourceSnapshot",
                 "renderProfileRef", "destinationOptions");
-        assertThat(parsed.canonicalRequest().get("typedInputs"))
-                .isEqualTo(object(parsed.directRequestFields(), "sourceSnapshot").get("artifactVersionRefs"));
+        assertThat(parsed.canonicalRequest().get("typedInputs")).isEqualTo(List.of());
+        assertThat(object(parsed.directRequestFields(), "sourceSnapshot").get("artifactVersionRefs"))
+                .isEqualTo(List.of(artifactVersionRef("tenant-a", "artifact-one", "version-one")));
         assertThat(parsed.projectRevisionRef()).isEqualTo(
                 new MediaCanonicalJobSubmitRequest.ProjectRevisionRef("tenant-a", "project-one", "revision-one"));
 
@@ -330,34 +332,26 @@ class MediaCanonicalJobSubmitRequestTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void validatesTypedInputsAgainstExactSourceVersionsAndTheirOrder() throws Exception {
+    void submitRenderKeepsSourceSnapshotInDirectFieldsAndRequiresEmptyOuterTypedInputs() throws Exception {
         Map<String, Object> malformed = requestShape();
         malformed.put("typedInputs", "[]");
         assertInvalid(malformed, "tenant-a");
 
-        Map<String, Object> ordered = requestShape();
-        Map<String, Object> orderedSnapshot = object(object(ordered, "directRequestFields"), "sourceSnapshot");
-        List<Object> orderedSources = (List<Object>) orderedSnapshot.get("artifactVersionRefs");
-        orderedSources.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
-        List<Object> orderedInputs = (List<Object>) ordered.get("typedInputs");
-        orderedInputs.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
-        assertThat(parse(ordered, "tenant-a").canonicalRequest().get("typedInputs"))
-                .isEqualTo(orderedInputs);
+        Map<String, Object> populated = requestShape();
+        populated.put("typedInputs", List.of(artifactVersionRef("tenant-a", "artifact-one", "version-one")));
+        assertInvalid(populated, "tenant-a");
 
-        Map<String, Object> reordered = requestShape();
-        Map<String, Object> reorderedSnapshot = object(object(reordered, "directRequestFields"), "sourceSnapshot");
-        ((List<Object>) reorderedSnapshot.get("artifactVersionRefs"))
-                .add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
-        List<Object> reorderedInputs = (List<Object>) reordered.get("typedInputs");
-        reorderedInputs.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
-        java.util.Collections.swap(reorderedInputs, 0, 1);
-        assertInvalid(reordered, "tenant-a");
+        Map<String, Object> empty = requestShape();
+        assertThat(parse(empty, "tenant-a").canonicalRequest().get("typedInputs")).isEqualTo(List.of());
+    }
 
-        Map<String, Object> mismatched = requestShape();
-        Map<String, Object> mismatchedInput = object((Map<String, Object>)
-                ((List<Object>) mismatched.get("typedInputs")).getFirst(), "identity");
-        mismatchedInput.put("versionId", "version-other");
-        assertInvalid(mismatched, "tenant-a");
+    @Test
+    void rejectsTrailingJsonAfterCanonicalSubmitRenderRequest() throws Exception {
+        String request = new String(JSON.writeValueAsBytes(requestShape()), StandardCharsets.UTF_8) + " {}";
+
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parse(
+                request.getBytes(StandardCharsets.UTF_8), JSON, "tenant-a"))
+                .isInstanceOf(MismatchedInputException.class);
     }
 
     @Test
@@ -557,6 +551,51 @@ class MediaCanonicalJobSubmitRequestTest {
                 request, principal, mismatchedReadbackJoin)).isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void validatesSourceDefinedRejectedAndUnknownSubmitResponseShapes() throws Exception {
+        MediaCanonicalJobSubmitRequest request = requestForAcknowledgment();
+        AuthenticatedPrincipal principal = authenticatedPrincipal();
+        String fingerprint = MediaRuntime.canonicalRenderSubmissionFingerprint(
+                request.canonicalRequest(), request.directRequestFields(), principal);
+        Map<String, Object> rejected = map(
+                "outcome", "REJECTED",
+                "operationRef", "media.operation.job.submit.v1",
+                "operationVersion", 1,
+                "requestId", request.requestId(),
+                "requestFingerprint", fingerprint,
+                "observedAt", "2026-12-01T00:00:00Z",
+                "error", map("code", "SOURCE_UNAVAILABLE", "message", "no owner source"));
+        Map<String, Object> unknown = map(
+                "outcome", "UNKNOWN_OUTCOME",
+                "operationRef", "media.operation.job.submit.v1",
+                "operationVersion", 1,
+                "requestId", request.requestId(),
+                "requestFingerprint", fingerprint,
+                "observedAt", "2026-12-01T00:00:00Z",
+                "uncertaintyReason", "read the same request identity again");
+
+        assertThatCode(() -> MediaHttpHandler.validateCanonicalRenderSubmitResponse(
+                request, principal, rejected)).doesNotThrowAnyException();
+        assertThatCode(() -> MediaHttpHandler.validateCanonicalRenderSubmitResponse(
+                request, principal, unknown)).doesNotThrowAnyException();
+
+        Map<String, Object> mismatchedRequest = new LinkedHashMap<>(unknown);
+        mismatchedRequest.put("requestId", "different-request");
+        assertThatThrownBy(() -> MediaHttpHandler.validateCanonicalRenderSubmitResponse(
+                request, principal, mismatchedRequest)).isInstanceOf(IllegalStateException.class);
+
+        Map<String, Object> legacyUnknownShape = new LinkedHashMap<>(unknown);
+        legacyUnknownShape.remove("uncertaintyReason");
+        legacyUnknownShape.put("error", Map.of("code", "DURABLE_OUTCOME_UNKNOWN"));
+        assertThatThrownBy(() -> MediaHttpHandler.validateCanonicalRenderSubmitResponse(
+                request, principal, legacyUnknownShape)).isInstanceOf(IllegalStateException.class);
+
+        Map<String, Object> widenedError = new LinkedHashMap<>(rejected);
+        object(widenedError, "error").put("debug", "not declared");
+        assertThatThrownBy(() -> MediaHttpHandler.validateCanonicalRenderSubmitResponse(
+                request, principal, widenedError)).isInstanceOf(IllegalStateException.class);
+    }
+
     private static MediaCanonicalJobSubmitRequest parse(Map<String, Object> request, String tenantId)
             throws Exception {
         return MediaCanonicalJobSubmitRequest.parse(JSON.writeValueAsBytes(request), JSON, tenantId);
@@ -663,7 +702,7 @@ class MediaCanonicalJobSubmitRequestTest {
                 "directRequestFields", directFields,
                 "parameters", new LinkedHashMap<>(),
                 "requestId", "render-intent:one",
-                "typedInputs", new ArrayList<>(List.of(artifactVersionRef("tenant-a", "artifact-one", "version-one"))),
+                "typedInputs", new ArrayList<>(),
                 "profile", profile,
                 "fallbackPolicy", map("mode", "DENY", "alternatives", new ArrayList<>()),
                 "deadline", map("maximumDurationMs", 120_000),

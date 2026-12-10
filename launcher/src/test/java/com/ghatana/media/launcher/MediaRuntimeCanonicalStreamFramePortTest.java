@@ -502,6 +502,60 @@ class MediaRuntimeCanonicalStreamFramePortTest {
     }
 
     @Test
+    void sourceBoundMultimodalFirstFrameRequiresCheckpointBeforeProviderDispatch() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-multimodal-source-position-required-");
+        var provider = new MultimodalStreamingProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+
+        try {
+            var request = new StreamSessionRequest(
+                    "tenant-a", "principal-a", "multimodal-source-position", StreamKind.MULTIMODAL,
+                    provider.providerId(), 128, Duration.ofSeconds(30), java.util.Map.of(),
+                    new MediaGovernanceContext(
+                            "consent-a", "media.stream.multimodal.capture", "local", Set.of("local"), false, false),
+                    "capture-clock-v1");
+            var canonicalRequest = new CanonicalStreamSessionOpenRequest(
+                    request, "capture://camera-7/stream@v4", 0);
+            var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+            var registration = runtime.openCanonicalStreamSession(
+                    canonicalRequest, authenticated, "workspace-canonical");
+            runtime.connectStream("tenant-a", registration.session().sessionId(), registration.connectionToken());
+            var audioPort = runtime.audioStreamFramePort(
+                    "tenant-a", "principal-a", registration.session().sessionId(), registration.connectionToken());
+            var binding = audioPort.currentBinding(
+                    "tenant-a", registration.session().sessionId(), "principal-a").orElseThrow();
+
+            var missingPosition = audioPort.offerWithFeedback(
+                    binding, new AudioStreamSession.DecodedFrame(0, 120L, new byte[] {1}));
+
+            assertThat(missingPosition.result().disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
+            assertThat(provider.calls()).isZero();
+            assertThat(runtime.stream("tenant-a", registration.session().sessionId()).orElseThrow())
+                    .satisfies(current -> {
+                        assertThat(current.lastSequence()).isEqualTo(-1);
+                        assertThat(current.sourceVersion()).isNull();
+                        assertThat(current.sourceCursor()).isNull();
+                        assertThat(current.inFlightSequence()).isNull();
+                    });
+
+            var accepted = audioPort.offerWithFeedback(binding,
+                    new AudioStreamSession.DecodedFrame(0, 120L, new byte[] {2}, "capture@v4", 0L));
+            assertThat(accepted.result()).isEqualTo(CanonicalStreamFramePort.Result.acknowledged(0));
+            assertThat(provider.calls()).isEqualTo(1);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void frameAckRequiresExactCanonicalStoreReadbackAndCannotBeRetriedBlindly() throws Exception {
         var root = Files.createTempDirectory("media-canonical-audio-stream-readback-");
         var provider = new LocalStreamingProvider();
@@ -587,7 +641,7 @@ class MediaRuntimeCanonicalStreamFramePortTest {
             assertThat(port.offer(binding, frame(0)).disposition())
                     .isEqualTo(CanonicalStreamFramePort.Disposition.OUTCOME_UNKNOWN);
             assertThat(port.offer(binding, frame(0)).disposition())
-                    .isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.OUTCOME_UNKNOWN);
             assertThat(provider.calls()).isZero();
             var persisted = runtime.stream("tenant-a", "principal-a", registration.session().sessionId()).orElseThrow();
             assertThat(persisted.lastSequence()).isEqualTo(-1L);
@@ -897,6 +951,37 @@ class MediaRuntimeCanonicalStreamFramePortTest {
         }
     }
 
+    @Test
+    void multimodalSessionDoesNotFallBackToAudioOrVideoOnlyProviders() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-multimodal-provider-selection-");
+        var audioProvider = new LocalStreamingProvider();
+        var videoProvider = new VideoOnlyStreamingProvider();
+        var streamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                streamStore,
+                null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(audioProvider, videoProvider));
+        try {
+            var multimodalRequest = new StreamSessionRequest(
+                    "tenant-a", "principal-a", "multimodal-no-fallback", StreamKind.MULTIMODAL,
+                    "", 128, Duration.ofSeconds(30), java.util.Map.of(),
+                    new MediaGovernanceContext(
+                            "consent-a", "media.stream.multimodal.capture", "local", Set.of("local"), false, false));
+
+            assertThatThrownBy(() -> runtime.openStream(multimodalRequest))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("No Media streaming provider available for MULTIMODAL");
+            assertThat(streamStore.sessionCount()).isZero();
+        } finally {
+            runtime.close();
+        }
+    }
+
     private static AudioStreamSession.DecodedFrame frame(int sequence) {
         return new AudioStreamSession.DecodedFrame(sequence, sequence * 20L, new byte[] {1, 2, 3});
     }
@@ -1053,6 +1138,27 @@ class MediaRuntimeCanonicalStreamFramePortTest {
 
         @Override public String providerId() { return "local-video-only-stream-provider"; }
         @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.VIDEO); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+
+        @Override
+        public CompletableFuture<StreamAck> accept(StreamContext context,
+                com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame frame) {
+            calls.incrementAndGet();
+            return CompletableFuture.completedFuture(new StreamAck(frame.sequence(), frame.payload().length, false));
+        }
+
+        int calls() { return calls.get(); }
+    }
+
+    private static final class MultimodalStreamingProvider implements MediaStreamingProvider {
+        private final AtomicInteger calls = new AtomicInteger();
+
+        @Override public String providerId() { return "local-multimodal-stream-provider"; }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.MULTIMODAL); }
         @Override public boolean ready() { return true; }
         @Override public boolean productionEligible() { return false; }
         @Override public int priority() { return 1; }

@@ -4,6 +4,7 @@ import com.ghatana.audio.streaming.AudioStreamSession;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -44,11 +45,16 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
         }
         StreamSession session = runtime.stream(tenantId, principalId, streamId).orElse(null);
         if (session == null
-                || session.streamKind() != StreamKind.AUDIO
+                || (session.streamKind() != StreamKind.AUDIO
+                        && session.streamKind() != StreamKind.MULTIMODAL)
+                || session.streamKind() == StreamKind.MULTIMODAL
+                        && !runtime.supportsPerFrameModalityCheckpoint()
                 || !connected(session.state())
                 || session.leaseExpiresAt() == null
                 || !session.leaseExpiresAt().isAfter(Instant.now())
-                || session.reconnectCount() < 1) {
+                || session.reconnectCount() < 1
+                || session.finality() == StreamFinality.UNKNOWN
+                || session.inFlightSequence() != null) {
             return Optional.empty();
         }
         Object purpose = session.metadata().get(GOVERNANCE_PURPOSE);
@@ -121,7 +127,10 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
-                            sequence, payload, endOfStream, Instant.now(), sourceVersion, sourceCursor),
+                            sequence, payload, endOfStream, Instant.now(), sourceVersion, sourceCursor,
+                            null, runtime.frameModalityForSession(
+                                    expected.tenantId(), expected.principalId(), expected.streamId(),
+                                    StreamFrameModality.AUDIO)),
                     Math.toIntExact(expected.sessionRevision()), expected.storeVersion(),
                     expected.lastAcknowledgedSequence(), expected.leaseExpiresAt());
             if (acknowledgement.acceptedSequence() != sequence) {
@@ -162,7 +171,11 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
         return persisted.tenantId().equals(expected.tenantId())
                 && persisted.sessionId().equals(expected.streamId())
                 && persisted.principalId().equals(expected.principalId())
-                && persisted.streamKind() == StreamKind.AUDIO
+                && (persisted.streamKind() == StreamKind.AUDIO
+                        || persisted.streamKind() == StreamKind.MULTIMODAL)
+                && (persisted.streamKind() == StreamKind.MULTIMODAL
+                        ? persisted.lastFrameModality() == StreamFrameModality.AUDIO
+                        : persisted.lastFrameModality() == null)
                 && persisted.reconnectCount() == expected.sessionRevision()
                 && persisted.version() == expected.storeVersion() + 2
                 && persisted.lastSequence() == sequence
@@ -171,6 +184,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                 && persisted.inFlightAttemptId().isBlank()
                 && java.util.Objects.equals(persisted.sourceVersion(), sourceVersion)
                 && java.util.Objects.equals(persisted.sourceCursor(), sourceCursor)
+                && persisted.sourcePresentationTime() == null
                 && java.util.Objects.equals(persisted.sourceRef(), expected.sourceRef())
                 && persisted.sequenceStart() == expected.sequenceStart()
                 && java.util.Objects.equals(persisted.clockDomainRef(), expected.clockDomainRef())

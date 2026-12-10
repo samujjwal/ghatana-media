@@ -406,6 +406,31 @@ class MediaRuntimeJobGovernanceTest {
     }
 
     @Test
+    void wrongTenantAuthenticatedSourceRightsMismatchCreatesNoJobOrProviderEffect() throws Exception {
+        AtomicInteger providerCalls = new AtomicInteger();
+        var runtime = runtime(Files.createTempDirectory("media-wrong-tenant-rights-"),
+                List.of(externalProvider(providerCalls)), null, allowSourceAuthorization());
+        try {
+            var artifact = artifact(runtime);
+            var request = new ProcessingJobRequest(
+                    "request-wrong-tenant-rights", "tenant-a", "principal-a", "correlation-wrong-tenant",
+                    artifact.artifactId(), artifact.version().value(), JobType.VISION,
+                    "external-test", Map.of(), governance());
+
+            assertThatThrownBy(() -> runtime.submit(request,
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-b", "principal-a", Instant.now())))
+                    .isInstanceOf(SecurityException.class)
+                    .hasMessageContaining("does not match the authenticated principal");
+            assertThat(runtime.jobs("tenant-a", "principal-a", 100)).isEmpty();
+            assertThat(runtime.jobs("tenant-b", "principal-a", 100)).isEmpty();
+            assertThat(providerCalls).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void providerRetentionRequiresVerifiedAuthorityPermission() throws Exception {
         var retention = com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.TRANSIENT;
         AtomicInteger deniedCalls = new AtomicInteger();

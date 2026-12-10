@@ -5,6 +5,12 @@ describe("Media Studio development proxy route policy", () => {
   it("retains the existing authenticated workspace and upload operations", () => {
     expect(isAllowedMediaStudioRequest("PUT", "/api/v1/workspace-context")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&pageToken=p1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/jobs?limit=50")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/jobs?limit=1001")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/jobs?limit=50&limit=20")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/jobs?limit=50&cursor=next")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/jobs")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/api/v1/jobs?limit=50")).toBe(false);
     expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/uploads")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/artifacts/uploads/u1")).toBe(true);
     expect(isAllowedMediaStudioRequest("PUT", "/api/v1/artifacts/uploads/u1/chunks/0")).toBe(true);

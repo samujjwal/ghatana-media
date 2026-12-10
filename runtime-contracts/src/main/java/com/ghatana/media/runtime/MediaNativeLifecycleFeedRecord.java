@@ -3,11 +3,13 @@ package com.ghatana.media.runtime;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Additive native-feed wrapper. The nested public-v1 event envelope is unchanged. */
 public record MediaNativeLifecycleFeedRecord(
@@ -15,11 +17,12 @@ public record MediaNativeLifecycleFeedRecord(
         MediaPublicLifecycleEvent event,
         Map<String, Object> data) {
     public static final int RECORD_VERSION = 1;
+    private static final Pattern PUBLIC_ALIAS = Pattern.compile("^r1_[0-9a-f]{64}$");
 
     public MediaNativeLifecycleFeedRecord {
         if (recordVersion != RECORD_VERSION) throw new IllegalArgumentException("unsupported native feed record version");
         Objects.requireNonNull(event, "event");
-        data = Map.copyOf(Objects.requireNonNull(data, "data"));
+        data = immutableObject(Objects.requireNonNull(data, "data"));
         validateData(event, data);
     }
 
@@ -170,15 +173,170 @@ public record MediaNativeLifecycleFeedRecord(
 
     private static void validateData(MediaPublicLifecycleEvent event, Map<String, Object> data) {
         if (data.isEmpty()) throw new IllegalArgumentException("data must not be empty");
-        String aggregateField = switch (event.eventType()) {
-            case UPLOAD_STARTED -> "uploadId";
-            case ARTIFACT_COMPLETED -> "artifactId";
-            case STREAM_OPENED, STREAM_CLOSED -> "streamSessionId";
-            default -> "jobId";
-        };
-        if (!event.aggregateRef().equals(data.get(aggregateField))) {
+        switch (event.eventType()) {
+            case UPLOAD_STARTED -> {
+                exact(data, Set.of("uploadId", "expectedByteLength"), Set.of("declaredMediaType"));
+                requireAggregateAlias(event, data, "uploadId");
+                boundedBytes(data.get("expectedByteLength"), "expectedByteLength");
+                if (data.containsKey("declaredMediaType")) validateMediaType(data.get("declaredMediaType"));
+            }
+            case ARTIFACT_COMPLETED -> {
+                exact(data, Set.of("artifactId", "artifactVersionId", "byteLength"), Set.of());
+                requireAggregateAlias(event, data, "artifactId");
+                requireAlias(data.get("artifactVersionId"), "artifactVersionId");
+                boundedBytes(data.get("byteLength"), "byteLength");
+            }
+            case JOB_ACCEPTED -> {
+                exact(data, Set.of("jobId", "operationRef", "admissionState"), Set.of());
+                requireAggregateAlias(event, data, "jobId");
+                if (!"media.operation-slice.submit-job".equals(data.get("operationRef"))
+                        || !"ACCEPTED".equals(data.get("admissionState"))) {
+                    throw new IllegalArgumentException("job.accepted data does not match the P1 schema");
+                }
+            }
+            case JOB_CANCELLED -> {
+                exact(data, Set.of("jobId", "cancellationDisposition"), Set.of("attemptId"));
+                requireAggregateAlias(event, data, "jobId");
+                if (data.containsKey("attemptId")) requireAlias(data.get("attemptId"), "attemptId");
+                if (!"CONFIRMED_CANCELLED".equals(data.get("cancellationDisposition"))) {
+                    throw new IllegalArgumentException("cancellationDisposition is invalid");
+                }
+            }
+            case JOB_CANCEL_REQUESTED -> {
+                exact(data, Set.of("jobId", "cancellationRequestId", "cancellationDisposition"), Set.of());
+                requireAggregateAlias(event, data, "jobId");
+                requireAlias(data.get("cancellationRequestId"), "cancellationRequestId");
+                if (!"REQUESTED_NOT_FINAL".equals(data.get("cancellationDisposition"))) {
+                    throw new IllegalArgumentException("cancellationDisposition is invalid");
+                }
+            }
+            case STREAM_OPENED -> {
+                exact(data, Set.of("streamSessionId", "streamKind", "streamState"), Set.of());
+                requireAggregateAlias(event, data, "streamSessionId");
+                if (!(data.get("streamKind") instanceof String kind)
+                        || !Set.of("AUDIO", "VIDEO", "MULTIMODAL").contains(kind)
+                        || !"OPEN".equals(data.get("streamState"))) {
+                    throw new IllegalArgumentException("stream.opened data does not match the P1 schema");
+                }
+            }
+            case STREAM_CLOSED -> {
+                exact(data, Set.of("streamSessionId", "lastAcceptedSequence", "streamState"), Set.of());
+                requireAggregateAlias(event, data, "streamSessionId");
+                if (integer(data.get("lastAcceptedSequence"), "lastAcceptedSequence") < -1
+                        || !"CLOSED".equals(data.get("streamState"))) {
+                    throw new IllegalArgumentException("stream.closed data does not match the P1 schema");
+                }
+            }
+            case JOB_COMPLETED -> validateCompletedData(event, data);
+            case JOB_FAILED -> {
+                exact(data, Set.of("jobId", "jobState", "failureCode"), Set.of("attemptId"));
+                requireAggregateAlias(event, data, "jobId");
+                if (data.containsKey("attemptId")) requireAlias(data.get("attemptId"), "attemptId");
+                if (!"FAILED".equals(data.get("jobState"))
+                        || !(data.get("failureCode") instanceof String failureCode)
+                        || !failureCode.matches("^[A-Z][A-Z0-9_]{0,127}$")) {
+                    throw new IllegalArgumentException("job.failed data does not match the P1 schema");
+                }
+            }
+        }
+    }
+
+    private static void validateCompletedData(MediaPublicLifecycleEvent event, Map<String, Object> data) {
+        exact(data, Set.of("jobId", "attemptId", "jobState", "outputVersionRefs"), Set.of("transcodeResult"));
+        requireAggregateAlias(event, data, "jobId");
+        requireAlias(data.get("attemptId"), "attemptId");
+        if (!"COMPLETED".equals(data.get("jobState"))) {
+            throw new IllegalArgumentException("job.completed data does not match the P1 schema");
+        }
+        if (!(data.get("outputVersionRefs") instanceof List<?> outputRefs) || outputRefs.size() > 64) {
+            throw new IllegalArgumentException("outputVersionRefs must be a bounded array");
+        }
+        java.util.HashSet<String> uniqueAliases = new java.util.HashSet<>();
+        for (Object outputRef : outputRefs) {
+            String alias = requireAlias(outputRef, "outputVersionRefs");
+            if (!uniqueAliases.add(alias)) throw new IllegalArgumentException("outputVersionRefs must be unique");
+        }
+        if (data.containsKey("transcodeResult")) validateTranscodeResult(data.get("transcodeResult"), outputRefs);
+    }
+
+    private static void validateTranscodeResult(Object raw, List<?> outputRefs) {
+        if (!(raw instanceof Map<?, ?> transcode)
+                || !transcode.keySet().equals(Set.of("operationRef", "artifactType", "result"))
+                || !"media.deliver.transcode".equals(transcode.get("operationRef"))) {
+            throw new IllegalArgumentException("transcodeResult does not match the closed Media TRANSCODE schema");
+        }
+        Object rawResult = transcode.get("result");
+        if (!(rawResult instanceof Map<?, ?> result)) {
+            throw new IllegalArgumentException("transcodeResult.result must be an object");
+        }
+        if ("DELIVERY_PACKAGE".equals(transcode.get("artifactType"))) {
+            if (!result.keySet().equals(Set.of("kind", "artifactVersionRef"))
+                    || !"DELIVERY_PACKAGE".equals(result.get("kind")) || outputRefs.size() != 1) {
+                throw new IllegalArgumentException("DELIVERY_PACKAGE requires one exact output artifact version");
+            }
+            String outputAlias = requireAlias(outputRefs.getFirst(), "outputVersionRefs");
+            if (!outputAlias.equals(requireAlias(result.get("artifactVersionRef"), "artifactVersionRef"))) {
+                throw new IllegalArgumentException("DELIVERY_PACKAGE result does not match outputVersionRefs");
+            }
+            return;
+        }
+        if ("EXPLICIT_DELIVERY_OUTCOME".equals(transcode.get("artifactType"))) {
+            if (!result.keySet().equals(Set.of("kind", "reference", "disposition"))
+                    || !"EXPLICIT_DELIVERY_OUTCOME".equals(result.get("kind"))
+                    || !"NO_RECONSTRUCTION_OR_INFERENCE".equals(result.get("disposition"))
+                    || !outputRefs.isEmpty()) {
+                throw new IllegalArgumentException("EXPLICIT_DELIVERY_OUTCOME requires an empty artifact manifest");
+            }
+            requireAlias(result.get("reference"), "transcodeResult.result.reference");
+            return;
+        }
+        throw new IllegalArgumentException("transcodeResult.artifactType is not a registered variant");
+    }
+
+    private static void requireAggregateAlias(
+            MediaPublicLifecycleEvent event, Map<String, Object> data, String field) {
+        String alias = requireAlias(data.get(field), field);
+        if (!event.aggregateRef().equals(alias)) {
             throw new IllegalArgumentException("aggregate data reference must reuse event.aggregateRef");
         }
+    }
+
+    private static String requireAlias(Object value, String field) {
+        if (!(value instanceof String alias) || !PUBLIC_ALIAS.matcher(alias).matches()) {
+            throw new IllegalArgumentException(field + " must use the public r1 redacted-ID format");
+        }
+        return alias;
+    }
+
+    private static void validateMediaType(Object value) {
+        if (!(value instanceof String text) || text.length() > 255
+                || !text.matches("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")) {
+            throw new IllegalArgumentException("declaredMediaType must be an IANA media type token");
+        }
+    }
+
+    private static Map<String, Object> immutableObject(Map<String, Object> input) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        input.forEach((key, value) -> copy.put(Objects.requireNonNull(key, "data key"), immutableJsonValue(value)));
+        return Collections.unmodifiableMap(copy);
+    }
+
+    private static Object immutableJsonValue(Object value) {
+        Objects.requireNonNull(value, "data value");
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, nested) -> {
+                if (!(key instanceof String field)) throw new IllegalArgumentException("data object keys must be strings");
+                copy.put(field, immutableJsonValue(nested));
+            });
+            return Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof List<?> values) {
+            List<Object> copy = new ArrayList<>(values.size());
+            for (Object nested : values) copy.add(immutableJsonValue(nested));
+            return List.copyOf(copy);
+        }
+        return value;
     }
 
     private static String publicAggregateType(String source) {

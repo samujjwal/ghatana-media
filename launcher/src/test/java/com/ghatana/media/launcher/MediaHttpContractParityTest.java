@@ -85,6 +85,15 @@ class MediaHttpContractParityTest {
             assertThat(operation.path("x-ghatana-routeId").asText()).isEqualTo(id);
             assertThat(configured.path("visibility").asText())
                     .isEqualTo(route.publicAccess() ? "public" : "authenticated");
+            String expectedPermission = MediaRouteManifest.requiredPermission(
+                    route.method(), concretePath(route.path()));
+            JsonNode documentedPermissions = operation.path("x-ghatana-security").path("requiredPermissions");
+            assertThat(documentedPermissions.isArray())
+                    .as("OpenAPI requiredPermissions for %s must be an array", id)
+                    .isTrue();
+            assertThat(documentedPermissions.toString())
+                    .as("OpenAPI permissions for %s must match MediaRouteManifest; null means no static permission", id)
+                    .isEqualTo(expectedPermission == null ? "[]" : "[\"" + expectedPermission + "\"]");
 
             if (route.publicAccess()) {
                 assertThat(operation.path("security").isArray()).isTrue();
@@ -132,6 +141,9 @@ class MediaHttpContractParityTest {
                 assertThat(operation.path("responses").has("401"))
                         .as("protected route %s must document missing authentication", id)
                         .isTrue();
+                assertThat(operation.path("responses").has("403"))
+                        .as("protected route %s must document denied authentication/permission/membership", id)
+                        .isTrue();
                 assertThat(operation.path("responses").has("503"))
                         .as("protected route %s must document runtime/provider unavailability", id)
                         .isTrue();
@@ -144,6 +156,15 @@ class MediaHttpContractParityTest {
         JsonNode jobList = openApi.path("paths").path("/api/v1/jobs").path("get");
         assertThat(jobList.path("responses").has("400"))
                 .as("job lists must document invalid limit requests")
+                .isTrue();
+        assertThat(MediaRouteManifest.requiredPermission("GET", "/api/v1/jobs"))
+                .as("job list runtime scope")
+                .isEqualTo("media:job:read");
+        assertThat(jobList.path("x-ghatana-security").path("requiredPermissions").toString())
+                .as("job list OpenAPI scope must match the executable Media route")
+                .isEqualTo("[\"media:job:read\"]");
+        assertThat(jobList.path("responses").has("403"))
+                .as("job list must document denial when the caller lacks its read permission")
                 .isTrue();
         JsonNode consentList = openApi.path("paths").path("/api/v1/consents").path("get");
         assertThat(consentList.path("responses").has("400"))
@@ -272,6 +293,14 @@ class MediaHttpContractParityTest {
         assertThat(consentRevoke.path("responses").has("400"))
                 .as("consent revoke must document invalid path/query requests")
                 .isTrue();
+        assertThat(consentRevoke.path("responses").has("422"))
+                .as("consent revoke must document reject-before-effect when authority inputs are absent")
+                .isTrue();
+        assertThat(consentRevoke.path("responses").path("422").path("description").asText())
+                .contains("CONSENT_REVOKE_REJECT_BEFORE_EFFECT");
+        assertThat(consentRevoke.path("responses").has("200"))
+                .as("the v1 consent revoke route cannot claim an authority receipt")
+                .isFalse();
         boolean hasConsentRevokeQuery = false;
         for (JsonNode parameter : consentRevoke.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {
@@ -396,9 +425,63 @@ class MediaHttpContractParityTest {
     }
 
     @Test
+    void canonicalJobSubmitAndInspectDocumentTheirRuntimeScopesAndTypedOutcomes() throws Exception {
+        JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
+        JsonNode submit = openApi.path("paths").path("/api/v2/jobs").path("post");
+        JsonNode inspect = openApi.path("paths").path("/api/v2/jobs/{jobId}").path("get");
+
+        assertThat(MediaRouteManifest.requiredPermission("POST", "/api/v2/jobs"))
+                .isEqualTo("media:job:create");
+        assertThat(submit.path("x-ghatana-security").path("requiredPermissions").toString())
+                .as("canonical submit must document the runtime job-create permission")
+                .isEqualTo("[\"media:job:create\"]");
+        assertThat(submit.path("requestBody").path("content").path("application/json")
+                .path("schema").path("$ref").asText())
+                .endsWith("#/components/schemas/MediaCanonicalJobSubmitRequest");
+        assertThat(submit.path("responses").path("202").path("content").path("application/json")
+                .path("schema").path("$ref").asText())
+                .endsWith("#/components/schemas/MediaCanonicalJobSubmitResponse");
+        for (String status : Set.of("400", "401", "403", "409", "422", "503")) {
+            assertThat(submit.path("responses").has(status))
+                    .as("canonical submit documents %s refusal/outcome", status)
+                    .isTrue();
+        }
+
+        assertThat(MediaRouteManifest.requiredPermission("GET", "/api/v2/jobs/job-example"))
+                .isEqualTo("media:job:read");
+        assertThat(inspect.path("x-ghatana-security").path("requiredPermissions").toString())
+                .as("canonical inspect must document the runtime job-read permission")
+                .isEqualTo("[\"media:job:read\"]");
+        assertThat(inspect.path("responses").has("403"))
+                .as("canonical inspect must document denied permission")
+                .isTrue();
+
+        assertThat(inspect.path("parameters").size()).isEqualTo(1);
+        assertThat(inspect.path("responses").path("200").path("content").path("application/json")
+                .path("schema").path("$ref").asText())
+                .endsWith("#/components/schemas/MediaCanonicalInspectJobResponse");
+        assertThat(inspect.path("responses").path("404").path("content").path("application/json")
+                .path("schema").path("$ref").asText())
+                .endsWith("#/components/schemas/MediaCanonicalInspectJobNotFound");
+        for (String status : Set.of("400", "401", "403", "404", "503")) {
+            assertThat(inspect.path("responses").has(status))
+                    .as("canonical inspect documents %s refusal/outcome", status)
+                    .isTrue();
+        }
+    }
+
+    @Test
     void consentGrantDeclaresNoQueryParameters() throws Exception {
         JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
         JsonNode consentGrant = openApi.path("paths").path("/api/v1/consents").path("post");
+        assertThat(consentGrant.path("responses").has("422"))
+                .as("the v1 consent grant adapter must document its not-admitted result")
+                .isTrue();
+        assertThat(consentGrant.path("responses").path("422").path("description").asText())
+                .contains("CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED");
+        assertThat(consentGrant.path("responses").has("201"))
+                .as("the v1 consent grant adapter cannot claim a durable authority-bound receipt")
+                .isFalse();
         boolean hasQuery = false;
         for (JsonNode parameter : consentGrant.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {

@@ -62,7 +62,7 @@ export interface ArtifactUploadCapability {
   readonly client: Pick<MediaOperationClient, "createUploadSession" | "uploadPart" | "completeUploadSession" | "getUploadSession">;
 }
 
-type IntakeTransfer = { readonly state: "idle" | "uploading" | "complete" | "denied" | "unknown" | "unavailable"; readonly code?: "HASHING_UNAVAILABLE"; readonly message: string };
+type IntakeTransfer = { readonly state: "idle" | "uploading" | "complete" | "denied" | "unknown" | "unavailable"; readonly code?: "HASHING_UNAVAILABLE"; readonly message: string; readonly artifactId?: string };
 type UploadInspection =
   | { readonly state: "loading" }
   | { readonly state: "observed"; readonly session: ArtifactUploadSession; readonly capability: ArtifactUploadCapability }
@@ -342,7 +342,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       const artifact = await uploadCapability.client.completeUploadSession(session, abortController.signal);
       requireCurrentAdmission();
       setCompletionReplay(undefined);
-      setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
+      setTransfer({ state: "complete", message: "Upload completion acknowledged for artifact", artifactId: artifact.artifactId });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
       try { onUploadCompleted?.(artifact, session.uploadId); } catch { /* Exact-version handoff cannot change the server receipt outcome. */ }
     } catch (error) {
@@ -576,7 +576,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       const artifact = await capability.client.completeUploadSession(session, abortController.signal);
       requireCurrentAdmission();
       setCompletionReplay(undefined);
-      setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
+      setTransfer({ state: "complete", message: "Upload completion acknowledged for artifact", artifactId: artifact.artifactId });
       if (isRecovery) {
         setRecovery({ state: "idle" });
         setLocked(false);
@@ -620,7 +620,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         return;
       }
       setCompletionReplay(undefined);
-      setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
+      setTransfer({ state: "complete", message: "Upload completion acknowledged for artifact", artifactId: artifact.artifactId });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
       try { onUploadCompleted?.(artifact, retained.session.uploadId); } catch { /* Exact-version handoff cannot change the server receipt outcome. */ }
     } catch (error) {
@@ -693,7 +693,9 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
             onClick={() => { setLocked(false); void startUpload(true); }}>
           Reconcile begin upload with same request
         </button>}
-        {transfer && <p role="status" aria-live="polite" aria-atomic="true">{transfer.message}</p>}
+        {transfer && <p role="status" aria-live="polite" aria-atomic="true">
+          {transfer.message}{transfer.artifactId && <> <code data-testid="completed-upload-artifact-id">{transfer.artifactId}</code>. Availability, rights, consent, and downstream use are not established.</>}
+        </p>}
         {selectedFile && (transfer?.state === "uploading" || transfer?.state === "complete"
           || (transfer?.state === "unknown" && acknowledgedBytes > 0)) && <>
           <p>Server-acknowledged transfer: {acknowledgedBytes} of {selectedFile.size} bytes.</p>

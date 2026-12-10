@@ -80,6 +80,22 @@ class LocalStackTest(unittest.TestCase):
         self.assertFalse(readiness["fullProductReady"])
         self.assertEqual(2, urlopen.call_count)
 
+    def test_wait_media_readiness_bounds_request_and_sleep_by_remaining_timeout(self):
+        now = [10.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with mock.patch.object(stack.time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(stack.time, "sleep", side_effect=sleep) as sleeper, \
+                mock.patch.object(stack.urllib.request, "urlopen", side_effect=stack.urllib.error.URLError("offline")) as urlopen:
+            with self.assertRaisesRegex(stack.StackError, "readiness timed out"):
+                stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=0.5)
+
+        self.assertEqual(1, urlopen.call_count)
+        self.assertEqual(0.5, urlopen.call_args.kwargs["timeout"])
+        sleeper.assert_called_once_with(0.5)
+
     def _owner_target_fixture(self, root: pathlib.Path, username: str = "media-owner"):
         state = root / "operator-state"
         owners = state / "owners"
@@ -1211,9 +1227,39 @@ class LocalStackTest(unittest.TestCase):
         self.assertIn("/run/media/ca.crt:ro", source)
         self.assertIn("trustStorePassword", source)
         self.assertIn("MEDIA_DEV_JWT_HMAC_SECRET", source)
-        self.assertIn('MEDIA_RIGHTS_DEV_ENABLED: "true"', source)
+        self.assertIn("MEDIA_DEV_IDENTITY_ENABLED: ${MEDIA_DEV_IDENTITY_ENABLED:-false}", source)
+        self.assertIn("MEDIA_DEV_JWT_HMAC_SECRET: ${MEDIA_DEV_JWT_HMAC_SECRET:-}", source)
+        self.assertIn("MEDIA_RIGHTS_DEV_ENABLED: ${MEDIA_RIGHTS_DEV_ENABLED:-false}", source)
         self.assertIn('MEDIA_JOB_DELEGATION_REQUIRED: "true"', source)
-        self.assertIn("MEDIA_OIDC_JWKS_URI: https://shared-https:9443/", source)
+        self.assertIn("MEDIA_OIDC_REQUIRED: ${MEDIA_OIDC_REQUIRED:-true}", source)
+        self.assertIn(
+            'MEDIA_OIDC_JWKS_URI: "${MEDIA_OIDC_JWKS_URI:-https://shared-https:9443/', source
+        )
+        self.assertIn("MEDIA_OIDC_TENANT_CLAIM: ${MEDIA_OIDC_TENANT_CLAIM:-tenant_id}", source)
+        self.assertIn(
+            "MEDIA_OIDC_PERMISSION_CLAIMS: ${MEDIA_OIDC_PERMISSION_CLAIMS:-realm_access.roles}", source
+        )
+        example = (STACK_PATH.parents[2] / ".env.example").read_text()
+        for key in (
+            "WORKSPACE_OIDC_ISSUER",
+            "WORKSPACE_OIDC_JWKS_URL",
+            "WORKSPACE_OIDC_AUDIENCE",
+            "VITE_MEDIA_OIDC_ISSUER",
+            "VITE_MEDIA_OIDC_CLIENT_ID",
+            "MEDIA_OIDC_ISSUER",
+            "MEDIA_OIDC_AUDIENCE",
+            "MEDIA_OIDC_REQUIRED",
+            "MEDIA_OIDC_JWKS_URI",
+            "MEDIA_OIDC_TENANT_CLAIM",
+            "MEDIA_OIDC_PERMISSION_CLAIMS",
+            "MEDIA_DEV_IDENTITY_ENABLED",
+            "MEDIA_DEV_JWT_HMAC_SECRET",
+            "MEDIA_RIGHTS_DEV_ENABLED",
+        ):
+            self.assertRegex(example, rf"(?m)^{key}=.*$")
+        self.assertRegex(example, r"(?m)^MEDIA_DEV_IDENTITY_ENABLED=false$")
+        self.assertRegex(example, r"(?m)^MEDIA_DEV_JWT_HMAC_SECRET=$")
+        self.assertRegex(example, r"(?m)^MEDIA_RIGHTS_DEV_ENABLED=false$")
         self.assertNotIn("MEDIA_OIDC_JWKS_URI: http://keycloak", source)
         self.assertIn("MEDIA_TIMELINE_DB_URL", source)
         self.assertIn("media-dev-entrypoint", source)

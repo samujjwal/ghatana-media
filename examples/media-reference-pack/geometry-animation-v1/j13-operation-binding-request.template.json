@@ -1,0 +1,15 @@
+{
+  "requestId": "REPLACE_WITH_NEW_REQUEST_ID",
+  "projectRevision": {
+    "projectId": "REPLACE_WITH_SERVER_ISSUED_PROJECT_ID",
+    "revisionId": "REPLACE_WITH_CURRENT_HEAD_REVISION_ID"
+  },
+  "rigSpec": {
+    "artifactId": "REPLACE_WITH_OWNER_REGISTERED_RIG_SPEC_ARTIFACT_ID",
+    "versionId": "REPLACE_WITH_OWNER_REGISTERED_OPAQUE_RIG_SPEC_VERSION_ID"
+  },
+  "animationIntent": "Animate the supplied rig using its exact registered keyframes.",
+  "encoder": {
+    "crf": 14
+  }
+}

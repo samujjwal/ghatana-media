@@ -276,12 +276,9 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
             </section>}
             {!reviewed.stale && reviewed.draft.state === "PENDING" && <button type="button" onClick={() => void confirm(draft)} disabled={busy}>Confirm replay</button>}
             {reviewed.draft.state === "OUTCOME_UNKNOWN" && <p data-testid="offline-reconciliation">{
-              reviewed.reconciliation === "NOT_APPLIED_CONFIRMED" ? "The head still equals the base, so the earlier request did not commit."
-                : reviewed.reconciliation === "APPLIED_CONFIRMED" ? `The host receipt confirms the original request in revision ${reviewed.appliedRevisionId}.`
+              reviewed.reconciliation === "APPLIED_CONFIRMED" ? `The host receipt confirms the original request in revision ${reviewed.appliedRevisionId}.`
                 : reviewed.reconciliation === "IDEMPOTENCY_CONFLICT" ? "The host has bound this request ID to a different edit. Your original draft is still on this device."
-                : "The head moved. Keep this draft until the host can confirm the original request outcome."}</p>}
-            {reviewed.reconciliation === "NOT_APPLIED_CONFIRMED" && <button type="button" disabled={busy}
-              onClick={() => void act(() => controller!.rearmUnknown(reviewed), "Draft re-armed with the same requestId. Review again to replay.").then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Retry same requestId</button>}
+                : "The host has not confirmed the exact request receipt. The current head is comparison context only; keep this draft unresolved."}</p>}
             {reviewed.reconciliation === "APPLIED_CONFIRMED" && <button type="button" disabled={busy}
               onClick={() => void act(() => controller!.acknowledgeApplied(reviewed), "Removed the local draft after verifying the host receipt.").then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Confirm receipt and remove local draft</button>}
             <button type="button" onClick={() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; })} disabled={busy}>Close review</button>

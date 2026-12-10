@@ -111,6 +111,33 @@ pdp1ResultEvidence:
       typedObservationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerTypedObservationContracts/records/@id=media.observation-contract.job-status-seven-dimension.v1
       exactJoin: Query jobId equals the exact logicalJobId returned by the preceding submit-render step; status and output lineage are separate observations and no job-to-output production relation is inferred.
       unknownDisposition: Missing, stale, denied, unavailable, or UNKNOWN_OBSERVATION status remains UNKNOWN and does not imply output identity, export success, or delivery.
+devOnlyEngineeringBinding:
+  status: SOURCE_DEFINED_LOCAL_ENGINEERING_PATH; NOT_P1_RESULT_OR_PDP3_ACCEPTANCE
+  decisionRef: .product-experience/decision-log.md#PXD-297
+  route: POST /dev/v1/rigs/operation-bindings
+  engineRef: modules/production/spatial/src/main/java/com/ghatana/media/production/spatial/SpatialRigEngine.java
+  stageOperationRefs:
+    - media.operation.capability.media-animation-3d
+    - media.operation.capability.media-animation-output-output-composited-video
+    - media.operation.spatial-export.execute.v1
+  stageOutputSlots:
+    - stage: media.operation.capability.media-animation-3d
+      slot: scene
+      mediaType: application/json
+    - stage: media.operation.capability.media-animation-output-output-composited-video
+      slot: video
+      mediaType: video/mp4
+    - stage: media.operation.spatial-export.execute.v1
+      slot: glb
+      mediaType: model/gltf-binary
+  supportingArtifacts:
+    - media.dev.j13.rig-scene-descriptor.v1
+    - media.dev.rig-manifest.v1
+  authorityBoundary: Exact current DEV project/revision/source versions, tenant/workspace, and source-rights checks are still required by the host; TEST fixtures are not owner authority.
+  resultBoundary: Local derived plan/profile identities and registered DEV output versions do not satisfy the P1 spatial-export receipt/conversion-report result or the J-13 terminal-success join.
+  admission: NOT_ADMITTED
+  qualification: NOT_EVALUATED
+  journeyActionMapping: unchanged; the local engineering path is not a recorder-specific submit-render adapter and does not alter the existing P3 action binding.
 preconditions:
   - Scene/rig assets, coordinate convention, rights, and supported interchange
     subset are identified.

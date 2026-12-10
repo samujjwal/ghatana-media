@@ -7,6 +7,8 @@ import type {
 } from "@audio-video/client/dev-project-timeline";
 import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-client";
 
+const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
+
 export interface MediaStudioProjectWorkspaceProps {
   readonly client: DevProjectTimelineWorkspacePort;
   readonly accessToken: string | null;
@@ -91,10 +93,10 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
           </button>
         </header>
         <p>Current head: {project.headRevisionId}</p>
-        <p>Read back exact revision: {revision.revisionId}</p>
+        <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
         {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
         <DevProjectTimelineWorkspaceScreen client={client} outputs={outputs} project={project} revision={revision}
-          onRevisionObserved={onRevisionObserved} />
+          onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
       </>}
   </section>;
 }

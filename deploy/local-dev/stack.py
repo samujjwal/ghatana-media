@@ -1433,9 +1433,12 @@ def _parse_media_readiness_response(status_code: int, body: bytes) -> dict | Non
 
 def _wait_media_readiness(url: str, *, timeout: int = 180) -> dict:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
+            with urllib.request.urlopen(url, timeout=min(2, remaining)) as response:
                 body = response.read(65_537)
                 if len(body) > 65_536:
                     raise StackError("Media readiness response exceeded its size limit")
@@ -1447,7 +1450,9 @@ def _wait_media_readiness(url: str, *, timeout: int = 180) -> dict:
                 raise StackError(f"Media readiness endpoint returned HTTP {error.code}") from error
         except (OSError, TimeoutError, urllib.error.URLError):
             pass
-        time.sleep(1)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(1, remaining))
     raise StackError(f"local service readiness timed out: {urllib.parse.urlsplit(url).netloc}")
 
 

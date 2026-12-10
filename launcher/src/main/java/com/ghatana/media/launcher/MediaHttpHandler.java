@@ -203,7 +203,8 @@ public final class MediaHttpHandler implements HttpHandler {
             MediaRuntime runtime, MediaDevProjectTimelineRuntime devProjectTimeline) {
         return devProjectTimeline == null ? null : new MediaDevProjectRenderRuntime(runtime, devProjectTimeline,
                 MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                MediaDevProjectRenderRuntime.mp4RendererFrom(System.getenv()));
+                MediaDevProjectRenderRuntime.mp4RendererFrom(System.getenv(),
+                        runtime.config().renderMaxStagingBytes()));
     }
 
     MediaHttpHandler(MediaRuntime runtime, MediaConsentAdministration consentAdministration,
@@ -491,7 +492,8 @@ public final class MediaHttpHandler implements HttpHandler {
     /** Installs the optional DEV_ONLY deterministic 3D rig render routes (J-13). */
     MediaHttpHandler withDevRig(MediaDevRigRuntime rigRuntime) {
         this.devRig = rigRuntime == null ? null
-                : new MediaDevRigRoutes(rigRuntime, runtime, this::simulationRegistrationContext,
+                : new MediaDevRigRoutes(rigRuntime, runtime, devProjectTimeline,
+                        this::simulationRegistrationContext,
                         this::simulationReadWorkspace);
         return this;
     }
@@ -499,7 +501,8 @@ public final class MediaHttpHandler implements HttpHandler {
     /** Installs the optional DEV_ONLY deterministic 2D animation render routes (J-12). */
     MediaHttpHandler withDevAnimation(MediaDevAnimationRuntime animationRuntime) {
         this.devAnimation = animationRuntime == null ? null
-                : new MediaDevAnimationRoutes(animationRuntime, runtime, this::simulationRegistrationContext);
+                : new MediaDevAnimationRoutes(animationRuntime, runtime, devProjectTimeline,
+                        this::simulationRegistrationContext);
         return this;
     }
 
@@ -570,7 +573,7 @@ public final class MediaHttpHandler implements HttpHandler {
             }
 
             if ("/api/v1/consents".equals(path)) {
-                if ("POST".equals(method)) grantConsent(exchange, tenantId, principalId);
+                if ("POST".equals(method)) rejectV1ConsentGrant(exchange);
                 else if ("GET".equals(method)) listConsents(exchange, tenantId, principalId);
                 else methodNotAllowed(exchange, "GET, POST");
                 return;
@@ -610,6 +613,10 @@ public final class MediaHttpHandler implements HttpHandler {
                 var result = runtime.nativeLifecycleFeed().readTerminalJob(
                         nativeLifecycleScope(exchange,
                                 MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK), ref);
+                if (!result.value().terminal()) {
+                    throw new FeedException(Failure.UNAVAILABLE,
+                            "canonical lifecycle job is not currently terminal");
+                }
                 Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("authorityRef", result.authorityRef());
                 payload.put("aggregateRef", result.value().aggregateRef());
@@ -629,7 +636,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     throw new IllegalArgumentException("consentId must contain between 1 and 255 characters");
                 }
                 if ("GET".equals(method)) readConsent(exchange, tenantId, principalId, consentId);
-                else if ("DELETE".equals(method)) revokeConsent(exchange, tenantId, principalId, consentId);
+                else if ("DELETE".equals(method)) rejectV1ConsentRevoke(exchange);
                 else methodNotAllowed(exchange, "GET, DELETE");
                 return;
             }
@@ -791,6 +798,13 @@ public final class MediaHttpHandler implements HttpHandler {
                     "A different cancellation request already owns this job; inspect the durable job state");
         } catch (MediaJobListUnavailableException failure) {
             error(exchange, 503, "UNAVAILABLE", "Media job-list store is unavailable");
+        } catch (MediaSharedJobReconciliationPolicy.DeniedException failure) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "ACCESS_DENIED",
+                    "Current policy does not authorize this job reconciliation");
+        } catch (MediaSharedJobReconciliationPolicy.UnavailableException failure) {
+            error(exchange, 503, "UNAVAILABLE",
+                    "Current job reconciliation authority could not be verified");
         } catch (FeedException failure) {
             nativeLifecycleFailure(exchange, failure);
         } catch (SecurityException failure) {
@@ -807,29 +821,19 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private void grantConsent(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+    private void rejectV1ConsentGrant(HttpExchange exchange) throws IOException {
         rejectQuery(exchange);
-        MediaConsentAdministration administration = requireConsentAdministration();
-        ConsentGrantBody body;
         try {
-            body = mapper.readValue(
+            mapper.readValue(
                     boundedBody(exchange, runtime.config().maximumBodyBytes()), ConsentGrantBody.class);
         } catch (Exception invalidBody) {
             throw new IllegalArgumentException("Consent grant body is invalid", invalidBody);
         }
-        String correlationId = optionalHeader(
-                exchange, "X-Correlation-Id", UUID.randomUUID().toString());
-        MediaConsentAdministration.ConsentRecord record = administration.grant(
-                new MediaConsentAdministration.GrantRequest(
-                        tenantId,
-                        principalId,
-                        correlationId,
-                        body.purposes(),
-                        body.allowedRegions(),
-                        body.externalProcessingAllowed(),
-                        body.biometricProcessingAllowed(),
-                        body.expiresAt()));
-        json(exchange, 201, record);
+        error(exchange, 422, "CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED",
+                "The v1 consent grant route lacks the request identity and current authority required for a durable grant",
+                false, Map.of(
+                        "routeDisposition", "V1_ADAPTER_NOT_ADMITTED",
+                        "effectDisposition", "NO_EFFECT"));
     }
 
     /**
@@ -1671,17 +1675,14 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 200, record.orElseThrow());
     }
 
-    private void revokeConsent(HttpExchange exchange, String tenantId, String principalId, String consentId)
-            throws IOException {
+    private void rejectV1ConsentRevoke(HttpExchange exchange) throws IOException {
         rejectQuery(exchange);
-        MediaConsentAdministration administration = requireConsentAdministration();
-        String correlationId = requiredCorrelationHeader(exchange);
-        var record = administration.revoke(tenantId, principalId, consentId, correlationId);
-        if (record.isEmpty()) {
-            error(exchange, 404, "CONSENT_NOT_FOUND", "Media consent not found");
-            return;
-        }
-        json(exchange, 200, record.orElseThrow());
+        requiredCorrelationHeader(exchange);
+        error(exchange, 422, "CONSENT_REVOKE_REJECT_BEFORE_EFFECT",
+                "The v1 consent revoke route lacks the exact target scope, confirmation, and current authority required for revocation",
+                false, Map.of(
+                        "routeDisposition", "REJECT_BEFORE_EFFECT",
+                        "effectDisposition", "NO_EFFECT"));
     }
 
     private void beginUpload(HttpExchange exchange, String tenantId, String principalId) throws IOException {
@@ -1848,16 +1849,6 @@ public final class MediaHttpHandler implements HttpHandler {
         rejectQuery(exchange);
         byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
-        boolean transcodeTarget;
-        try {
-            transcodeTarget = MediaCanonicalJobSubmitRequest.targetsTranscodeOperation(body);
-        } catch (Exception invalidSelector) {
-            throw new IllegalArgumentException("Canonical job request body is invalid", invalidSelector);
-        }
-        if (transcodeTarget) {
-            submitCanonicalTranscodeJob(exchange, tenantId, principal, body);
-            return;
-        }
         MediaCanonicalJobSubmitRequest request;
         try {
             request = MediaCanonicalJobSubmitRequest.parse(body, mapper, tenantId);
@@ -1869,11 +1860,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 request, principal, devProjectTimeline, devCompositeRuntime,
                 selectedWorkspacePreference(tenantId, principal.principalId()),
                 userBearer == null ? null : userBearer.token());
+        try {
+            validateCanonicalRenderSubmitResponse(request, principal, response);
+        } catch (IllegalStateException invalidResponse) {
+            response = canonicalRenderUnknownSubmitResponse(request, principal);
+        }
         if (response == null || !(response.get("outcome") instanceof String outcome)) {
             throw new IllegalStateException("Canonical job submit returned no outcome");
-        }
-        if ("REQUEST_ACKNOWLEDGED".equals(outcome)) {
-            validateCanonicalRenderAdmissionAcknowledgment(request, principal, response);
         }
         int status = switch (outcome) {
             case "REQUEST_ACKNOWLEDGED" -> 202;
@@ -1888,6 +1881,21 @@ public final class MediaHttpHandler implements HttpHandler {
             operationStatusHeaders(exchange, "/api/v2/jobs/" + jobId);
         }
         json(exchange, status, response);
+    }
+
+    private Map<String, Object> canonicalRenderUnknownSubmitResponse(
+            MediaCanonicalJobSubmitRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+        String fingerprint = MediaRuntime.canonicalRenderSubmissionFingerprint(
+                request.canonicalRequest(), request.directRequestFields(), principal);
+        return Map.of(
+                "outcome", "UNKNOWN_OUTCOME",
+                "operationRef", "media.operation.job.submit.v1",
+                "operationVersion", 1,
+                "requestId", request.requestId(),
+                "requestFingerprint", fingerprint,
+                "observedAt", Instant.now().toString(),
+                "uncertaintyReason", "submit response could not be verified; replay the identical requestId");
     }
 
     private void submitCanonicalTranscodeJob(
@@ -2116,6 +2124,52 @@ public final class MediaHttpHandler implements HttpHandler {
         requireAcknowledgmentTimestamp(observation.get("observedAt"), "receipt observation observedAt");
     }
 
+    /** Validates each exact source-defined submit-render result before HTTP status mapping or disclosure. */
+    static void validateCanonicalRenderSubmitResponse(
+            MediaCanonicalJobSubmitRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal,
+            Map<String, Object> response) {
+        if (request == null || principal == null || response == null) {
+            throw invalidCanonicalRenderAcknowledgment("request identity or response is missing");
+        }
+        Object outcome = response.get("outcome");
+        if ("REQUEST_ACKNOWLEDGED".equals(outcome)) {
+            validateCanonicalRenderAdmissionAcknowledgment(request, principal, response);
+            return;
+        }
+
+        String expectedFingerprint = MediaRuntime.canonicalRenderSubmissionFingerprint(
+                request.canonicalRequest(), request.directRequestFields(), principal);
+        requireAcknowledgmentConstant(response, "operationRef", "media.operation.job.submit.v1");
+        requireAcknowledgmentInteger(response, "operationVersion", 1);
+        requireAcknowledgmentEqual(response.get("requestId"), request.requestId(), "requestId");
+        requireAcknowledgmentEqual(response.get("requestFingerprint"), expectedFingerprint, "requestFingerprint");
+        requireAcknowledgmentTimestamp(response.get("observedAt"), "observedAt");
+
+        if ("REJECTED".equals(outcome)) {
+            requireExactAcknowledgmentKeys(response, Set.of(
+                    "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint",
+                    "observedAt", "error"), "rejected submit result");
+            Map<?, ?> error = acknowledgmentObject(response.get("error"), "error");
+            if (!Set.of(Set.of("code"), Set.of("code", "message")).contains(error.keySet())) {
+                throw invalidCanonicalRenderAcknowledgment("error fields do not match the closed result schema");
+            }
+            acknowledgmentText(error.get("code"), "error.code", null, 128);
+            if (error.containsKey("message")) {
+                acknowledgmentText(error.get("message"), "error.message", null, 512);
+            }
+            return;
+        }
+        if ("UNKNOWN_OUTCOME".equals(outcome)) {
+            requireExactAcknowledgmentKeys(response, Set.of(
+                    "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint",
+                    "observedAt", "uncertaintyReason"), "unknown submit result");
+            acknowledgmentText(response.get("uncertaintyReason"), "uncertaintyReason", null, 256);
+            return;
+        }
+        throw invalidCanonicalRenderAcknowledgment("outcome is unsupported");
+    }
+
     private static void requireExactAcknowledgmentKeys(Map<?, ?> value, Set<String> expected, String field) {
         if (!expected.equals(value.keySet())) {
             throw invalidCanonicalRenderAcknowledgment(field + " fields do not match the closed PDP-1 schema");
@@ -2210,8 +2264,18 @@ public final class MediaHttpHandler implements HttpHandler {
         }
 
         Optional<RecorderRenderResult> publishedRenderResult = Optional.empty();
+        Optional<Map<String, Object>> devJ13RigResult = Optional.empty();
         Instant observedAt = Instant.now();
-        if (job.jobType() == JobType.RENDER && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED) {
+        boolean completedRender = job.jobType() == JobType.RENDER
+                && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED;
+        if (completedRender && com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationSubmissionSnapshot
+                .SPATIAL_EXPORT_OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
+            devJ13RigResult = runtime.verifiedDevJ13RigOperationResult(job);
+            if (devJ13RigResult.isEmpty()) {
+                json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+                return;
+            }
+        } else if (completedRender) {
             MediaRuntime.RecorderRenderReadback readback = runtime.readRecorderRenderResult(jobId, authenticated);
             observedAt = readback.observedAt();
             if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.UNKNOWN) {
@@ -2234,8 +2298,9 @@ public final class MediaHttpHandler implements HttpHandler {
 
         final Map<String, Object> response;
         try {
-            Map<String, Object> jobProjection = inspectJobProjection(job, publishedRenderResult);
-            Map<String, Object> statusMapping = inspectJobStatusMapping(job, publishedRenderResult.isPresent());
+            Map<String, Object> jobProjection = inspectJobProjection(job, publishedRenderResult, devJ13RigResult);
+            Map<String, Object> statusMapping = inspectJobStatusMapping(job, publishedRenderResult.isPresent(),
+                    devJ13RigResult.isPresent());
             response = inspectJobObserved(authenticated, job, jobProjection, statusMapping, observedAt);
         } catch (RuntimeException invalidOrUnavailableProjection) {
             json(exchange, 200, inspectJobUnavailable(authenticated, Instant.now()));
@@ -2245,7 +2310,8 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private Map<String, Object> inspectJobProjection(
-            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult) throws IOException {
+            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult,
+            java.util.Optional<Map<String, Object>> devJ13RigResult) throws IOException {
         Map<String, Object> projection = new java.util.LinkedHashMap<>();
         projection.put("jobId", job.jobId());
         projection.put("requestId", job.requestId());
@@ -2258,7 +2324,7 @@ public final class MediaHttpHandler implements HttpHandler {
         projection.put("createdAt", canonicalReadDateTime(job.createdAt()));
         projection.put("startedAt", job.startedAt() == null ? null : canonicalReadDateTime(job.startedAt()));
         projection.put("completedAt", job.completedAt() == null ? null : canonicalReadDateTime(job.completedAt()));
-        projection.put("result", inspectJobResult(job, publishedRenderResult));
+        projection.put("result", inspectJobResult(job, publishedRenderResult, devJ13RigResult));
         projection.put("failureCode", job.failureCode().isBlank() ? null : job.failureCode());
         projection.put("version", job.version());
         projection.put("requestFingerprint", canonicalRequestFingerprint(job.requestFingerprint()));
@@ -2266,8 +2332,14 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private Map<String, Object> inspectJobResult(
-            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult) throws IOException {
+            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult,
+            java.util.Optional<Map<String, Object>> devJ13RigResult) throws IOException {
         if (job.jobType() == JobType.RENDER) {
+            if (devJ13RigResult.isPresent()) {
+                return Map.of("disposition", "DEV_ONLY_RESULT_OBSERVED",
+                        "outputVersionRefs", job.result().get("outputVersionRefs"),
+                        "j13RigRenderResult", devJ13RigResult.get());
+            }
             if (publishedRenderResult.isEmpty()) {
                 if (job.result().isEmpty()) return Map.of("disposition", "RESULT_NOT_PRESENT");
                 return Map.of(
@@ -2325,7 +2397,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 "result", Map.of("kind", "DELIVERY_PACKAGE", "artifactVersionRef", outputRef)));
     }
 
-    private Map<String, Object> inspectJobStatusMapping(ProcessingJob job, boolean published) {
+    private Map<String, Object> inspectJobStatusMapping(ProcessingJob job, boolean published, boolean devJ13Observed) {
         String status = job.status().name();
         String finality;
         String disposition;
@@ -2349,7 +2421,11 @@ public final class MediaHttpHandler implements HttpHandler {
                 reason = "Both source and PDP-1 explicitly preserve uncertainty that an external effect may have occurred without a known result; this does not establish completion, failure, replay safety, or provider reconciliation.";
             }
             case COMPLETED -> {
-                if (published) {
+                if (devJ13Observed) {
+                    finality = "DEV_ONLY_RESULT_OBSERVED";
+                    disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                    reason = "The exact J13 rig output identities and stored bytes were verified for a DEV_ONLY job; this does not establish owner admission, P1 completion, or qualification.";
+                } else if (published) {
                     finality = "PUBLISHED";
                     disposition = "EXACT_CANONICAL_STATE";
                     canonicalStateRef = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED";
@@ -3122,6 +3198,35 @@ public final class MediaHttpHandler implements HttpHandler {
                         MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE,
                         allowed.membership().membershipRevision(), allowed.membership().checkedAt(),
                         allowed.membership().membershipExpiresAt()), result);
+        if (authorized instanceof ProjectListObserved) {
+            // Membership can be revoked while the snapshot and per-project policy decisions are being read.
+            // Re-resolve immediately before releasing rows or a continuation cursor, and keep the page bound
+            // to the same revision that the store used in its query fingerprint.
+            MediaSharedWorkspaceMembership.DirectResolutionResult releaseResolution;
+            try {
+                releaseResolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                        exchange, selectedWorkspace.orElseThrow());
+            } catch (RuntimeException unavailable) {
+                json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+                return;
+            }
+            if (releaseResolution instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
+                runtime.recordDeniedRequest();
+                error(exchange, 403, "ACCESS_DENIED", "Shared denied current workspace membership");
+                return;
+            }
+            if (!(releaseResolution instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed current)
+                    || !current.membership().consumeForProjectList(requestIdentity.identity(),
+                            selectedWorkspace.orElseThrow(), requestIdentity.identityEpoch())) {
+                json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+                return;
+            }
+            if (!allowed.membership().membershipRevision().equals(current.membership().membershipRevision())) {
+                runtime.recordDeniedRequest();
+                error(exchange, 403, "ACCESS_DENIED", "Shared membership changed while observing the project page");
+                return;
+            }
+        }
         json(exchange, 200, projectListView(authorized));
     }
 

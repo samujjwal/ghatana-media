@@ -1,11 +1,22 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.production.spatial.SpatialRigEngine;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -17,6 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -64,6 +76,11 @@ class MediaDevRigHttpTest {
     private static Path ffmpeg;
     private static Path ffprobe;
     private static Path root;
+
+    private final Map<String, String> preparedBodies = new ConcurrentHashMap<>();
+    private final Set<String> rigSpecFixtureArtifactIds = ConcurrentHashMap.newKeySet();
+    private MediaRuntime bodyRuntime;
+    private MediaDevProjectTimelineRuntime bodyProjects;
 
     private record RightsBinding(String versionId, String sha256) { }
 
@@ -188,6 +205,100 @@ class MediaDevRigHttpTest {
                     null, OWNER, PERMISSIONS);
             assertThat(rejectedGlbLineage.statusCode()).as(rejectedGlbLineage.body()).isEqualTo(422);
             assertThat(rejectedGlbLineage.body()).contains("RIG_MANIFEST_INVALID");
+            assertThat(manifest.get("sourceOperationReferences")).asList()
+                    .contains(Map.of("role", "scene", "operationRef", MediaDevRigRuntime.SOURCE_SCENE_OPERATION_REF,
+                            "operationVersion", 1, "bindingDisposition", "SOURCE_REFERENCE_ONLY",
+                            "executionAdmission", "NOT_ADMITTED"))
+                    .contains(Map.of("role", "video", "operationRef", MediaDevRigRuntime.SOURCE_VIDEO_OPERATION_REF,
+                            "operationVersion", 1, "bindingDisposition", "SOURCE_REFERENCE_ONLY",
+                            "executionAdmission", "NOT_ADMITTED"))
+                    .contains(Map.of("role", "glb", "operationRef", MediaDevRigRuntime.SOURCE_GLB_OPERATION_REF,
+                            "operationVersion", 1, "bindingDisposition", "SOURCE_REFERENCE_ONLY",
+                            "executionAdmission", "NOT_ADMITTED"));
+            assertThat(object(manifest.get("localPlanBinding")))
+                    .containsEntry("schemaRef", MediaDevRigSpec.SCHEMA)
+                    .containsEntry("planIssuanceDisposition", "DEV_ONLY_DERIVED_FROM_REGISTERED_SPEC_NOT_P1_VERSIONED")
+                    .containsEntry("scope", "DEV_ONLY");
+            assertThat(object(manifest.get("coordinateProfileBinding")))
+                    .containsEntry("profileRef", MediaDevRigSpec.FRAME_REF)
+                    .containsEntry("profileVersionRef", MediaDevRigSpec.FRAME_VERSION)
+                    .containsEntry("versionedProfileRef", "urn:media:frame:glb@v1");
+            assertThat(object(manifest.get("coordinateFrame")))
+                    .containsEntry("frameRef", MediaDevRigSpec.FRAME_REF)
+                    .containsEntry("frameVersionRef", MediaDevRigSpec.FRAME_VERSION)
+                    .containsEntry("handedness", "RIGHT_HANDED")
+                    .containsEntry("axisDirections", List.of("POS_X", "POS_Y", "POS_Z"))
+                    .containsEntry("upAxis", "Y")
+                    .containsEntry("positionUnitRef", SpatialRigEngine.GLB_METRE_UNIT_REF)
+                    .containsEntry("orientationUnitRef", SpatialRigEngine.GLB_QUATERNION_UNIT_REF);
+            assertThat(object(manifest.get("coordinateProfileBinding")))
+                    .containsEntry("glbTimeEncoding", "FLOAT32_SECONDS")
+                    .containsEntry("glbLossDisposition", "FLOAT32_APPROXIMATION");
+            String requestFingerprint = (String) manifest.get("requestFingerprint");
+            assertThat(requestFingerprint).matches("sha256:[0-9a-f]{64}");
+            assertThat(object(manifest.get("localPlanBinding")))
+                    .containsEntry("planIssuanceDisposition", "DEV_ONLY_DERIVED_FROM_REGISTERED_SPEC_NOT_P1_VERSIONED")
+                    .containsEntry("scope", "DEV_ONLY");
+            assertThat(object(manifest.get("glbExport")))
+                    .containsEntry("projectBindingStatus", "DEV_ONLY_EXACT_PROJECT_REVISION")
+                    .containsEntry("sourceProjectRevisionDisposition", "CURRENT_HEAD_RESOLVED_DEV_ONLY");
+            Map<String, Object> projectBinding = object(manifest.get("projectBinding"));
+            assertThat(projectBinding).containsEntry("bindingDisposition", "CURRENT_HEAD_RESOLVED_DEV_ONLY")
+                    .containsEntry("revisionDigestBasis", "canonical-project-revision-json-v1")
+                    .containsEntry("animationIntent", "Animate the supplied rig using its exact registered keyframes.")
+                    .containsEntry("animationIntentDigest", "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                            "Animate the supplied rig using its exact registered keyframes."
+                                    .getBytes(StandardCharsets.UTF_8)));
+            var boundRevision = bodyProjects.revision(TENANT, OWNER, (String) projectBinding.get("projectId"),
+                    (String) projectBinding.get("revisionId"));
+            Object canonicalRevision = JSON.readValue(JSON.writeValueAsBytes(boundRevision), Object.class);
+            assertThat(projectBinding.get("revisionDigest")).isEqualTo("sha256:" +
+                    MediaDevProjectRenderRuntime.sha256Hex(
+                            com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(canonicalRevision)));
+            assertThat(manifest).doesNotContainKey("canonicalOperationSnapshot")
+                    .doesNotContainKey("canonicalOperationJobDisposition")
+                    .containsEntry("p1OperationDisposition", "NOT_ADMITTED_NO_CANONICAL_JOB_OR_P1_EFFECT");
+            var wrongOperationManifest = new LinkedHashMap<>(manifest);
+            List<Object> wrongOperationReferences = new ArrayList<>();
+            wrongOperationReferences.addAll((List<?>) manifest.get("sourceOperationReferences"));
+            var wrongVideoOperation = new LinkedHashMap<>(object(wrongOperationReferences.get(1)));
+            wrongVideoOperation.put("operationRef", "media.operation.action.submit-render");
+            wrongOperationReferences.set(1, wrongVideoOperation);
+            wrongOperationManifest.put("sourceOperationReferences", wrongOperationReferences);
+            MediaArtifact reboundOperationManifest = upload(runtime, "rebound-rig-operation.json", "application/json",
+                    JSON.writeValueAsBytes(wrongOperationManifest), exactManifest.metadata());
+            var rejectedOperationBinding = send(base, "GET", RENDERS + "/" + reboundOperationManifest.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejectedOperationBinding.statusCode()).as(rejectedOperationBinding.body()).isEqualTo(422);
+            assertThat(rejectedOperationBinding.body()).contains("RIG_MANIFEST_INVALID");
+            var wrongProfileManifest = new LinkedHashMap<>(manifest);
+            var wrongCoordinateProfile = new LinkedHashMap<>(object(manifest.get("coordinateProfileBinding")));
+            wrongCoordinateProfile.put("profileVersionRef", "v2");
+            wrongProfileManifest.put("coordinateProfileBinding", wrongCoordinateProfile);
+            MediaArtifact reboundProfileManifest = upload(runtime, "rebound-rig-profile.json", "application/json",
+                    JSON.writeValueAsBytes(wrongProfileManifest), exactManifest.metadata());
+            var rejectedProfileBinding = send(base, "GET", RENDERS + "/" + reboundProfileManifest.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejectedProfileBinding.statusCode()).as(rejectedProfileBinding.body()).isEqualTo(422);
+            assertThat(rejectedProfileBinding.body()).contains("RIG_MANIFEST_INVALID");
+            var wrongOutputProfileManifest = new LinkedHashMap<>(manifest);
+            var wrongOutputProfile = new LinkedHashMap<>(object(manifest.get("profile")));
+            wrongOutputProfile.put("width", ((Number) wrongOutputProfile.get("width")).intValue() + 2);
+            wrongOutputProfileManifest.put("profile", wrongOutputProfile);
+            MediaArtifact reboundOutputProfile = upload(runtime, "rebound-rig-output-profile.json", "application/json",
+                    JSON.writeValueAsBytes(wrongOutputProfileManifest), exactManifest.metadata());
+            var rejectedOutputProfile = send(base, "GET", RENDERS + "/" + reboundOutputProfile.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejectedOutputProfile.statusCode()).as(rejectedOutputProfile.body()).isEqualTo(422);
+            assertThat(rejectedOutputProfile.body()).contains("RIG_MANIFEST_INVALID");
+            var wrongRequestFingerprintManifest = new LinkedHashMap<>(manifest);
+            wrongRequestFingerprintManifest.put("requestFingerprint", "sha256:" + "0".repeat(64));
+            MediaArtifact reboundRequestFingerprint = upload(runtime, "rebound-rig-request-fingerprint.json",
+                    "application/json", JSON.writeValueAsBytes(wrongRequestFingerprintManifest), exactManifest.metadata());
+            var rejectedRequestFingerprint = send(base, "GET", RENDERS + "/" + reboundRequestFingerprint.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejectedRequestFingerprint.statusCode()).as(rejectedRequestFingerprint.body()).isEqualTo(422);
+            assertThat(rejectedRequestFingerprint.body()).contains("RIG_MANIFEST_INVALID");
             List<?> frames = (List<?>) manifest.get("frames");
             assertThat(frames).hasSize(24);
             assertThat(object(manifest.get("verification"))).containsEntry("ptsExact", true).containsEntry("frameCount", 24)
@@ -237,6 +348,13 @@ class MediaDevRigHttpTest {
             assertThat(reused.statusCode()).as(reused.body()).isEqualTo(409);
             assertThat(reused.body()).contains("RIG_REQUEST_ID_REUSED");
             assertThat(send(base, "POST", RENDERS, body("rig-1", spec(s -> { }), 20), OWNER, PERMISSIONS).statusCode()).isEqualTo(409);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> unsupportedAnimationIntent = JSON.readValue(
+                    body("rig-unknown-field", spec(s -> { }), 14), Map.class);
+            unsupportedAnimationIntent.put("unexpected", "unknown");
+            HttpResponse<String> rejectedUnknownField = send(base, "POST", RENDERS,
+                    JSON.writeValueAsString(unsupportedAnimationIntent), OWNER, PERMISSIONS);
+            assertThat(rejectedUnknownField.statusCode()).as(rejectedUnknownField.body()).isEqualTo(422);
             assertThat(artifactCount(runtime)).isEqualTo(count);
 
             HttpResponse<String> reopened = send(base, "GET", RENDERS + "/" + view.get("renderId"), null, OWNER, PERMISSIONS);
@@ -246,6 +364,338 @@ class MediaDevRigHttpTest {
             assertThat(send(base, "GET", "/dev/v1/rigs/status", null, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
             assertThat(send(base, "POST", RENDERS, body("rig-3", spec(s -> { }), 14), OWNER, Set.of("media:project:dev:write"))
                     .statusCode()).as("artifact permissions are required").isEqualTo(403);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void canonicalOperationBindingFailsClosedWithoutDurableJobStoreBeforeRegisteringOutputs() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String request = operationBindingBody("rig-canonical-no-store", spec(s -> { }), 14);
+            int before = artifactCount(runtime);
+            HttpResponse<String> noArtifactRead = send(base(server), "POST", MediaDevRigRoutes.OPERATION_BINDINGS,
+                    request, OWNER, Set.of("media:project:dev:write"));
+            assertThat(noArtifactRead.statusCode()).as(noArtifactRead.body()).isEqualTo(403);
+            assertThat(noArtifactRead.body()).contains("ARTIFACT_PERMISSION_REQUIRED");
+            HttpResponse<String> response = send(base(server), "POST", MediaDevRigRoutes.OPERATION_BINDINGS,
+                    request, OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            assertThat(object(read(response.body()).get("error")))
+                    .containsEntry("code", "RIG_CANONICAL_JOB_UNAVAILABLE");
+            assertThat(artifactCount(runtime)).as("a non-durable test store cannot start or register canonical output")
+                    .isEqualTo(before);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void projectHeadAdvanceDuringRenderBlocksBeforeFirstOutputRegistration() throws Exception {
+        Path originalFfmpeg = ffmpeg;
+        Path encoderStarted = root.resolve("rig-project-head-revalidation.started");
+        Path releaseEncoder = root.resolve("rig-project-head-revalidation.release");
+        ffmpeg = barrierFirstInvocationFfmpeg("rig-project-head-revalidation-ffmpeg", encoderStarted, releaseEncoder);
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        CompletableFuture<HttpResponse<String>> pending = null;
+        try {
+            String requestBody = body("rig-project-head-advance-during-render", spec(ignored -> { }), 14);
+            Map<String, Object> parsedBody = read(requestBody);
+            Map<String, Object> projectRevision = object(parsedBody.get("projectRevision"));
+            String projectId = (String) projectRevision.get("projectId");
+            String revisionId = (String) projectRevision.get("revisionId");
+            var initialRevision = bodyProjects.revision(TENANT, OWNER, projectId, revisionId);
+            String timelineId = initialRevision.timelines().getFirst().timelineId();
+            int artifactsBeforeRender = artifactCount(runtime);
+
+            pending = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return send(base(server), "POST", RENDERS, requestBody, OWNER, PERMISSIONS);
+                } catch (Exception failure) {
+                    throw new RuntimeException(failure);
+                }
+            });
+            awaitFile(encoderStarted);
+            bodyProjects.editTimeline(TENANT, OWNER, projectId, timelineId, revisionId,
+                    List.of(new ProjectTimelineEngine.AddScene(new Scene("concurrent-head", 1))),
+                    "rig-project-head-advance-edit");
+            Files.write(releaseEncoder, new byte[0]);
+
+            HttpResponse<String> response = pending.get(45, TimeUnit.SECONDS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(409);
+            assertThat(response.body()).contains("RIG_PROJECT_REVISION_STALE");
+            assertThat(artifactCount(runtime)).as("a head change before registration creates no output artifacts")
+                    .isEqualTo(artifactsBeforeRender);
+        } finally {
+            Files.write(releaseEncoder, new byte[0]);
+            server.stop(0);
+            runtime.close();
+            ffmpeg = originalFfmpeg;
+        }
+    }
+
+    @Test
+    void canonicalOperationRevalidatesProjectHeadBeforeDurableJobCreation() throws Exception {
+        MediaRuntime runtime = runtime();
+        try {
+            Map<String, Object> spec = arm();
+            MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(TENANT, spec);
+            String intent = "Animate the supplied rig using its exact registered keyframes.";
+            String intentDigest = "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                    intent.getBytes(StandardCharsets.UTF_8));
+            var rigSpec = new MediaDevRigRuntime.ExactSourceVersion(TENANT, "j13-prejob-rig-spec",
+                    "j13-prejob-rig-version-v1", parsed.specSha256(), "application/json", 1024);
+            var binding = new MediaDevRigRuntime.ProjectBinding(TENANT, "j13-prejob-project",
+                    "j13-prejob-revision-v1", "sha256:" + "d".repeat(64), intent, intentDigest,
+                    rigSpec, List.of(rigSpec));
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+            String requestId = "j13-prejob-head-revalidation";
+            var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, OWNER, java.time.Instant.now(),
+                            com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED),
+                    workspaceId, requestId, scope ->
+                            new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER, workspaceId, scope,
+                                    MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                    null, null, null, null));
+            AtomicBoolean revalidated = new AtomicBoolean();
+            var request = new MediaDevRigRuntime.RenderRequest(requestId, spec, 14, binding, null, expected -> {
+                revalidated.set(true);
+                throw new MediaDevRigRuntime.RigRefusedException(409, "RIG_PROJECT_REVISION_STALE",
+                        "the requested project revision is no longer current", Map.of());
+            });
+            int artifactsBefore = artifactCount(runtime);
+
+            assertThatThrownBy(() -> rig(runtime).bindCanonicalOperation(context, request))
+                    .isInstanceOfSatisfying(MediaDevRigRuntime.RigRefusedException.class, refusal ->
+                            assertThat(refusal.code()).isEqualTo("RIG_PROJECT_REVISION_STALE"));
+            assertThat(revalidated).isTrue();
+            assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void canonicalOperationSnapshotBindsExactDevPlanProfilesAndDistinctStageOutputs() throws Exception {
+        MediaRuntime runtime = runtime();
+        try {
+            Map<String, Object> spec = arm();
+            spec.put("floor", map("y", -0.4, "halfExtent", 2.0, "tiles", 4, "colorA", "#808080",
+                    "colorB", "#404040", "textureAssetId", "tex"));
+            spec.put("assets", List.of(map("id", "tex", "artifactId", "j13-texture-artifact",
+                    "artifactVersionId", "j13-texture-version-v7")));
+            MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(TENANT, spec);
+            String intent = "Animate the supplied rig using its exact registered keyframes.";
+            String intentDigest = "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                    intent.getBytes(StandardCharsets.UTF_8));
+            var rigSpec = new MediaDevRigRuntime.ExactSourceVersion(TENANT, "j13-rig-spec-artifact",
+                    "j13-rig-spec-version-v3", parsed.specSha256(), "application/json", 1024);
+            var texture = new MediaDevRigRuntime.ExactSourceVersion(TENANT, "j13-texture-artifact",
+                    "j13-texture-version-v7", "b".repeat(64), "image/png", 256);
+            var binding = new MediaDevRigRuntime.ProjectBinding(TENANT, "j13-project", "j13-revision-v5",
+                    "sha256:" + "a".repeat(64), intent, intentDigest, rigSpec, List.of(rigSpec, texture));
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+            var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, OWNER, java.time.Instant.now(),
+                            com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED),
+                    workspaceId, "j13-snapshot-binding", scope ->
+                            new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER, workspaceId, scope,
+                                    MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                    null, null, null, null));
+            var request = new MediaDevRigRuntime.RenderRequest("j13-snapshot-binding", spec, 14, binding);
+            var snapshot = rig(runtime).creativeOperationSnapshot(context, request, parsed, binding, "c".repeat(64));
+
+            assertThat(snapshot.projectId()).isEqualTo("j13-project");
+            assertThat(snapshot.projectRevisionId()).isEqualTo("j13-revision-v5");
+            assertThat(snapshot.projectRevisionDigest()).isEqualTo("sha256:" + "a".repeat(64));
+            assertThat(snapshot.stages()).extracting(stage -> stage.operationRef()).containsExactly(
+                    MediaRuntimeContracts.CreativeOperationSubmissionSnapshot.ANIMATION_3D_OPERATION_REF,
+                    MediaRuntimeContracts.CreativeOperationSubmissionSnapshot.COMPOSITED_VIDEO_OPERATION_REF,
+                    MediaRuntimeContracts.CreativeOperationSubmissionSnapshot.SPATIAL_EXPORT_OPERATION_REF);
+
+            Map<String, Object> sceneBinding = snapshot.stages().getFirst().binding();
+            Map<String, Object> sceneDerivedProfile = object(sceneBinding.get("derivedProfile"));
+            assertThat(snapshot.stages().getFirst().profileRef()).isEqualTo(sceneDerivedProfile.get("profileId"));
+            assertThat(snapshot.stages().getFirst().profileVersion()).isEqualTo(sceneDerivedProfile.get("profileVersion"));
+            Map<String, Object> requestEnvelope = object(sceneBinding.get("requestEnvelope"));
+            assertThat(object(requestEnvelope.get("input1"))).containsEntry("artifactType", "animation-intent");
+            assertThat(object(object(requestEnvelope.get("input1")).get("payload")))
+                    .containsEntry("text", intent);
+            assertThat(object(object(requestEnvelope.get("input2")).get("payload")))
+                    .containsEntry("sourceRef", new MediaArtifactVersionReference(
+                            rigSpec.artifactId(), rigSpec.versionId()).canonicalRef());
+            assertThat(sceneBinding).containsEntry("animationIntentDigest", intentDigest);
+            Map<String, Object> localPlan = object(sceneBinding.get("geometryPlanBinding"));
+            assertThat(localPlan).containsEntry("scope", "DEV_ONLY")
+                    .containsEntry("planProfileDecisionRef", MediaDevRigRuntime.J13_PLAN_PROFILE_DECISION_REF)
+                    .containsEntry("planIssuanceDisposition", "DEV_ONLY_DERIVED_IMMUTABLE_BINDING_NOT_P1_ISSUED")
+                    .containsEntry("sourceArtifactVersionId", rigSpec.versionId())
+                    .containsEntry("projectRevisionDigest", binding.revisionDigest());
+            assertThat((String) localPlan.get("planVersion")).startsWith("dev-sha256:");
+            assertThat(sceneBinding.get("orderedTextureVersions")).asList().anySatisfy(raw ->
+                    assertThat(object(raw)).containsEntry("artifactId", texture.artifactId())
+                            .containsEntry("versionId", texture.versionId())
+                            .containsEntry("sha256", "sha256:" + texture.sha256()));
+
+            Map<String, Object> videoBinding = snapshot.stages().get(1).binding();
+            assertThat(videoBinding).containsEntry("planProfileDecisionRef", MediaDevRigRuntime.J13_PLAN_PROFILE_DECISION_REF);
+            assertThat(snapshot.stages().get(1).profileRef()).isEqualTo(videoBinding.get("requestedOutputProfileId"));
+            assertThat(snapshot.stages().get(1).profileVersion())
+                    .isEqualTo(videoBinding.get("requestedOutputProfileVersion"));
+            Map<String, Object> videoRequest = object(videoBinding.get("requestEnvelope"));
+            Map<String, Object> videoProfile = object(object(videoRequest.get("input2")).get("payload"));
+            assertThat(videoProfile).containsEntry("profileId", videoBinding.get("requestedOutputProfileId"))
+                    .containsEntry("profileVersion", videoBinding.get("requestedOutputProfileVersion"));
+            assertThat((String) snapshot.stages().get(1).profileVersion()).startsWith("dev-sha256:");
+            assertThat(snapshot.stages().get(1).outputSlots()).extracting(slot -> slot.slotId())
+                    .containsExactly("video");
+
+            Map<String, Object> exportBinding = snapshot.stages().get(2).binding();
+            assertThat(snapshot.stages().get(2).profileRef()).isEqualTo(exportBinding.get("targetFormatProfileRef"));
+            assertThat(exportBinding.get("targetFormatProfileVersionRef"))
+                    .isEqualTo(snapshot.stages().get(2).profileRef() + "@" + snapshot.stages().get(2).profileVersion());
+            assertThat(exportBinding).containsEntry("sourceGeometryPlanRef", localPlan.get("planRef"))
+                    .containsEntry("sourceGeometryPlanVersion", localPlan.get("planVersion"))
+                    .containsEntry("sourceArtifactVersionRef", new MediaArtifactVersionReference(
+                            rigSpec.artifactId(), rigSpec.versionId()).canonicalRef())
+                    .containsEntry("rigVersionRef", new MediaArtifactVersionReference(
+                            rigSpec.artifactId(), rigSpec.versionId()).canonicalRef())
+                    .containsEntry("targetFormatProfileBindingDisposition", "DEV_ONLY_DERIVED_VERSION_NOT_P1_ISSUED")
+                    .containsEntry("transformBindingsDisposition", "NOT_ADMITTED_UNQUALIFIED")
+                    .containsEntry("outputDisposition", "NOT_ADMITTED_NO_P1_SPATIAL_RESULT_OR_REGISTRATION_RECEIPT");
+            assertThat(object(exportBinding.get("coordinateProfileBinding")))
+                    .containsEntry("versionedProfileRef", MediaDevRigSpec.FRAME_REF + "@"
+                            + MediaDevRigSpec.FRAME_VERSION)
+                    .containsEntry("positionUnitRef", SpatialRigEngine.GLB_METRE_UNIT_REF)
+                    .containsEntry("orientationUnitRef", SpatialRigEngine.GLB_QUATERNION_UNIT_REF)
+                    .containsEntry("qualificationDisposition", "NOT_EVALUATED");
+            assertThat(exportBinding).containsEntry("decisionRef", MediaDevRigRuntime.J13_SPATIAL_PROFILE_DECISION_REF)
+                    .containsEntry("planProfileDecisionRef", MediaDevRigRuntime.J13_PLAN_PROFILE_DECISION_REF)
+                    .containsEntry("sourceGeometryPlanVersion", localPlan.get("planVersion"))
+                    .containsEntry("lossPolicyRef", MediaDevRigRuntime.J13_LOSS_POLICY_REF)
+                    .containsEntry("lossPolicyDisposition", "DEV_ONLY_PXD_253_GLTF_FLOAT32_APPROXIMATION_ONLY")
+                    .doesNotContainKey("unresolvedP1RequiredRefs");
+            Map<String, Object> spatialRequest = object(exportBinding.get("requestEnvelope"));
+            String frameRef = MediaDevRigSpec.FRAME_REF + "@" + MediaDevRigSpec.FRAME_VERSION;
+            assertThat(spatialRequest).containsEntry("requestId", request.requestId())
+                    .containsEntry("sourceArtifactRef", rigSpec.artifactId())
+                    .containsEntry("sourceArtifactVersionRef", new MediaArtifactVersionReference(
+                            rigSpec.artifactId(), rigSpec.versionId()).canonicalRef())
+                    .containsEntry("sourceGeometryPlanRef", localPlan.get("planRef"))
+                    .containsEntry("targetFormatProfileRef", exportBinding.get("targetFormatProfileRef"))
+                    .containsEntry("targetFormatProfileVersionRef", exportBinding.get("targetFormatProfileVersionRef"))
+                    .containsEntry("sourceCoordinateSystemRef", frameRef)
+                    .containsEntry("targetCoordinateSystemRef", frameRef)
+                    .containsEntry("sourceAxisConventionRef", MediaDevRigRuntime.J13_AXIS_CONVENTION_REF)
+                    .containsEntry("targetAxisConventionRef", MediaDevRigRuntime.J13_AXIS_CONVENTION_REF)
+                    .containsEntry("sourceUnitRegistryRef", MediaDevRigRuntime.J13_UNIT_REGISTRY_REF)
+                    .containsEntry("targetUnitRegistryRef", MediaDevRigRuntime.J13_UNIT_REGISTRY_REF)
+                    .containsEntry("lossPolicyRef", MediaDevRigRuntime.J13_LOSS_POLICY_REF);
+            MediaDevRigRuntime.validateJ13SpatialExportReferences(spatialRequest);
+            MediaDevRigRuntime.validateJ13SpatialExportBinding(spatialRequest, request.requestId(),
+                    rigSpec.artifactId(), new MediaArtifactVersionReference(rigSpec.artifactId(), rigSpec.versionId())
+                            .canonicalRef(),
+                    (String) localPlan.get("planRef"), (String) exportBinding.get("targetFormatProfileRef"),
+                    (String) exportBinding.get("targetFormatProfileVersionRef"));
+            for (String field : List.of("sourceGeometryPlanRef", "targetFormatProfileRef",
+                    "targetFormatProfileVersionRef")) {
+                Map<String, Object> mismatched = new LinkedHashMap<>(spatialRequest);
+                mismatched.put(field, "media.dev.j13.mismatched:v9");
+                assertThatThrownBy(() -> MediaDevRigRuntime.validateJ13SpatialExportBinding(mismatched,
+                        request.requestId(), rigSpec.artifactId(), new MediaArtifactVersionReference(
+                                rigSpec.artifactId(), rigSpec.versionId()).canonicalRef(),
+                        (String) localPlan.get("planRef"), (String) exportBinding.get("targetFormatProfileRef"),
+                        (String) exportBinding.get("targetFormatProfileVersionRef")))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(field);
+            }
+            for (String field : List.of("sourceAxisConventionRef", "targetAxisConventionRef",
+                    "sourceUnitRegistryRef", "targetUnitRegistryRef", "lossPolicyRef")) {
+                Map<String, Object> missing = new LinkedHashMap<>(spatialRequest);
+                missing.remove(field);
+                assertThatThrownBy(() -> MediaDevRigRuntime.validateJ13SpatialExportReferences(missing))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(field);
+                Map<String, Object> unsupported = new LinkedHashMap<>(spatialRequest);
+                unsupported.put(field, "media.dev.j13.unsupported:v9");
+                assertThatThrownBy(() -> MediaDevRigRuntime.validateJ13SpatialExportReferences(unsupported))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(field);
+            }
+            Map<String, Object> mismatchedFrame = new LinkedHashMap<>(spatialRequest);
+            mismatchedFrame.put("targetCoordinateSystemRef", "urn:media:frame:other@v1");
+            assertThatThrownBy(() -> MediaDevRigRuntime.validateJ13SpatialExportReferences(mismatchedFrame))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("targetCoordinateSystemRef");
+            assertThat(snapshot.stages().get(2).outputSlots()).extracting(slot -> slot.slotId())
+                    .containsExactly("glb");
+
+            var staleTexture = new MediaDevRigRuntime.ExactSourceVersion(TENANT, texture.artifactId(),
+                    "j13-texture-version-v8", texture.sha256(), texture.mediaType(), texture.byteLength());
+            var mismatchedTextureBinding = new MediaDevRigRuntime.ProjectBinding(TENANT, "j13-project",
+                    "j13-revision-v5", "sha256:" + "a".repeat(64), intent, intentDigest, rigSpec,
+                    List.of(rigSpec, staleTexture));
+            assertThatThrownBy(() -> rig(runtime).creativeOperationSnapshot(context, request, parsed,
+                    mismatchedTextureBinding, "c".repeat(64)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("texture lineage");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void rendersSelectedGeometryAnimationPackWithExactRegisteredTextureVersion() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            Path packDirectory = repositoryPath("examples/media-reference-pack/geometry-animation-v1");
+            byte[] textureBytes = Files.readAllBytes(packDirectory.resolve("j13-courtyard-tile.png"));
+            MediaArtifact texture = upload(runtime, "j13-courtyard-tile.png", "image/png", textureBytes);
+            admit(texture); // TEST-only resolver binding; does not assert the pack's real owner rights.
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> packSpec = JSON.readValue(Files.readAllBytes(packDirectory.resolve("j13-rig-geometry.spec.json")), Map.class);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> packAsset = new LinkedHashMap<>((Map<String, Object>)
+                    ((List<?>) packSpec.get("assets")).getFirst());
+            packAsset.put("artifactId", texture.artifactId());
+            packAsset.put("artifactVersionId", texture.versionId());
+            packSpec.put("assets", List.of(packAsset));
+
+            HttpResponse<String> response = send(base(server), "POST", RENDERS,
+                    body("geometry-animation-pack", packSpec, 14), OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            Map<String, Object> manifest = object(read(response.body()).get("manifest"));
+            assertThat(object(manifest.get("profile"))).containsEntry("width", 320).containsEntry("height", 180)
+                    .containsEntry("fpsNumerator", 24).containsEntry("fpsDenominator", 1)
+                    .containsEntry("frameCount", 48);
+            assertThat(manifest.get("qualificationDisposition")).isEqualTo("NOT_EVALUATED");
+            assertThat(manifest.get("sourceVersions")).asList().anySatisfy(raw -> assertThat(object(raw))
+                    .containsEntry("artifactId", texture.artifactId()).containsEntry("versionId", texture.versionId()));
+            assertThat(object(manifest.get("localPlanBinding")))
+                    .containsEntry("planIssuanceDisposition", "DEV_ONLY_DERIVED_FROM_REGISTERED_SPEC_NOT_P1_VERSIONED")
+                    .containsEntry("scope", "DEV_ONLY");
+            Map<String, Object> projectBinding = object(manifest.get("projectBinding"));
+            List<?> orderedSources = (List<?>) projectBinding.get("orderedSourceVersions");
+            assertThat(orderedSources).hasSize(2);
+            assertThat(object(orderedSources.get(1))).containsEntry("artifactId", texture.artifactId())
+                    .containsEntry("versionId", texture.versionId()).containsEntry("sha256", texture.sha256());
+            assertThat(object(manifest.get("localPlanBinding")))
+                    .containsEntry("sourceArtifactId", object(projectBinding.get("rigSpec")).get("artifactId"))
+                    .containsEntry("sourceArtifactVersionId", object(projectBinding.get("rigSpec")).get("versionId"))
+                    .containsEntry("projectRevisionDigest", projectBinding.get("revisionDigest"));
+            assertThat(object(manifest.get("coordinateProfileBinding")))
+                    .containsEntry("versionedProfileRef", "urn:media:frame:glb@v1")
+                    .containsEntry("glbLossDisposition", "FLOAT32_APPROXIMATION");
+            assertThat(manifest.get("sourceOperationReferences")).asList().allSatisfy(raw -> {
+                Map<String, Object> stage = object(raw);
+                assertThat(stage).containsEntry("bindingDisposition", "SOURCE_REFERENCE_ONLY")
+                        .containsEntry("executionAdmission", "NOT_ADMITTED");
+            });
+            assertThat(manifest).containsEntry("p1OperationDisposition", "NOT_ADMITTED_NO_CANONICAL_JOB_OR_P1_EFFECT")
+                    .doesNotContainKey("canonicalOperationSnapshot")
+                    .doesNotContainKey("canonicalOperationJobDisposition");
         } finally {
             server.stop(0);
         }
@@ -318,10 +768,16 @@ class MediaDevRigHttpTest {
             assertThat(object(view.get("videoLineage")).get("sources")).asList().hasSize(1);
             assertThat(object(object(view.get("glbLineage")).get("glb")).get("sourceVersions")).asList()
                     .contains(Map.of("tenantId", TENANT, "artifactId", texture.artifactId(), "versionId", texture.versionId()));
+            Map<String, Object> manifest = object(view.get("manifest"));
+            assertThat(manifest.get("sourceVersions")).asList()
+                    .contains(Map.of("tenantId", TENANT, "artifactId", texture.artifactId(), "versionId", texture.versionId()));
+            assertThat(object(manifest.get("coordinateProfileBinding")))
+                    .containsEntry("profileRef", MediaDevRigSpec.FRAME_REF)
+                    .containsEntry("profileVersionRef", MediaDevRigSpec.FRAME_VERSION);
 
             HttpResponse<String> foreign = send(base, "POST", RENDERS, body("tex-2", textured, 14), OTHER, PERMISSIONS);
             assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(404);
-            assertThat(foreign.body()).contains("SOURCE_VERSION_NOT_FOUND");
+            assertThat(foreign.body()).contains("RIG_PROJECT_NOT_FOUND");
 
             revoked.set(true);
             HttpResponse<String> afterRevoke = send(base, "POST", RENDERS, body("tex-1", textured, 14), OWNER, PERMISSIONS);
@@ -380,7 +836,7 @@ class MediaDevRigHttpTest {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
             assertThat(response.body()).contains("SOURCE_VERSION_NOT_FOUND");
             assertThat(rightsChecks.get()).as("workspace mismatch precedes texture-rights resolution")
-                    .isEqualTo(rightsBefore);
+                    .isEqualTo(rightsBefore + 1); // exact rig-spec rights are checked before the texture lookup.
             assertThat(artifactCount(runtime)).as("no rig output is registered for a cross-workspace texture")
                     .isEqualTo(artifactsBefore);
         } finally {
@@ -434,7 +890,7 @@ class MediaDevRigHttpTest {
                     body("workspace-read-outage-rig", textured(texture), 14), OWNER, PERMISSIONS);
 
             assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
-            assertThat(response.body()).contains("SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(response.body()).contains("RIG_SOURCE_WORKSPACE_UNAVAILABLE");
             assertThat(rightsChecks.get()).as("workspace lookup outage precedes texture-rights resolution")
                     .isEqualTo(rightsBefore);
             assertThat(artifactCount(runtime)).as("no rig output is registered without source workspace confirmation")
@@ -469,7 +925,7 @@ class MediaDevRigHttpTest {
 
             HttpResponse<String> mismatch = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
             assertThat(mismatch.statusCode()).as(mismatch.body()).isEqualTo(404);
-            assertThat(mismatch.body()).contains("RIG_RENDER_NOT_FOUND");
+            assertThat(mismatch.body()).contains("RIG_SOURCE_VERSION_NOT_FOUND");
             assertThat(contentReads.get()).as("mismatched output workspaces are rejected before manifest bytes are read")
                     .isEqualTo(contentReadsBefore);
 
@@ -483,7 +939,7 @@ class MediaDevRigHttpTest {
 
             HttpResponse<String> unavailable = send(base, "POST", RENDERS, request, OWNER, PERMISSIONS);
             assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
-            assertThat(unavailable.body()).contains("RIG_WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(unavailable.body()).contains("RIG_SOURCE_WORKSPACE_UNAVAILABLE");
             assertThat(contentReads.get()).isEqualTo(contentReadsBefore);
             assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
         } finally {
@@ -751,6 +1207,23 @@ class MediaDevRigHttpTest {
         return script;
     }
 
+    private Path barrierFirstInvocationFfmpeg(String fileName, Path started, Path release) throws Exception {
+        Path first = root.resolve(fileName + ".first");
+        Path script = root.resolve(fileName);
+        String executable = shellQuote(ffmpeg);
+        String scriptText = "#!/bin/sh\n"
+                + "if [ \"${1-}\" = \"-version\" ]; then exec " + executable + " \"$@\"; fi\n"
+                + "if [ ! -e " + shellQuote(first) + " ]; then\n"
+                + "  : > " + shellQuote(first) + "\n"
+                + "  : > " + shellQuote(started) + "\n"
+                + "  while [ ! -e " + shellQuote(release) + " ]; do sleep 0.02; done\n"
+                + "fi\n"
+                + "exec " + executable + " \"$@\"\n";
+        Files.writeString(script, scriptText);
+        Files.setPosixFilePermissions(script, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return script;
+    }
+
     private static String shellQuote(Path path) {
         return "'" + path.toString().replace("'", "'\"'\"'") + "'";
     }
@@ -766,12 +1239,80 @@ class MediaDevRigHttpTest {
         assertThat(artifactView).containsEntry("artifactVersionId", artifact.versionId());
     }
 
-    private static String body(String requestId, Object spec, int crf) throws Exception {
+    private String body(String requestId, Object spec, int crf) throws Exception {
+        return operationBindingBody(requestId, spec, crf);
+    }
+
+    private static Path repositoryPath(String relativePath) {
+        Path directory = Path.of("").toAbsolutePath();
+        while (directory != null) {
+            Path candidate = directory.resolve(relativePath).normalize();
+            if (Files.exists(candidate)) return candidate;
+            directory = directory.getParent();
+        }
+        throw new IllegalStateException("repository fixture path is unavailable: " + relativePath);
+    }
+
+    private String operationBindingBody(String requestId, Object spec, int crf) throws Exception {
+        if (bodyRuntime == null || bodyProjects == null) {
+            throw new IllegalStateException("J13 operation-binding fixture requires Media and project timeline owners");
+        }
+        Object specValue = spec instanceof String text ? JSON.readValue(text, Map.class) : spec;
+        String canonicalSpec = JSON.writeValueAsString(specValue);
+        String fixtureDigest = MediaDevProjectRenderRuntime.sha256Hex(
+                requestId + "\u0000" + canonicalSpec + "\u0000" + crf);
+        String cacheKey = requestId + "\u0000" + fixtureDigest;
+        String prior = preparedBodies.get(cacheKey);
+        if (prior != null) return prior;
+
+        byte[] sourceBytes = canonicalSpec.getBytes(StandardCharsets.UTF_8);
+        MediaArtifact rigSpec = upload(bodyRuntime, "rig-spec-" + fixtureDigest.substring(0, 20) + ".json",
+                "application/json", sourceBytes);
+        rigSpecFixtureArtifactIds.add(rigSpec.artifactId());
+        admit(rigSpec);
+        List<MediaArtifact> sources = new ArrayList<>();
+        sources.add(rigSpec);
+        if (specValue instanceof Map<?, ?> specMap && specMap.get("assets") instanceof List<?> assets) {
+            for (Object rawAsset : assets) {
+                if (!(rawAsset instanceof Map<?, ?> asset) || !(asset.get("artifactId") instanceof String artifactId)
+                        || !(asset.get("artifactVersionId") instanceof String versionId)) continue;
+                bodyRuntime.artifact(TENANT, OWNER,
+                                new MediaArtifactVersionReference(artifactId, versionId))
+                        .ifPresent(sources::add);
+            }
+        }
+
+        var created = bodyProjects.createProject(TENANT, OWNER, bodyProjects.workspaceId(TENANT, OWNER),
+                "J13 rig fixture " + fixtureDigest.substring(0, 12),
+                "rigfixture-project-" + fixtureDigest.substring(0, 32));
+        String projectId = created.project().projectId();
+        String timelineId = "rig-timeline-" + fixtureDigest.substring(0, 20);
+        var timeline = bodyProjects.createTimeline(TENANT, OWNER, projectId,
+                created.initialRevision().revisionId(), timelineId);
+        List<ProjectTimelineEngine.Edit> edits = new ArrayList<>();
+        edits.add(new ProjectTimelineEngine.AddScene(new Scene("rig-scene", 0)));
+        for (int index = 0; index < sources.size(); index++) {
+            MediaArtifact source = sources.get(index);
+            String trackId = "rig-source-track-" + index;
+            edits.add(new ProjectTimelineEngine.AddTrack(new Track(trackId, "rig-scene", TrackKind.OVERLAY, index)));
+            edits.add(new ProjectTimelineEngine.PutClip(new Clip("rig-source-clip-" + index, "rig-scene", trackId,
+                    new SourceVersion(source.artifactId(), source.versionId()),
+                    new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION),
+                    new RationalTime(1, 1, 1, Clock.SOURCE_PRESENTATION),
+                    new RationalTime(0, 1, 1, Clock.STORY),
+                    new RationalTime(1, 1, 1, Clock.STORY))));
+        }
+        var revision = bodyProjects.editTimeline(TENANT, OWNER, projectId, timelineId, timeline.revisionId(), edits,
+                "rigfixture-edit-" + fixtureDigest.substring(0, 32));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId);
-        body.put("spec", spec instanceof String text ? JSON.readValue(text, Map.class) : spec);
+        body.put("animationIntent", "Animate the supplied rig using its exact registered keyframes.");
+        body.put("projectRevision", Map.of("projectId", projectId, "revisionId", revision.revisionId()));
+        body.put("rigSpec", Map.of("artifactId", rigSpec.artifactId(), "versionId", rigSpec.versionId()));
         body.put("encoder", Map.of("crf", crf));
-        return JSON.writeValueAsString(body);
+        String result = JSON.writeValueAsString(body);
+        preparedBodies.put(cacheKey, result);
+        return result;
     }
 
     private static byte[] png() throws Exception {
@@ -800,6 +1341,8 @@ class MediaDevRigHttpTest {
 
     private HttpServer server(MediaRuntime runtime, MediaDevRigRuntime rig) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        bodyRuntime = runtime;
+        bodyProjects = projects;
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevRig(rig);
@@ -853,9 +1396,9 @@ class MediaDevRigHttpTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
     }
 
-    private static int artifactCount(MediaRuntime runtime) throws Exception {
+    private int artifactCount(MediaRuntime runtime) throws Exception {
         try (var files = Files.walk(Path.of(runtime.config().localStorageRoot().toString()))) {
-            return (int) files.filter(Files::isRegularFile).count();
+            return (int) files.filter(Files::isRegularFile).count() - 2 * rigSpecFixtureArtifactIds.size();
         }
     }
 
@@ -872,12 +1415,14 @@ class MediaDevRigHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         Map<String, Object> metadata, String workspaceId) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        String uploadRequestId = "fixture-" + digest + "-"
+                + MediaDevProjectRenderRuntime.sha256Hex(name).substring(0, 16);
         var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
                 TENANT, OWNER, java.time.Instant.now(),
                 com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest, principal,
-                "fixture-" + digest, workspaceId);
+                "INTERNAL", Duration.ofMinutes(30), metadata), uploadRequestId, principal,
+                uploadRequestId, workspaceId);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {

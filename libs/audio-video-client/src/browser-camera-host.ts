@@ -346,6 +346,9 @@ export function createBrowserCameraMediaDevicePort(
             });
           });
           if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+          if (buffer.byteLength === 0 || buffer.byteLength > maxFrameBytes) {
+            throw new Error("browser camera frame bytes exceeded the configured byte bound");
+          }
           return new Uint8Array(buffer);
         },
         stop: stopWithListenerCleanup,

@@ -62,6 +62,16 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
       && parsed.searchParams.getAll("workspaceId").length === 1
       && parsed.searchParams.getAll("pageToken").length <= 1;
   }
+  if (path === "/api/v1/jobs") {
+    const limits = parsed.searchParams.getAll("limit");
+    const rawQuery = rawUrl.slice(rawUrl.indexOf("?") + 1);
+    return method === "GET"
+      && [...parsed.searchParams.keys()].length === 1
+      && limits.length === 1
+      && /^(?:[1-9][0-9]{0,3})$/u.test(limits[0] ?? "")
+      && Number(limits[0]) <= 1000
+      && rawQuery === `limit=${limits[0]}`;
+  }
   if (path === "/api/v1/artifacts/uploads") return method === "POST" && exact;
   if (uploadGet.test(path)) return method === "GET" && exact;
   if (uploadChunk.test(path)) return method === "PUT" && exact;
