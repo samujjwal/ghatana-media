@@ -99,24 +99,27 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1200, height: 1400 } });
-  const page = await context.newPage();
+  let page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
   const expectedErrors = []; // { pathname, status }
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-  page.on("console", (message) => {
-    if (message.type() !== "error") return;
-    const url = message.location()?.url ?? "";
-    let pathname = "";
-    try { pathname = new URL(url).pathname; } catch { pathname = ""; }
-    consoleErrors.push({ text: message.text(), pathname });
-  });
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (!path.startsWith("/dev/v1/")) return;
-    apiRequests.push({ method: request.method(), path, body: request.postData(), url: request.url() });
-  });
+  const observePage = (targetPage) => {
+    targetPage.on("pageerror", (error) => pageErrors.push(error.message));
+    targetPage.on("console", (message) => {
+      if (message.type() !== "error") return;
+      const url = message.location()?.url ?? "";
+      let pathname = "";
+      try { pathname = new URL(url).pathname; } catch { pathname = ""; }
+      consoleErrors.push({ text: message.text(), pathname });
+    });
+    targetPage.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (!path.startsWith("/dev/v1/")) return;
+      apiRequests.push({ method: request.method(), path, body: request.postData(), url: request.url() });
+    });
+  };
+  observePage(page);
   const isPost = (path) => (response) => new URL(response.url()).pathname === path && response.request().method() === "POST";
   const isGet = (path) => (response) => new URL(response.url()).pathname === path && response.request().method() === "GET";
 
@@ -153,6 +156,8 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-version");
   await page.keyboard.type(sourceVersion);
   await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-comparison-basis");
+  await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-reference-artifact");
   await page.keyboard.type(referenceId);
   await page.keyboard.press("Tab");
@@ -186,6 +191,7 @@ try {
   const sent = JSON.parse(optimizeResponse.request().postData());
   assert.deepEqual({ ...sent, requestId: "x" }, {
     requestId: "x", lineageId, artifactId: sourceId, artifactVersionId: sourceVersion,
+    comparisonBasis: "INDEPENDENT_REFERENCE",
     reference: { artifactId: referenceId, artifactVersionId: referenceVersion, provenanceRef: referenceProvenance },
     target: { type: "MIN_BYTES_AT_QUALITY", metric: "ssim", minQuality: 0.9 }, search: { crfMin: 16, crfMax: 40, maxAttempts: 6 },
   });
@@ -213,7 +219,10 @@ try {
   for (const attempt of attempts) {
     const row = page.locator(`[data-attempt-table] tr[data-attempt="${attempt.attempt}"]`);
     const cells = await cellTexts(row);
-    assert.deepEqual(cells, [String(attempt.attempt), String(attempt.crf), String(attempt.bytes), String(attempt.sizeRatioVsSource),
+    const resource = host.resourceConsumption.attempts.find((entry) => entry.attempt === attempt.attempt);
+    assert.ok(resource, `resource accounting for attempt ${attempt.attempt}`);
+    assert.deepEqual(cells, [String(attempt.attempt), String(attempt.crf), String(attempt.bytes), String(resource.encodeElapsedMillis),
+      String(attempt.sizeRatioVsSource),
       String(attempt.meanSsimY), String(attempt.globalPsnrY), attempt.verdict, attempt.attempt === host.report.chosenAttempt ? "Chosen" : "—"]);
     assert.equal(await row.getAttribute("data-feasible"), String(attempt.feasible));
   }
@@ -281,12 +290,59 @@ try {
   emit({ event: "undone", headVersion: sourceVersion });
 
   // ---- 5. An unreachable target abstains: typed outcome, no chosen row, no lineage, nothing to undo ----
+  // The explicit local choice is terminal for its page session; start a fresh page session for this independent run.
+  await page.close();
+  page = await context.newPage();
+  observePage(page);
+  await connect(token);
+  await page.locator("[data-quality-bounds]").waitFor({ timeout: 30_000 });
+  const connectedStatus = await page.locator("#connection-status").textContent();
+  assert.match(connectedStatus, /^Connected to local DEV_ONLY host/u, `fresh abstention page must be connected: ${connectedStatus}`);
+  assert.equal(await page.locator("[data-quality-result]").count(), 0, "a fresh page has no stale result");
+  assert.equal(await page.locator("[data-quality-lineage]").count(), 0, "a fresh page has no stale lineage");
   await page.getByLabel("Lineage id").fill(`ui-abstain-${runId}`);
+  await page.getByLabel("Video artifact id").fill(sourceId);
+  await page.getByLabel("Video artifact version id").fill(sourceVersion);
+  await page.getByLabel("Reference artifact id").fill(referenceId);
+  await page.getByLabel("Reference artifact version id").fill(referenceVersion);
+  await page.getByLabel("Reference provenance reference").fill(referenceProvenance);
   await page.getByLabel("Minimum quality").fill("0.9999");
   await page.getByLabel("Lowest CRF to try").fill("30");
-  const abstainPost = page.waitForResponse(isPost("/dev/v1/quality/optimizations"), { timeout: 600_000 });
-  await page.getByRole("button", { name: "Run search" }).click();
-  const abstainResponse = await abstainPost;
+  for (const [label, expected] of [
+    ["Video artifact id", sourceId],
+    ["Video artifact version id", sourceVersion],
+    ["Reference artifact id", referenceId],
+    ["Reference artifact version id", referenceVersion],
+    ["Reference provenance reference", referenceProvenance],
+  ]) {
+    assert.equal(await page.getByLabel(label).inputValue(), expected, `${label} must be restored on the fresh page`);
+  }
+  const invalidRequiredInputs = await page.locator("#quality-root input[required]").evaluateAll((inputs) =>
+    inputs.filter((input) => !input.checkValidity()).map((input) => ({ id: input.id, value: input.value, message: input.validationMessage })));
+  assert.deepEqual(invalidRequiredInputs, [], `all required abstention inputs must be valid: ${JSON.stringify(invalidRequiredInputs)}`);
+  const abstainRunButton = page.getByRole("button", { name: "Run search" });
+  assert.equal(await abstainRunButton.isDisabled(), false,
+    `the abstention form must be ready after reconnect; status=${connectedStatus}`);
+  const abstainPost = page.waitForResponse(isPost("/dev/v1/quality/optimizations"), { timeout: 60_000 });
+  await abstainRunButton.click();
+  let abstainResponse;
+  try {
+    abstainResponse = await abstainPost;
+  } catch (error) {
+    const diagnostic = await page.evaluate(() => ({
+      connectionStatus: document.querySelector("#connection-status")?.textContent ?? null,
+      formValidity: [...document.querySelectorAll("#quality-root input")].map((input) => ({
+        id: input.id, value: input.value, disabled: input.disabled, valid: input.checkValidity(),
+        validationMessage: input.validationMessage,
+      })),
+      runSearchDisabled: document.querySelector("#quality-root button[type=submit]")?.disabled ?? null,
+      qualityStatus: document.querySelector("[data-quality-status]")?.textContent ?? null,
+      failure: document.querySelector("[data-quality-failure]")?.textContent ?? null,
+    })).catch((diagnosticError) => ({ evaluateError: diagnosticError.message }));
+    throw new Error(`The fresh abstention page did not submit an optimization request within 60 seconds. state=${JSON.stringify({
+      diagnostic, recentApiRequests: apiRequests.slice(-8), pageErrors, consoleErrors: consoleErrors.slice(-8),
+    })}`, { cause: error });
+  }
   assert.equal(abstainResponse.status(), 201, await abstainResponse.text());
   const abstained = await abstainResponse.json();
   assert.equal(abstained.outcome, "ABSTAINED");

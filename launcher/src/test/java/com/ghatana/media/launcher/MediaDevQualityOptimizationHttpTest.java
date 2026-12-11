@@ -180,10 +180,35 @@ class MediaDevQualityOptimizationHttpTest {
             Map<String, Object> view = read(created.body());
             assertThat(view).containsEntry("outcome", "SELECTED").containsEntry("replayed", false);
             Map<String, Object> report = object(view.get("report"));
+            assertThat(view.get("reportSha256")).isEqualTo(sha256(MediaDevVideoRuntime.jsonBytes(report)));
             List<Map<String, Object>> attempts = attemptsOf(report);
             assertThat(attempts.size()).isBetween(2, 6);
             assertThat(port.encodes.get()).as("one real encode per reported attempt").isEqualTo(attempts.size());
             assertThat(report).containsEntry("outcome", "SELECTED").containsEntry("stopReason", "RANGE_EXHAUSTED");
+            Map<String, Object> resourceConsumption = object(view.get("resourceConsumption"));
+            List<Map<String, Object>> attemptResources = ((List<?>) resourceConsumption.get("attempts")).stream()
+                    .map(row -> object(row)).toList();
+            assertThat(resourceConsumption.get("scope"))
+                    .isEqualTo("ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA");
+            assertThat(attemptResources).hasSize(attempts.size());
+            assertThat(resourceConsumption.get("attemptCount")).isEqualTo(attempts.size());
+            assertThat(((Number) resourceConsumption.get("totalEncodeElapsedMillis")).longValue())
+                    .isGreaterThanOrEqualTo(0L);
+            assertThat(((Number) resourceConsumption.get("totalCandidateOutputBytes")).longValue())
+                    .isEqualTo(attempts.stream().mapToLong(row -> ((Number) row.get("bytes")).longValue()).sum());
+            assertThat(((Number) resourceConsumption.get("peakCandidateOutputBytes")).longValue())
+                    .isEqualTo(attempts.stream().mapToLong(row -> ((Number) row.get("bytes")).longValue()).max().orElse(0));
+            assertThat(((Number) resourceConsumption.get("totalComparedFrames")).longValue())
+                    .isEqualTo(attempts.stream().mapToLong(row -> ((Number) row.get("alignedFrames")).longValue()).sum());
+            for (int attemptIndex = 0; attemptIndex < attempts.size(); attemptIndex++) {
+                Map<String, Object> attempt = attempts.get(attemptIndex);
+                Map<String, Object> attemptResource = attemptResources.get(attemptIndex);
+                assertThat(attemptResource.get("attempt")).isEqualTo(attempt.get("attempt"));
+                assertThat(((Number) attemptResource.get("encodeElapsedMillis")).longValue())
+                        .isGreaterThanOrEqualTo(0L);
+                assertThat(attemptResource.get("candidateOutputBytes")).isEqualTo(attempt.get("bytes"));
+                assertThat(attemptResource.get("comparedFrames")).isEqualTo(attempt.get("alignedFrames"));
+            }
 
             // The chosen attempt is a measured, feasible one with the fewest bytes among the feasible ones.
             int chosenIndex = (Integer) report.get("chosenAttempt");
@@ -316,15 +341,22 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(send(base, "POST", OPTIMIZATIONS, body("opt-again", "lin-1", source, minBytes("ssim", 0.90), 16, 40,
                     6), OWNER, PERMISSIONS).statusCode()).isEqualTo(201);
 
-            // Determinism: the same inputs under a new requestId and lineage give a byte-identical report and video.
+            // Measurements are deterministic; each report also binds the distinct candidate version registered by
+            // that request, so the complete report digest is expected to differ between independent runs.
             HttpResponse<String> twin = send(base, "POST", OPTIMIZATIONS, body("opt-twin", "lin-twin", source,
                     minBytes("ssim", 0.90), 16, 40, 6), OWNER, PERMISSIONS);
             assertThat(twin.statusCode()).as(twin.body()).isEqualTo(201);
             Map<String, Object> twinView = read(twin.body());
-            assertThat(twinView.get("report")).isEqualTo(view.get("report"));
-            assertThat(twinView.get("reportSha256")).as("byte-identical canonical report").isEqualTo(view.get("reportSha256"));
+            Map<String, Object> firstReport = object(view.get("report"));
+            Map<String, Object> twinReport = object(twinView.get("report"));
+            assertThat(stableReport(twinReport)).isEqualTo(stableReport(firstReport));
+            assertThat(twinView.get("reportSha256")).as("candidate-version-bound report digest")
+                    .isNotEqualTo(view.get("reportSha256"));
             // The chosen encode is the same video packets; the stored files differ only by their request comment.
-            String twinChosenId = (String) object(twinView.get("chosen")).get("artifactId");
+            Map<String, Object> twinChosen = object(twinView.get("chosen"));
+            String twinChosenId = (String) twinChosen.get("artifactId");
+            assertCandidateVersionBound(firstReport, chosen);
+            assertCandidateVersionBound(twinReport, twinChosen);
             Path twinFile = work.resolve("p-twin-chosen.mp4");
             Files.write(twinFile, content(runtime, twinChosenId));
             assertThat(QualityOptimizationFixture.streamSha256(ffmpeg, twinFile))
@@ -332,7 +364,9 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(object(twinView.get("chosen")).get("sha256")).isNotEqualTo(chosen.get("sha256"));
             assertThat(object(twinView.get("chosen")).get("sizeBytes")).isEqualTo(chosen.get("sizeBytes"));
             HttpResponse<String> reopenedReport = send(base, "GET", OPTIMIZATIONS + "/" + reportId, null, OWNER, PERMISSIONS);
-            assertThat(read(reopenedReport.body())).containsEntry("reportSha256", view.get("reportSha256"));
+            Map<String, Object> reopenedView = read(reopenedReport.body());
+            assertThat(reopenedView).containsEntry("reportSha256", view.get("reportSha256"));
+            assertThat(reopenedView.get("resourceConsumption")).isEqualTo(view.get("resourceConsumption"));
 
             MediaArtifact exactChosen = runtime.artifact(TENANT, OWNER, chosenId).orElseThrow();
             var rebound = new MediaArtifact(exactChosen.tenantId(), exactChosen.principalId(), exactChosen.artifactId(),
@@ -436,6 +470,142 @@ class MediaDevQualityOptimizationHttpTest {
                     minBytes("ssim", 0.9999), 12, 45, 2), OWNER, PERMISSIONS);
             assertThat(object(read(limited.body()).get("report"))).containsEntry("stopReason", "ATTEMPT_BUDGET_EXHAUSTED");
             assertThat(attemptsOf(object(read(limited.body()).get("report")))).hasSize(2);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void sourceRelativeEncodingFidelityIsExplicitReferenceFreeAndReplaysItsExactReport() throws Exception {
+        MediaRuntime runtime = runtime();
+        Port port = new Port();
+        HttpServer server = server(runtime, port);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "source-relative.mp4", "video/mp4", sourceBytes);
+            admitted.add(source.artifactId());
+            admitted.remove(referenceArtifact.artifactId());
+            int artifactsBefore = artifactCount(runtime);
+
+            List<Map<String, Object>> malformed = new java.util.ArrayList<>();
+            Map<String, Object> missingBasis = new LinkedHashMap<>(sourceRelativeBodyMap("basis-missing", "basis-missing",
+                    "missing-source", "missing-version", maxQuality("psnr", MediaDevVideoRuntime.MAX_OUTPUT_BYTES), 16, 40, 2));
+            missingBasis.remove("comparisonBasis");
+            malformed.add(missingBasis);
+            Map<String, Object> sourceWithNullReference = new LinkedHashMap<>(sourceRelativeBodyMap("basis-ref-null",
+                    "basis-ref-null", "missing-source", "missing-version",
+                    maxQuality("psnr", MediaDevVideoRuntime.MAX_OUTPUT_BYTES), 16, 40, 2));
+            sourceWithNullReference.put("reference", null);
+            malformed.add(sourceWithNullReference);
+            Map<String, Object> independentWithoutReference = new LinkedHashMap<>(missingBasis);
+            independentWithoutReference.put("requestId", "basis-reference-missing");
+            independentWithoutReference.put("comparisonBasis", "INDEPENDENT_REFERENCE");
+            malformed.add(independentWithoutReference);
+            Map<String, Object> unknownBasis = new LinkedHashMap<>(missingBasis);
+            unknownBasis.put("requestId", "basis-unknown");
+            unknownBasis.put("comparisonBasis", "INDEPENDENT_OR_WHATEVER");
+            malformed.add(unknownBasis);
+            for (Map<String, Object> request : malformed) {
+                HttpResponse<String> refused = send(base, "POST", OPTIMIZATIONS, JSON.writeValueAsString(request), OWNER,
+                        PERMISSIONS);
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+                assertThat(refused.body()).contains("QUALITY_PARAMETER_OUT_OF_RANGE");
+            }
+            assertThat(port.encodes.get()).as("comparison shape and unknown basis are rejected before reads or FFmpeg")
+                    .isZero();
+            assertThat(artifactCount(runtime)).isEqualTo(artifactsBefore);
+
+            Map<String, Object> request = sourceRelativeBodyMap("source-relative-1", "source-relative-lineage", source,
+                    maxQuality("psnr", MediaDevVideoRuntime.MAX_OUTPUT_BYTES), 16, 40, 3);
+            String requestJson = JSON.writeValueAsString(request);
+            HttpResponse<String> created = send(base, "POST", OPTIMIZATIONS, requestJson, OWNER, PERMISSIONS);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            Map<String, Object> view = read(created.body());
+            assertThat(view).containsEntry("outcome", "SELECTED");
+            assertThat(view).doesNotContainKey("referenceAdmission");
+            Map<String, Object> report = object(view.get("report"));
+            assertThat(object(report.get("referenceProcessingAdmission"))).containsEntry("status", "NOT_REQUESTED")
+                    .containsEntry("reason", "NO_INDEPENDENT_REFERENCE_SUPPLIED");
+            assertThat(report).containsEntry("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY")
+                    .containsEntry("reference", null).doesNotContainKey("originalMeasurement");
+            assertThat(object(report.get("objective"))).containsEntry("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY")
+                    .containsEntry("reference", null)
+                    .containsEntry("referenceProvenanceRef", null);
+            assertThat(object(report.get("referenceImprovement"))).containsEntry("status", "UNAVAILABLE")
+                    .containsEntry("reason", "NO_INDEPENDENT_REFERENCE_SUPPLIED");
+            Map<String, Object> sourceRelative = object(report.get("sourceRelativeEncodingFidelity"));
+            assertThat(sourceRelative).containsEntry("status", "MEASURED")
+                    .containsEntry("sourceArtifactVersionRef", MediaDevVideoRuntime.sourceRef(source))
+                    .containsEntry("candidateArtifactVersionRef", MediaDevVideoRuntime.sourceRef(
+                            runtime.artifact(TENANT, OWNER, (String) object(view.get("chosen")).get("artifactId"))
+                                    .orElseThrow()));
+            assertThat(object(report.get("presentationClock"))).containsKey("exactPresentationInstants")
+                    .containsKey("exactPresentationInstantsSha256");
+            assertThat(attemptsOf(report)).allSatisfy(attempt -> assertThat(attempt)
+                    .containsEntry("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY")
+                    .containsEntry("presentationClockSha256",
+                            object(report.get("presentationClock")).get("exactPresentationInstantsSha256")));
+            Map<String, Object> chosen = object(view.get("chosen"));
+            Map<String, Object> chosenAttempt = attemptsOf(report).stream()
+                    .filter(attempt -> attempt.get("attempt").equals(report.get("chosenAttempt")))
+                    .findFirst().orElseThrow();
+            Path encoded = work.resolve("source-relative-chosen.mp4");
+            Files.write(encoded, content(runtime, (String) chosen.get("artifactId")));
+            assertThat(num(chosenAttempt, "globalPsnrY")).isCloseTo(
+                    VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, encoded, sourceFile), offset(0.3));
+            assertThat(num(chosenAttempt, "meanSsimY")).isCloseTo(
+                    VideoEnhancementFixture.ffmpegSsimY(ffmpeg, encoded, sourceFile), offset(0.02));
+
+            Map<String, Object> abstentionRequest = sourceRelativeBodyMap("source-relative-abstain",
+                    "source-relative-abstain-lineage", source, minBytes("ssim", 0.9999), 40, 40, 1);
+            HttpResponse<String> abstained = send(base, "POST", OPTIMIZATIONS,
+                    JSON.writeValueAsString(abstentionRequest), OWNER, PERMISSIONS);
+            assertThat(abstained.statusCode()).as(abstained.body()).isEqualTo(201);
+            Map<String, Object> abstentionReport = object(read(abstained.body()).get("report"));
+            assertThat(abstentionReport).containsEntry("outcome", "ABSTAINED").containsEntry("candidateArtifactVersionRef", null);
+            assertThat(object(abstentionReport.get("sourceRelativeEncodingFidelity")))
+                    .containsEntry("status", "NOT_EVALUATED").containsEntry("reason", "NO_CANDIDATE_SELECTED")
+                    .containsEntry("candidateArtifactVersionRef", null);
+
+            String reportId = (String) object(view.get("reportArtifact")).get("artifactId");
+            HttpResponse<String> reopened = send(base, "GET", OPTIMIZATIONS + "/" + reportId, null, OWNER, PERMISSIONS);
+            assertThat(reopened.statusCode()).isEqualTo(200);
+            assertThat(read(reopened.body()).get("report")).isEqualTo(report);
+            int encodesAfterCreate = port.encodes.get();
+            HttpResponse<String> replay = send(base, "POST", OPTIMIZATIONS, requestJson, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("replayed", true);
+            assertThat(object(read(replay.body()).get("reportArtifact")).get("artifactId")).isEqualTo(reportId);
+            assertThat(port.encodes.get()).isEqualTo(encodesAfterCreate);
+
+            Map<String, Object> localChoiceRequest = Map.of("reportArtifactVersionId",
+                    object(view.get("reportArtifact")).get("artifactVersionId"), "choice", "SELECT_SUCCESSOR");
+            HttpResponse<String> choiceResponse = send(base, "POST", OPTIMIZATIONS + "/" + reportId + "/local-choice",
+                    JSON.writeValueAsString(localChoiceRequest), OWNER, PERMISSIONS);
+            assertThat(choiceResponse.statusCode()).as(choiceResponse.body()).isEqualTo(200);
+            Map<String, Object> choice = read(choiceResponse.body());
+            assertThat(choice).containsEntry("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY")
+                    .containsEntry("referenceArtifactVersionRef", null);
+            Map<String, Object> metric = object(((List<?>) choice.get("metricResults")).getFirst());
+            assertThat(metric).containsEntry("sourceArtifactVersionRef", Map.of("artifactId", source.artifactId(),
+                    "artifactVersionId", source.versionId(), "sha256", source.sha256()))
+                    .containsEntry("referenceArtifactVersionRef", null);
+            assertThat(object(metric.get("referenceImprovement"))).containsEntry("status", "UNAVAILABLE");
+            assertThat(object(metric.get("sourceRelativeFidelity"))).containsEntry("rawValue",
+                    chosenAttempt.get("qualityValue"));
+
+            admitted.add(referenceArtifact.artifactId());
+            Map<String, Object> modeConflict = new LinkedHashMap<>(request);
+            modeConflict.put("comparisonBasis", "INDEPENDENT_REFERENCE");
+            modeConflict.put("reference", Map.of("artifactId", referenceArtifact.artifactId(),
+                    "artifactVersionId", referenceArtifact.versionId(),
+                    "provenanceRef", "fixture.j19.lossless-reference.v1"));
+            HttpResponse<String> conflict = send(base, "POST", OPTIMIZATIONS, JSON.writeValueAsString(modeConflict), OWNER,
+                    PERMISSIONS);
+            assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(409);
+            assertThat(conflict.body()).contains("QUALITY_REQUEST_ID_REUSED");
+            assertThat(port.encodes.get()).isEqualTo(encodesAfterCreate);
         } finally {
             server.stop(0);
             runtime.close();
@@ -1006,6 +1176,31 @@ class MediaDevQualityOptimizationHttpTest {
         return Map.of("type", "MAX_QUALITY_UNDER_BYTES", "metric", metric, "maxBytes", maxBytes);
     }
 
+    private static Map<String, Object> stableReport(Map<String, Object> report) {
+        Map<String, Object> stable = new LinkedHashMap<>(report);
+        stable.remove("candidateArtifactVersionRef");
+        if (stable.get("attempts") instanceof List<?> attempts) {
+            stable.put("attempts", attempts.stream().map(attemptValue -> {
+                Map<String, Object> attempt = new LinkedHashMap<>(object(attemptValue));
+                attempt.remove("candidateArtifactVersionRef");
+                return attempt;
+            }).toList());
+        }
+        return stable;
+    }
+
+    private static void assertCandidateVersionBound(Map<String, Object> report, Map<String, Object> chosen) {
+        Map<String, Object> reference = object(report.get("candidateArtifactVersionRef"));
+        assertThat(reference).containsEntry("artifactId", chosen.get("artifactId"))
+                .containsEntry("artifactVersionId", chosen.get("artifactVersionId"))
+                .containsEntry("sha256", chosen.get("sha256"));
+        Map<String, Object> selectedAttempt = ((List<?>) report.get("attempts")).stream()
+                .map(attempt -> object(attempt))
+                .filter(attempt -> attempt.get("attempt").equals(report.get("chosenAttempt")))
+                .findFirst().orElseThrow();
+        assertThat(selectedAttempt.get("candidateArtifactVersionRef")).isEqualTo(reference);
+    }
+
     private static String qualityProjectClipPath(String projectId, String timelineId, String clipId, String action) {
         return "/dev/v1/quality/projects/" + projectId + "/timelines/" + timelineId + "/clips/" + clipId + "/" + action;
     }
@@ -1034,6 +1229,28 @@ class MediaDevQualityOptimizationHttpTest {
         body.put("artifactVersionId", version);
         body.put("reference", Map.of("artifactId", referenceArtifact.artifactId(),
                 "artifactVersionId", referenceArtifact.versionId(), "provenanceRef", "fixture.j19.lossless-reference.v1"));
+        body.put("target", target);
+        body.put("search", Map.of("crfMin", crfMin, "crfMax", crfMax, "maxAttempts", attempts));
+        return body;
+    }
+
+    private static Map<String, Object> sourceRelativeBodyMap(String requestId, String lineageId, MediaArtifact source,
+                                                              Map<String, Object> target, int crfMin, int crfMax,
+                                                              int attempts) {
+        return sourceRelativeBodyMap(requestId, lineageId, source.artifactId(), source.versionId(), target,
+                crfMin, crfMax, attempts);
+    }
+
+    private static Map<String, Object> sourceRelativeBodyMap(String requestId, String lineageId,
+                                                              String artifactId, String version,
+                                                              Map<String, Object> target, int crfMin, int crfMax,
+                                                              int attempts) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("requestId", requestId);
+        body.put("lineageId", lineageId);
+        body.put("artifactId", artifactId);
+        body.put("artifactVersionId", version);
+        body.put("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY");
         body.put("target", target);
         body.put("search", Map.of("crfMin", crfMin, "crfMax", crfMax, "maxAttempts", attempts));
         return body;

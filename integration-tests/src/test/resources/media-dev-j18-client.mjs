@@ -105,12 +105,40 @@ export async function runJ18ClientAction(input, ports) {
   if (input.action === "build") {
     const preparation = input.preparation;
     const effectDigest = requireText(input.confirmedEffectDigest, "confirmedEffectDigest");
+    if (input.projectId !== undefined) {
+      assert.equal(preparation?.projectRevisionRef?.projectId, requireText(input.projectId, "projectId"));
+    }
+    if (input.expectedHeadRevisionId !== undefined) {
+      assert.equal(preparation?.projectRevisionRef?.revisionId,
+        requireText(input.expectedHeadRevisionId, "expectedHeadRevisionId"));
+    }
+    if (input.requestId !== undefined) {
+      assert.equal(preparation?.requestId, requireText(input.requestId, "requestId"));
+    }
+    if (input.purposeRef !== undefined) {
+      assert.equal(preparation?.purposeRef, requireText(input.purposeRef, "purposeRef"));
+    }
     assert.equal(effectDigest, preparation?.effectDigest,
       "test confirmation must bind the exact prepared effect digest");
     const submission = ports.canonicalClient.createPreparedFinalRenderJobSubmission(preparation, {
       confirmed: true, effectDigest,
     });
     return { outcome: "BUILT", submission };
+  }
+  if (input.action === "submit") {
+    const preparation = input.preparation;
+    assert.equal(preparation?.projectRevisionRef?.projectId, requireText(input.projectId, "projectId"));
+    assert.equal(preparation?.projectRevisionRef?.revisionId,
+      requireText(input.expectedHeadRevisionId, "expectedHeadRevisionId"));
+    assert.equal(preparation?.requestId, requireText(input.requestId, "requestId"));
+    assert.equal(preparation?.purposeRef, requireText(input.purposeRef, "purposeRef"));
+    const effectDigest = requireText(input.confirmedEffectDigest, "confirmedEffectDigest");
+    assert.equal(effectDigest, preparation?.effectDigest,
+      "user confirmation must match the exact prepared effect digest");
+    const confirmation = { confirmed: true, effectDigest };
+    const submission = ports.canonicalClient.createPreparedFinalRenderJobSubmission(preparation, confirmation);
+    const result = await ports.canonicalClient.submitPreparedFinalRenderJob(preparation, confirmation);
+    return assertJ18AdmissionAck(result, submission);
   }
   const context = await ports.timelineClient.getContext();
   const workspaceId = assertContextIdentity(context, input);
@@ -177,6 +205,8 @@ export async function runJ18ClientAction(input, ports) {
       checked.project.headRevisionId,
       requireText(input.requestId, "requestId"),
       requireText(input.purposeRef, "purposeRef"),
+      undefined,
+      input.resourceBudget,
     );
     assert.equal(preparation.summary.timelineRef.timelineId, timelineId);
     assert.equal(preparation.summary.timelineRef.semanticVersionId,
@@ -185,18 +215,7 @@ export async function runJ18ClientAction(input, ports) {
   }
 
   assert.equal(before.graph.clips.length, input.expectedClipCount ?? before.graph.clips.length);
-  const preparation = await ports.canonicalClient.prepareJ18FinalRenderJob(
-    projectId,
-    checked.project.headRevisionId,
-    requireText(input.requestId, "requestId"),
-    requireText(input.purposeRef, "purposeRef"),
-  );
-  assert.equal(requireText(input.confirmedEffectDigest, "confirmedEffectDigest"), preparation.effectDigest,
-    "user confirmation must match the exact newly prepared effect digest");
-  const confirmation = { confirmed: true, effectDigest: preparation.effectDigest };
-  const submission = ports.canonicalClient.createPreparedFinalRenderJobSubmission(preparation, confirmation);
-  const result = await ports.canonicalClient.submitPreparedFinalRenderJob(preparation, confirmation);
-  return assertJ18AdmissionAck(result, submission);
+  throw new Error("unsupported J18 client action");
 }
 
 async function main() {

@@ -131,11 +131,14 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         }
         String run = args[1];
         String workspaceId = requiredEnvironment("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID");
-        byte[] png = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
-                0, 0, 0, 0};
+        byte[] png = new byte[24];
+        byte[] pngHeader = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+        System.arraycopy(pngHeader, 0, png, 0, pngHeader.length);
+        System.arraycopy(java.util.HexFormat.of().parseHex(run), 0, png, pngHeader.length, 16);
         String sha256 = sha256Hex(png);
+        String fileName = "owner-source-" + run + ".png";
         UploadRequest request = new UploadRequest(identity.tenantId(), identity.principalId(),
-                "owner-source-" + run + ".png", "image/png", png.length, sha256,
+                fileName, "image/png", png.length, sha256,
                 "INTERNAL", Duration.ofDays(30), Map.of("scope", "DEV_ONLY", "fixture", "synthetic-owner-image"));
         MediaArtifactStore artifacts = exactlyOneReady(ServiceLoader.load(MediaArtifactStore.class).stream()
                 .map(ServiceLoader.Provider::get).toList(), MediaArtifactStore::ready, "ARTIFACT_STORE");
@@ -159,6 +162,7 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                     || !identity.tenantId().equals(exact.tenantId())
                     || !identity.principalId().equals(exact.principalId())
                     || !workspaceId.equals(persistedWorkspace)
+                    || !fileName.equals(exact.fileName())
                     || !sha256.equals(exact.sha256()) || exact.sizeBytes() != png.length
                     || !"image/png".equals(exact.contentType())) {
                 throw new IllegalStateException("SOURCE_IMAGE_EXACT_READBACK_MISMATCH");

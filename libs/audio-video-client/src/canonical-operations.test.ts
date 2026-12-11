@@ -304,6 +304,74 @@ describe("MediaCanonicalClient canonical final-render job submit", () => {
     expect(submitted).not.toHaveProperty("immutableInputFingerprint");
   });
 
+  it("binds caller-selected J18 ceilings to both the preparation query and returned effect", async () => {
+    const { fetchImpl, calls } = recordedFetch((url) => {
+      if (url.includes("maximumInputBytes=1")) {
+        return jsonResponse(preparedJ18Response({
+          requestId: "render-intent:j18-budget-v1",
+          resourceBudget: {
+          maximumInputBytes: 1,
+          maximumOutputBytes: 1024,
+          maximumAttempts: 1,
+          maximumCostUnits: 0,
+          },
+        }));
+      }
+      return jsonResponse(preparedJ18Response());
+    });
+    const client = clientWith(fetchImpl);
+    const preparation = await client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-budget-v1", "purpose:render",
+      undefined, { maximumInputBytes: 1, maximumOutputBytes: 1024 },
+    );
+
+    expect(calls[0]?.url).toBe("https://media.example.test/dev/v1/projects/project-j18/revisions/revision-j18?prepareRender=j18&requestId=render-intent%3Aj18-budget-v1&purposeRef=purpose%3Arender&maximumInputBytes=1&maximumOutputBytes=1024");
+    expect(preparation.resourceBudget).toMatchObject({ maximumInputBytes: 1, maximumOutputBytes: 1024 });
+    await expect(client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-budget-v1", "purpose:render",
+      undefined, { maximumInputBytes: 1 },
+    )).rejects.toThrow(/does not join/u);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("rejects J18 caller ceilings outside the DEV host bounds before dispatch", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(preparedJ18Response()));
+    const client = clientWith(fetchImpl);
+
+    await expect(client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-limit-v1", "purpose:render",
+      undefined, { maximumOutputBytes: 1_073_741_825 },
+    )).rejects.toThrow(/within the DEV ceiling/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("rejects J18 preparations that change fixed deadline, attempt, or cost fingerprint fields", async () => {
+    const mismatchedPreparations = [
+      { deadline: { maximumDurationMs: 60_001 } },
+      { resourceBudget: {
+        maximumInputBytes: 268_435_456,
+        maximumOutputBytes: 1_073_741_824,
+        maximumAttempts: 2,
+        maximumCostUnits: 0,
+      } },
+      { resourceBudget: {
+        maximumInputBytes: 268_435_456,
+        maximumOutputBytes: 1_073_741_824,
+        maximumAttempts: 1,
+        maximumCostUnits: 1,
+      } },
+    ];
+
+    for (const mismatch of mismatchedPreparations) {
+      const { fetchImpl, calls } = recordedFetch(() => jsonResponse(preparedJ18Response(mismatch)));
+      const client = clientWith(fetchImpl);
+      await expect(client.prepareJ18FinalRenderJob(
+        "project-j18", "revision-j18", "render-intent:j18-fixed-fields-v1", "purpose:render",
+      )).rejects.toThrow(/does not join/u);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it("does not submit a prepared J18 render without exact user confirmation", async () => {
     const { fetchImpl, calls } = recordedFetch((url) => url.includes("/dev/v1/projects/")
       ? jsonResponse(preparedJ18Response())
@@ -657,11 +725,12 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
         artifactVersionRef: { tenantId: "tenant-1", artifactId: "j18-out-1", versionId: "j18-outv-1" },
       },
     });
-    if (readback.outcome !== "OBSERVED" || readback.readObservation.effectFinality !== "PUBLISHED"
-      || !("j18MultitrackRenderResult" in readback)) {
+    if (readback.outcome !== "OBSERVED" || readback.readObservation.effectFinality !== "PUBLISHED") {
       throw new Error("Expected a PUBLISHED J-18 readback.");
     }
-    expect(readback.j18MultitrackRenderResult.companionArtifacts).toHaveLength(1);
+    const result = readback.j18MultitrackRenderResult;
+    if (!result) throw new Error("PUBLISHED readback omitted its J-18 render result.");
+    expect(result.companionArtifacts).toHaveLength(1);
     expect("recorderRenderResult" in readback).toBe(false);
   });
 

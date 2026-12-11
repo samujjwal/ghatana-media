@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assertContextIdentity, assertJ18AdmissionAck, assertProjectReadback,
-  buildJ18SubmissionInput, runJ18ClientAction,
+  runJ18ClientAction,
 } from "./media-dev-j18-client.mjs";
 
 const tenantId = "tenant-j18";
@@ -78,32 +78,6 @@ test("checks the verified identity and selected workspace", () => {
     { tenantId, principalId }, workspaceId), /current revision/u);
 });
 
-test("builds a J18 submit only for the exact current project and included timeline sources", () => {
-  const request = j18Request();
-  const built = buildJ18SubmissionInput(request, { ...input, revision });
-  assert.equal(built.requestId, request.requestId);
-  assert.equal(built.sourceSnapshot.projectRevisionRef.identity.revisionId, revision.revisionId);
-  assert.throws(() => buildJ18SubmissionInput({ ...request, purposeRef: "wrong" }, { ...input, revision }), /purposeRef/u);
-  assert.throws(() => buildJ18SubmissionInput(request, { ...input, expectedHeadRevisionId: "stale", revision }), /exact current/u);
-});
-
-test("keeps typedInputs empty and rejects extra or reordered source snapshot refs", () => {
-  const second = { ...clip, clipId: "clip-narration", trackId: "narration-main",
-    source: { artifactId: "asset-audio", artifactVersionId: "asset-audio-v1" } };
-  const twoClipRevision = { ...revision, timelines: [{ ...snapshot, graph: { ...graph, clips: [clip, second] } }] };
-  const request = j18Request([clip, second]);
-  assert.doesNotThrow(() => buildJ18SubmissionInput(request, { ...input, revision: twoClipRevision }));
-  const populatedTypedInputs = { ...request, typedInputs: structuredClone(request.directRequestFields.sourceSnapshot.artifactVersionRefs) };
-  assert.throws(() => buildJ18SubmissionInput(populatedTypedInputs, { ...input, revision: twoClipRevision }), /typedInputs/u);
-  const extra = j18Request([clip, second, { ...second, source: { artifactId: "extra", artifactVersionId: "extra-v1" } }]);
-  assert.throws(() => buildJ18SubmissionInput(extra, { ...input, revision: twoClipRevision }), /source snapshot refs/u);
-  const reversed = j18Request([second, clip]);
-  assert.throws(() => buildJ18SubmissionInput(reversed, { ...input, revision: twoClipRevision }), /source snapshot refs/u);
-  const snapshotMismatch = j18Request([clip, second]);
-  snapshotMismatch.directRequestFields.sourceSnapshot.artifactVersionRefs.reverse();
-  assert.throws(() => buildJ18SubmissionInput(snapshotMismatch, { ...input, revision: twoClipRevision }), /source snapshot refs/u);
-});
-
 test("accepts validated new and replay acknowledgements and rejects mismatched replay identity", () => {
   const request = j18Request();
   const base = { outcome: "REQUEST_ACKNOWLEDGED", requestId: request.requestId,
@@ -137,11 +111,12 @@ test("attach requires and advances the exact current project head", async () => 
     requestId: "attach-j18", clips: [clip] }, { timelineClient }), /caller expected head/u);
 });
 
-test("submit passes the reconstructed request and returns replay or unknown once without retry", async () => {
+test("submit uses the saved preparation and returns replay or unknown once without retry", async () => {
   const request = j18Request();
-  const timelineClient = {
-    getContext: async () => context,
-    getProject: async () => readback,
+  const preparation = {
+    projectRevisionRef: { projectId: project.projectId, revisionId: revision.revisionId },
+    requestId: request.requestId, purposeRef: request.purposeRef,
+    effectDigest: request.directRequestFields.explicitConfirmation.effectDigest,
   };
   const ack = {
     outcome: "REQUEST_ACKNOWLEDGED", requestId: request.requestId, logicalJobId: "job-j18",
@@ -151,21 +126,30 @@ test("submit passes the reconstructed request and returns replay or unknown once
     durableAdmissionReceipt: { replayDisposition: "SAME_REQUEST_REPLAY" },
   };
   let calls = 0;
-  const canonicalClient = { submitFinalRenderJob: async (submitted) => {
-    calls += 1;
-    assert.deepEqual(submitted, buildJ18SubmissionInput(request, { ...input, revision }));
-    return ack;
-  } };
-  const action = { ...input, action: "submit", expectedClipCount: 1, request };
-  const replay = await runJ18ClientAction(action, { timelineClient, canonicalClient });
+  const canonicalClient = {
+    createPreparedFinalRenderJobSubmission: (actualPreparation, confirmation) => {
+      assert.equal(actualPreparation, preparation);
+      assert.deepEqual(confirmation, { confirmed: true, effectDigest: preparation.effectDigest });
+      return request;
+    },
+    submitPreparedFinalRenderJob: async (actualPreparation, confirmation) => {
+      calls += 1;
+      assert.equal(actualPreparation, preparation);
+      assert.deepEqual(confirmation, { confirmed: true, effectDigest: preparation.effectDigest });
+      return ack;
+    },
+  };
+  const action = { ...input, action: "submit", requestId: request.requestId, purposeRef: request.purposeRef,
+    confirmedEffectDigest: preparation.effectDigest, preparation };
+  const replay = await runJ18ClientAction(action, { canonicalClient });
   assert.equal(replay.replayDisposition, "SAME_REQUEST_REPLAY");
   assert.equal(calls, 1);
 
-  canonicalClient.submitFinalRenderJob = async () => {
+  canonicalClient.submitPreparedFinalRenderJob = async () => {
     calls += 1;
     return { outcome: "OUTCOME_UNKNOWN", requestId: request.requestId, reason: "response lost" };
   };
-  const unknown = await runJ18ClientAction(action, { timelineClient, canonicalClient });
+  const unknown = await runJ18ClientAction(action, { canonicalClient });
   assert.equal(unknown.outcome, "OUTCOME_UNKNOWN");
   assert.equal(calls, 2, "each explicit submit action makes one attempt and never retries UNKNOWN");
 });

@@ -38,6 +38,36 @@ import type {
   PreparedJ18FinalRenderJob,
 } from "./recorder-orchestrator.js";
 
+/** Caller-selected tighter ceilings for the DEV-only J18 preparation. */
+export interface J18FinalRenderPreparationLimits {
+  readonly maximumInputBytes?: number;
+  readonly maximumOutputBytes?: number;
+}
+
+function canonicalJ18PreparationLimits(
+  limits: J18FinalRenderPreparationLimits | undefined,
+): Readonly<J18FinalRenderPreparationLimits> | undefined {
+  if (limits === undefined) return undefined;
+  if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
+    throw new TypeError("J18 preparation limits must be an object.");
+  }
+  const keys = Object.keys(limits);
+  if (keys.some((key) => key !== "maximumInputBytes" && key !== "maximumOutputBytes")) {
+    throw new TypeError("J18 preparation limits contain unsupported fields.");
+  }
+  const normalized: { maximumInputBytes?: number; maximumOutputBytes?: number } = {};
+  for (const [key, maximum] of [["maximumInputBytes", 268_435_456],
+    ["maximumOutputBytes", 1_073_741_824]] as const) {
+    const value = limits[key];
+    if (value === undefined) continue;
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
+      throw new TypeError(`J18 preparation ${key} must be a positive integer within the DEV ceiling.`);
+    }
+    normalized[key] = value;
+  }
+  return Object.freeze(normalized);
+}
+
 /**
  * Canonical `/api/v1/jobs`, native lifecycle pull, and `/api/v1/streams` client bound to
  * contracts/openapi/media.yaml. Every method validates the exact runtime
@@ -1983,7 +2013,8 @@ function freezePreparedProjection<T>(value: T): T {
 function parsePreparedJ18FinalRenderJob(
   input: unknown,
   expected: { readonly tenantId: string; readonly principalId: string; readonly projectId: string;
-    readonly revisionId: string; readonly requestId: string; readonly purposeRef: string },
+    readonly revisionId: string; readonly requestId: string; readonly purposeRef: string;
+    readonly maximumInputBytes: number; readonly maximumOutputBytes: number },
 ): PreparedJ18FinalRenderJob {
   const response = asRecord(input, "J18 render preparation response");
   exactFields(response, ["scope", "renderPreparation"], [], "J18 render preparation response");
@@ -2052,6 +2083,11 @@ function parsePreparedJ18FinalRenderJob(
     || projectRevision.tenantId !== expected.tenantId || projectRevision.projectId !== expected.projectId
     || projectRevision.revisionId !== expected.revisionId || raw.requestId !== expected.requestId
     || raw.purposeRef !== expected.purposeRef || raw.purpose !== "media.recording.render"
+    || budget.maximumInputBytes !== expected.maximumInputBytes
+    || budget.maximumOutputBytes !== expected.maximumOutputBytes
+    || deadline.maximumDurationMs !== 60_000
+    || budget.maximumAttempts !== 1
+    || budget.maximumCostUnits !== 0
     || profile.profileRef !== J18_RENDER_PROFILE_REF
     || source.projectBacked !== true || sourceRevision.objectType !== "media.domain.project-revision"
     || sourceRevisionIdentity.tenantId !== projectRevision.tenantId
@@ -2171,6 +2207,7 @@ export class MediaCanonicalClient {
     requestId: string,
     purposeRef: string,
     signal?: AbortSignal,
+    limits?: J18FinalRenderPreparationLimits,
   ): Promise<PreparedJ18FinalRenderJob> {
     const principalId = this.requirePrincipalId("J18 render preparation");
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(projectId)
@@ -2180,13 +2217,23 @@ export class MediaCanonicalClient {
       || purposeRef !== purposeRef.trim() || purposeRef.length > 256) {
       throw new TypeError("J18 render preparation requires bounded project, revision, request and purpose identities.");
     }
+    const canonicalLimits = canonicalJ18PreparationLimits(limits);
+    const maximumInputBytes = canonicalLimits?.maximumInputBytes ?? 268_435_456;
+    const maximumOutputBytes = canonicalLimits?.maximumOutputBytes ?? 1_073_741_824;
     const query = new URLSearchParams({ prepareRender: "j18", requestId, purposeRef });
+    if (canonicalLimits?.maximumInputBytes !== undefined) {
+      query.set("maximumInputBytes", String(canonicalLimits.maximumInputBytes));
+    }
+    if (canonicalLimits?.maximumOutputBytes !== undefined) {
+      query.set("maximumOutputBytes", String(canonicalLimits.maximumOutputBytes));
+    }
     return this.transport.request(
       "GET",
       `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}?${query.toString()}`,
       undefined,
       { parse: (value) => parsePreparedJ18FinalRenderJob(value, {
         tenantId: this.tenantId, principalId, projectId, revisionId, requestId, purposeRef,
+        maximumInputBytes, maximumOutputBytes,
       }) },
       signal,
     );

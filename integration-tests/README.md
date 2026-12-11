@@ -42,6 +42,22 @@ Run from the repository root. The `:services:media:integration-tests:test` task 
 
 These fixture profiles use generated or test-authored payloads and isolated databases, buckets, and keys. Never point them at the active legacy Media store. H2 compatibility mode is not PostgreSQL-engine evidence; LocalStack is not AWS-production evidence; fixture providers do not establish model quality, rights, or provider effects. The child-process PostgreSQL metrics variant is separately run with `./gradlew :services:media:integration-tests:postgresWorkflowProcessRestart`.
 
+### Installed source-rights command
+
+The default `MediaDevSourceRightsProvisioningIT` invokes the test-only core harness. To exercise the packaged `media-dev-source-rights` script for its owner-command `plan`/`apply` paths, use the separate focused task below. It requires an externally provisioned root-managed allowlist for this exact disposable target; the production guard remains enabled and checks root ownership, permissions, symlink-free ancestry, and the exact active PostgreSQL/S3 tuple before it constructs a provider.
+
+The allowlist must bind `localhost`, the PostgreSQL and LocalStack host ports, database `media_source_rights_it`, the dedicated test bucket, and prefix `media-runtime`. The fixture uses PostgreSQL 16 and LocalStack 3.8 containers and a test-only OIDC issuer. Rendering and synthetic source upload are fixture preparation through the test harness; the installed command itself handles every source-rights plan/apply, including the J18 bundle. No owner grants or assets outside the disposable containers are created; synthetic consent and evidence references remain test data only.
+
+```bash
+export MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE=/path/to/root-managed-test-target-allowlist.json
+export MEDIA_SOURCE_RIGHTS_IT_POSTGRES_PORT=25432
+export MEDIA_SOURCE_RIGHTS_IT_S3_PORT=24566
+export MEDIA_SOURCE_RIGHTS_IT_BUCKET=media-source-rights-it
+./gradlew :services:media:integration-tests:sourceRightsInstalledDistributionTest
+```
+
+The allowlist and every path ancestor must already exist, be root-owned and non-writable by group/others, and bind exactly those values. The task fails before fixture execution if the allowlist path, ports, bucket, or packaged script is missing. It also fails if JUnit skips the fixture (including unavailable Docker or FFmpeg), so a skip cannot count as installed-command coverage. Choose unused fixed ports and an isolated test bucket; do not point this selector at an active or customer store.
+
 The FULL source-composite command above covers a bounded local diagnostic SDK upload/readback and CLI read observation, an Explorer upload-to-timeline exact-version link across launcher restarts, synthetic-provider cancellation finality, and UNKNOWN replay after hard process loss during local cancellation dispatch. The catalog test checks selector/source traceability. These DEV_ONLY fixtures do not establish hosted identity, rights, qualified provider output, production authority, or complete J-01–J-30 acceptance.
 
 `MediaProviderJobLifecycleE2ETest` uses only `MediaTestHarness` in-memory maps and simulated provider results. It is selected by the `integration` tag for compatibility, but deliberately has no `production` tag. The name and lifecycle-shaped assertions do not imply durable storage or real provider behavior.

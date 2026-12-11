@@ -50,7 +50,8 @@ export function readQualityUndo(
 
 export function readOptimization(value: unknown, request: {
   requestId: string; artifactId: string; artifactVersionId: string;
-  reference: { artifactId: string; artifactVersionId: string; provenanceRef: string };
+  comparisonBasis?: "SOURCE_RELATIVE_ENCODING_FIDELITY" | "INDEPENDENT_REFERENCE";
+  reference?: { artifactId: string; artifactVersionId: string; provenanceRef: string };
   target: { type: string; metric: string; minQuality?: number; maxBytes?: number };
 }): Json {
   const body = asRecord(value);
@@ -60,6 +61,42 @@ export function readOptimization(value: unknown, request: {
   const objective = asRecord(report.objective);
   const objectiveSource = asRecord(objective.source);
   const objectiveReference = asRecord(objective.reference);
+  const sourceFidelity = asRecord(report.sourceRelativeEncodingFidelity);
+  const legacySchema = report.schema === "media.dev.quality-optimization-report.v1"
+    || report.schema === "media.dev.quality-optimization-report.v2";
+  const legacyWithoutBasis = legacySchema && report.comparisonBasis === undefined
+    && objective.comparisonBasis === undefined;
+  const comparisonBasis = legacyWithoutBasis ? "INDEPENDENT_REFERENCE"
+    : request.comparisonBasis ?? report.comparisonBasis ?? "INDEPENDENT_REFERENCE";
+  const sourceRelative = comparisonBasis === "SOURCE_RELATIVE_ENCODING_FIDELITY";
+  const attemptRows = asList(report.attempts);
+  const resourcePresent = body.resourceConsumption !== undefined;
+  const resource = asRecord(body.resourceConsumption);
+  const attemptResources = asList(resource.attempts);
+  const validResourceRows = attemptRows.every((row, index) => {
+    const measured = attemptResources[index];
+    return measured !== undefined && measured.attempt === row.attempt
+      && Number.isSafeInteger(measured.encodeElapsedMillis) && Number(measured.encodeElapsedMillis) >= 0
+      && Number.isSafeInteger(measured.candidateOutputBytes) && measured.candidateOutputBytes === row.bytes
+      && Number.isSafeInteger(measured.comparedFrames) && measured.comparedFrames === row.alignedFrames;
+  });
+  const resourceMatches = (legacySchema && !resourcePresent) || (resourcePresent
+    && resource.scope === "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA"
+    && resource.attemptCount === attemptRows.length && attemptResources.length === attemptRows.length && validResourceRows
+    && Number.isSafeInteger(resource.totalEncodeElapsedMillis)
+    && resource.totalEncodeElapsedMillis === attemptResources.reduce((sum, row) => sum + Number(row.encodeElapsedMillis), 0)
+    && Number.isSafeInteger(resource.totalCandidateOutputBytes)
+    && resource.totalCandidateOutputBytes === attemptResources.reduce((sum, row) => sum + Number(row.candidateOutputBytes), 0)
+    && Number.isSafeInteger(resource.peakCandidateOutputBytes)
+    && resource.peakCandidateOutputBytes === attemptResources.reduce((peak, row) =>
+      Math.max(peak, Number(row.candidateOutputBytes)), 0)
+    && Number.isSafeInteger(resource.totalComparedFrames)
+    && resource.totalComparedFrames === attemptResources.reduce((sum, row) => sum + Number(row.comparedFrames), 0));
+  const basisBindingMatches = legacyWithoutBasis
+    ? comparisonBasis === "INDEPENDENT_REFERENCE" && request.reference !== undefined
+      && (request.comparisonBasis === undefined || request.comparisonBasis === "INDEPENDENT_REFERENCE")
+    : report.comparisonBasis === comparisonBasis && objective.comparisonBasis === comparisonBasis
+      && (request.comparisonBasis === undefined || request.comparisonBasis === comparisonBasis);
   const targetMatches = (value: unknown): boolean => {
     const target = asRecord(value);
     return target.type === request.target.type && target.metric === request.target.metric &&
@@ -69,24 +106,49 @@ export function readOptimization(value: unknown, request: {
     throw new DevQualityHostError("OUTCOME_UNKNOWN", 0,
       "The response does not match the submitted source, target or chosen attempt. Retry with the same request id to reconcile.");
   };
+  const referenceMatches = sourceRelative
+    ? report.reference === null && objective.reference === null && objective.referenceProvenanceRef === null
+      && asRecord(report.referenceImprovement).status === "UNAVAILABLE"
+      && asRecord(report.referenceImprovement).reason === "NO_INDEPENDENT_REFERENCE_SUPPLIED"
+      && asRecord(objective.referenceImprovement).status === "UNAVAILABLE"
+      && asRecord(objective.referenceImprovement).reason === "NO_INDEPENDENT_REFERENCE_SUPPLIED"
+      && sourceFidelity.status === (report.outcome === "SELECTED" ? "MEASURED" : "NOT_EVALUATED")
+      && sourceFidelity.reason === (report.outcome === "SELECTED" ? null : "NO_CANDIDATE_SELECTED")
+      && (report.outcome === "SELECTED" ? sourceFidelity.candidateArtifactVersionRef !== null
+        : sourceFidelity.candidateArtifactVersionRef === null)
+      && sourceFidelity.sourceArtifactVersionRef !== null
+      && asRecord(sourceFidelity.sourceArtifactVersionRef).artifactId === source.artifactId
+      && asRecord(sourceFidelity.sourceArtifactVersionRef).artifactVersionId === source.artifactVersionId
+      && asRecord(sourceFidelity.sourceArtifactVersionRef).sha256 === source.sha256
+    : request.reference !== undefined
+      && reference.artifactId === request.reference.artifactId
+      && reference.artifactVersionId === request.reference.artifactVersionId
+      && reference.provenanceRef === request.reference.provenanceRef
+      && objectiveReference.artifactId === request.reference.artifactId
+      && objectiveReference.artifactVersionId === request.reference.artifactVersionId
+      && typeof reference.sha256 === "string" && SHA256.test(reference.sha256)
+      && typeof objectiveReference.sha256 === "string" && SHA256.test(objectiveReference.sha256)
+      && objectiveReference.sha256 === reference.sha256
+      && objective.referenceProvenanceRef === request.reference.provenanceRef;
+  const reportBasis = report.comparisonBasis ?? "INDEPENDENT_REFERENCE";
   if (body.scope !== "DEV_ONLY" || report.outcome !== body.outcome || !targetMatches(report.target)
       || source.artifactId !== request.artifactId || source.artifactVersionId !== request.artifactVersionId
       || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)
-      || reference.artifactId !== request.reference.artifactId
-      || reference.artifactVersionId !== request.reference.artifactVersionId
-      || reference.provenanceRef !== request.reference.provenanceRef
+      || reportBasis !== comparisonBasis || !basisBindingMatches
+      || !referenceMatches || !resourceMatches
       || objectiveSource.artifactId !== request.artifactId
       || objectiveSource.artifactVersionId !== request.artifactVersionId
-      || objectiveReference.artifactId !== request.reference.artifactId
-      || objectiveReference.artifactVersionId !== request.reference.artifactVersionId
+      || typeof objectiveSource.sha256 !== "string" || !SHA256.test(objectiveSource.sha256)
+      || objectiveSource.sha256 !== source.sha256
       || typeof report.objectiveSha256 !== "string" || !SHA256.test(report.objectiveSha256)
       || typeof asRecord(report.presentationClock).exactPresentationInstantsSha256 !== "string"
       || !Array.isArray(asRecord(report.presentationClock).exactPresentationInstants)
-      || asRecord(report.originalMeasurement).metric !== request.target.metric
-      || asRecord(report.originalMeasurement).status !== "OBSERVED"
-      || asRecord(report.originalMeasurement).currentness !== "CURRENT") return refuse();
+      || (!sourceRelative && (asRecord(report.originalMeasurement).metric !== request.target.metric
+        || asRecord(report.originalMeasurement).status !== "OBSERVED"
+        || asRecord(report.originalMeasurement).currentness !== "CURRENT"))) return refuse();
   if (body.outcome === "ABSTAINED") {
-    if (report.chosenAttempt !== null || body.chosen !== null) return refuse();
+    if (report.chosenAttempt !== null || body.chosen !== null
+      || (sourceRelative && asRecord(report.sourceRelativeEncodingFidelity).candidateArtifactVersionRef !== null)) return refuse();
     return body;
   }
   const chosen = asRecord(body.chosen);
@@ -98,6 +160,12 @@ export function readOptimization(value: unknown, request: {
   const attempt = attempts[0];
   const bytes = attempt?.bytes;
   const quality = attempt?.qualityValue;
+  const exactCandidateBinding = (value: unknown): boolean => {
+    const ref = asRecord(value);
+    return ref.artifactId === chosen.artifactId && ref.artifactVersionId === chosen.artifactVersionId
+      && ref.sha256 === chosen.sha256;
+  };
+  const measured = asRecord(optimization.measured);
   const withinTarget = typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes > 0
     && attempt?.qualityMetric === request.target.metric && typeof quality === "number" && Number.isFinite(quality)
     && (request.target.type === "MIN_BYTES_AT_QUALITY"
@@ -110,6 +178,15 @@ export function readOptimization(value: unknown, request: {
       || chosenSource.artifactVersionId !== request.artifactVersionId || chosenSource.sha256 !== source.sha256
       || candidate.artifactId !== chosen.artifactId || candidate.artifactVersionId !== chosen.artifactVersionId
       || candidate.sha256 !== chosen.sha256
+      || !exactCandidateBinding(attempt?.candidateArtifactVersionRef)
+      || !exactCandidateBinding(measured.candidateArtifactVersionRef)
+      || (sourceRelative && (asRecord(sourceFidelity.candidateArtifactVersionRef).artifactId !== chosen.artifactId
+        || asRecord(sourceFidelity.candidateArtifactVersionRef).artifactVersionId !== chosen.artifactVersionId
+        || asRecord(sourceFidelity.candidateArtifactVersionRef).sha256 !== chosen.sha256))
+      || (legacySchema
+        ? ((lineage.comparisonBasis !== undefined && lineage.comparisonBasis !== comparisonBasis)
+          || (attempt?.comparisonBasis !== undefined && attempt.comparisonBasis !== comparisonBasis))
+        : (lineage.comparisonBasis !== comparisonBasis || attempt?.comparisonBasis !== comparisonBasis))
       || optimization.attempt !== report.chosenAttempt || !targetMatches(optimization.target)
       || attempts.length !== 1 || attempt?.feasible !== true || bytes !== chosen.sizeBytes || !withinTarget
       || typeof chosen.sha256 !== "string" || !SHA256.test(chosen.sha256) || lineage.resultSha256 !== chosen.sha256) {
@@ -124,15 +201,18 @@ export function readPairedQualityMetricResults(reportValue: unknown, chosenValue
   const chosen = asRecord(chosenValue);
   const source = asRecord(report.source);
   const reference = asRecord(report.reference);
+  const comparisonBasis = report.comparisonBasis ?? "INDEPENDENT_REFERENCE";
+  const sourceRelative = comparisonBasis === "SOURCE_RELATIVE_ENCODING_FIDELITY";
   const clock = asRecord(report.presentationClock);
   const originalMeasurement = asRecord(report.originalMeasurement);
   const chosenAttempt = report.chosenAttempt;
   const attempt = asList(report.attempts).find((row) => row.attempt === chosenAttempt);
-  const metric = typeof originalMeasurement.metric === "string" ? originalMeasurement.metric : "";
+  const metric = sourceRelative ? String(attempt?.qualityMetric ?? "")
+    : typeof originalMeasurement.metric === "string" ? originalMeasurement.metric : "";
   const originalRawValue = metric === "ssim" ? originalMeasurement.meanSsimY
     : metric === "psnr" ? originalMeasurement.globalPsnrY : undefined;
   if (!metric || !attempt || attempt.qualityMetric !== metric || typeof attempt.qualityValue !== "number"
-    || typeof originalRawValue !== "number" || typeof chosen.artifactId !== "string"
+    || (!sourceRelative && typeof originalRawValue !== "number") || typeof chosen.artifactId !== "string"
     || typeof chosen.artifactVersionId !== "string" || typeof chosen.sha256 !== "string") {
     throw new DevQualityHostError("INVALID_RESPONSE", 0, "The exact paired source and candidate measurements are unavailable.");
   }
@@ -144,21 +224,30 @@ export function readPairedQualityMetricResults(reportValue: unknown, chosenValue
     comparability: "SAME_DECLARED_SCOPE",
     status: "OBSERVED",
     currentness: "CURRENT",
+    comparisonBasis,
     methodRef: "media.dev.quality-measurement.luma.v1",
     methodVersion: "1",
-    referenceArtifactVersionRef: {
+    referenceArtifactVersionRef: sourceRelative ? null : {
       artifactId: reference.artifactId, artifactVersionId: reference.artifactVersionId, sha256: reference.sha256,
     },
     objectiveSha256: report.objectiveSha256,
     presentationClock: clock,
-    originalArtifactVersionRef: {
-      artifactId: source.artifactId, artifactVersionId: source.artifactVersionId, sha256: source.sha256,
-    },
     candidateArtifactVersionRef: {
       artifactId: chosen.artifactId, artifactVersionId: chosen.artifactVersionId, sha256: chosen.sha256,
     },
-    original: { rawValue: originalRawValue, status: "OBSERVED", currentness: "CURRENT" },
-    candidate: { rawValue: attempt.qualityValue, status: "OBSERVED", currentness: "CURRENT" },
+    ...(sourceRelative ? {
+      sourceArtifactVersionRef: {
+        artifactId: source.artifactId, artifactVersionId: source.artifactVersionId, sha256: source.sha256,
+      },
+      sourceRelativeFidelity: { rawValue: attempt.qualityValue, status: "OBSERVED", currentness: "CURRENT" },
+      referenceImprovement: { status: "UNAVAILABLE", reason: "NO_INDEPENDENT_REFERENCE_SUPPLIED" },
+    } : {
+      originalArtifactVersionRef: {
+        artifactId: source.artifactId, artifactVersionId: source.artifactVersionId, sha256: source.sha256,
+      },
+      original: { rawValue: originalRawValue, status: "OBSERVED", currentness: "CURRENT" },
+      candidate: { rawValue: attempt.qualityValue, status: "OBSERVED", currentness: "CURRENT" },
+    }),
   }];
 }
 
@@ -227,6 +316,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const [referenceArtifactId, setReferenceArtifactId] = React.useState("");
   const [referenceVersionId, setReferenceVersionId] = React.useState("");
   const [referenceProvenanceRef, setReferenceProvenanceRef] = React.useState("");
+  const [comparisonBasis, setComparisonBasis] = React.useState<"SOURCE_RELATIVE_ENCODING_FIDELITY" | "INDEPENDENT_REFERENCE">("INDEPENDENT_REFERENCE");
   const [goal, setGoal] = React.useState("MIN_BYTES_AT_QUALITY");
   const [metric, setMetric] = React.useState("ssim");
   const [threshold, setThreshold] = React.useState("0.90");
@@ -305,9 +395,10 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     setProjectApply(null);
     setProjectNote("");
     if (!OPAQUE_ID.test(requestId) || !OPAQUE_ID.test(lineageId) || !OPAQUE_ID.test(artifactId)
-      || !OPAQUE_ID.test(versionId) || !OPAQUE_ID.test(referenceArtifactId)
-      || !OPAQUE_ID.test(referenceVersionId) || !OPAQUE_ID.test(referenceProvenanceRef)) {
-      fail(new DevQualityHostError("INVALID_INPUT", 0, "Request, lineage, and exact lossless reference identifiers are required."));
+      || !OPAQUE_ID.test(versionId) || (comparisonBasis === "INDEPENDENT_REFERENCE"
+        && (!OPAQUE_ID.test(referenceArtifactId) || !OPAQUE_ID.test(referenceVersionId)
+          || !OPAQUE_ID.test(referenceProvenanceRef)))) {
+      fail(new DevQualityHostError("INVALID_INPUT", 0, "Request and source identifiers are required; independent-reference mode also requires an exact lossless reference."));
       return;
     }
     const numeric = (value: string): number => Number(value);
@@ -319,8 +410,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     try {
       const request = {
         requestId, lineageId, artifactId, artifactVersionId: versionId,
-        reference: { artifactId: referenceArtifactId, artifactVersionId: referenceVersionId,
-          provenanceRef: referenceProvenanceRef }, target,
+        comparisonBasis,
+        ...(comparisonBasis === "INDEPENDENT_REFERENCE" ? { reference: { artifactId: referenceArtifactId,
+          artifactVersionId: referenceVersionId, provenanceRef: referenceProvenanceRef } } : {}), target,
         search: { crfMin: numeric(crfMin), crfMax: numeric(crfMax), maxAttempts: numeric(maxAttempts) },
       };
       const response = await quality.optimize(request);
@@ -361,6 +453,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       const expectedMetricResults = readPairedQualityMetricResults(asRecord(result.report), asRecord(result.chosen));
       if (receipt.schema !== "media.dev.quality-successor-choice.local.v1" || receipt.scope !== "DEV_ONLY"
         || receipt.choice !== choice || receipt.effect !== "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION"
+        || receipt.comparisonBasis !== asRecord(result.report).comparisonBasis
         || reportRef.artifactId !== reportArtifact.artifactId
         || reportRef.artifactVersionId !== reportArtifact.artifactVersionId
         || !Array.isArray(receipt.metricRefs) || !Array.isArray(receipt.metricResults)
@@ -581,6 +674,13 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   };
 
   const report = asRecord(result?.report);
+  const sourceRelativeComparison = report.comparisonBasis === "SOURCE_RELATIVE_ENCODING_FIDELITY";
+  const boundComparisonBasis = typeof report.comparisonBasis === "string" ? report.comparisonBasis
+    : report.reference !== null && report.reference !== undefined ? "INDEPENDENT_REFERENCE (legacy report)" : "Unknown";
+  const referenceImprovement = asRecord(report.referenceImprovement);
+  const resourceConsumption = asRecord(result?.resourceConsumption);
+  const resourceForAttempt = (attemptId: unknown): Json =>
+    asList(resourceConsumption.attempts).find((row) => row.attempt === attemptId) ?? {};
   const attempts = asList(report.attempts);
   const chosenIndex = typeof report.chosenAttempt === "number" ? report.chosenAttempt : null;
   const chosen = asRecord(result?.chosen);
@@ -597,7 +697,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       <p aria-live="polite" role="status" data-quality-status>{announce}</p>
       {bounds ? <p className="quality-hint" data-quality-bounds>Host bounds: at most {text(bounds.maxAttempts)} attempts, CRF {text(bounds.crfFloor)} to {text(bounds.crfCeiling)}, {text(bounds.maxFrames)} frames.</p> : null}
       <form onSubmit={(event) => { void run(event); }} aria-describedby="quality-help">
-        <p id="quality-help" className="quality-hint">Name the exact source and an independent lossless reference. The host pins both versions and a measurement objective before searching a bounded CRF range.</p>
+        <p id="quality-help" className="quality-hint">Choose source-relative encoding fidelity or comparison against an independent lossless reference. Source-relative results measure candidate fidelity only and cannot establish reference improvement.</p>
         <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Source</legend>
           <div className="quality-field"><label htmlFor="quality-lineage">Lineage id</label><input id="quality-lineage" value={lineageId} onChange={(e) => setLineageId(e.target.value)} required autoComplete="off" /></div>
@@ -605,11 +705,19 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           <div className="quality-field"><label htmlFor="quality-version">Video artifact version id</label><input id="quality-version" value={versionId} onChange={(e) => setVersionId(e.target.value)} required autoComplete="off" /></div>
         </fieldset>
         <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
+          <legend>Comparison basis</legend>
+          <div className="quality-field"><label htmlFor="quality-comparison-basis">Measure candidate against</label>
+            <select id="quality-comparison-basis" value={comparisonBasis} onChange={(e) => setComparisonBasis(e.target.value as typeof comparisonBasis)}>
+              <option value="SOURCE_RELATIVE_ENCODING_FIDELITY">Exact source (encoding fidelity)</option>
+              <option value="INDEPENDENT_REFERENCE">Independent lossless reference</option>
+            </select></div>
+        </fieldset>
+        {comparisonBasis === "INDEPENDENT_REFERENCE" ? <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Independent lossless reference</legend>
           <div className="quality-field"><label htmlFor="quality-reference-artifact">Reference artifact id</label><input id="quality-reference-artifact" value={referenceArtifactId} onChange={(e) => setReferenceArtifactId(e.target.value)} required autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-reference-version">Reference artifact version id</label><input id="quality-reference-version" value={referenceVersionId} onChange={(e) => setReferenceVersionId(e.target.value)} required autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-reference-provenance">Reference provenance reference</label><input id="quality-reference-provenance" value={referenceProvenanceRef} onChange={(e) => setReferenceProvenanceRef(e.target.value)} required autoComplete="off" /></div>
-        </fieldset>
+        </fieldset> : null}
         <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Target</legend>
           <div className="quality-field"><label htmlFor="quality-goal">Goal</label>
@@ -645,15 +753,24 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
             ? `The chosen attempt is a new immutable version; the source is untouched.`
             : `Reason ${text(report.abstainReason)}. Nothing was chosen, no version was created and the head did not move.`}
             {" "}Search stopped: {text(report.stopReason)}. {result.replayed === true ? "This is a replay of an earlier identical request." : ""}</p>
+          <dl data-quality-comparison-summary>
+            <dt>Comparison basis</dt><dd>{boundComparisonBasis}</dd>
+            <dt>Independent-reference improvement</dt><dd>{text(referenceImprovement.status)}
+              {referenceImprovement.reason ? ` · ${text(referenceImprovement.reason)}` : ""}</dd>
+            <dt>Total encode time</dt><dd>{text(resourceConsumption.totalEncodeElapsedMillis)} ms</dd>
+            <dt>Total candidate bytes</dt><dd>{text(resourceConsumption.totalCandidateOutputBytes)}</dd>
+            <dt>Decoded frame comparisons</dt><dd>{text(resourceConsumption.totalComparedFrames)}</dd>
+          </dl>
           <div className="quality-scroll" role="region" aria-label="Attempts table, scrollable" tabIndex={0}>
             <table data-attempt-table>
               <caption>Every attempt, in the order it was run</caption>
-              <thead><tr><th scope="col">#</th><th scope="col">CRF</th><th scope="col">Bytes</th><th scope="col">Size vs source</th><th scope="col">SSIM</th><th scope="col">PSNR dB</th><th scope="col">Verdict</th><th scope="col">Chosen</th></tr></thead>
+              <thead><tr><th scope="col">#</th><th scope="col">CRF</th><th scope="col">Bytes</th><th scope="col">Encode ms</th><th scope="col">Size vs source</th><th scope="col">SSIM</th><th scope="col">PSNR dB</th><th scope="col">Verdict</th><th scope="col">Chosen</th></tr></thead>
               <tbody>
                 {attempts.map((attempt) => (
                   <tr key={text(attempt.attempt)} data-attempt={text(attempt.attempt)} data-crf={text(attempt.crf)} data-feasible={text(attempt.feasible)} data-chosen={String(attempt.attempt === chosenIndex)}>
                     <th scope="row">{text(attempt.attempt)}</th>
-                    <td>{text(attempt.crf)}</td><td>{text(attempt.bytes)}</td><td>{text(attempt.sizeRatioVsSource)}</td>
+                    <td>{text(attempt.crf)}</td><td>{text(attempt.bytes)}</td>
+                    <td>{text(resourceForAttempt(attempt.attempt).encodeElapsedMillis)}</td><td>{text(attempt.sizeRatioVsSource)}</td>
                     <td>{text(attempt.meanSsimY)}</td><td>{text(attempt.globalPsnrY)}</td>
                     <td>{text(attempt.verdict)}</td><td>{attempt.attempt === chosenIndex ? "Chosen" : "—"}</td>
                   </tr>
@@ -673,24 +790,34 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           {result.outcome === "SELECTED" ? (
             <section aria-label="Local successor choice" data-local-choice>
               <h4>Choose the measured candidate</h4>
-              <p>The explicit choice is local-only and does not change a project or stored version. Review these exact paired observations first; no difference or winner is inferred.</p>
+              <p>The explicit choice is local-only and does not change a project or stored version. {sourceRelativeComparison
+                ? "These measurements show candidate fidelity to the exact source; independent-reference improvement is unavailable."
+                : "Review these exact paired observations first; no difference or winner is inferred."}</p>
               <dl data-quality-pair-refs>
                 <dt>Original source</dt><dd>{text(asRecord(report.source).artifactId)} · {text(asRecord(report.source).artifactVersionId)}</dd>
-                <dt>Independent reference</dt><dd>{text(asRecord(report.reference).artifactId)} · {text(asRecord(report.reference).artifactVersionId)}</dd>
+                <dt>{sourceRelativeComparison ? "Reference comparison" : "Independent reference"}</dt><dd>{sourceRelativeComparison
+                  ? "Unavailable for source-relative fidelity" : `${text(asRecord(report.reference).artifactId)} · ${text(asRecord(report.reference).artifactVersionId)}`}</dd>
                 <dt>Measured candidate</dt><dd>{text(chosen.artifactId)} · {text(chosen.artifactVersionId)}</dd>
                 <dt>Objective digest</dt><dd><code>{text(report.objectiveSha256)}</code></dd>
                 <dt>Presentation clock digest</dt><dd><code>{text(asRecord(report.presentationClock).exactPresentationInstantsSha256)}</code></dd>
               </dl>
               <div className="quality-scroll" role="region" aria-label="Exact paired metric observations" tabIndex={0}>
                 <table data-quality-metric-results>
-                  <caption>Observed original and candidate values against the same exact reference</caption>
-                  <thead><tr><th scope="col">Metric / scope</th><th scope="col">Method</th><th scope="col">Reference version</th><th scope="col">Original version / observed value</th><th scope="col">Candidate version / observed value</th><th scope="col">PTS clock</th></tr></thead>
+                  <caption>{sourceRelativeComparison
+                    ? "Observed candidate fidelity to the exact source; reference improvement is unavailable"
+                    : "Observed original and candidate values against the same exact reference"}</caption>
+                  <thead><tr><th scope="col">Metric / scope</th><th scope="col">Method</th>
+                    <th scope="col">{sourceRelativeComparison ? "Independent reference" : "Reference version"}</th>
+                    <th scope="col">{sourceRelativeComparison ? "Source version / basis" : "Original version / observed value"}</th>
+                    <th scope="col">{sourceRelativeComparison ? "Candidate version / source-relative fidelity" : "Candidate version / observed value"}</th><th scope="col">PTS clock</th></tr></thead>
                   <tbody>{pairedMetricResults.map((row) => (
                     <tr key={text(row.metricRef)} data-metric-ref={text(row.metricRef)}>
                       <td>{text(row.metric)} · {text(row.scope)}</td><td>{text(row.methodRef)} v{text(row.methodVersion)}</td>
-                      <td><code>{text(asRecord(row.referenceArtifactVersionRef).artifactVersionId)}</code></td>
-                      <td><code>{text(asRecord(row.originalArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(row.original).rawValue)}</td>
-                      <td><code>{text(asRecord(row.candidateArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(row.candidate).rawValue)}</td>
+                      <td>{sourceRelativeComparison ? "Not supplied" : <code>{text(asRecord(row.referenceArtifactVersionRef).artifactVersionId)}</code>}</td>
+                      <td>{sourceRelativeComparison
+                        ? <><code>{text(asRecord(row.sourceArtifactVersionRef).artifactVersionId)}</code> · exact source basis</>
+                        : <><code>{text(asRecord(row.originalArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(row.original).rawValue)}</>}</td>
+                      <td><code>{text(asRecord(row.candidateArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(sourceRelativeComparison ? row.sourceRelativeFidelity : row.candidate).rawValue)}</td>
                       <td><code>{text(asRecord(row.presentationClock).exactPresentationInstantsSha256)}</code></td>
                     </tr>
                   ))}</tbody>

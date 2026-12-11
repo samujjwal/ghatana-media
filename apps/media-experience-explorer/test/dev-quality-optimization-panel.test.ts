@@ -15,19 +15,28 @@ const request = { requestId: "request-1", ...source, reference: {
 function selected(reportTarget: { type: string; metric: string; minQuality?: number; maxBytes?: number } = target,
   lineageTarget = reportTarget) {
   const sha256 = "b".repeat(64);
+  const candidateArtifactVersionRef = { artifactId: "candidate", artifactVersionId: "candidate-v1", sha256 };
+  const sourceRef = { ...source };
+  const referenceRef = { ...reference };
   return {
     scope: "DEV_ONLY", outcome: "SELECTED",
-    report: { outcome: "SELECTED", source, reference, target: reportTarget,
-      objective: { source: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId },
-        reference: { artifactId: reference.artifactId, artifactVersionId: reference.artifactVersionId } },
+    report: { schema: "media.dev.quality-optimization-report.v2", outcome: "SELECTED", source: sourceRef,
+      reference: referenceRef, target: reportTarget,
+      objective: { source: { ...sourceRef },
+        reference: { ...referenceRef }, referenceProvenanceRef: referenceRef.provenanceRef },
       objectiveSha256: "d".repeat(64), originalMeasurement: { metric: reportTarget.metric, status: "OBSERVED",
         currentness: "CURRENT", meanSsimY: 0.91, globalPsnrY: 34.5 },
       presentationClock: { exactPresentationInstants: ["0/1", "1/25"], exactPresentationInstantsSha256: "e".repeat(64) },
-      candidateArtifactVersionRef: { artifactId: "candidate", artifactVersionId: "candidate-v1", sha256 },
-      chosenAttempt: 1, attempts: [{ attempt: 1, feasible: true, bytes: 100, qualityMetric: reportTarget.metric, qualityValue: 0.95 }] },
+      candidateArtifactVersionRef,
+      chosenAttempt: 1, attempts: [{ attempt: 1, feasible: true, bytes: 100, alignedFrames: 2,
+        qualityMetric: reportTarget.metric, qualityValue: 0.95, candidateArtifactVersionRef }] },
+    resourceConsumption: { scope: "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA",
+      attempts: [{ attempt: 1, encodeElapsedMillis: 12, candidateOutputBytes: 100, comparedFrames: 2 }],
+      attemptCount: 1, totalEncodeElapsedMillis: 12, totalCandidateOutputBytes: 100,
+      peakCandidateOutputBytes: 100, totalComparedFrames: 2 },
     chosen: { artifactId: "candidate", artifactVersionId: "candidate-v1", sizeBytes: 100, sha256,
-      lineage: { requestId: request.requestId, source, resultSha256: sha256,
-      optimization: { attempt: 1, target: lineageTarget } } },
+      lineage: { requestId: request.requestId, source: { ...sourceRef }, resultSha256: sha256,
+      optimization: { attempt: 1, target: lineageTarget, measured: { candidateArtifactVersionRef } } } },
   };
 }
 
@@ -53,6 +62,124 @@ describe("quality optimization comparison evidence", () => {
     const mismatchedObjective = selected();
     mismatchedObjective.report.objective.reference.artifactVersionId = "reference-v2";
     expect(() => readOptimization(mismatchedObjective, request)).toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const mismatchedObjectiveDigest = selected();
+    mismatchedObjectiveDigest.report.objective.reference.sha256 = "f".repeat(64);
+    expect(() => readOptimization(mismatchedObjectiveDigest, request))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const mismatchedObjectiveProvenance = selected();
+    mismatchedObjectiveProvenance.report.objective.referenceProvenanceRef = "different.provenance";
+    expect(() => readOptimization(mismatchedObjectiveProvenance, request))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const mismatchedProvenance = selected();
+    mismatchedProvenance.report.reference.provenanceRef = "different.provenance";
+    expect(() => readOptimization(mismatchedProvenance, request)).toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+  });
+
+  it.each([
+    ["missing report digest", (response: ReturnType<typeof selected>) => {
+      Reflect.deleteProperty(response.report.reference, "sha256");
+    }],
+    ["malformed report digest", (response: ReturnType<typeof selected>) => {
+      response.report.reference.sha256 = "not-a-sha256";
+    }],
+    ["missing objective digest", (response: ReturnType<typeof selected>) => {
+      Reflect.deleteProperty(response.report.objective.reference, "sha256");
+    }],
+    ["malformed objective digest", (response: ReturnType<typeof selected>) => {
+      response.report.objective.reference.sha256 = "f".repeat(63);
+    }],
+    ["missing objective source digest", (response: ReturnType<typeof selected>) => {
+      Reflect.deleteProperty(response.report.objective.source, "sha256");
+    }],
+    ["malformed objective source digest", (response: ReturnType<typeof selected>) => {
+      response.report.objective.source.sha256 = "g".repeat(64);
+    }],
+  ] as const)("rejects an invalid pinned %s", (_case, corrupt) => {
+    const response = selected();
+    corrupt(response);
+    expect(() => readOptimization(response, request)).toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+  });
+
+  it("requires v3 comparison basis to agree across the report, objective, selected attempt and lineage", () => {
+    const response = selected();
+    response.report.schema = "media.dev.quality-optimization-report.v3";
+    response.report.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.report.objective.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.report.attempts[0]!.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.chosen.lineage.comparisonBasis = "INDEPENDENT_REFERENCE";
+    expect(readOptimization(response, { ...request, comparisonBasis: "INDEPENDENT_REFERENCE" })).toBe(response);
+
+    const mismatchedAttempt = selected();
+    mismatchedAttempt.report.schema = "media.dev.quality-optimization-report.v3";
+    mismatchedAttempt.report.comparisonBasis = "INDEPENDENT_REFERENCE";
+    mismatchedAttempt.report.objective.comparisonBasis = "INDEPENDENT_REFERENCE";
+    mismatchedAttempt.report.attempts[0]!.comparisonBasis = "SOURCE_RELATIVE_ENCODING_FIDELITY";
+    mismatchedAttempt.chosen.lineage.comparisonBasis = "INDEPENDENT_REFERENCE";
+    expect(() => readOptimization(mismatchedAttempt,
+      { ...request, comparisonBasis: "INDEPENDENT_REFERENCE" }))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+
+    const mismatchedLineage = selected();
+    mismatchedLineage.report.schema = "media.dev.quality-optimization-report.v3";
+    mismatchedLineage.report.comparisonBasis = "INDEPENDENT_REFERENCE";
+    mismatchedLineage.report.objective.comparisonBasis = "INDEPENDENT_REFERENCE";
+    mismatchedLineage.report.attempts[0]!.comparisonBasis = "INDEPENDENT_REFERENCE";
+    mismatchedLineage.chosen.lineage.comparisonBasis = "SOURCE_RELATIVE_ENCODING_FIDELITY";
+    expect(() => readOptimization(mismatchedLineage,
+      { ...request, comparisonBasis: "INDEPENDENT_REFERENCE" }))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+  });
+
+  it("rejects current reports with inconsistent per-attempt resource totals", () => {
+    const response = selected();
+    response.report.schema = "media.dev.quality-optimization-report.v3";
+    response.report.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.report.objective.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.report.attempts[0]!.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.chosen.lineage.comparisonBasis = "INDEPENDENT_REFERENCE";
+    response.resourceConsumption.totalEncodeElapsedMillis = 13;
+    expect(() => readOptimization(response, { ...request, comparisonBasis: "INDEPENDENT_REFERENCE" }))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+  });
+
+  it("requires resource accounting for v3 while preserving v1/v2 readback", () => {
+    const current = selected();
+    current.report.schema = "media.dev.quality-optimization-report.v3";
+    current.report.comparisonBasis = "INDEPENDENT_REFERENCE";
+    current.report.objective.comparisonBasis = "INDEPENDENT_REFERENCE";
+    current.report.attempts[0]!.comparisonBasis = "INDEPENDENT_REFERENCE";
+    current.chosen.lineage.comparisonBasis = "INDEPENDENT_REFERENCE";
+    Reflect.deleteProperty(current, "resourceConsumption");
+    expect(() => readOptimization(current, { ...request, comparisonBasis: "INDEPENDENT_REFERENCE" }))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+
+    const legacy = selected();
+    Reflect.deleteProperty(legacy, "resourceConsumption");
+    expect(readOptimization(legacy, request)).toBe(legacy);
+
+    const malformedLegacy = selected();
+    malformedLegacy.resourceConsumption.totalComparedFrames += 1;
+    expect(() => readOptimization(malformedLegacy, request))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+  });
+
+  it.each([
+    ["attempt binding differs", (response: ReturnType<typeof selected>) => {
+      response.report.attempts[0]!.candidateArtifactVersionRef.sha256 = "f".repeat(64);
+    }],
+    ["attempt binding is missing", (response: ReturnType<typeof selected>) => {
+      Reflect.deleteProperty(response.report.attempts[0]!, "candidateArtifactVersionRef");
+    }],
+    ["lineage measured binding differs", (response: ReturnType<typeof selected>) => {
+      response.chosen.lineage.optimization.measured.candidateArtifactVersionRef.artifactVersionId = "candidate-v2";
+    }],
+    ["lineage measured binding is missing", (response: ReturnType<typeof selected>) => {
+      Reflect.deleteProperty(response.chosen.lineage.optimization.measured, "candidateArtifactVersionRef");
+    }],
+  ] as const)("withholds a selected candidate when its %s", (_case, corrupt) => {
+    const response = selected();
+    corrupt(response);
+    expect(() => readOptimization(response, request)).toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
   });
 
   it("shows the exact source and candidate metric rows against the same reference without a derived delta", () => {
@@ -69,6 +196,82 @@ describe("quality optimization comparison evidence", () => {
     });
     expect(rows[0]).not.toHaveProperty("delta");
     expect(rows[0]).not.toHaveProperty("winner");
+  });
+
+  it("accepts source-relative fidelity only when reference comparison is explicitly unavailable", () => {
+    const candidateRef = { artifactId: "candidate", artifactVersionId: "candidate-v1", sha256: "b".repeat(64) };
+    const response = {
+      scope: "DEV_ONLY", outcome: "SELECTED",
+      report: {
+        schema: "media.dev.quality-optimization-report.v3", outcome: "SELECTED",
+        comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY", source, reference: null,
+        target, objective: { comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY", source,
+          reference: null, referenceProvenanceRef: null, referenceImprovement: { status: "UNAVAILABLE",
+            reason: "NO_INDEPENDENT_REFERENCE_SUPPLIED" } },
+        objectiveSha256: "d".repeat(64), referenceImprovement: { status: "UNAVAILABLE",
+          reason: "NO_INDEPENDENT_REFERENCE_SUPPLIED" },
+        sourceRelativeEncodingFidelity: { status: "MEASURED", reason: null, sourceArtifactVersionRef: source,
+          candidateArtifactVersionRef: candidateRef },
+        presentationClock: { exactPresentationInstants: ["0/1", "1/25"],
+          exactPresentationInstantsSha256: "e".repeat(64) },
+        chosenAttempt: 1, attempts: [{ attempt: 1, comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY",
+          feasible: true, bytes: 100, alignedFrames: 2,
+          qualityMetric: "ssim", qualityValue: 0.95,
+          candidateArtifactVersionRef: candidateRef }],
+        candidateArtifactVersionRef: candidateRef,
+      },
+      chosen: { artifactId: candidateRef.artifactId, artifactVersionId: candidateRef.artifactVersionId,
+        sizeBytes: 100, sha256: candidateRef.sha256,
+        lineage: { requestId: "request-1", source, comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY",
+          resultSha256: candidateRef.sha256, optimization: { attempt: 1, target,
+            measured: { candidateArtifactVersionRef: candidateRef } } } },
+      resourceConsumption: { scope: "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA",
+        attempts: [{ attempt: 1, encodeElapsedMillis: 12, candidateOutputBytes: 100, comparedFrames: 2 }],
+        attemptCount: 1, totalEncodeElapsedMillis: 12, totalCandidateOutputBytes: 100,
+        peakCandidateOutputBytes: 100, totalComparedFrames: 2 },
+    };
+    const sourceRequest = { requestId: "request-1", artifactId: source.artifactId,
+      artifactVersionId: source.artifactVersionId, comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY" as const,
+      target };
+    expect(readOptimization(response, sourceRequest)).toBe(response);
+    const rows = readPairedQualityMetricResults(response.report, response.chosen);
+    expect(rows).toMatchObject([{
+      comparisonBasis: "SOURCE_RELATIVE_ENCODING_FIDELITY", referenceArtifactVersionRef: null,
+      sourceArtifactVersionRef: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+        sha256: source.sha256 },
+      candidateArtifactVersionRef: candidateRef,
+      sourceRelativeFidelity: { rawValue: 0.95, status: "OBSERVED", currentness: "CURRENT" },
+      referenceImprovement: { status: "UNAVAILABLE", reason: "NO_INDEPENDENT_REFERENCE_SUPPLIED" },
+    }]);
+    expect(rows[0]).not.toHaveProperty("original");
+    expect(rows[0]).not.toHaveProperty("delta");
+
+    const abstention = { ...response, outcome: "ABSTAINED", chosen: null,
+      resourceConsumption: { scope: "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA", attempts: [], attemptCount: 0,
+        totalEncodeElapsedMillis: 0, totalCandidateOutputBytes: 0, peakCandidateOutputBytes: 0,
+        totalComparedFrames: 0 },
+      report: { ...response.report, outcome: "ABSTAINED", chosenAttempt: null, attempts: [],
+        candidateArtifactVersionRef: null, sourceRelativeEncodingFidelity: {
+          ...response.report.sourceRelativeEncodingFidelity, status: "NOT_EVALUATED",
+          reason: "NO_CANDIDATE_SELECTED", candidateArtifactVersionRef: null,
+        } },
+    };
+    expect(readOptimization(abstention, sourceRequest)).toBe(abstention);
+
+    const mismatched = { ...response, report: { ...response.report, reference } };
+    expect(() => readOptimization(mismatched, sourceRequest))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const unbound = { ...response, report: { ...response.report, objective: {
+      ...response.report.objective, comparisonBasis: "INDEPENDENT_REFERENCE",
+    } } };
+    expect(() => readOptimization(unbound, sourceRequest))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const missingObjectiveBasis = { ...response, report: { ...response.report, objective: {
+      ...response.report.objective,
+    } } };
+    Reflect.deleteProperty(missingObjectiveBasis.report.objective, "comparisonBasis");
+    expect(() => readOptimization(missingObjectiveBasis, sourceRequest))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
   });
 
   it.each([
@@ -98,6 +301,9 @@ describe("quality optimization comparison evidence", () => {
     response.report.outcome = "ABSTAINED";
     response.report.chosenAttempt = null;
     response.report.attempts = [];
+    response.resourceConsumption = { scope: "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA", attempts: [],
+      attemptCount: 0, totalEncodeElapsedMillis: 0, totalCandidateOutputBytes: 0,
+      peakCandidateOutputBytes: 0, totalComparedFrames: 0 };
     expect(readOptimization(response, budgetRequest)).toBe(response);
     const mismatch = { ...response, report: { ...response.report, target: { ...budget, maxBytes: 100 } } };
     expect(() => readOptimization(mismatch, budgetRequest)).toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));

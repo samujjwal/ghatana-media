@@ -42,34 +42,90 @@ import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffprobe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
-/** Ephemeral Postgres/S3 fixture persistence for the checked-in DEV master and source-rights core provisioner. */
+/** Ephemeral Postgres/S3 source-rights journey through the harness or the explicitly selected installed command. */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevSourceRightsProvisioningIT {
     private static final String OPERATOR_PERMISSION = "media:source-rights:dev:provision";
     private static final String AUDIENCE = "ghatana-media";
+    private static final String INSTALLED_TEST_BUCKET = "media-source-rights-it";
+    private static final boolean USE_INSTALLED_SCRIPT = Boolean.getBoolean("media.sourceRights.installedScript");
 
     @Container
-    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
-            DockerImageName.parse("postgres:16-alpine"));
+    private static final PostgreSQLContainer<?> POSTGRES = postgresContainer();
     @Container
-    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+    private static final LocalStackContainer LOCALSTACK = localStackContainer();
+
+    private static PostgreSQLContainer<?> postgresContainer() {
+        FixedPortPostgreSQLContainer container = new FixedPortPostgreSQLContainer(
+                DockerImageName.parse("postgres:16-alpine"));
+        if (USE_INSTALLED_SCRIPT) {
+            container.withDatabaseName("media_source_rights_it");
+            container.bindFixedHostPort(requiredPort("media.sourceRights.postgresPort"), 5432);
+        }
+        return container;
+    }
+
+    private static LocalStackContainer localStackContainer() {
+        FixedPortLocalStackContainer container = new FixedPortLocalStackContainer(
+                DockerImageName.parse("localstack/localstack:3.8"));
+        container.withServices(S3);
+        if (USE_INSTALLED_SCRIPT) {
+            container.bindFixedHostPort(requiredPort("media.sourceRights.s3Port"), 4566);
+        }
+        return container;
+    }
+
+    private static final class FixedPortPostgreSQLContainer
+            extends PostgreSQLContainer<FixedPortPostgreSQLContainer> {
+        private FixedPortPostgreSQLContainer(DockerImageName image) {
+            super(image);
+        }
+
+        private void bindFixedHostPort(int hostPort, int containerPort) {
+            addFixedExposedPort(hostPort, containerPort);
+        }
+    }
+
+    private static final class FixedPortLocalStackContainer extends LocalStackContainer {
+        private FixedPortLocalStackContainer(DockerImageName image) {
+            super(image);
+        }
+
+        private void bindFixedHostPort(int hostPort, int containerPort) {
+            addFixedExposedPort(hostPort, containerPort);
+        }
+    }
+
+    private static int requiredPort(String property) {
+        String value = System.getProperty(property);
+        try {
+            int port = Integer.parseInt(value);
+            if (port >= 1 && port <= 65_535) return port;
+        } catch (RuntimeException ignored) { }
+        throw new IllegalStateException("Installed source-rights distribution test requires " + property
+                + " to be a fixed host port matching the root-managed allowlist");
+    }
 
     @Test
-    void coreProvisionerPlansAppliesReplaysAndReadsBackExactOwnedProceduralMaster() throws Exception {
+    void sourceRightsJourneyPlansAppliesReplaysAndReadsBackExactOwnedProceduralMaster() throws Exception {
         Assumptions.assumeTrue(ffmpeg() != null,
                 "FFmpeg is required to generate the procedural master fixture");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-source-rights-" + run;
         String subject = "owner-source-rights-" + run;
-        String bucket = "media-rights-" + run.substring(0, 16);
+        String bucket = USE_INSTALLED_SCRIPT
+                ? requiredEnvironment("MEDIA_SOURCE_RIGHTS_IT_BUCKET")
+                : "media-rights-" + run.substring(0, 16);
+        if (USE_INSTALLED_SCRIPT) {
+            assertThat(bucket).as("dedicated disposable test bucket").isEqualTo(INSTALLED_TEST_BUCKET);
+        }
         String schema = "media_dev_rights_provision_" + run;
         String workspaceId = "workspace-source-rights-" + run;
         String principal = "";
         int mediaPort;
         try (var socket = new java.net.ServerSocket(0)) { mediaPort = socket.getLocalPort(); }
-        Path commandLog = Files.createTempFile("media-source-rights-core-", ".log");
+        Path commandLog = Files.createTempFile("media-source-rights-it-", ".log");
         HttpServer idp = null;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
@@ -80,10 +136,19 @@ class MediaDevSourceRightsProvisioningIT {
             principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
 
             String childClasspath = System.getProperty("media.child.classpath", "");
-            assertThat(childClasspath).as("Gradle-resolved launcher test runtime classpath").isNotBlank();
+            assertThat(childClasspath).as("Gradle-resolved fixture harness runtime classpath").isNotBlank();
             String launcherClasspath = childClasspath;
             Map<String, String> environment = new HashMap<>(
                     environment(POSTGRES, LOCALSTACK, bucket, mediaPort, schema));
+            if (USE_INSTALLED_SCRIPT) {
+                environment.put("MEDIA_POSTGRES_JDBC_URL", "jdbc:postgresql://localhost:"
+                        + requiredPort("media.sourceRights.postgresPort") + "/" + POSTGRES.getDatabaseName());
+                environment.put("MEDIA_S3_ENDPOINT", "http://localhost:"
+                        + requiredPort("media.sourceRights.s3Port"));
+                environment.put("MEDIA_S3_PREFIX", "media-runtime");
+                environment.put("MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE",
+                        requiredEnvironment("MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE"));
+            }
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -99,7 +164,7 @@ class MediaDevSourceRightsProvisioningIT {
             environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             String token = issueOwnerToken(signingKey, issuer, tenant, subject);
 
-            CommandResult generated = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult generated = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "master", List.of(run));
             assertThat(generated.exitCode()).as(generated.output()).isZero();
             JsonNode master = JSON.readTree(generated.output());
@@ -136,13 +201,13 @@ class MediaDevSourceRightsProvisioningIT {
                     Instant.now().plus(Duration.ofMinutes(20)).toString(),
                     "--correlation-id", "source-rights-" + run);
 
-            CommandResult plan = runCoreProvisioner(launcherClasspath, environment, token, commandLog, "plan", commonArgs);
+            CommandResult plan = runSourceRightsCommand(launcherClasspath, environment, token, commandLog, "plan", commonArgs);
             assertThat(plan.exitCode()).as(plan.output()).isZero();
             assertThat(JSON.readTree(plan.output()).path("status").asString()).isEqualTo("PLAN_VALID");
             assertThat(JSON.readTree(plan.output()).path("rightsRecordPersisted").asBoolean()).isFalse();
             assertThat(sourceRecordCount(tenant, wavId, wavVersion)).isZero();
 
-            CommandResult apply = runCoreProvisioner(launcherClasspath, environment, token, commandLog, "apply", commonArgs);
+            CommandResult apply = runSourceRightsCommand(launcherClasspath, environment, token, commandLog, "apply", commonArgs);
             assertThat(apply.exitCode()).as(apply.output()).isZero();
             JsonNode applied = JSON.readTree(apply.output());
             assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
@@ -157,20 +222,20 @@ class MediaDevSourceRightsProvisioningIT {
             assertPersistedSourceRecord(tenant, principal, wavId, wavVersion, wavSha,
                     new MediaArtifactVersionReference(reportId, reportVersion).canonicalRef(), clockEvidenceRef);
 
-            CommandResult replay = runCoreProvisioner(launcherClasspath, environment, token, commandLog, "apply", commonArgs);
+            CommandResult replay = runSourceRightsCommand(launcherClasspath, environment, token, commandLog, "apply", commonArgs);
             assertThat(replay.exitCode()).as(replay.output()).isZero();
             assertThat(JSON.readTree(replay.output()).path("status").asString()).isEqualTo("APPLIED_EXACT_REPLAY");
             assertThat(sourceRecordCount(tenant, wavId, wavVersion)).isEqualTo(1);
 
             List<String> changedScope = new java.util.ArrayList<>(commonArgs);
             changedScope.set(changedScope.indexOf("master"), "render");
-            CommandResult conflict = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult conflict = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", changedScope);
             assertThat(conflict.exitCode()).as(conflict.output()).isNotZero();
             assertThat(conflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
             assertThat(sourceRecordCount(tenant, wavId, wavVersion)).isEqualTo(1);
 
-            CommandResult uploadedImage = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult uploadedImage = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "image-upload", List.of(run));
             assertThat(uploadedImage.exitCode()).as(uploadedImage.output()).isZero();
             JsonNode imageView = JSON.readTree(uploadedImage.output());
@@ -207,7 +272,7 @@ class MediaDevSourceRightsProvisioningIT {
 
             List<String> artifactPermissions = List.of("media:artifact:create", "media:artifact:read");
             String missingOperatorScope = issueToken(signingKey, issuer, tenant, subject, artifactPermissions);
-            CommandResult missingOperator = runCoreProvisioner(launcherClasspath, environment, missingOperatorScope,
+            CommandResult missingOperator = runSourceRightsCommand(launcherClasspath, environment, missingOperatorScope,
                     commandLog, "apply", sourceOptions);
             assertThat(missingOperator.exitCode()).as(missingOperator.output()).isNotZero();
             assertThat(missingOperator.output()).contains("VERIFIED_SOURCE_OWNER_OPERATOR_REQUIRED");
@@ -217,7 +282,7 @@ class MediaDevSourceRightsProvisioningIT {
             String foreignTenant = tenant + "-foreign";
             String foreignTenantToken = issueToken(signingKey, issuer, foreignTenant,
                     subject + "-foreign-tenant", ownerPermissions);
-            CommandResult wrongTenant = runCoreProvisioner(launcherClasspath, environment, foreignTenantToken,
+            CommandResult wrongTenant = runSourceRightsCommand(launcherClasspath, environment, foreignTenantToken,
                     commandLog, "apply", sourceOptions);
             assertThat(wrongTenant.exitCode()).as(wrongTenant.output()).isNotZero();
             assertThat(wrongTenant.output()).contains("EXACT_SOURCE_ARTIFACT_UNAVAILABLE");
@@ -226,14 +291,14 @@ class MediaDevSourceRightsProvisioningIT {
 
             String foreignPrincipalToken = issueToken(signingKey, issuer, tenant,
                     subject + "-foreign-principal", ownerPermissions);
-            CommandResult wrongPrincipal = runCoreProvisioner(launcherClasspath, environment,
+            CommandResult wrongPrincipal = runSourceRightsCommand(launcherClasspath, environment,
                     foreignPrincipalToken, commandLog, "apply", sourceOptions);
             assertThat(wrongPrincipal.exitCode()).as(wrongPrincipal.output()).isNotZero();
             assertThat(wrongPrincipal.output()).contains("EXACT_SOURCE_OWNER_OR_VERSION_MISMATCH");
             assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
 
             // Synthetic fixture reference only; this test creates no real consent or rights decision.
-            CommandResult sourcePlan = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult sourcePlan = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "plan", sourceOptions);
             assertThat(sourcePlan.exitCode()).as(sourcePlan.output()).isZero();
             JsonNode plannedSource = JSON.readTree(sourcePlan.output());
@@ -250,7 +315,7 @@ class MediaDevSourceRightsProvisioningIT {
             assertThat(plannedSource.path("rightsRecordPersisted").asBoolean()).isFalse();
             assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isZero();
 
-            CommandResult sourceApply = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult sourceApply = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", sourceOptions);
             assertThat(sourceApply.exitCode()).as(sourceApply.output()).isZero();
             JsonNode appliedSource = JSON.readTree(sourceApply.output());
@@ -263,7 +328,7 @@ class MediaDevSourceRightsProvisioningIT {
             assertPersistedOwnerImageRecord(tenant, principal, imageId, imageVersion, imageSha,
                     workspaceId, consentReference, clockReference, provenanceReference);
 
-            CommandResult sourceReplay = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult sourceReplay = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", sourceOptions);
             assertThat(sourceReplay.exitCode()).as(sourceReplay.output()).isZero();
             assertThat(JSON.readTree(sourceReplay.output()).path("status").asString())
@@ -272,14 +337,14 @@ class MediaDevSourceRightsProvisioningIT {
 
             List<String> changedSourceScope = new java.util.ArrayList<>(sourceOptions);
             changedSourceScope.set(changedSourceScope.indexOf("dev.vision-inspection"), "dev.other-purpose");
-            CommandResult sourceConflict = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult sourceConflict = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", changedSourceScope);
             assertThat(sourceConflict.exitCode()).as(sourceConflict.output()).isNotZero();
             assertThat(sourceConflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
             assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isEqualTo(1);
 
             String bundleRun = UUID.randomUUID().toString().replace("-", "");
-            CommandResult uploadedBundleImage = runCoreProvisioner(launcherClasspath, environment, token,
+            CommandResult uploadedBundleImage = runSourceRightsCommand(launcherClasspath, environment, token,
                     commandLog, "image-upload", List.of(bundleRun));
             assertThat(uploadedBundleImage.exitCode()).as(uploadedBundleImage.output()).isZero();
             JsonNode bundleImage = JSON.readTree(uploadedBundleImage.output());
@@ -309,7 +374,7 @@ class MediaDevSourceRightsProvisioningIT {
             List<String> crossedBundleOptions = new java.util.ArrayList<>(bundleOptions);
             crossedBundleOptions.addAll(List.of("--operation", "media.operation.action.submit-render",
                     "--purpose", "media.project.source-asset.attach"));
-            CommandResult crossedBundle = runCoreProvisioner(launcherClasspath, environment, token,
+            CommandResult crossedBundle = runSourceRightsCommand(launcherClasspath, environment, token,
                     commandLog, "plan", crossedBundleOptions);
             assertThat(crossedBundle.exitCode()).as(crossedBundle.output()).isNotZero();
             assertThat(crossedBundle.output()).contains("EXACT_OPTIONS_REQUIRED");
@@ -318,13 +383,13 @@ class MediaDevSourceRightsProvisioningIT {
             List<String> unsupportedBundleOptions = new java.util.ArrayList<>(bundleOptions);
             unsupportedBundleOptions.set(unsupportedBundleOptions.indexOf("j18-composition-v1"),
                     "j18-composition-v2");
-            CommandResult unsupportedBundle = runCoreProvisioner(launcherClasspath, environment, token,
+            CommandResult unsupportedBundle = runSourceRightsCommand(launcherClasspath, environment, token,
                     commandLog, "plan", unsupportedBundleOptions);
             assertThat(unsupportedBundle.exitCode()).as(unsupportedBundle.output()).isNotZero();
             assertThat(unsupportedBundle.output()).contains("UNSUPPORTED_SOURCE_AUTHORIZATION_BUNDLE");
             assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isZero();
 
-            CommandResult bundlePlan = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult bundlePlan = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "plan", bundleOptions);
             assertThat(bundlePlan.exitCode()).as(bundlePlan.output()).isZero();
             JsonNode plannedBundle = JSON.readTree(bundlePlan.output());
@@ -355,7 +420,7 @@ class MediaDevSourceRightsProvisioningIT {
             assertThat(plannedBundle.path("rightsRecordPersisted").asBoolean()).isFalse();
             assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isZero();
 
-            CommandResult bundleApply = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult bundleApply = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", bundleOptions);
             assertThat(bundleApply.exitCode()).as(bundleApply.output()).isZero();
             JsonNode appliedBundle = JSON.readTree(bundleApply.output());
@@ -366,7 +431,7 @@ class MediaDevSourceRightsProvisioningIT {
             assertPersistedBundleRecord(tenant, principal, workspaceId, bundleImageId, bundleImageVersion,
                     bundleImageSha, bundleConsent, bundleClock, bundleProvenance, persistedBundleExpiry);
 
-            CommandResult bundleReplay = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+            CommandResult bundleReplay = runSourceRightsCommand(launcherClasspath, environment, token, commandLog,
                     "apply", bundleOptions);
             assertThat(bundleReplay.exitCode()).as(bundleReplay.output()).isZero();
             assertThat(JSON.readTree(bundleReplay.output()).path("status").asString())
@@ -379,7 +444,7 @@ class MediaDevSourceRightsProvisioningIT {
             narrowedBundle.remove(bundleFlag);
             narrowedBundle.addAll(List.of("--operation", "media.operation.action.submit-render",
                     "--purpose", "media.recording.render"));
-            CommandResult bundleConflict = runCoreProvisioner(launcherClasspath, environment, token,
+            CommandResult bundleConflict = runSourceRightsCommand(launcherClasspath, environment, token,
                     commandLog, "apply", narrowedBundle);
             assertThat(bundleConflict.exitCode()).as(bundleConflict.output()).isNotZero();
             assertThat(bundleConflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
@@ -420,13 +485,32 @@ class MediaDevSourceRightsProvisioningIT {
         return signed.serialize();
     }
 
-    private static CommandResult runCoreProvisioner(String classpath, Map<String, String> environment, String token,
+    private static String requiredEnvironment(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank() || !value.equals(value.strip())) {
+            throw new IllegalStateException("Installed source-rights distribution test requires " + name
+                    + " for its exact disposable target; it will not fall back to the core harness");
+        }
+        return value;
+    }
+
+    private static CommandResult runSourceRightsCommand(String classpath, Map<String, String> environment, String token,
             Path output, String mode, List<String> options) throws Exception {
         java.util.ArrayList<String> args = new java.util.ArrayList<>();
-        args.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
-        args.add("-cp");
-        args.add(classpath);
-        args.add("com.ghatana.media.launcher.MediaDevSourceRightsProvisioningIntegrationHarness");
+        // Master rendering and source-image upload are test fixture preparation supported only by the harness.
+        // All owner-command plan/apply operations use the packaged script in the explicit installed mode.
+        if (USE_INSTALLED_SCRIPT && !List.of("master", "image-upload").contains(mode)) {
+            String scriptPath = System.getProperty("media.sourceRights.installedScriptPath", "");
+            assertThat(scriptPath).as("generated media-dev-source-rights distribution script").isNotBlank();
+            Path script = Path.of(scriptPath);
+            assertThat(Files.isExecutable(script)).as("generated distribution command at %s", script).isTrue();
+            args.add(script.toString());
+        } else {
+            args.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+            args.add("-cp");
+            args.add(classpath);
+            args.add("com.ghatana.media.launcher.MediaDevSourceRightsProvisioningIntegrationHarness");
+        }
         args.add(mode);
         args.addAll(options);
         ProcessBuilder builder = new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(output.toFile());
@@ -438,9 +522,9 @@ class MediaDevSourceRightsProvisioningIT {
         if (!process.waitFor(45, TimeUnit.SECONDS)) {
             process.destroyForcibly();
             if (!process.waitFor(5, TimeUnit.SECONDS)) {
-                throw new AssertionError("Core source-rights provisioner did not terminate after timeout");
+                throw new AssertionError("Source-rights command did not terminate after timeout");
             }
-            throw new AssertionError("Core source-rights provisioner timed out");
+            throw new AssertionError("Source-rights command timed out");
         }
         String captured = Files.readString(output);
         String result = captured.lines().filter(line -> !line.isBlank() && !line.contains("\"instant\""))

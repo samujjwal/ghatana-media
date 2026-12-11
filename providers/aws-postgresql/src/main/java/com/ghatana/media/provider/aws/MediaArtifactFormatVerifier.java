@@ -28,6 +28,7 @@ public final class MediaArtifactFormatVerifier {
             Map.entry("video/mp4", "iso-bmff"), Map.entry("audio/mp4", "iso-bmff"),
             Map.entry("video/quicktime", "iso-bmff"),
             Map.entry("video/webm", "webm"), Map.entry("audio/webm", "webm"),
+            Map.entry("video/x-matroska", "webm"),
             Map.entry("audio/ogg", "ogg"), Map.entry("video/ogg", "ogg"),
             Map.entry("audio/mpeg", "mp3"), Map.entry("audio/wav", "wav"),
             Map.entry("audio/x-wav", "wav"), Map.entry("audio/flac", "flac"), Map.entry("application/pdf", "pdf"),
@@ -48,7 +49,8 @@ public final class MediaArtifactFormatVerifier {
             case "audio/ogg", "video/ogg" -> ascii(bytes, 0, "OggS");
             case "audio/flac" -> ascii(bytes, 0, "fLaC");
             case "video/mp4", "audio/mp4", "application/mp4" -> ascii(bytes, 4, "ftyp");
-            case "video/webm", "audio/webm" -> starts(bytes, new byte[] {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3});
+            case "video/webm", "audio/webm", "video/x-matroska" ->
+                    starts(bytes, new byte[] {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3});
             case "model/gltf-binary" -> isGlbHeader(bytes);
             case "application/json" -> startsJsonContainer(bytes) && validUtf8Text(bytes);
             case "text/vtt" -> startsWebVtt(bytes) && validUtf8Text(bytes);

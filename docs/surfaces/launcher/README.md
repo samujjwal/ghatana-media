@@ -865,8 +865,16 @@ DEV_ONLY bounded quality optimization with a measured report and a reversible he
 `media.dev.outcome-bounded-quality-improvement`; `MediaDevQualityOptimizationRuntime`, `MediaDevQualitySearch`,
 `MediaDevQualityRoutes`, head ledger `MediaHeadLedgerContracts` over migration V041 `media_dev_head_events`; composed only
 when the J-08 video lane is, with the shared durable request ledger, and durable exactly when that ledger is). `POST
-/dev/v1/quality/optimizations` takes `{requestId, lineageId, artifactId, artifactVersionId, target, search?}` for ONE exact
-owner-visible `video/*` version. `target` is `{type:"MIN_BYTES_AT_QUALITY", metric:"ssim"|"psnr", minQuality}` (smallest
+/dev/v1/quality/optimizations` takes `{requestId, lineageId, artifactId, artifactVersionId, comparisonBasis, target, search?, reference?}` for ONE exact
+owner-visible `video/*` version. `comparisonBasis` is `SOURCE_RELATIVE_ENCODING_FIDELITY` or `INDEPENDENT_REFERENCE`.
+Source-relative requests omit `reference` entirely and compare each decoded candidate with the exact decoded source
+version at matching rational presentation instants; this measures encoding fidelity and reports
+`referenceImprovement.status: UNAVAILABLE`. Independent-reference requests require the exact `reference` object
+`{artifactId, artifactVersionId, provenanceRef}` and preserve the prior lossless-reference comparison behavior. For
+compatibility, a request without `comparisonBasis` is treated as independent-reference mode only when it includes that
+reference object; a reference-free request must name source-relative mode explicitly. New reports use
+`media.dev.quality-optimization-report.v3`; report readback continues to accept v1 and v2 reports. `target` is
+`{type:"MIN_BYTES_AT_QUALITY", metric:"ssim"|"psnr", minQuality}` (smallest
 file that stays at or above a measured quality; SSIM 0.5-0.9999, PSNR 20-80 dB) or `{type:"MAX_QUALITY_UNDER_BYTES",
 metric, maxBytes}` (best quality within 4 KiB to 256 MiB). `search` is `{crfMin 12-45 (default 16), crfMax 12-45 (default
 40), maxAttempts 1-8 (default 6)}`. Any out-of-range value, unknown target type or malformed id is `422
@@ -874,23 +882,35 @@ QUALITY_PARAMETER_OUT_OF_RANGE` with `details.parameter` before any source looku
 are `400`. The search is a deterministic bisection over the integer CRF range (`MediaDevQualitySearch`): every attempt is a
 real FFmpeg libx264 encode of the source (`-preset medium`, `yuv420p`, `-threads 1`, `-fflags +bitexact`, audio copied
 bit for bit, source PTS passed through, no shell, absolute path, empty environment), re-probed (frame count, geometry and
-every presentation instant must equal the source, else `422 OPTIMIZATION_TIMELINE_MISMATCH`), decoded and measured against
-the decoded source with the same independent Java luma PSNR (global, `10*log10(255^2/mean MSE)`) and mean SSIM as J-08 (not
-FFmpeg's filters). The chosen attempt is always one that was measured and satisfied the target: `MIN_BYTES_AT_QUALITY`
+every presentation instant must equal the source, else `422 OPTIMIZATION_TIMELINE_MISMATCH`). Source-relative candidates
+are measured against that exact decoded source; independent-reference mode measures the source baseline and candidates
+against the same decoded, admitted lossless reference. Both use the independent Java luma PSNR (global,
+`10*log10(255^2/mean MSE)`) and mean SSIM as J-08, not FFmpeg's filters. The chosen attempt is always one that was measured
+and satisfied the target: `MIN_BYTES_AT_QUALITY`
 requires quality at or above the threshold and a file smaller than the source and picks the fewest bytes (then the lowest
 CRF); `MAX_QUALITY_UNDER_BYTES` requires bytes within the budget and picks the highest quality (then fewest bytes, then
-lowest CRF). The report (`media.dev.quality-optimization-report.v1`, an `application/json` artifact) lists every attempt
-(CRF, bytes, size ratio, output SHA-256, mean/global/min PSNR, mean/min SSIM, identical frames, verdict), the stop reason
+lowest CRF). The report (`media.dev.quality-optimization-report.v3`, an `application/json` artifact) lists every attempt
+(CRF, bytes, size ratio, output SHA-256, mean/global/min PSNR, mean/min SSIM, identical frames and verdict). The
+optimization response envelope also exposes `resourceConsumption`, persisted with the registered report record: each
+attempt's encoder wall-clock milliseconds, candidate output bytes and compared frames, plus attempt count, total encoder
+milliseconds, total and peak candidate bytes, and total compared frames. This does not claim CPU or memory usage. Timing is
+observed and may vary across separate requests; it is stored outside the semantic report digest, and same-request replay
+preserves the original report and resource record. The report also lists the stop reason
 (`RANGE_EXHAUSTED`, or `ATTEMPT_BUDGET_EXHAUSTED`, so a budget-limited result is not claimed to be an optimum), the outcome
-and the chosen attempt. It contains no timestamps, request id or lineage id, so identical inputs give byte-identical
-report and chosen-video bytes across runs and across a launcher restart. Outcome `SELECTED` (`201`, or `200 replayed:true`):
+and the chosen attempt, bound to the exact chosen artifact version in both the report and selected attempt. Independent
+requests with the same inputs produce the same quality measurements and encoded video packets; observed timing may differ,
+and their semantic report digests and stored artifact bytes can differ because each report names its own immutable candidate
+version, the registered resource record includes observed timing, and each MP4 carries its request comment. Replaying the
+same request returns the original report, resource record and candidate byte-for-byte, including after a launcher restart.
+Outcome `SELECTED` (`201`, or `200 replayed:true`):
 the chosen attempt is registered as a NEW immutable `video/mp4` artifact (source untouched, no rights attestation of its own,
 so processing it again needs its own statement) and an `APPLY` event moves the lineage head to it (a first use of the lineage
 also records a `BASE` event for the source; a lineage whose head is not the named source is `409 LINEAGE_HEAD_MOVED`
 with the real head). Outcome `ABSTAINED` (`201`): no attempt met the target inside the bounds; the report is registered with
-`abstainReason: NO_ATTEMPT_MET_TARGET`, nothing is chosen or versioned and no head moves. The source must resolve ADMITTED for
-`PROCESSING` on every call, a replay included (`403 RIGHTS_DENIED|RIGHTS_REVOKED`, `503 RIGHTS_AUTHORITY_UNAVAILABLE`); another
-principal or tenant sees `404 SOURCE_VERSION_NOT_FOUND`. The same requestId and body replays from the request ledger without
+`abstainReason: NO_ATTEMPT_MET_TARGET`, nothing is chosen or versioned and no head moves. The exact source must resolve
+ADMITTED for `PROCESSING` on every call, a replay included; independent-reference mode also requires current admission
+for its exact reference (`403 RIGHTS_DENIED|RIGHTS_REVOKED`, `503 RIGHTS_AUTHORITY_UNAVAILABLE`). Another principal or
+tenant sees `404 SOURCE_VERSION_NOT_FOUND`. The same requestId and body replays from the request ledger without
 encoding; a different body is `409 QUALITY_REQUEST_ID_REUSED`; a concurrent duplicate waits and replays or is
 `409 REQUEST_IN_PROGRESS`; a killed FFmpeg is `503 OPTIMIZATION_OUTCOME_UNKNOWN` with nothing registered and a retry registers
 exactly once. `POST .../optimizations/{requestId}/cancel` stops a search running in this process for the caller (the FFmpeg

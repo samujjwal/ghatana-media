@@ -4,6 +4,7 @@ import com.ghatana.media.provider.aws.PostgresqlMediaSourceRightsAdministration;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
@@ -24,6 +25,8 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -41,7 +44,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -485,11 +490,12 @@ class MediaDevIssuerHeadlessRestartIT {
                 POSTGRES, services.resolve("shared-auth"), run, tenant, subject, Set.of(
                         "media.operation-slice.create-project.v1",
                         "media.operation.project-timeline.read.v1",
-                        "media.operation.project-timeline.write.v1"))) {
+                        "media.operation.project-timeline.write.v1",
+                        "media.operation.artifact.derive.v1"))) {
             String principal = auth.principal();
             String token = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
                     "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:create",
-                    "media:project:dev:read", "media:project:dev:write"));
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:derive"));
             try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -503,6 +509,7 @@ class MediaDevIssuerHeadlessRestartIT {
             environment.put("MEDIA_DEV_ERASURE_ENABLED", "true");
             environment.put("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+            environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
             environment.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
@@ -800,14 +807,13 @@ class MediaDevIssuerHeadlessRestartIT {
 
             String j18RevisionId = projectRevision(port, tenant, token, j18Project.projectId());
             String j18BudgetRequestId = "render-j18-budget-denied-" + run;
-            Map<String, Object> j18BudgetRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
-                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
-                            j18BudgetRequestId, 1L, 1_073_741_824L);
-            HttpResponse<String> j18BudgetDenied = send(port, tenant, token, "POST", "/api/v2/jobs",
-                    JSON.writeValueAsString(j18BudgetRequest), "application/json", null);
-            assertThat(j18BudgetDenied.statusCode()).as(j18BudgetDenied.body()).isEqualTo(422);
-            assertThat(JSON.readTree(j18BudgetDenied.body()).path("error").path("code").asString())
-                    .isEqualTo("UNSUPPORTED");
+            J18ClientPreparation j18BudgetPreparation = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    j18BudgetRequestId, Map.of("maximumInputBytes", 1));
+            JsonNode j18BudgetDenied = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, j18BudgetRequestId, j18BudgetPreparation.preparation());
+            assertThat(j18BudgetDenied.path("outcome").asString()).isEqualTo("NOT_ADMITTED");
+            assertThat(j18BudgetDenied.path("reason").asString()).contains("UNSUPPORTED");
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, j18BudgetRequestId)).isZero();
 
@@ -826,6 +832,8 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(j18Prepared.path("summary").path("captionCompanionRequired").asBoolean()).isTrue();
             JsonNode j18BuiltRequest = runJ18ClientAction(port, tenant, principal, token, run, work,
                     "build", Map.of("preparation", j18Prepared,
+                            "projectId", j18Project.projectId(), "expectedHeadRevisionId", j18RevisionId,
+                            "requestId", j18RequestId, "purposeRef", "purpose-render",
                             "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
             assertThat(j18BuiltRequest.path("outcome").asString()).isEqualTo("BUILT");
             String j18RequestJson = JSON.writeValueAsString(j18BuiltRequest.path("submission"));
@@ -833,12 +841,8 @@ class MediaDevIssuerHeadlessRestartIT {
             // The first J18 submit commits, but its caller drops the response. Recover with the built client and
             // the exact SDK-prepared request identity; this must observe the original job without another render.
             postCanonicalRenderAndDropAcknowledgment(port, tenant, token, j18RequestId, j18RequestJson);
-            JsonNode j18Acknowledgment = runJ18ClientAction(port, tenant, principal, token, run, work,
-                    "submit", Map.of("projectId", j18Project.projectId(),
-                            "expectedHeadRevisionId", j18RevisionId,
-                            "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
-                            "requestId", j18RequestId, "purposeRef", "purpose-render",
-                            "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
+            JsonNode j18Acknowledgment = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, j18RequestId, j18Prepared);
             assertThat(j18Acknowledgment.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
             assertThat(j18Acknowledgment.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
             String j18JobId = j18Acknowledgment.path("logicalJobId").asString();
@@ -891,6 +895,316 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(sha256(j18OutputBytes)).isEqualTo(j18Result.path("contentDigest").asString());
             Path j18OutputFile = work.resolve("canonical-j18-published.mp4");
             Files.write(j18OutputFile, j18OutputBytes);
+
+            // This TEST-only J18 -> J19 bridge measures encoding fidelity against the exact published source. A
+            // source-derived FFV1 copy is not an independent reference and cannot support an improvement claim.
+            String j19SourceRights = attestTestProcessing(port, tenant, token, j18Output,
+                    "TEST ONLY: exact published J18 output used only as the source for the DEV_ONLY J19 bridge; "
+                            + "this synthetic fixture attestation is not owner authorization.");
+            assertThat(j19SourceRights).isNotBlank();
+
+            String j19RequestId = "j19-from-j18-" + run;
+            String j19LineageId = "j19-from-j18-lineage-" + run;
+            Map<String, Object> j19Request = new LinkedHashMap<>();
+            j19Request.put("requestId", j19RequestId);
+            j19Request.put("lineageId", j19LineageId);
+            j19Request.put("artifactId", j18Output.artifactId());
+            j19Request.put("artifactVersionId", j18Output.versionId());
+            j19Request.put("comparisonBasis", "SOURCE_RELATIVE_ENCODING_FIDELITY");
+            j19Request.put("target", Map.of("type", "MIN_BYTES_AT_QUALITY", "metric", "ssim", "minQuality", 0.90));
+            j19Request.put("search", Map.of("crfMin", 35, "crfMax", 35, "maxAttempts", 1));
+            HttpResponse<String> j19Response = send(port, tenant, token, "POST", "/dev/v1/quality/optimizations",
+                    JSON.writeValueAsString(j19Request), "application/json", null);
+            assertThat(j19Response.statusCode()).as(j19Response.body()).isEqualTo(201);
+            JsonNode j19ReportEnvelope = JSON.readTree(j19Response.body());
+            assertThat(j19ReportEnvelope.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(j19ReportEnvelope.path("outcome").asString()).isEqualTo("SELECTED");
+            JsonNode j19Report = j19ReportEnvelope.path("report");
+            assertThat(j19Report.path("comparisonBasis").asString())
+                    .isEqualTo("SOURCE_RELATIVE_ENCODING_FIDELITY");
+            assertThat(j19Report.path("source").path("artifactId").asString()).isEqualTo(j18Output.artifactId());
+            assertThat(j19Report.path("source").path("artifactVersionId").asString()).isEqualTo(j18Output.versionId());
+            assertThat(j19Report.path("reference").isNull()).isTrue();
+            assertThat(j19Report.path("referenceImprovement").path("status").asString()).isEqualTo("UNAVAILABLE");
+            assertThat(j19Report.path("sourceRelativeEncodingFidelity").path("status").asString())
+                    .isEqualTo("MEASURED");
+            JsonNode j19Objective = j19Report.path("objective");
+            assertThat(j19Objective.path("source").path("artifactId").asString()).isEqualTo(j18Output.artifactId());
+            assertThat(j19Objective.path("source").path("artifactVersionId").asString())
+                    .isEqualTo(j18Output.versionId());
+            assertThat(j19Objective.path("source").path("sha256").asString()).isEqualTo(j18Output.sha256());
+            assertThat(j19Objective.path("reference").isNull()).isTrue();
+            JsonNode j19Attempt = j19Report.path("attempts").get(0);
+            assertThat(j19Attempt.path("qualityMetric").asString()).isEqualTo("ssim");
+            assertThat(j19Attempt.path("qualityValue").asDouble()).isGreaterThanOrEqualTo(0.90);
+            assertThat(j19ReportEnvelope.path("resourceConsumption").path("attempts").get(0)
+                    .path("encodeElapsedMillis").asLong())
+                    .isGreaterThanOrEqualTo(0L);
+            assertThat(j19ReportEnvelope.path("resourceConsumption").path("attempts").get(0)
+                    .path("candidateOutputBytes").asLong()).isEqualTo(j19Attempt.path("bytes").asLong());
+            assertThat(j19ReportEnvelope.path("resourceConsumption").path("attempts").get(0)
+                    .path("comparedFrames").asInt()).isEqualTo(j19Attempt.path("alignedFrames").asInt());
+            assertThat(j19ReportEnvelope.path("resourceConsumption").path("attemptCount").asInt()).isEqualTo(1);
+            assertThat(j19ReportEnvelope.path("resourceConsumption").path("totalCandidateOutputBytes").asLong())
+                    .isEqualTo(j19Attempt.path("bytes").asLong());
+            assertThat(j19Report.path("claims").path("quality").asString()).isEqualTo("MEASURED_LUMA_ONLY");
+
+            // Record the explicit local successor choice, then prove the stitched J18 -> J19 -> project-owner path
+            // against TEST-only project/source authority. These generated records are not owner rights or acceptance.
+            String j19ReportId = j19ReportEnvelope.path("reportArtifact").path("artifactId").asString();
+            String j19ReportVersion = j19ReportEnvelope.path("reportArtifact").path("artifactVersionId").asString();
+            JsonNode j19Candidate = j19ReportEnvelope.path("chosen");
+            HttpResponse<String> j19LocalChoiceResponse = send(port, tenant, token, "POST",
+                    "/dev/v1/quality/optimizations/" + j19ReportId + "/local-choice",
+                    JSON.writeValueAsString(Map.of("reportArtifactVersionId", j19ReportVersion,
+                            "choice", "SELECT_SUCCESSOR")), "application/json", null);
+            assertThat(j19LocalChoiceResponse.statusCode()).as(j19LocalChoiceResponse.body()).isEqualTo(200);
+            JsonNode j19LocalChoice = JSON.readTree(j19LocalChoiceResponse.body());
+            assertThat(j19LocalChoice.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(j19LocalChoice.path("choice").asString()).isEqualTo("SELECT_SUCCESSOR");
+            assertThat(j19LocalChoice.path("effect").asString())
+                    .isEqualTo("LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
+            assertThat(j19LocalChoice.path("originalArtifactVersionRef").path("artifactId").asString())
+                    .isEqualTo(j18Output.artifactId());
+            assertThat(j19LocalChoice.path("originalArtifactVersionRef").path("artifactVersionId").asString())
+                    .isEqualTo(j18Output.versionId());
+            assertThat(j19LocalChoice.path("originalArtifactVersionRef").path("sha256").asString())
+                    .isEqualTo(j18Output.sha256());
+            assertThat(j19LocalChoice.path("comparisonBasis").asString())
+                    .isEqualTo("SOURCE_RELATIVE_ENCODING_FIDELITY");
+            assertThat(j19LocalChoice.path("referenceArtifactVersionRef").isNull()).isTrue();
+            assertThat(j19LocalChoice.path("metricResults").get(0).path("sourceRelativeFidelity")
+                    .path("status").asString()).isEqualTo("OBSERVED");
+            assertThat(j19LocalChoice.path("metricResults").get(0).path("referenceImprovement")
+                    .path("status").asString()).isEqualTo("UNAVAILABLE");
+            assertThat(j19LocalChoice.path("reportArtifactVersionRef").path("artifactId").asString())
+                    .isEqualTo(j19ReportId);
+            assertThat(j19LocalChoice.path("reportArtifactVersionRef").path("artifactVersionId").asString())
+                    .isEqualTo(j19ReportVersion);
+            assertThat(j19LocalChoice.path("reportArtifactVersionRef").path("sha256").asString())
+                    .isEqualTo(j19ReportEnvelope.path("reportArtifact").path("sha256").asString());
+            assertThat(j19LocalChoice.path("objectiveSha256").asString())
+                    .isEqualTo(j19Report.path("objectiveSha256").asString());
+            for (String selectedRef : List.of("candidateArtifactVersionRef", "selectedArtifactVersionRef")) {
+                assertThat(j19LocalChoice.path(selectedRef).path("artifactId").asString())
+                        .isEqualTo(j19Candidate.path("artifactId").asString());
+                assertThat(j19LocalChoice.path(selectedRef).path("artifactVersionId").asString())
+                        .isEqualTo(j19Candidate.path("artifactVersionId").asString());
+                assertThat(j19LocalChoice.path(selectedRef).path("sha256").asString())
+                        .isEqualTo(j19Candidate.path("sha256").asString());
+            }
+
+            String j19CandidateId = j19Candidate.path("artifactId").asString();
+            String j19CandidateVersion = j19Candidate.path("artifactVersionId").asString();
+            String j19CandidateSha = j19Candidate.path("sha256").asString();
+            String j19CandidateProcessingAttestation = attestTestProcessing(port, tenant, token,
+                    new RecorderSource(j19CandidateId, j19CandidateVersion, j19CandidateSha,
+                            "video/mp4", "test-fixture:j19-candidate-clock." + run),
+                    "TEST ONLY: exact bounded J19 candidate derived from repository-generated synthetic J18 media; "
+                            + "no recording, identifiable person, or third-party source");
+            assertThat(j19CandidateProcessingAttestation).isNotBlank();
+
+            String projectWorkspaceId = ownerWorkspaceId;
+            HttpResponse<String> j19ProjectCreateResponse = send(port, tenant, token, "POST", "/dev/v1/projects",
+                    JSON.writeValueAsString(Map.of("selectedAuthorizedWorkspaceId", projectWorkspaceId,
+                            "title", "TEST-only J18 to J19 quality successor " + run,
+                            "requestId", "j18-j19-quality-project-" + run)), "application/json", null);
+            assertThat(j19ProjectCreateResponse.statusCode()).as(j19ProjectCreateResponse.body()).isEqualTo(201);
+            JsonNode j19ProjectCreated = JSON.readTree(j19ProjectCreateResponse.body());
+            String j19ProjectId = j19ProjectCreated.path("project").path("projectId").asString();
+            String j19ProjectInitialRevision = j19ProjectCreated.path("initialRevision").path("revisionId").asString();
+            HttpResponse<String> j19TimelineCreateResponse = send(port, tenant, token, "POST",
+                    "/dev/v1/projects/" + j19ProjectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", j19ProjectInitialRevision,
+                            "timelineId", "timeline-j18-j19",
+                            "requestId", "j18-j19-quality-timeline-" + run)), "application/json", null);
+            assertThat(j19TimelineCreateResponse.statusCode()).as(j19TimelineCreateResponse.body()).isEqualTo(201);
+            JsonNode j19TimelineCreated = JSON.readTree(j19TimelineCreateResponse.body());
+            String j19EmptyRevisionId = j19TimelineCreated.path("revision").path("revisionId").asString();
+            String j19EmptyTimelineSemanticId = j19TimelineCreated.path("revision").path("timelines").get(0)
+                    .path("semanticVersionId").asString();
+            String j19TimelineId = "timeline-j18-j19";
+            String j19ClipId = "clip-j18-j19-source";
+            String j19EditsPath = "/dev/v1/projects/" + j19ProjectId + "/timelines/" + j19TimelineId + "/edits";
+            String j19ApplyPath = "/dev/v1/quality/projects/" + j19ProjectId + "/timelines/" + j19TimelineId
+                    + "/clips/" + j19ClipId + "/apply";
+            String j19ProjectUndoPath = "/dev/v1/quality/projects/" + j19ProjectId + "/timelines/" + j19TimelineId
+                    + "/clips/" + j19ClipId + "/undo";
+            String j19ReportRef = new MediaArtifactVersionReference(j19ReportId, j19ReportVersion).canonicalRef();
+            J19ProjectSourceUseRef j19OriginalUse = new J19ProjectSourceUseRef(j18Output.artifactId(),
+                    j18Output.versionId(), j18Output.sha256(),
+                    "test-fixture:j18-output-from-synthetic-composition.v1." + run);
+            J19ProjectSourceUseRef j19CandidateUse = new J19ProjectSourceUseRef(j19CandidateId,
+                    j19CandidateVersion, j19CandidateSha, j19ReportRef);
+            assertThat(j19OriginalUse.provenanceRef()).isNotEqualTo(j19CandidateUse.provenanceRef());
+            assertThat(j19ArtifactWorkspace(tenant, principal, j18Output.artifactId(), j18Output.versionId()))
+                    .isEqualTo(projectWorkspaceId);
+            assertThat(j19ArtifactWorkspace(tenant, principal, j19CandidateId, j19CandidateVersion))
+                    .isEqualTo(projectWorkspaceId);
+
+            // The registered source-use records and policy are finite, exact, and test-generated. They allow only
+            // the existing metadata-reference attach operation for these versions and this project revision.
+            Path baseJ18Policy = Path.of(environment.get("MEDIA_POLICY_SNAPSHOT_PATH"));
+            String baseJ18PolicySha256 = environment.get("MEDIA_POLICY_SNAPSHOT_SHA256");
+            stopLauncher(launcher);
+            launcher = null;
+            provisionJ19ProjectSourceRights(environment, tenant, principal, projectWorkspaceId,
+                    List.of(j19OriginalUse, j19CandidateUse), run);
+            List<Map<String, Object>> j19SourceUseRules = new ArrayList<>();
+            appendJ19ProjectSourceUseRules(j19SourceUseRules, run, tenant, principal, projectWorkspaceId,
+                    j19ProjectId, j19TimelineId, j19EmptyRevisionId, j19EmptyRevisionId,
+                    j19EmptyTimelineSemanticId, List.of(j19OriginalUse), "seed");
+            writeJ19ProjectSourceUseSnapshot(baseJ18Policy, work.resolve("media-j18-j19-project-seed-policy.json"),
+                    environment, run, "seed", j19SourceUseRules);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, projectWorkspaceId);
+
+            Map<String, Object> sourceIn = Map.of("ticks", "0", "rateNumerator", "25", "rateDenominator", "1",
+                    "clock", "SOURCE_PRESENTATION");
+            Map<String, Object> sourceOut = Map.of("ticks", "25", "rateNumerator", "25", "rateDenominator", "1",
+                    "clock", "SOURCE_PRESENTATION");
+            Map<String, Object> storyStart = Map.of("ticks", "0", "rateNumerator", "25", "rateDenominator", "1",
+                    "clock", "STORY");
+            Map<String, Object> storyDuration = Map.of("ticks", "25", "rateNumerator", "25", "rateDenominator", "1",
+                    "clock", "STORY");
+            Map<String, Object> j19OriginalClip = Map.of("clipId", j19ClipId, "sceneId", "scene-j18-j19",
+                    "trackId", "track-j18-j19", "source", Map.of("artifactId", j18Output.artifactId(),
+                            "artifactVersionId", j18Output.versionId()),
+                    "sourceIn", sourceIn, "sourceOut", sourceOut, "storyStart", storyStart,
+                    "storyDuration", storyDuration);
+            HttpResponse<String> j19SeedResponse = send(port, tenant, token, "POST", j19EditsPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", j19EmptyRevisionId,
+                            "requestId", "j18-j19-quality-seed-" + run,
+                            "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-j18-j19", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "track-j18-j19",
+                                            "sceneId", "scene-j18-j19", "trackKind", "VIDEO", "order", 0),
+                                    Map.of("type", "putClip", "clip", j19OriginalClip)))),
+                    "application/json", null);
+            assertThat(j19SeedResponse.statusCode()).as(j19SeedResponse.body()).isEqualTo(201);
+            JsonNode j19Seeded = JSON.readTree(j19SeedResponse.body());
+            String j19SeedRevisionId = j19Seeded.path("revision").path("revisionId").asString();
+            String j19SeedTimelineSemanticId = j19Seeded.path("revision").path("timelines").get(0)
+                    .path("semanticVersionId").asString();
+            JsonNode j19SeededClip = j19Seeded.path("revision").path("timelines").get(0).path("graph")
+                    .path("clips").get(0);
+            assertThat(j19SeededClip.path("source").path("artifactId").asString()).isEqualTo(j18Output.artifactId());
+            assertThat(j19SeededClip.path("source").path("artifactVersionId").asString())
+                    .isEqualTo(j18Output.versionId());
+
+            appendJ19ProjectSourceUseRules(j19SourceUseRules, run, tenant, principal, projectWorkspaceId,
+                    j19ProjectId, j19TimelineId, j19SeedRevisionId, j19SeedRevisionId,
+                    j19SeedTimelineSemanticId, List.of(j19OriginalUse, j19CandidateUse), "apply");
+            Path j19ApplyPolicy = work.resolve("media-j18-j19-project-apply-policy.json");
+            writeJ19ProjectSourceUseSnapshot(baseJ18Policy, j19ApplyPolicy, environment, run, "apply",
+                    j19SourceUseRules);
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, projectWorkspaceId);
+
+            Map<String, Object> j19ApplyRequest = Map.of("requestId", "j18-j19-quality-apply-" + run,
+                    "expectedHeadRevisionId", j19SeedRevisionId,
+                    "choiceReceipt", j19LocalChoice);
+            HttpResponse<String> j19ApplyResponse = send(port, tenant, token, "POST", j19ApplyPath,
+                    JSON.writeValueAsString(j19ApplyRequest), "application/json", null);
+            assertThat(j19ApplyResponse.statusCode()).as(j19ApplyResponse.body()).isEqualTo(201);
+            JsonNode j19Applied = JSON.readTree(j19ApplyResponse.body());
+            String j19ApplyRevisionId = j19Applied.path("applyRevisionId").asString();
+            assertThat(j19ApplyRevisionId).isNotBlank();
+            assertThat(j19Applied.path("previousRevisionId").asString()).isEqualTo(j19SeedRevisionId);
+            assertThat(j19Applied.path("choiceDigest").asString())
+                    .isEqualTo(j19LocalChoice.path("receiptDigest").asString());
+            JsonNode j19AppliedProject = JSON.readTree(send(port, tenant, token, "GET",
+                    "/dev/v1/projects/" + j19ProjectId, "", "application/json", null).body());
+            assertThat(j19AppliedProject.path("currentRevision").path("revisionId").asString())
+                    .isEqualTo(j19ApplyRevisionId);
+            JsonNode j19AppliedClip = j19AppliedProject.path("currentRevision").path("timelines").get(0)
+                    .path("graph").path("clips").get(0);
+            assertThat(j19AppliedClip.path("source").path("artifactId").asString()).isEqualTo(j19CandidateId);
+            assertThat(j19AppliedClip.path("source").path("artifactVersionId").asString())
+                    .isEqualTo(j19CandidateVersion);
+            assertJ19ClipPreservesComposition(j19SeededClip, j19AppliedClip);
+
+            // Revoke only the TEST candidate's metadata-attach record after the effect. Apply replay must read its
+            // exact durable receipt; undo remains permitted only because the original source has current rights.
+            stopLauncher(launcher);
+            launcher = null;
+            revokeJ19ProjectSourceRight(environment, tenant, principal, j19CandidateUse, run);
+            appendJ19ProjectSourceUseRules(j19SourceUseRules, run, tenant, principal, projectWorkspaceId,
+                    j19ProjectId, j19TimelineId, j19ApplyRevisionId, j19SeedRevisionId,
+                    j19SeedTimelineSemanticId, List.of(j19OriginalUse), "undo");
+            Path j19UndoPolicy = work.resolve("media-j18-j19-project-undo-policy.json");
+            writeJ19ProjectSourceUseSnapshot(baseJ18Policy, j19UndoPolicy, environment, run, "undo",
+                    j19SourceUseRules);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, projectWorkspaceId);
+
+            HttpResponse<String> j19ApplyReplay = send(port, tenant, token, "POST", j19ApplyPath,
+                    JSON.writeValueAsString(j19ApplyRequest), "application/json", null);
+            assertThat(j19ApplyReplay.statusCode()).as(j19ApplyReplay.body()).isEqualTo(200);
+            JsonNode j19ApplyReplayBody = JSON.readTree(j19ApplyReplay.body());
+            assertThat(j19ApplyReplayBody.path("replayed").asBoolean()).isTrue();
+            assertThat(j19ApplyReplayBody.path("applyRevisionId").asString()).isEqualTo(j19ApplyRevisionId);
+            JsonNode j19ReplayHead = JSON.readTree(send(port, tenant, token, "GET",
+                    "/dev/v1/projects/" + j19ProjectId, "", "application/json", null).body())
+                    .path("currentRevision");
+            assertThat(j19ReplayHead.path("revisionId").asString()).isEqualTo(j19ApplyRevisionId);
+            assertJ19ClipSource(j19ReplayHead.path("timelines").get(0).path("graph").path("clips").get(0),
+                    j19CandidateId, j19CandidateVersion);
+
+            Map<String, Object> j19UndoRequest = Map.of("requestId", "j18-j19-quality-undo-" + run,
+                    "expectedHeadRevisionId", j19ApplyRevisionId, "applyRevisionId", j19ApplyRevisionId,
+                    "previousRevisionId", j19SeedRevisionId,
+                    "applyRequestId", j19ApplyRequest.get("requestId"), "choiceReceipt", j19LocalChoice);
+            HttpResponse<String> j19UndoResponse = send(port, tenant, token, "POST", j19ProjectUndoPath,
+                    JSON.writeValueAsString(j19UndoRequest), "application/json", null);
+            assertThat(j19UndoResponse.statusCode()).as(j19UndoResponse.body()).isEqualTo(201);
+            JsonNode j19Undone = JSON.readTree(j19UndoResponse.body());
+            String j19RestoredRevisionId = j19Undone.path("restoredRevisionId").asString();
+            assertThat(j19RestoredRevisionId).isNotBlank();
+            assertThat(j19Undone.path("previousRevisionId").asString()).isEqualTo(j19SeedRevisionId);
+            JsonNode j19RestoredProject = JSON.readTree(send(port, tenant, token, "GET",
+                    "/dev/v1/projects/" + j19ProjectId, "", "application/json", null).body());
+            JsonNode j19RestoredHead = j19RestoredProject.path("currentRevision");
+            assertThat(j19RestoredHead.path("revisionId").asString()).isEqualTo(j19RestoredRevisionId);
+            assertThat(j19RestoredHead.path("parentRevisionId").asString()).isEqualTo(j19ApplyRevisionId);
+            JsonNode j19RestoredClip = j19RestoredHead.path("timelines").get(0).path("graph").path("clips").get(0);
+            assertJ19ClipSource(j19RestoredClip, j18Output.artifactId(), j18Output.versionId());
+            assertJ19ClipPreservesComposition(j19SeededClip, j19RestoredClip);
+            assertJ19ProjectSourceRightCurrent(tenant, principal, projectWorkspaceId, j19OriginalUse);
+            assertJ19ProjectSourceRightRevoked(tenant, j19CandidateUse);
+
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, projectWorkspaceId);
+            HttpResponse<String> j19UndoReplay = send(port, tenant, token, "POST", j19ProjectUndoPath,
+                    JSON.writeValueAsString(j19UndoRequest), "application/json", null);
+            assertThat(j19UndoReplay.statusCode()).as(j19UndoReplay.body()).isEqualTo(200);
+            JsonNode j19UndoReplayBody = JSON.readTree(j19UndoReplay.body());
+            assertThat(j19UndoReplayBody.path("replayed").asBoolean()).isTrue();
+            assertThat(j19UndoReplayBody.path("restoredRevisionId").asString()).isEqualTo(j19RestoredRevisionId);
+            JsonNode j19UndoReplayHead = JSON.readTree(send(port, tenant, token, "GET",
+                    "/dev/v1/projects/" + j19ProjectId, "", "application/json", null).body())
+                    .path("currentRevision");
+            assertThat(j19UndoReplayHead.path("revisionId").asString()).isEqualTo(j19RestoredRevisionId);
+            assertJ19ClipSource(j19UndoReplayHead.path("timelines").get(0).path("graph").path("clips").get(0),
+                    j18Output.artifactId(), j18Output.versionId());
+            assertJ19ClipPreservesComposition(j19SeededClip,
+                    j19UndoReplayHead.path("timelines").get(0).path("graph").path("clips").get(0));
+            assertJ19ProjectSourceRightCurrent(tenant, principal, projectWorkspaceId, j19OriginalUse);
+
+            // J19's phase-specific snapshots intentionally have new policy versions. Restore the original J18
+            // snapshot for J18 result readback so persisted render decisions are checked against the policy that
+            // issued them; J19 apply/undo/replay has completed under its own exact snapshots above.
+            environment.put("MEDIA_POLICY_SNAPSHOT_PATH", baseJ18Policy.toAbsolutePath().toString());
+            environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", baseJ18PolicySha256);
+
             JsonNode j18Probe = JSON.readTree(runCommand(ffprobe.toString(), "-v", "error", "-count_frames",
                     "-show_entries", "format=duration:stream=codec_name,codec_type,width,height,r_frame_rate,nb_read_frames",
                     "-of", "json", j18OutputFile.toString()));
@@ -1005,12 +1319,8 @@ class MediaDevIssuerHeadlessRestartIT {
             String j18ReadbackToken = auth.token(List.of("media:artifact:create", "media:artifact:write",
                     "media:artifact:read", "media:job:create", "media:job:read", "media:job:cancel",
                     "media:project:dev:create", "media:project:dev:read", "media:project:dev:write"));
-            JsonNode j18ReplayBody = runJ18ClientAction(port, tenant, principal, j18ReadbackToken, run, work,
-                    "submit", Map.of("projectId", j18Project.projectId(),
-                            "expectedHeadRevisionId", j18RevisionId,
-                            "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
-                            "requestId", j18RequestId, "purposeRef", "purpose-render",
-                            "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
+            JsonNode j18ReplayBody = submitJ18ClientRequest(port, tenant, principal, j18ReadbackToken, run, work,
+                    j18Project.projectId(), j18RevisionId, j18RequestId, j18Prepared);
             assertThat(j18ReplayBody.path("logicalJobId").asString()).isEqualTo(j18JobId);
             assertThat(j18ReplayBody.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
             assertCanonicalSdkDownload(port, tenant, principal, token, acknowledgmentA,
@@ -1021,17 +1331,17 @@ class MediaDevIssuerHeadlessRestartIT {
             // A valid J18 request with a very small output ceiling must enter the render path, fail closed before
             // output publication, and remove its private workspace after the encoder exceeds that ceiling.
             String j18OutputBudgetRequestId = "render-j18-output-budget-" + run;
-            Map<String, Object> j18OutputBudgetRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
-                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
-                            j18OutputBudgetRequestId, 268_435_456L, 1_024L);
+            J18ClientPreparation j18OutputBudgetRequest = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    j18OutputBudgetRequestId, Map.of("maximumOutputBytes", 1_024));
             Path renderSpool = services.resolve("composite-render-temp");
             long j18SpoolEntriesBeforeBudget = countCanonicalRenderWorkspaces(renderSpool);
             int j18MuxCountBeforeOutputBudget = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
-            HttpResponse<String> j18OutputBudgetSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
-                    JSON.writeValueAsString(j18OutputBudgetRequest), "application/json", null);
-            assertThat(j18OutputBudgetSubmit.statusCode()).as(j18OutputBudgetSubmit.body()).isEqualTo(202);
-            JsonNode j18OutputBudgetReceipt = JSON.readTree(j18OutputBudgetSubmit.body()).path("durableAdmissionReceipt");
-            String j18OutputBudgetJobId = j18OutputBudgetReceipt.path("jobId").asString();
+            JsonNode j18OutputBudgetSubmit = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, j18OutputBudgetRequestId,
+                    j18OutputBudgetRequest.preparation());
+            assertThat(j18OutputBudgetSubmit.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+            String j18OutputBudgetJobId = j18OutputBudgetSubmit.path("logicalJobId").asString();
             assertThat(j18OutputBudgetJobId).isNotBlank();
             JsonNode j18OutputBudgetObservation = awaitCanonicalTerminalJob(
                     port, tenant, token, j18OutputBudgetJobId);
@@ -1060,17 +1370,16 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
             String j18SpaceBudgetRequestId = "render-j18-space-budget-" + run;
-            Map<String, Object> j18SpaceBudgetRequest =
-                    com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolveJ18(
-                            environment, tenant, principal, j18Project.projectId(), j18RevisionId,
-                            j18SpaceBudgetRequestId);
+            J18ClientPreparation j18SpaceBudgetRequest = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    j18SpaceBudgetRequestId, Map.of());
             long j18SpoolEntriesBeforeSpaceBudget = countCanonicalRenderWorkspaces(renderSpool);
             int j18MuxCountBeforeSpaceBudget = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
-            HttpResponse<String> j18SpaceBudgetSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
-                    JSON.writeValueAsString(j18SpaceBudgetRequest), "application/json", null);
-            assertThat(j18SpaceBudgetSubmit.statusCode()).as(j18SpaceBudgetSubmit.body()).isEqualTo(202);
-            String j18SpaceBudgetJobId = JSON.readTree(j18SpaceBudgetSubmit.body())
-                    .path("durableAdmissionReceipt").path("jobId").asString();
+            JsonNode j18SpaceBudgetSubmit = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, j18SpaceBudgetRequestId,
+                    j18SpaceBudgetRequest.preparation());
+            assertThat(j18SpaceBudgetSubmit.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+            String j18SpaceBudgetJobId = j18SpaceBudgetSubmit.path("logicalJobId").asString();
             JsonNode j18SpaceBudgetObservation = awaitCanonicalTerminalJob(port, tenant, token, j18SpaceBudgetJobId);
             JsonNode j18SpaceBudgetJob = j18SpaceBudgetObservation.path("job");
             assertThat(j18SpaceBudgetJob.path("status").asString()).isEqualTo("FAILED");
@@ -1094,17 +1403,16 @@ class MediaDevIssuerHeadlessRestartIT {
             // TEST-only boundary: cancellation after the J18 mux has produced private bytes but before readback,
             // decode verification, or artifact registration must never project PUBLISHED or output versions.
             String j18CancelRequestId = "render-j18-cancel-boundary-" + run;
-            Map<String, Object> j18CancelRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
-                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
-                            j18CancelRequestId);
+            J18ClientPreparation j18CancelRequest = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    j18CancelRequestId, Map.of());
             int j18CancelMuxCountBefore = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
             Files.deleteIfExists(muxGate.afterMuxMarker());
             Files.writeString(muxGate.armed(), "hold", StandardCharsets.UTF_8);
-            HttpResponse<String> j18CancelSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
-                    JSON.writeValueAsString(j18CancelRequest), "application/json", null);
-            assertThat(j18CancelSubmit.statusCode()).as(j18CancelSubmit.body()).isEqualTo(202);
-            JsonNode j18CancelAcknowledgment = JSON.readTree(j18CancelSubmit.body());
-            String j18CancelJobId = j18CancelAcknowledgment.path("durableAdmissionReceipt").path("jobId").asString();
+            JsonNode j18CancelAcknowledgment = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, j18CancelRequestId, j18CancelRequest.preparation());
+            assertThat(j18CancelAcknowledgment.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+            String j18CancelJobId = j18CancelAcknowledgment.path("logicalJobId").asString();
             assertThat(j18CancelJobId).isNotBlank();
             awaitFileExists(muxGate.afterMuxMarker(), launcher, "J18 private mux output", 60);
             assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
@@ -1784,6 +2092,10 @@ class MediaDevIssuerHeadlessRestartIT {
             assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), priorMuxInvocationCount + 1, 3);
 
             // TEST-only current-rights denial: revoke one exact J18 source version before a new effect is admitted.
+            String revokedJ18RequestId = "render-j18-rights-revoked-" + run;
+            J18ClientPreparation revokedJ18Request = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    revokedJ18RequestId, Map.of());
             RecorderSource revokedJ18Video = j18Sources.get("videoB");
             try (AutoCloseable installed = TestAwsStateInstall.install(environment);
                  PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
@@ -1808,16 +2120,11 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(j18Playback.path("frames").size()).isGreaterThanOrEqualTo(3);
             assertThat(j18Playback.path("advancedTimeSeconds").asDouble())
                     .isGreaterThan(j18Playback.path("initialTimeSeconds").asDouble());
-            String revokedJ18RequestId = "render-j18-rights-revoked-" + run;
-            Map<String, Object> revokedJ18Request = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
-                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
-                            revokedJ18RequestId);
             int j18MuxCountBeforeRightsDenial = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
-            HttpResponse<String> revokedJ18Submit = send(port, tenant, token, "POST", "/api/v2/jobs",
-                    JSON.writeValueAsString(revokedJ18Request), "application/json", null);
-            assertThat(revokedJ18Submit.statusCode()).as(revokedJ18Submit.body()).isEqualTo(422);
-            assertThat(JSON.readTree(revokedJ18Submit.body()).path("error").path("code").asString())
-                    .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
+            JsonNode revokedJ18Submit = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, revokedJ18RequestId, revokedJ18Request.preparation());
+            assertThat(revokedJ18Submit.path("outcome").asString()).isEqualTo("NOT_ADMITTED");
+            assertThat(revokedJ18Submit.path("reason").asString()).contains("SOURCE_RIGHTS_NOT_ADMITTED");
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, revokedJ18RequestId)).isZero();
             assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
@@ -2349,6 +2656,221 @@ class MediaDevIssuerHeadlessRestartIT {
         return firstLine.length() > 120 ? firstLine.substring(0, 120) : firstLine;
     }
 
+    private static void appendJ19ProjectSourceUseRules(
+            List<Map<String, Object>> rules, String run, String tenant, String principal, String workspaceId,
+            String projectId, String timelineId, String expectedHeadRevisionId, String projectRevisionId,
+            String timelineSemanticVersionId, List<J19ProjectSourceUseRef> sources, String phase) {
+        for (J19ProjectSourceUseRef source : sources) {
+            Map<String, Object> sourceConditions = j19ProjectSourceUseConditions(principal, workspaceId, projectId,
+                    timelineId, expectedHeadRevisionId, projectRevisionId, timelineSemanticVersionId, source,
+                    "MEDIA_SOURCE_ARTIFACT", source.artifactId());
+            Map<String, Object> projectConditions = j19ProjectSourceUseConditions(principal, workspaceId, projectId,
+                    timelineId, expectedHeadRevisionId, projectRevisionId, timelineSemanticVersionId, source,
+                    "MEDIA_PROJECT", projectId);
+            String ruleId = "j18-j19-source-use-" + run + "-" + phase + "-" + (rules.size() + 1);
+            rules.add(j19ProjectSourceUseRule(ruleId + "-source", tenant, "READ", sourceConditions));
+            rules.add(j19ProjectSourceUseRule(ruleId + "-project", tenant, "WRITE_REVERSIBLE", projectConditions));
+        }
+    }
+
+    private static Map<String, Object> j19ProjectSourceUseConditions(
+            String principal, String workspaceId, String projectId, String timelineId,
+            String expectedHeadRevisionId, String projectRevisionId, String timelineSemanticVersionId,
+            J19ProjectSourceUseRef source, String targetType, String targetId) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("workspaceId", workspaceId);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("sourceWorkspaceId", workspaceId);
+        conditions.put("projectWorkspaceId", workspaceId);
+        conditions.put("projectId", projectId);
+        conditions.put("expectedHeadRevisionId", expectedHeadRevisionId);
+        conditions.put("projectRevisionId", projectRevisionId);
+        conditions.put("timelineId", timelineId);
+        conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
+        conditions.put("sourceVersion", source.versionId());
+        conditions.put("sourceSha256", source.sha256());
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", ProviderDataRetention.NONE.name());
+        conditions.put("provenanceRef", source.provenanceRef());
+        conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+        conditions.put("revocationEpoch", "0");
+        return Map.copyOf(conditions);
+    }
+
+    private static Map<String, Object> j19ProjectSourceUseRule(
+            String id, String tenant, String actionClass, Map<String, Object> conditions) {
+        return Map.of("id", id, "name", "TEST-only exact J18 to J19 project source-use " + actionClass,
+                "priority", 1, "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(tenant),
+                "decision", "ALLOW", "conditions", conditions, "enabled", true);
+    }
+
+    private static void writeJ19ProjectSourceUseSnapshot(
+            Path baseJ18Policy, Path path, Map<String, String> environment, String run, String phase,
+            List<Map<String, Object>> projectRules) throws Exception {
+        JsonNode baseSnapshot = JSON.readTree(Files.readAllBytes(baseJ18Policy));
+        assertThat(baseSnapshot.path("schemaVersion").asString()).isEqualTo("media.policy-snapshot.v1");
+        assertThat(baseSnapshot.path("rules").isArray()).isTrue();
+        ObjectNode snapshot = JSON.createObjectNode();
+        snapshot.put("schemaVersion", "media.policy-snapshot.v1");
+        snapshot.put("source", "test-fixture:j18-plus-j19-exact-source-use");
+        snapshot.put("version", "j18-j19-source-use-" + run + "-" + phase);
+        ArrayNode rules = snapshot.putArray("rules");
+        baseSnapshot.path("rules").forEach(rules::add);
+        projectRules.forEach(rule -> rules.add(JSON.valueToTree(rule)));
+        byte[] bytes = JSON.writeValueAsBytes(snapshot);
+        Files.write(path, bytes);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", path.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private static void provisionJ19ProjectSourceRights(
+            Map<String, String> environment, String tenant, String principal, String workspaceId,
+            List<J19ProjectSourceUseRef> sources, String run) throws Exception {
+        Instant verifiedAt = Instant.now();
+        Instant expiresAt = verifiedAt.plus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MICROS);
+        var authenticatedTestOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                tenant, principal, verifiedAt);
+        var attachPair = new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        try (AutoCloseable installed = TestAwsStateInstall.install(j19RightsAdministrationEnvironment(environment));
+             PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+            int ordinal = 0;
+            for (J19ProjectSourceUseRef source : sources) {
+                var record = rights.register(new MediaSourceRightsAdministration.RegisterRequest(
+                        tenant, principal, source.artifactId(), source.versionId(), source.sha256(), principal,
+                        MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                        MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                        "", Set.of(attachPair.operation()), Set.of(attachPair.purpose()), Set.of(attachPair),
+                        Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                        "test-fixture:j18-j19-source-clock.v1." + run, source.provenanceRef(), expiresAt,
+                        "test-fixture:j18-j19-source-rights.v1." + run + "." + (++ordinal), workspaceId),
+                        authenticatedTestOwner);
+                assertThat(record.tenantId()).isEqualTo(tenant);
+                assertThat(record.principalId()).isEqualTo(principal);
+                assertThat(record.sourceOwnerId()).isEqualTo(principal);
+                assertThat(record.sourceWorkspaceId()).isEqualTo(workspaceId);
+                assertThat(record.sourceVersion()).isEqualTo(source.versionId());
+                assertThat(record.sourceSha256()).isEqualTo(source.sha256());
+                assertThat(record.allowedOperationPurposePairs()).containsExactly(attachPair);
+                assertThat(record.provenanceRef()).isEqualTo(source.provenanceRef());
+                assertThat(record.registeredBy()).isEqualTo(principal);
+                assertThat(record.expiresAt()).isEqualTo(expiresAt);
+                assertThat(record.revoked()).isFalse();
+            }
+        }
+    }
+
+    private static void revokeJ19ProjectSourceRight(
+            Map<String, String> environment, String tenant, String principal,
+            J19ProjectSourceUseRef source, String run) throws Exception {
+        try (AutoCloseable installed = TestAwsStateInstall.install(j19RightsAdministrationEnvironment(environment));
+             PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+            var revoked = rights.revoke(tenant, source.artifactId(), source.versionId(),
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(tenant, principal, Instant.now()),
+                    "TEST:j18-j19-candidate-source-use-revoke." + run);
+            assertThat(revoked).as("TEST candidate metadata-reference right for %s", source.artifactId()).isPresent();
+            assertThat(revoked.orElseThrow().revoked()).isTrue();
+        }
+    }
+
+    private static Map<String, String> j19RightsAdministrationEnvironment(Map<String, String> environment) {
+        Map<String, String> rightsEnvironment = new HashMap<>(environment);
+        rightsEnvironment.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
+        rightsEnvironment.remove("MEDIA_RENDER_UPLOAD_ACK_GATE_MARKER");
+        rightsEnvironment.remove("MEDIA_RENDER_UPLOAD_ACK_GATE_REQUEST_ID");
+        return rightsEnvironment;
+    }
+
+    private static String j19ArtifactWorkspace(String tenant, String principal, String artifactId, String versionId)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement(
+                        "SELECT workspace_id FROM media_artifacts WHERE tenant_id=? AND principal_id=? "
+                                + "AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, versionId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact J18/J19 artifact workspace for %s", artifactId).isTrue();
+                String workspace = row.getString("workspace_id");
+                assertThat(row.next()).as("one exact artifact version row for %s", artifactId).isFalse();
+                return workspace;
+            }
+        }
+    }
+
+    private static void assertJ19ProjectSourceRightCurrent(
+            String tenant, String principal, String workspaceId, J19ProjectSourceUseRef source) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement("""
+                        SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,provenance_ref,
+                               revocation_epoch,revoked_at,expires_at
+                          FROM media_source_records
+                         WHERE tenant_id=? AND artifact_id=? AND source_version=?
+                        """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, source.artifactId());
+            statement.setString(3, source.versionId());
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("current TEST-only original source-use right").isTrue();
+                assertThat(row.getString("source_sha256")).isEqualTo(source.sha256());
+                assertThat(row.getString("principal_id")).isEqualTo(principal);
+                assertThat(row.getString("source_owner_id")).isEqualTo(principal);
+                assertThat(row.getString("source_workspace_id")).isEqualTo(workspaceId);
+                assertThat(row.getString("provenance_ref")).isEqualTo(source.provenanceRef());
+                assertThat(row.getLong("revocation_epoch")).isZero();
+                assertThat(row.getObject("revoked_at")).isNull();
+                assertThat(Instant.ofEpochMilli(row.getLong("expires_at"))).isAfter(Instant.now());
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    private static void assertJ19ProjectSourceRightRevoked(String tenant, J19ProjectSourceUseRef source)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement("""
+                        SELECT source_sha256,revocation_epoch,revoked_at
+                          FROM media_source_records
+                         WHERE tenant_id=? AND artifact_id=? AND source_version=?
+                        """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, source.artifactId());
+            statement.setString(3, source.versionId());
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("revoked TEST-only candidate source-use right").isTrue();
+                assertThat(row.getString("source_sha256")).isEqualTo(source.sha256());
+                assertThat(row.getLong("revocation_epoch")).isPositive();
+                assertThat(row.getLong("revoked_at")).isPositive();
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    private static void assertJ19ClipSource(JsonNode clip, String artifactId, String versionId) {
+        assertThat(clip.path("source").path("artifactId").asString()).isEqualTo(artifactId);
+        assertThat(clip.path("source").path("artifactVersionId").asString()).isEqualTo(versionId);
+    }
+
+    private static void assertJ19ClipPreservesComposition(JsonNode original, JsonNode changed) {
+        for (String field : List.of("clipId", "sceneId", "trackId", "sourceIn", "sourceOut", "storyStart",
+                "storyDuration")) {
+            assertThat(changed.path(field)).as("J19 successor changes only exact source: %s", field)
+                    .isEqualTo(original.path(field));
+        }
+    }
+
     private static void writeExactSourceUsePolicy(
             Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
             String workspace, List<ProjectSourcePlan> attachPlans, List<RecorderSource> renderSources,
@@ -2607,6 +3129,66 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
+    private record J18ClientPreparation(JsonNode preparation) { }
+
+    private static J18ClientPreparation prepareJ18ClientRequest(
+            int port,
+            String tenant,
+            String principal,
+            String bearerToken,
+            String run,
+            Path work,
+            String projectId,
+            String revisionId,
+            int expectedClipCount,
+            String requestId,
+            Map<String, Object> resourceBudget) throws Exception {
+        Map<String, Object> prepareParameters = new LinkedHashMap<>();
+        prepareParameters.put("projectId", projectId);
+        prepareParameters.put("expectedHeadRevisionId", revisionId);
+        prepareParameters.put("timelineId", "timeline-main");
+        prepareParameters.put("expectedClipCount", expectedClipCount);
+        prepareParameters.put("requestId", requestId);
+        prepareParameters.put("purposeRef", "purpose-render");
+        if (!resourceBudget.isEmpty()) prepareParameters.put("resourceBudget", resourceBudget);
+        JsonNode preparedAction = runJ18ClientAction(port, tenant, principal, bearerToken, run, work,
+                "prepare", prepareParameters);
+        assertThat(preparedAction.path("outcome").asString()).isEqualTo("PREPARED");
+        JsonNode preparation = preparedAction.path("preparation");
+        assertThat(preparation.path("requestId").asString()).isEqualTo(requestId);
+        assertThat(preparation.path("effectDigest").asString()).matches("sha256:[a-f0-9]{64}");
+        resourceBudget.forEach((name, value) ->
+                assertThat(preparation.path("resourceBudget").path(name).longValue()).isEqualTo(((Number) value).longValue()));
+
+        JsonNode builtAction = runJ18ClientAction(port, tenant, principal, bearerToken, run, work,
+                "build", Map.of("preparation", preparation,
+                        "projectId", projectId, "expectedHeadRevisionId", revisionId,
+                        "requestId", requestId, "purposeRef", "purpose-render",
+                        "confirmedEffectDigest", preparation.path("effectDigest").asText()));
+        assertThat(builtAction.path("outcome").asString()).isEqualTo("BUILT");
+        return new J18ClientPreparation(preparation);
+    }
+
+    private static JsonNode submitJ18ClientRequest(
+            int port,
+            String tenant,
+            String principal,
+            String bearerToken,
+            String run,
+            Path work,
+            String projectId,
+            String revisionId,
+            String requestId,
+            JsonNode preparation) throws Exception {
+        return runJ18ClientAction(port, tenant, principal, bearerToken, run, work, "submit",
+                Map.of("preparation", preparation,
+                        "projectId", projectId,
+                        "expectedHeadRevisionId", revisionId,
+                        "requestId", requestId,
+                        "purposeRef", "purpose-render",
+                        "confirmedEffectDigest", preparation.path("effectDigest").asText()));
+    }
+
     private static void assertCanonicalSdkDownload(int port, String tenant, String principal, String bearerToken,
             JsonNode acknowledgment, String outputPrefix, Path ffmpeg, Path work) throws Exception {
         Path repoRoot = mediaRepoRoot();
@@ -2732,6 +3314,24 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
+    private static String attestTestProcessing(
+            int port, String tenant, String token, RecorderSource artifact, String basis) throws Exception {
+        HttpResponse<String> response = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
+                JSON.writeValueAsString(Map.of("artifactId", artifact.artifactId(),
+                        "artifactVersionId", artifact.versionId(), "statementKind", "MEDIA_RIGHTS",
+                        "scopes", List.of("PROCESSING"), "basis", basis)),
+                "application/json", null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        JsonNode attestation = JSON.readTree(response.body());
+        assertThat(attestation.path("artifactId").asString()).isEqualTo(artifact.artifactId());
+        assertThat(attestation.path("artifactVersionId").asString()).isEqualTo(artifact.versionId());
+        assertThat(attestation.path("contentSha256").asString()).isEqualTo(artifact.sha256());
+        assertThat(attestation.path("statementKind").asString()).isEqualTo("MEDIA_RIGHTS");
+        assertThat(attestation.path("scopes").toString()).contains("PROCESSING");
+        assertThat(attestation.path("establishesApproval").asBoolean()).isFalse();
+        return attestation.path("attestationId").asString();
+    }
+
     private static byte[] readS3Object(String bucket, String objectReference) throws Exception {
         String objectKey = URI.create(objectReference).getPath().substring(1);
         try (S3Client s3 = s3()) {
@@ -2852,6 +3452,8 @@ class MediaDevIssuerHeadlessRestartIT {
     }
 
     private record RecorderProject(String projectId, String revisionId, String timelineSemanticVersionId) { }
+
+    private record J19ProjectSourceUseRef(String artifactId, String versionId, String sha256, String provenanceRef) { }
 
     private record ProjectSourcePlan(RecorderProject project, Map<String, RecorderSource> sources) { }
 

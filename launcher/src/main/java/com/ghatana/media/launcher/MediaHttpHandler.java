@@ -579,6 +579,11 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         requireCurrentTimelineSources(exchange, tenantId, principalId, project,
                 beforeCommit.revisionId(), sourceRevision, timeline, java.util.stream.Stream.of(existing, replacement));
+        Project currentWriteAuthority = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+        if (!project.workspaceId().equals(currentWriteAuthority.workspaceId())) {
+            throw new ProjectNotFoundException();
+        }
         try {
             Revision committed = devProjectTimeline.editTimeline(tenantId, principalId, projectId, timelineId,
                     command.expectedHeadRevisionId(), List.of(new PutClip(replacement)), ownerRequestId,
@@ -684,9 +689,16 @@ public final class MediaHttpHandler implements HttpHandler {
             Revision restored = devProjectTimeline.restoreRevision(tenantId, principalId, projectId,
                     command.expectedHeadRevisionId(), command.previousRevisionId(), ownerUndoRequestId,
                     qualityProjectOwnerFingerprintBinding(inputs.localChoice()),
-                    target -> target.timelines().forEach(targetTimeline -> requireCurrentTimelineSources(
-                            exchange, tenantId, principalId, project, command.expectedHeadRevisionId(), target,
-                            targetTimeline, targetTimeline.graph().clips().stream())));
+                    target -> {
+                        target.timelines().forEach(targetTimeline -> requireCurrentTimelineSources(
+                                exchange, tenantId, principalId, project, command.expectedHeadRevisionId(), target,
+                                targetTimeline, targetTimeline.graph().clips().stream()));
+                        Project currentWriteAuthority = requirePersistedProjectWorkspaceAuthority(exchange, tenantId,
+                                principalId, projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                        if (!project.workspaceId().equals(currentWriteAuthority.workspaceId())) {
+                            throw new ProjectNotFoundException();
+                        }
+                    });
             boolean replayed = !current.revisionId().equals(command.expectedHeadRevisionId())
                     && current.revisionId().equals(restored.revisionId());
             return Map.ofEntries(Map.entry("schema", "media.dev.quality-project-undo.v1"),
@@ -3396,13 +3408,14 @@ public final class MediaHttpHandler implements HttpHandler {
             }
             String name = decodeOpaqueQueryValue(part.substring(0, separator));
             String value = decodeOpaqueQueryValue(part.substring(separator + 1));
-            if (!Set.of("prepareRender", "requestId", "purposeRef").contains(name)
+            if (!Set.of("prepareRender", "requestId", "purposeRef", "maximumInputBytes",
+                    "maximumOutputBytes").contains(name)
                     || values.putIfAbsent(name, value) != null) {
                 throw new IllegalArgumentException("render preparation query contains an unsupported or repeated parameter");
             }
         }
         if (!"j18".equals(values.get("prepareRender"))
-                || values.size() != 3
+                || !values.keySet().containsAll(Set.of("prepareRender", "requestId", "purposeRef"))
                 || !values.get("requestId").matches("^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$")) {
             throw new IllegalArgumentException("J18 render preparation requires prepareRender=j18 and one valid requestId");
         }
@@ -3411,7 +3424,22 @@ public final class MediaHttpHandler implements HttpHandler {
                 || !purposeRef.equals(purposeRef.strip()) || purposeRef.codePoints().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("purposeRef must be canonical and at most 256 characters");
         }
-        return new J18RenderPreparationQuery(values.get("requestId"), purposeRef);
+        long maximumInputBytes = boundedJ18PreparationBudget(values.get("maximumInputBytes"),
+                268_435_456L, "maximumInputBytes");
+        long maximumOutputBytes = boundedJ18PreparationBudget(values.get("maximumOutputBytes"),
+                1_073_741_824L, "maximumOutputBytes");
+        return new J18RenderPreparationQuery(values.get("requestId"), purposeRef,
+                maximumInputBytes, maximumOutputBytes);
+    }
+
+    private static long boundedJ18PreparationBudget(String value, long maximum, String field) {
+        if (value == null) return maximum;
+        if (!value.matches("^[1-9][0-9]{0,9}$")) {
+            throw new IllegalArgumentException(field + " must be a canonical positive integer");
+        }
+        long parsed = Long.parseLong(value);
+        if (parsed > maximum) throw new IllegalArgumentException(field + " exceeds the DEV J18 ceiling");
+        return parsed;
     }
 
     /**
@@ -3459,8 +3487,8 @@ public final class MediaHttpHandler implements HttpHandler {
         request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
         request.put("deadline", Map.of("maximumDurationMs", 60_000));
         Map<String, Object> resourceBudget = Map.of(
-                "maximumInputBytes", 268_435_456L,
-                "maximumOutputBytes", 1_073_741_824L,
+                "maximumInputBytes", query.maximumInputBytes(),
+                "maximumOutputBytes", query.maximumOutputBytes(),
                 "maximumAttempts", 1,
                 "maximumCostUnits", 0);
         request.put("resourceBudget", resourceBudget);
@@ -3520,7 +3548,11 @@ public final class MediaHttpHandler implements HttpHandler {
         return Map.copyOf(prepared);
     }
 
-    private record J18RenderPreparationQuery(String requestId, String purposeRef) { }
+    private record J18RenderPreparationQuery(
+            String requestId,
+            String purposeRef,
+            long maximumInputBytes,
+            long maximumOutputBytes) { }
 
     /** Parses only the two PDP-1 list parameters; duplicate, malformed, and trusted-context overrides fail closed. */
     private static ProjectListQueryParameters projectListQuery(HttpExchange exchange) {

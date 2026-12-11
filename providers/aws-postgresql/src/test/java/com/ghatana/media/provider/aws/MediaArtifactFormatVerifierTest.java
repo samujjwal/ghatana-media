@@ -13,6 +13,19 @@ class MediaArtifactFormatVerifierTest {
         }
 
     @Test
+    void acceptsMatroskaOnlyWithTheEbmlContainerMarker() {
+        byte[] ebml = {(byte) 0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, 0x00, 0x00};
+        assertThat(MediaArtifactFormatVerifier.matches("video/x-matroska", ebml)).isTrue();
+        assertThat(MediaArtifactFormatVerifier.verify("reference.mkv", "video/x-matroska", ebml).state())
+                .isEqualTo("SIGNATURE_MATCH");
+
+        byte[] wave = bytes("RIFFxxxxWAVE");
+        assertThat(MediaArtifactFormatVerifier.matches("video/x-matroska", wave)).isFalse();
+        assertThat(MediaArtifactFormatVerifier.verify("reference.mkv", "video/x-matroska", wave).state())
+                .isEqualTo("SIGNATURE_MISMATCH");
+    }
+
+    @Test
         void rejectsMimeContainerMismatchAndUnsupportedTypes() {
             assertThat(MediaArtifactFormatVerifier.matches("audio/wav", bytes("not a wave"))).isFalse();
             assertThat(MediaArtifactFormatVerifier.matches("application/pdf", bytes("%PDF-"))).isFalse();

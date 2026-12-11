@@ -260,7 +260,10 @@ public final class MediaDevSourceRightsProvisioningCommand {
 
     private static final class CommandFailure extends RuntimeException {
         private final String code;
-        private CommandFailure(String code) { this.code = code; }
+        private CommandFailure(String code) {
+            super(code);
+            this.code = code;
+        }
     }
 
 }

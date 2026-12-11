@@ -125,6 +125,95 @@ tasks.named<Test>("test") {
         systemProperty("media.child.classpath", integrationTestRuntimeClasspath.asPath)
     }
 }
+
+// Exercise the packaged owner command through its generated distribution script. This is
+// opt-in because the production target guard requires an externally provisioned,
+// root-owned allowlist for the exact fixed test-only PostgreSQL/S3 endpoint tuple.
+val sourceRightsAllowlistPath = providers.environmentVariable("MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE")
+val sourceRightsPostgresPort = providers.environmentVariable("MEDIA_SOURCE_RIGHTS_IT_POSTGRES_PORT")
+val sourceRightsS3Port = providers.environmentVariable("MEDIA_SOURCE_RIGHTS_IT_S3_PORT")
+val sourceRightsBucket = providers.environmentVariable("MEDIA_SOURCE_RIGHTS_IT_BUCKET")
+val sourceRightsLauncherProject = project(":services:media:launcher")
+val sourceRightsInstalledScript = sourceRightsLauncherProject.layout.buildDirectory
+    .file("install/launcher/bin/media-dev-source-rights")
+val sourceRightsInstalledTestPrerequisites = providers.provider<Any> {
+    val externalInputsPresent = listOf(
+        sourceRightsAllowlistPath, sourceRightsPostgresPort, sourceRightsS3Port, sourceRightsBucket
+    ).all { !it.orNull.isNullOrBlank() }
+    if (externalInputsPresent) {
+        listOf(tasks.named("testClasses"), sourceRightsLauncherProject.tasks.named("installDist"))
+    } else {
+        emptyList<Any>()
+    }
+}
+
+tasks.register<Test>("sourceRightsInstalledDistributionTest") {
+    group = "verification"
+    description = "Run the source-rights journey through the installed CLI against disposable PostgreSQL/LocalStack."
+    dependsOn(sourceRightsInstalledTestPrerequisites)
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = integrationTestRuntimeClasspath
+    useJUnitPlatform { includeTags("integration") }
+    filter { includeTestsMatching("com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT") }
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+
+    doFirst {
+        val allowlist = sourceRightsAllowlistPath.orNull?.takeIf { it.isNotBlank() }
+            ?: throw GradleException(
+                "Set MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE to the pre-provisioned root-owned allowlist " +
+                    "for this exact disposable target; installed CLI test will not fall back to the harness."
+            )
+        if (!project.file(allowlist).isFile) {
+            throw GradleException(
+                "MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE must name an existing root-managed allowlist; " +
+                    "installed CLI test will not fall back to the harness."
+            )
+        }
+        fun requiredPort(name: String, provider: org.gradle.api.provider.Provider<String>): Int {
+            val raw = provider.orNull
+                ?: throw GradleException("Set $name to the fixed host port bound in the root-managed allowlist.")
+            val parsed = raw.toIntOrNull()
+            if (parsed == null || parsed !in 1..65_535) {
+                throw GradleException("$name must be a fixed TCP port from 1 through 65535.")
+            }
+            return parsed
+        }
+        val postgres = requiredPort("MEDIA_SOURCE_RIGHTS_IT_POSTGRES_PORT", sourceRightsPostgresPort)
+        val s3 = requiredPort("MEDIA_SOURCE_RIGHTS_IT_S3_PORT", sourceRightsS3Port)
+        if (postgres == s3) throw GradleException("PostgreSQL and S3 test endpoints must use distinct fixed ports.")
+        if (sourceRightsBucket.orNull != "media-source-rights-it") {
+            throw GradleException(
+                "Set MEDIA_SOURCE_RIGHTS_IT_BUCKET to the fixed disposable test bucket " +
+                    "media-source-rights-it and bind that exact bucket in the allowlist."
+            )
+        }
+        val script = sourceRightsInstalledScript.get().asFile
+        if (!script.isFile || !script.canExecute()) {
+            throw GradleException("Packaged source-rights command is missing or not executable: $script")
+        }
+        systemProperty("media.sourceRights.installedScript", "true")
+        systemProperty("media.sourceRights.installedScriptPath", script.absolutePath)
+        systemProperty("media.sourceRights.postgresPort", postgres.toString())
+        systemProperty("media.sourceRights.s3Port", s3.toString())
+        systemProperty("media.child.classpath", integrationTestRuntimeClasspath.asPath)
+    }
+
+    doLast {
+        val report = reports.junitXml.outputLocation.get().asFile
+            .walkTopDown().firstOrNull { it.isFile && it.name ==
+                "TEST-com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT.xml" }
+            ?: throw GradleException("Installed source-rights CLI test produced no JUnit result; it did not run.")
+        val xml = report.readText()
+        if (Regex("\\bskipped=\"[1-9][0-9]*\"").containsMatchIn(xml)) {
+            throw GradleException(
+                "Installed source-rights CLI test was skipped (for example, Docker is unavailable); no CLI " +
+                    "coverage was established."
+            )
+        }
+    }
+}
+
 tasks.register<JavaExec>("postgresWorkflowProcessRestart") {
     group = "verification"
     description = "Verify PostgreSQL-backed Media metrics across separate launcher processes"

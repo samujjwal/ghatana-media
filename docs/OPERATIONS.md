@@ -364,13 +364,17 @@ of that same digest. Inspect the durable job and download the exact published
 result through the SDK. Keep the J18 journey open until this real owner-hosted
 result is read back; synthetic fixture or pack registration does not close it.
 
-### J19 quality and optional project follow-up
+### J19 quality and canonical project revision path
 
-Use the DEV-only quality panel with the exact degraded source version and a
-separate owner-provided lossless reference version, plus its truthful
-provenance reference. The host requires current PROCESSING admission for both
-exact versions, checks matching geometry and presentation instants, and binds
-the reference, source, objective and measured attempt rows into the immutable
+The DEV-only panel supports source-relative encoding-fidelity runs: those name
+the exact source, omit the reference, and measure each candidate against that
+source at the same presentation instants. They report independent-reference
+improvement as unavailable. This encoding-fidelity use does not complete J19
+owner acceptance. For J19 acceptance, use the exact degraded source version
+and a separate owner-provided lossless reference version with truthful
+provenance. The host requires current PROCESSING admission for both exact
+versions, checks matching geometry and presentation instants, and binds the
+reference, source, objective and measured attempt rows into the immutable
 report. This measurement does not establish external authorship or rights. The
 J18 composition bundle covers only its two attach/render pairs; it does not
 grant J19 PROCESSING rights.
@@ -382,24 +386,31 @@ version, digest, owner and workspace, then use the existing `source` plan/apply
 path for truthful PROCESSING-only records with the owner-approved operation
 and purpose. Do not use the J18 authorization bundle for J19. A generated
 reference pack or fixture does not supply external provenance or owner rights.
-If the optional project apply is used, attest the exact derived candidate
-version separately before applying; it never inherits the original's rights.
+For a project apply, attest the exact derived candidate version separately
+before applying; it never inherits the original's rights.
 
 The explicit `SELECT_SUCCESSOR` or `DECLINE_SUCCESSOR` action is local-only and
-remains the J19 choice result. Any project edit is a separate optional action
-after selection. Applying requires the exact project, timeline, clip
-occurrence and current head revision; the project owner checks current write
-membership, source-use policy, and current PROCESSING rights for the original
-and candidate before its compare-and-set edit. A derived candidate inherits no
-rights. Provision only truthful rights for its exact version through the
-existing owner workflow. The edit replaces only that clip's source reference;
-undo is a separate owner revision tied to the exact apply receipt and direct
-parent revision. Stale heads are refused, and current original rights are
-required to restore the prior version. J19 remains open until the owner-authorized
-source/reference measurement and explicit local SELECT_SUCCESSOR or
-DECLINE_SUCCESSOR choice have been read back on the authorized host. Read back
-the project effect only if the separately optional apply or undo is performed;
-that follow-up does not change J19 completion.
+remains the J19 choice result. Applying a selected candidate is a separate,
+explicitly authorized user action. For this selected Milestone B batch,
+implement and verify the canonical project-owner apply/undo path as required
+engineering: apply uses the exact project, timeline, clip occurrence and
+current head revision; the project owner checks current write membership,
+source-use policy, and current PROCESSING rights for the original and candidate
+before its compare-and-set edit. A derived candidate inherits no rights.
+Provision only truthful rights for its exact version through the existing
+owner workflow. The edit replaces only that clip's source reference. Undo
+creates a new authoritative project revision tied to the exact apply receipt
+and direct parent revision; a moved head must conflict without overwriting the
+newer edit, and current original rights are required to restore the prior
+version. The quality lineage head is not project revision authority.
+
+The batch's local implementation and test evidence do not replace owner
+acceptance. J19 remains OPEN until an owner-authorized exact source and distinct
+lossless reference, current rights and provenance, and a calibrated objective
+and target are provided and the owner records the selection or abstention and
+readback on the authorized host. Synthetic fixtures do not satisfy those
+external conditions. Read back the project effect when apply or undo is
+performed; that is separate from the owner's quality choice and acceptance.
 
 Use `ORIGINAL_NONHUMAN` with `NOT_APPLICABLE_HUMAN_CONSENT` and an empty
 `--consent-decision-id` only for an owner-attested nonhuman source. A

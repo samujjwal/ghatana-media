@@ -334,10 +334,34 @@ final class MediaDevQualityRoutes {
     private static String lineageIdOf(Map<String, Object> body) { return (String) body.get("lineageId"); }
 
     private static MediaDevQualityOptimizationRuntime.OptimizeRequest parseOptimization(Map<String, Object> body) {
-        requireKeys(body, Set.of("requestId", "lineageId", "artifactId", "artifactVersionId", "reference", "target"),
-                Set.of("search"), "optimization request");
-        Map<String, Object> reference = object(body.get("reference"), "reference");
-        requireKeys(reference, Set.of("artifactId", "artifactVersionId", "provenanceRef"), Set.of(), "reference");
+        requireKeys(body, Set.of("requestId", "lineageId", "artifactId", "artifactVersionId", "target"),
+                Set.of("search", "comparisonBasis", "reference"), "optimization request");
+        MediaDevQualityOptimizationRuntime.ComparisonBasis comparisonBasis;
+        if (body.containsKey("comparisonBasis")) {
+            comparisonBasis = MediaDevQualityOptimizationRuntime.ComparisonBasis.parse(
+                    string(body.get("comparisonBasis"), "comparisonBasis"));
+        } else if (body.containsKey("reference")) {
+            // The original request shape is retained as an independent-reference request.
+            comparisonBasis = MediaDevQualityOptimizationRuntime.ComparisonBasis.INDEPENDENT_REFERENCE;
+        } else {
+            throw new MediaDevQualityOptimizationRuntime.QualityParameterException("comparisonBasis",
+                    "comparisonBasis is required when no independent reference is supplied");
+        }
+        boolean hasReference = body.containsKey("reference");
+        if (comparisonBasis == MediaDevQualityOptimizationRuntime.ComparisonBasis.SOURCE_RELATIVE_ENCODING_FIDELITY
+                && hasReference) {
+            throw new MediaDevQualityOptimizationRuntime.QualityParameterException("reference",
+                    "source-relative encoding fidelity must omit the reference field");
+        }
+        if (comparisonBasis == MediaDevQualityOptimizationRuntime.ComparisonBasis.INDEPENDENT_REFERENCE
+                && !hasReference) {
+            throw new MediaDevQualityOptimizationRuntime.QualityParameterException("reference",
+                    "INDEPENDENT_REFERENCE requires an exact independent reference");
+        }
+        Map<String, Object> reference = hasReference ? object(body.get("reference"), "reference") : null;
+        if (reference != null) {
+            requireKeys(reference, Set.of("artifactId", "artifactVersionId", "provenanceRef"), Set.of(), "reference");
+        }
         Map<String, Object> target = object(body.get("target"), "target");
         String type = string(target.get("type"), "target.type");
         MediaDevQualityOptimizationRuntime.Target parsed;
@@ -369,11 +393,12 @@ final class MediaDevQualityRoutes {
         }
         return new MediaDevQualityOptimizationRuntime.OptimizeRequest(string(body.get("requestId"), "requestId"),
                 string(body.get("lineageId"), "lineageId"), string(body.get("artifactId"), "artifactId"),
-                string(body.get("artifactVersionId"), "artifactVersionId"),
-                new MediaDevQualityOptimizationRuntime.Reference(string(reference.get("artifactId"),
-                        "reference.artifactId"), string(reference.get("artifactVersionId"),
-                        "reference.artifactVersionId"), string(reference.get("provenanceRef"),
-                        "reference.provenanceRef")), parsed, crfMin, crfMax, attempts);
+                string(body.get("artifactVersionId"), "artifactVersionId"), comparisonBasis,
+                reference == null ? null : new MediaDevQualityOptimizationRuntime.Reference(
+                        string(reference.get("artifactId"), "reference.artifactId"),
+                        string(reference.get("artifactVersionId"), "reference.artifactVersionId"),
+                        string(reference.get("provenanceRef"), "reference.provenanceRef")),
+                parsed, crfMin, crfMax, attempts);
     }
 
     // ------------------------------------------------------------------ response
@@ -386,6 +411,9 @@ final class MediaDevQualityRoutes {
         view.put("report", result.document());
         view.put("reportSha256", result.reportLineage().get("reportSha256"));
         view.put("reportArtifact", artifactView(result.report()));
+        if (result.reportLineage().get("resourceConsumption") != null) {
+            view.put("resourceConsumption", result.reportLineage().get("resourceConsumption"));
+        }
         if (result.selected()) {
             Map<String, Object> chosen = new LinkedHashMap<>(artifactView(result.chosen()));
             chosen.put("lineage", result.chosenLineage());
