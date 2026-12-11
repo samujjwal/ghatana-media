@@ -311,7 +311,12 @@ python3 deploy/local-dev/stack.py up --state-dir "$MEDIA_STATE_DIR" --shared-roo
 
 With the existing target running, use the authenticated Media project/source
 workflow to upload each exact source version, read back its artifact ID,
-version, digest, owner, and workspace, and create the project/timeline.
+version, digest, owner, and workspace. Create the empty project and timeline;
+read back the exact head revision and timeline semantic version before any
+source attachment. Record and verify a genuine exact-version DEV_ONLY
+`MEDIA_RIGHTS` / `PROCESSING` attestation for each of the six sources through
+the authenticated rights-attestation workflow. This is distinct from the
+canonical source record below.
 
 After the installed `media-dev-source-rights` distribution is ready, provision
 each exact input with the finite `j18-composition-v1` bundle. It binds only these
@@ -353,7 +358,15 @@ bind the authenticated actor, workspace, exact operation-purpose pair, source
 versions, and applicable project facts. Pin its exact SHA-256 through the
 existing stack configuration, and require the healthy durable policy-audit
 sink. No wildcard or blanket ALLOW rule is appropriate. The source-rights
-bundle itself does not create policy or authorize a render.
+bundle itself does not create policy or authorize a render. Author the exact
+source/project attachment policy for the observed initial head and intended
+source versions, attach the authorized sources with the existing project CAS,
+then read back the committed head and timeline semantic version. Prepare and
+pin the applicable render policy from the actual committed source/plan/profile
+and source rights, provider identity/version and provenance. Retain the rules
+needed for legitimate current readback. Install each approved snapshot with
+the existing host configuration; do not predict future revision IDs, weaken
+exact conditions, or substitute the integration-test policy override.
 
 The genuine source holder then completes upload/readback, source authorization,
 policy and the prepared J18 render in that one authenticated session. The
@@ -379,15 +392,33 @@ report. This measurement does not establish external authorship or rights. The
 J18 composition bundle covers only its two attach/render pairs; it does not
 grant J19 PROCESSING rights.
 
-For the video source and reference, follow [Private development authorization
-provisioning](#private-development-authorization-provisioning): upload each
-through the authenticated owner workflow, read back the exact artifact,
-version, digest, owner and workspace, then use the existing `source` plan/apply
-path for truthful PROCESSING-only records with the owner-approved operation
-and purpose. Do not use the J18 authorization bundle for J19. A generated
-reference pack or fixture does not supply external provenance or owner rights.
-For a project apply, attest the exact derived candidate version separately
-before applying; it never inherits the original's rights.
+For the video source and reference, upload or reopen each through the
+authenticated owner workflow and read back the exact artifact, version,
+digest, owner and workspace. Record truthful exact-version DEV_ONLY
+`MEDIA_RIGHTS` / `PROCESSING` attestations and verify their current admission
+through the rights-attestation workflow; the quality runtime checks these
+through `MediaDevVideoRuntime.admit`. The separate canonical source-rights
+`plan`/`apply` command does not create these attestations. For comparison
+alone, do not invent a canonical quality-operation grant or attach the
+reference to a project unnecessarily. A generated reference pack or fixture
+does not supply external provenance or owner rights.
+
+For project apply/undo, the exact original (including a published J18 master
+if used) and selected candidate need separate current canonical attachment
+records in addition to the applicable PROCESSING attestations. Use the
+existing single-operation `source` plan/apply path from [Private development
+authorization provisioning](#private-development-authorization-provisioning)
+with `--operation media.operation-slice.attach-source-asset` and
+`--purpose media.project.source-asset.attach`, and the actual owner facts.
+Do not use the J18 authorization bundle merely for J19; preserve any existing
+matching record and resolve a conflicting immutable registration through the
+supported owner-authorized revision/replacement path. Apply and restore each
+need exact source/project attachment policy for their actual observed
+revision, head, timeline semantic version and workspace; install and pin the
+owner-authorized snapshot before the effect, preserving applicable prior
+rules. Never infer rights for a derivative. For undo, the original must
+remain currently admitted; removal of a revoked candidate does not require
+regranting its PROCESSING right.
 
 The explicit `SELECT_SUCCESSOR` or `DECLINE_SUCCESSOR` action is local-only and
 remains the J19 choice result. Applying a selected candidate is a separate,
