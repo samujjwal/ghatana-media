@@ -276,7 +276,14 @@ public final class ProjectTimelineEngine {
 
     public Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
                          List<Edit> edits, String requestId) {
-        return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, null);
+        return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, null, null);
+    }
+
+    /** Commits an edit whose durable request receipt also binds a caller-supplied exact evidence digest. */
+    public Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
+                         List<Edit> edits, String requestId, String requestFingerprintBinding) {
+        return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, null,
+                requireRequestFingerprintBinding(requestFingerprintBinding));
     }
 
     public enum RegisteredCreditUse { ATTACH, RENDER }
@@ -301,6 +308,12 @@ public final class ProjectTimelineEngine {
 
     private Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
                           List<Edit> edits, String requestId, CurrentRegisteredCreditAuthority creditAuthority) {
+        return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, creditAuthority, null);
+    }
+
+    private Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
+                          List<Edit> edits, String requestId, CurrentRegisteredCreditAuthority creditAuthority,
+                          String requestFingerprintBinding) {
         Objects.requireNonNull(actor, "actor");
         requiredOpaqueId(projectId, "projectId");
         requireExpectedHead(expectedHeadRevisionId);
@@ -325,7 +338,8 @@ public final class ProjectTimelineEngine {
                 }
             }
         }
-        String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits);
+        String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits,
+                requestFingerprintBinding);
         Revision replay = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
         if (replay != null) return requireSuccessor(actor, projectId, expectedHeadRevisionId, replay.revisionId(), replay);
         Project project = project(actor, projectId);
@@ -349,13 +363,21 @@ public final class ProjectTimelineEngine {
     /** Observes the original edit command's durable successor without calling the commit path. */
     public Revision readEditReceipt(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
                                     List<Edit> edits, String requestId) {
+        return readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, null);
+    }
+
+    /** Reads an edit receipt using the same exact evidence binding used at commit. */
+    public Revision readEditReceipt(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
+                                    List<Edit> edits, String requestId, String requestFingerprintBinding) {
         requireExpectedHead(expectedHeadRevisionId);
         requiredOpaqueId(timelineId, "timelineId");
         requireRequestId(requestId);
+        if (requestFingerprintBinding != null) requireRequestFingerprintBinding(requestFingerprintBinding);
         List<Edit> commandEdits = copyBoundedEdits(Objects.requireNonNull(edits, "edits"));
         // Verify owner scope before querying request identity: a conflict must not expose a foreign request key.
         if (!actor.principalId().equals(project(actor, projectId).ownerPrincipalId())) throw new ProjectNotFoundException();
-        String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits);
+        String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits,
+                requestFingerprintBinding);
         Revision recorded = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
         return recorded == null ? null
                 : requireSuccessor(actor, projectId, expectedHeadRevisionId, recorded.revisionId(), recorded);
@@ -374,14 +396,24 @@ public final class ProjectTimelineEngine {
     /** Validates the selected immutable target only before creating a new successor. */
     public Revision restore(Actor actor, String projectId, String expectedHeadRevisionId, String targetRevisionId,
                             String requestId, java.util.function.Consumer<Revision> validateTarget) {
+        return restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId, validateTarget, null);
+    }
+
+    /** Restores through the ordinary owner receipt with an additional exact evidence binding in its fingerprint. */
+    public Revision restore(Actor actor, String projectId, String expectedHeadRevisionId, String targetRevisionId,
+                            String requestId, java.util.function.Consumer<Revision> validateTarget,
+                            String requestFingerprintBinding) {
         Objects.requireNonNull(actor, "actor");
         Objects.requireNonNull(validateTarget, "validateTarget");
         requiredOpaqueId(projectId, "projectId");
         requireExpectedHead(expectedHeadRevisionId);
         requiredOpaqueId(targetRevisionId, "targetRevisionId");
         requireRequestId(requestId);
-        String fingerprint = requestFingerprint(PROJECT_RESTORE_OPERATION, projectId, expectedHeadRevisionId,
-                targetRevisionId);
+        if (requestFingerprintBinding != null) requireRequestFingerprintBinding(requestFingerprintBinding);
+        String fingerprint = requestFingerprintBinding == null
+                ? requestFingerprint(PROJECT_RESTORE_OPERATION, projectId, expectedHeadRevisionId, targetRevisionId)
+                : requestFingerprint(PROJECT_RESTORE_OPERATION, projectId, expectedHeadRevisionId, targetRevisionId,
+                        "request-fingerprint-binding", requestFingerprintBinding);
         Revision replay = store.replayCommand(actor, projectId, PROJECT_RESTORE_OPERATION, requestId, fingerprint);
         if (replay != null) {
             return requireRestoreSuccessor(actor, projectId, expectedHeadRevisionId, targetRevisionId, replay);
@@ -411,7 +443,7 @@ public final class ProjectTimelineEngine {
     }
 
     private static String editFingerprint(String projectId, String timelineId, String expectedHeadRevisionId,
-                                          List<Edit> edits) {
+                                          List<Edit> edits, String requestFingerprintBinding) {
         StringBuilder canonical = new StringBuilder();
         appendField(canonical, PROJECT_UPDATE_OPERATION);
         appendField(canonical, projectId);
@@ -492,7 +524,18 @@ public final class ProjectTimelineEngine {
                 throw new IllegalArgumentException("unsupported timeline edit operation");
             }
         }
+        if (requestFingerprintBinding != null) {
+            appendField(canonical, "request-fingerprint-binding");
+            appendField(canonical, requestFingerprintBinding);
+        }
         return digest(canonical);
+    }
+
+    private static String requireRequestFingerprintBinding(String value) {
+        if (value == null || !value.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("request fingerprint binding must be an exact lowercase SHA-256 digest");
+        }
+        return value;
     }
 
     private static String requestFingerprint(String operation, String... fields) {

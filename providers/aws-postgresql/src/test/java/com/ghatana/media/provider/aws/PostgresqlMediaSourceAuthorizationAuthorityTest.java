@@ -16,6 +16,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.localstack.LocalStackContainer;
@@ -30,6 +32,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
@@ -284,6 +287,234 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 assertThat(legacy.ready()).isFalse();
                 assertThat(legacy.resolve(request, principal).status())
                         .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            }
+        }
+    }
+
+    @Test
+    void j18SourceAuthorizationBundleRejectsCrossedOperationPurposePairs() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-j18-source-pairs";
+            String principal = "principal-a";
+            String artifact = "artifact-j18-pairs";
+            var actor = authenticated(tenant, principal);
+            String attachOperation = MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION;
+            String attachPurpose = MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE;
+            String renderOperation = RenderSubmissionSnapshot.OPERATION_REF;
+            String renderPurpose = "media.recording.render";
+            Set<String> operations = Set.of(attachOperation, renderOperation);
+            Set<String> purposes = Set.of(attachPurpose, renderPurpose);
+            Set<MediaSourceRightsAdministration.OperationPurposePair> pairs = Set.of(
+                    new MediaSourceRightsAdministration.OperationPurposePair(attachOperation, attachPurpose),
+                    new MediaSourceRightsAdministration.OperationPurposePair(renderOperation, renderPurpose));
+            fixture.administration().register(new RegisterRequest(
+                    tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
+                    MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", operations, purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                    "source-clock-j18-pairs", "provenance://j18/pairs", Instant.now().plus(Duration.ofHours(1)),
+                    "corr-j18-pairs", ""), actor);
+
+            assertThat(fixture.authority().resolve(
+                    operationPurposeRequest(tenant, principal, artifact, attachOperation, attachPurpose), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(fixture.authority().resolve(
+                    operationPurposeRequest(tenant, principal, artifact, renderOperation, renderPurpose), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(fixture.authority().resolve(
+                    operationPurposeRequest(tenant, principal, artifact, renderOperation, attachPurpose), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(fixture.authority().resolve(
+                    operationPurposeRequest(tenant, principal, artifact, attachOperation, renderPurpose), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+    }
+
+    @Test
+    void v086LegacyCartesianRowPreservesLongCanonicalOperationAuthorization() throws Exception {
+        String schema = "source_pairs_legacy_" + UUID.randomUUID().toString().replace("-", "");
+        String jdbcUrl = scopedJdbcUrl(schema);
+        createSchema(schema);
+        Flyway.configure()
+                .dataSource(jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword())
+                .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
+                .schemas(schema)
+                .defaultSchema(schema)
+                .createSchemas(false)
+                .target("85")
+                .validateMigrationNaming(true)
+                .load()
+                .migrate();
+
+        String longOperation =
+                "media.operation.capability.media-quality-video-video-assess-qualified-physical-plausibility";
+        assertThat(longOperation).hasSizeGreaterThan(64);
+        String tenant = "tenant-v086-legacy-pairs";
+        String principal = "principal-v086-legacy-pairs";
+        String artifact = "artifact-v086-legacy-pairs";
+        String sourceVersion = versionId(DIGEST);
+        try (Connection connection = DriverManager.getConnection(
+                jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            insertLegacySourceRecord(connection, tenant, artifact, sourceVersion, principal,
+                    Set.of(longOperation, "speech_to_text"), Set.of("dev.quality-review", "transcription"));
+        }
+
+        MigrateResult pairsApplied = Flyway.configure()
+                .dataSource(jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword())
+                .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
+                .schemas(schema)
+                .defaultSchema(schema)
+                .createSchemas(false)
+                .target("86")
+                .validateMigrationNaming(true)
+                .load()
+                .migrate();
+        assertThat(pairsApplied.migrationsExecuted).isEqualTo(1);
+
+        String historicalDecisionId = "decision-before-v087-width";
+        String historicalOperation = "speech_to_text";
+        String historicalPurpose = "transcription";
+        long historicalDecidedAt = Instant.now().minus(Duration.ofMinutes(1)).toEpochMilli();
+        long historicalExpiresAt = Instant.now().plus(Duration.ofDays(7)).toEpochMilli();
+        try (Connection connection = DriverManager.getConnection(
+                jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement insert = connection.prepareStatement("""
+                     INSERT INTO media_source_rights_decisions
+                       (tenant_id,decision_id,artifact_id,source_version,principal_id,source_owner_id,
+                        operation,purpose,provider_id,provider_version,processing_boundary,processing_region,
+                        provider_retention,policy_decision_id,policy_version,revocation_epoch,decided_at,
+                        expires_at,revoked_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                     """)) {
+            insert.setString(1, tenant);
+            insert.setString(2, historicalDecisionId);
+            insert.setString(3, artifact);
+            insert.setString(4, sourceVersion);
+            insert.setString(5, principal);
+            insert.setString(6, principal);
+            insert.setString(7, historicalOperation);
+            insert.setString(8, historicalPurpose);
+            insert.setString(9, "provider-a");
+            insert.setString(10, "v1");
+            insert.setString(11, "LOCAL");
+            insert.setString(12, "local");
+            insert.setString(13, "NONE");
+            insert.setString(14, "historical-policy-decision");
+            insert.setString(15, "policy-v1");
+            insert.setLong(16, 0L);
+            insert.setLong(17, historicalDecidedAt);
+            insert.setLong(18, historicalExpiresAt);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+
+        MigrateResult upgraded = Flyway.configure()
+                .dataSource(jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword())
+                .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
+                .schemas(schema)
+                .defaultSchema(schema)
+                .createSchemas(false)
+                .target("87")
+                .validateMigrationNaming(true)
+                .load()
+                .migrate();
+        assertThat(upgraded.migrationsExecuted).isEqualTo(1);
+        try (Connection connection = DriverManager.getConnection(
+                     jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT tenant_id,decision_id,artifact_id,source_version,principal_id,source_owner_id,
+                            operation,purpose,provider_id,provider_version,processing_boundary,processing_region,
+                            provider_retention,policy_decision_id,policy_version,revocation_epoch,decided_at,
+                            expires_at,revoked_at
+                       FROM media_source_rights_decisions
+                      WHERE tenant_id=? AND decision_id=?
+                     """)) {
+            query.setString(1, tenant);
+            query.setString(2, historicalDecisionId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString("tenant_id")).isEqualTo(tenant);
+                assertThat(row.getString("decision_id")).isEqualTo(historicalDecisionId);
+                assertThat(row.getString("artifact_id")).isEqualTo(artifact);
+                assertThat(row.getString("source_version")).isEqualTo(sourceVersion);
+                assertThat(row.getString("principal_id")).isEqualTo(principal);
+                assertThat(row.getString("source_owner_id")).isEqualTo(principal);
+                assertThat(row.getString("operation")).isEqualTo(historicalOperation);
+                assertThat(row.getString("purpose")).isEqualTo(historicalPurpose);
+                assertThat(row.getString("provider_id")).isEqualTo("provider-a");
+                assertThat(row.getString("provider_version")).isEqualTo("v1");
+                assertThat(row.getString("processing_boundary")).isEqualTo("LOCAL");
+                assertThat(row.getString("processing_region")).isEqualTo("local");
+                assertThat(row.getString("provider_retention")).isEqualTo("NONE");
+                assertThat(row.getString("policy_decision_id")).isEqualTo("historical-policy-decision");
+                assertThat(row.getString("policy_version")).isEqualTo("policy-v1");
+                assertThat(row.getLong("revocation_epoch")).isZero();
+                assertThat(row.getLong("decided_at")).isEqualTo(historicalDecidedAt);
+                assertThat(row.getLong("expires_at")).isEqualTo(historicalExpiresAt);
+                row.getLong("revoked_at");
+                assertThat(row.wasNull()).isTrue();
+                assertThat(row.next()).isFalse();
+            }
+        }
+        try (Connection connection = DriverManager.getConnection(
+                jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT allowed_operation_purpose_pairs_csv FROM media_source_records "
+                             + "WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
+            query.setString(1, tenant);
+            query.setString(2, artifact);
+            query.setString(3, sourceVersion);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("LEGACY_CARTESIAN_V1");
+                assertThat(row.next()).isFalse();
+            }
+        }
+
+        String bucket = "media-rights-legacy-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        try (S3Client client = S3Client.builder().endpointOverride(LOCALSTACK.getEndpoint())
+                .region(Region.of(LOCALSTACK.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
+                        LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey())))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build()) {
+            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        Map<String, String> environment = environment(bucket);
+        environment.put("MEDIA_POSTGRES_JDBC_URL", jdbcUrl);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+             PostgresqlMediaSourceRightsAdministration administration =
+                     new PostgresqlMediaSourceRightsAdministration(state);
+             PostgresqlMediaSourceAuthorizationAuthority authority =
+                     new PostgresqlMediaSourceAuthorizationAuthority(state, new FakePolicyEngine(), "policy-v1")) {
+            var legacyRecord = administration.record(tenant, artifact, sourceVersion).orElseThrow();
+            assertThat(legacyRecord.allowedOperationPurposePairs()).containsExactlyInAnyOrder(
+                    new MediaSourceRightsAdministration.OperationPurposePair(longOperation, "dev.quality-review"),
+                    new MediaSourceRightsAdministration.OperationPurposePair(longOperation, "transcription"),
+                    new MediaSourceRightsAdministration.OperationPurposePair("speech_to_text", "dev.quality-review"),
+                    new MediaSourceRightsAdministration.OperationPurposePair("speech_to_text", "transcription"));
+
+            // Old records authorized independent operation and purpose membership; keep that exact legacy behavior.
+            var request = new MediaSourceAuthorizationContracts.Request(
+                    tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                    longOperation, "transcription", "provider-a", "v1", ProcessingBoundary.LOCAL,
+                    "local", ProviderDataRetention.NONE, sourceVersion);
+            var decision = authority.resolve(request, authenticated(tenant, principal));
+            assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            try (Connection connection = DriverManager.getConnection(
+                         jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement query = connection.prepareStatement(
+                         "SELECT operation FROM media_source_rights_decisions "
+                             + "WHERE tenant_id=? AND artifact_id=? AND source_version=? AND operation=?")) {
+                query.setString(1, tenant);
+                query.setString(2, artifact);
+                query.setString(3, sourceVersion);
+                query.setString(4, longOperation);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo(longOperation);
+                    assertThat(row.next()).isFalse();
+                }
             }
         }
     }
@@ -927,6 +1158,14 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         return request(tenant, principal, artifact, "transcription", "local", ProviderDataRetention.NONE);
     }
 
+    private static MediaSourceAuthorizationContracts.Request operationPurposeRequest(
+            String tenant, String principal, String artifact, String operation, String purpose) {
+        return new MediaSourceAuthorizationContracts.Request(
+                tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                operation, purpose, "provider-a", "v1", ProcessingBoundary.LOCAL,
+                "local", ProviderDataRetention.NONE, versionId(DIGEST));
+    }
+
     private static MediaSourceAuthorizationContracts.Request renderRequest(
             String tenant, String principal, String artifact) {
         return new MediaSourceAuthorizationContracts.Request(
@@ -1090,6 +1329,19 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         return "av1_source_" + digest.substring(0, 16);
     }
 
+    private static String scopedJdbcUrl(String schema) {
+        String base = POSTGRES.getJdbcUrl();
+        return base + (base.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+    }
+
+    private static void createSchema(String schema) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA " + schema);
+        }
+    }
+
     private static MediaSourceAuthorizationContracts.Evidence historicalEvidence(
             MediaSourceAuthorizationContracts.Request request, String decisionId) {
         Instant verifiedAt = Instant.now();
@@ -1110,8 +1362,23 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     private static void insertLegacySourceRecord(
             MediaAwsPostgresqlRuntimeState state, String tenant, String artifact, String legacyVersion)
             throws Exception {
+        insertLegacySourceRecord(state, tenant, artifact, legacyVersion,
+                Set.of("speech_to_text"), Set.of("transcription"));
+    }
+
+    private static void insertLegacySourceRecord(
+            MediaAwsPostgresqlRuntimeState state, String tenant, String artifact, String legacyVersion,
+            Set<String> operations, Set<String> purposes) throws Exception {
+        try (Connection connection = state.connection()) {
+            insertLegacySourceRecord(connection, tenant, artifact, legacyVersion, "principal-a", operations, purposes);
+        }
+    }
+
+    private static void insertLegacySourceRecord(
+            Connection connection, String tenant, String artifact, String legacyVersion, String principal,
+            Set<String> operations, Set<String> purposes) throws Exception {
         long now = System.currentTimeMillis();
-        try (Connection c = state.connection(); PreparedStatement s = c.prepareStatement("""
+        try (PreparedStatement s = connection.prepareStatement("""
                 INSERT INTO media_source_records
                   (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,
                    source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
@@ -1119,18 +1386,19 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                    source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
                    revocation_epoch,revoked_at)
                 VALUES (?,?,?,?,?,?,'ORIGINAL_NONHUMAN','NOT_APPLICABLE_HUMAN_CONSENT','',
-                        'speech_to_text','transcription','local','NONE','legacy-clock','provenance://legacy',
-                        ?,?,?,0,NULL)
+                        ?,?,'local','NONE','legacy-clock','provenance://legacy',?,?,?,0,NULL)
                 """)) {
             s.setString(1, tenant);
             s.setString(2, artifact);
             s.setString(3, legacyVersion);
             s.setString(4, DIGEST);
-            s.setString(5, "principal-a");
-            s.setString(6, "principal-a");
-            s.setString(7, "principal-a");
-            s.setLong(8, now);
-            s.setLong(9, now + Duration.ofHours(1).toMillis());
+            s.setString(5, principal);
+            s.setString(6, principal);
+            s.setString(7, String.join(",", operations));
+            s.setString(8, String.join(",", purposes));
+            s.setString(9, principal);
+            s.setLong(10, now);
+            s.setLong(11, now + Duration.ofHours(1).toMillis());
             s.executeUpdate();
         }
     }

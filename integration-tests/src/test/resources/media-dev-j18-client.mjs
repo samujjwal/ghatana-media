@@ -67,51 +67,6 @@ export function assertTimelineStructure(revision, timelineId, clipsExpected = un
   return snapshot;
 }
 
-export function buildJ18SubmissionInput(request, input) {
-  assert.equal(request?.operationRef, "media.operation.job.submit.v1");
-  assert.equal(request?.targetOperationRef, "media.operation.action.submit-render");
-  assert.equal(request?.purpose, "media.recording.render");
-  assert.equal(request?.purposeRef, "purpose-render", "J18 request purposeRef must be purpose-render");
-  assert.equal(request?.profile?.profileRef, J18_PROFILE);
-  assert.equal(request?.directRequestFields?.renderProfileRef, J18_PROFILE);
-  assert.equal(request?.directRequestFields?.sourceSnapshot?.projectBacked, true);
-  const projectRef = request.directRequestFields.sourceSnapshot.projectRevisionRef;
-  assert.equal(projectRef?.identity?.tenantId, input.tenantId);
-  assert.equal(projectRef?.identity?.projectId, input.projectId);
-  assert.equal(projectRef?.identity?.revisionId, input.expectedHeadRevisionId,
-    "J18 request must bind the exact current project revision");
-  const target = request.directRequestFields.exactTargetRefs?.[0];
-  assert.ok(target, "resolved plan target is required");
-  assert.equal(target.identity.tenantId, input.tenantId);
-  const timeline = timelineSnapshot(input.revision, input.timelineId);
-  const graphSources = timeline.graph.clips.map((clip) =>
-    `${input.tenantId}\u0000${clip.source.artifactId}\u0000${clip.source.artifactVersionId}`);
-  assert.deepEqual(request.typedInputs, [],
-    "canonical submit-render binds exact sources through sourceSnapshot and requires empty typedInputs");
-  const snapshotSources = request.directRequestFields.sourceSnapshot.artifactVersionRefs?.map((ref) => {
-    assert.equal(ref?.identity?.tenantId, input.tenantId, "snapshot source tenant must match the request context");
-    return `${ref.identity.tenantId}\u0000${ref.identity.artifactId}\u0000${ref.identity.versionId}`;
-  }) ?? [];
-  assert.ok(graphSources.length > 0, "J18 timeline must contain source clips");
-  assert.deepEqual(snapshotSources, graphSources,
-    "source snapshot refs must exactly preserve ordered timeline source versions");
-  return {
-    requestId: request.requestId,
-    authenticatedContext: { tenantId: input.tenantId, principalId: input.principalId },
-    resolvedPlan: {
-      planId: target.identity.planId,
-      fingerprint: target.exactVersion.fingerprint,
-    },
-    explicitConfirmation: request.directRequestFields.explicitConfirmation,
-    sourceSnapshot: request.directRequestFields.sourceSnapshot,
-    profile: request.profile,
-    deadline: request.deadline,
-    resourceBudget: request.resourceBudget,
-    purpose: request.purpose,
-    purposeRef: request.purposeRef,
-  };
-}
-
 export function assertJ18AdmissionAck(ack, request) {
   assert.ok(ack && typeof ack === "object");
   assert.equal(ack.requestId, request.requestId, "ack request identity must match the submitted intent");
@@ -145,7 +100,18 @@ function projectIdOf(readback, input) {
 
 /** Action runner accepts SDK ports so the pure authority checks are locally fakeable. */
 export async function runJ18ClientAction(input, ports) {
-  assert.ok(["create", "attach", "submit"].includes(input?.action), "action must be create, attach, or submit");
+  assert.ok(["create", "attach", "prepare", "build", "submit"].includes(input?.action),
+    "action must be create, attach, prepare, build, or submit");
+  if (input.action === "build") {
+    const preparation = input.preparation;
+    const effectDigest = requireText(input.confirmedEffectDigest, "confirmedEffectDigest");
+    assert.equal(effectDigest, preparation?.effectDigest,
+      "test confirmation must bind the exact prepared effect digest");
+    const submission = ports.canonicalClient.createPreparedFinalRenderJobSubmission(preparation, {
+      confirmed: true, effectDigest,
+    });
+    return { outcome: "BUILT", submission };
+  }
   const context = await ports.timelineClient.getContext();
   const workspaceId = assertContextIdentity(context, input);
 
@@ -205,15 +171,32 @@ export async function runJ18ClientAction(input, ports) {
     };
   }
 
+  if (input.action === "prepare") {
+    const preparation = await ports.canonicalClient.prepareJ18FinalRenderJob(
+      projectId,
+      checked.project.headRevisionId,
+      requireText(input.requestId, "requestId"),
+      requireText(input.purposeRef, "purposeRef"),
+    );
+    assert.equal(preparation.summary.timelineRef.timelineId, timelineId);
+    assert.equal(preparation.summary.timelineRef.semanticVersionId,
+      timelineSnapshot(checked.revision, timelineId).semanticVersionId);
+    return { outcome: "PREPARED", preparation };
+  }
+
   assert.equal(before.graph.clips.length, input.expectedClipCount ?? before.graph.clips.length);
-  const request = input.request;
-  const submission = buildJ18SubmissionInput(request, {
-    tenantId: input.tenantId, principalId: input.principalId, projectId,
-    expectedHeadRevisionId: checked.project.headRevisionId,
-    revision: checked.revision, timelineId,
-  });
-  const result = await ports.canonicalClient.submitFinalRenderJob(submission);
-  return assertJ18AdmissionAck(result, request);
+  const preparation = await ports.canonicalClient.prepareJ18FinalRenderJob(
+    projectId,
+    checked.project.headRevisionId,
+    requireText(input.requestId, "requestId"),
+    requireText(input.purposeRef, "purposeRef"),
+  );
+  assert.equal(requireText(input.confirmedEffectDigest, "confirmedEffectDigest"), preparation.effectDigest,
+    "user confirmation must match the exact newly prepared effect digest");
+  const confirmation = { confirmed: true, effectDigest: preparation.effectDigest };
+  const submission = ports.canonicalClient.createPreparedFinalRenderJobSubmission(preparation, confirmation);
+  const result = await ports.canonicalClient.submitPreparedFinalRenderJob(preparation, confirmation);
+  return assertJ18AdmissionAck(result, submission);
 }
 
 async function main() {

@@ -13,6 +13,9 @@ const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_TOKEN");
 const sourceId = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_SOURCE_ID");
 const sourceVersion = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_SOURCE_VERSION");
+const referenceId = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_ID");
+const referenceVersion = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_VERSION");
+const referenceProvenance = requiredEnv("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_PROVENANCE");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -149,6 +152,15 @@ try {
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-version");
   await page.keyboard.type(sourceVersion);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-reference-artifact");
+  await page.keyboard.type(referenceId);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-reference-version");
+  await page.keyboard.type(referenceVersion);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "quality-reference-provenance");
+  await page.keyboard.type(referenceProvenance);
   for (const expected of ["quality-goal", "quality-metric", "quality-threshold", "quality-crf-min", "quality-crf-max", "quality-attempts"]) {
     await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement?.id), expected);
@@ -174,6 +186,7 @@ try {
   const sent = JSON.parse(optimizeResponse.request().postData());
   assert.deepEqual({ ...sent, requestId: "x" }, {
     requestId: "x", lineageId, artifactId: sourceId, artifactVersionId: sourceVersion,
+    reference: { artifactId: referenceId, artifactVersionId: referenceVersion, provenanceRef: referenceProvenance },
     target: { type: "MIN_BYTES_AT_QUALITY", metric: "ssim", minQuality: 0.9 }, search: { crfMin: 16, crfMax: 40, maxAttempts: 6 },
   });
   assert.match(sent.requestId, /^opt-/u);
@@ -215,8 +228,38 @@ try {
   assert.equal(await page.locator("[data-head-kind]").textContent(), "APPLY");
   assert.equal(await page.locator("[data-undoable]").textContent(), "Yes");
   assert.equal(await page.locator("[data-event-table] tbody tr").count(), 2);
+  assert.equal(await page.locator("[data-quality-metric-results] tbody tr").count(), 1);
+  const pairedCells = await page.locator("[data-quality-metric-results] tbody tr").first().locator("td").allTextContents();
+  const chosenMetricAttempt = host.report.attempts.find((attempt) => attempt.attempt === host.report.chosenAttempt);
+  const exactPairRefs = await page.locator("[data-quality-pair-refs]").textContent();
+  for (const exactRef of [sourceId, sourceVersion, referenceId, referenceVersion,
+    host.chosen.artifactId, host.chosen.artifactVersionId]) {
+    assert.ok(exactPairRefs.includes(exactRef), `the exact paired source/reference/candidate ref ${exactRef} is shown`);
+  }
+  assert.ok(pairedCells[2].includes(host.report.reference.artifactVersionId), "the exact independent reference version is shown");
+  assert.ok(pairedCells[3].includes(sourceVersion), "the original side is shown against the reference");
+  assert.ok(pairedCells[3].includes(String(host.report.originalMeasurement.meanSsimY)),
+    "the source-vs-reference raw SSIM value matches the host report");
+  assert.ok(pairedCells[4].includes(host.chosen.artifactVersionId), "the candidate side is shown against the same reference");
+  assert.ok(pairedCells[4].includes(String(chosenMetricAttempt.qualityValue)),
+    "the candidate-vs-reference raw SSIM value matches the host report");
+  const localChoicePost = page.waitForResponse(isPost(`/dev/v1/quality/optimizations/${host.reportArtifact.artifactId}/local-choice`),
+    { timeout: 60_000 });
+  await page.getByRole("button", { name: "Decline this candidate" }).click();
+  const localChoiceResponse = await localChoicePost;
+  assert.equal(localChoiceResponse.status(), 200, await localChoiceResponse.text());
+  const localChoice = await localChoiceResponse.json();
+  assert.equal(localChoice.choice, "DECLINE_SUCCESSOR");
+  assert.equal(localChoice.effect, "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
+  assert.equal(localChoice.selectedArtifactVersionRef, null);
+  assert.equal(await page.locator("[data-local-choice-result]").textContent(),
+    "DECLINE_SUCCESSOR · LOCAL_ONLY · no project changed. This choice is fixed for this page session.");
+  assert.equal(await page.getByRole("button", { name: "Select this measured candidate" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Decline this candidate" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Run search" }).isDisabled(), true);
   emit({ event: "optimized", lineageId, requestId: sent.requestId, reportArtifactId: host.reportArtifact.artifactId,
     reportSha: host.reportSha256, chosenArtifactId: host.chosen.artifactId, chosenVersion: host.chosen.artifactVersionId,
+    localChoice: localChoice.choice,
     chosenAttempt: host.report.chosenAttempt, attempts: attempts.length });
 
   // ---- 4. Undo restores the previous head exactly (the source version), nothing is copied ----

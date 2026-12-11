@@ -12,9 +12,12 @@ test("quality optimization routes are allow-listed with exact methods and canoni
     ["GET", "/dev/v1/quality/status"],
     ["POST", "/dev/v1/quality/optimizations"],
     ["POST", "/dev/v1/quality/optimizations/opt-1/cancel"],
+    ["POST", "/dev/v1/quality/optimizations/opt-1/local-choice"],
     ["GET", "/dev/v1/quality/optimizations/0f8fad5b-d9cb-469f-a165-70867728950e"],
     ["GET", "/dev/v1/quality/lineages/lineage-1"],
     ["POST", "/dev/v1/quality/lineages/lineage-1/undo"],
+    ["POST", "/dev/v1/quality/projects/project-1/timelines/timeline-1/clips/clip-1/apply"],
+    ["POST", "/dev/v1/quality/projects/project-1/timelines/timeline-1/clips/clip-1/undo"],
   ];
   for (const [method, path] of allowed) assert.equal(isAllowedDevProjectProxyRequest(method, path), true, `${method} ${path}`);
   const rejected = [
@@ -24,9 +27,12 @@ test("quality optimization routes are allow-listed with exact methods and canoni
     ["DELETE", "/dev/v1/quality/optimizations/opt-1"],
     ["GET", "/dev/v1/quality/optimizations/opt-1/cancel"],
     ["POST", "/dev/v1/quality/optimizations/opt-1"],
+    ["GET", "/dev/v1/quality/optimizations/opt-1/local-choice"],
     ["DELETE", "/dev/v1/quality/lineages/lineage-1"],
     ["POST", "/dev/v1/quality/lineages/lineage-1"],
     ["GET", "/dev/v1/quality/lineages/lineage-1/undo"],
+    ["GET", "/dev/v1/quality/projects/project-1/timelines/timeline-1/clips/clip-1/apply"],
+    ["POST", "/dev/v1/quality/projects/project-1/timelines/timeline-1/clips/clip-1/publish"],
     ["GET", "/dev/v1/quality/lineages/a/b"],
     ["GET", "/dev/v1/quality/lineages/bad%2fid"],
     ["GET", "/dev/v1/quality/lineages/../projects"],
@@ -78,5 +84,20 @@ test("the quality optimization page is DEV_ONLY, memory-token only, same-origin 
   assert.match(panel, /tabIndex=\{-1\}/u);
   assert.match(panel, /htmlFor="quality-threshold"/u);
   assert.match(panel, /Chosen/u);
+  assert.match(panel, /choiceLockedRef\.current = true/u, "a recorded local choice is immutable in this page session");
+  assert.match(panel, /disabled=\{busy \|\| lineageBusy \|\| choiceLockedForSession \|\| pendingProjectCommand !== null\}/u,
+    "a recorded local choice cannot be replaced by another search");
+  assert.match(panel, /disabled=\{choiceBusy \|\| projectBusy \|\| choiceLockedForSession \|\| pendingProjectCommand !== null\}/u,
+    "both choice actions are disabled after the page records its first choice");
+  assert.match(panel, /disabled=\{pendingProjectCommand !== null \|\| choiceBusy\}/u,
+    "search identity inputs lock during an unresolved project command");
+  assert.match(panel, /disabled=\{projectBusy \|\| pendingProjectCommand !== null \|\| projectApply !== null\}/u,
+    "project identity fields lock during an unresolved command and until its exact undo completes");
+  assert.match(panel, /pendingProjectCommandRef\.current === "apply" && projectApplyAttempt\.current/u,
+    "apply retries reuse the frozen command while its outcome is unknown");
+  assert.match(panel, /pendingProjectCommandRef\.current === "undo" && projectUndoAttempt\.current/u,
+    "undo retries reuse the frozen command while its outcome is unknown");
+  assert.match(panel, /isDefinitiveProjectNoEffectRejection\(error\)/u,
+    "pending identity clears only after a typed definitive no-effect rejection or exact receipt");
   assert.match(css, /:focus-visible/u);
 });

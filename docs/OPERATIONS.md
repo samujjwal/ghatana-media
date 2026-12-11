@@ -289,6 +289,118 @@ artifact record; this mode handles WAV and non-WAV sources.
       --correlation-id "$MEDIA_SOURCE_RIGHTS_CORRELATION_ID" \
       < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
 
+### One-session J18 owner setup
+
+Prepare the six-input pack with
+[`j18-multitrack-v1`](../examples/media-reference-pack/j18-multitrack-v1/README.md)
+or use the owner's actual assets. The pack is synthetic development input only;
+the owner must replace the `ov-1` attribution placeholder with genuine
+owner-authored content and provide truthful provenance. The source holder must
+record only rights and consent facts that are true for each exact version. A
+synthetic manifest is not rights or consent evidence.
+
+Before upload or rights provisioning, the authorized host operator starts the
+existing persistent target with its actual state directory. The installed
+rights command depends on its running durable PostgreSQL/S3 providers and OIDC
+issuer; do not recreate credentials or volumes:
+
+```sh
+python3 deploy/local-dev/stack.py status --state-dir "$MEDIA_STATE_DIR" --shared-root ../ghatana-shared
+python3 deploy/local-dev/stack.py up --state-dir "$MEDIA_STATE_DIR" --shared-root ../ghatana-shared
+```
+
+With the existing target running, use the authenticated Media project/source
+workflow to upload each exact source version, read back its artifact ID,
+version, digest, owner, and workspace, and create the project/timeline.
+
+After the installed `media-dev-source-rights` distribution is ready, provision
+each exact input with the finite `j18-composition-v1` bundle. It binds only these
+pairs: `media.operation-slice.attach-source-asset` with
+`media.project.source-asset.attach`, and
+`media.operation.action.submit-render` with `media.recording.render`. Do not
+replace the render purpose with `media.project.render`. Use the same complete
+arguments and protected OIDC token for `plan` and `apply`; review the planned
+exact artifact/version/digest/workspace and pair readback before applying:
+
+```sh
+source_args=(
+  --authorization-bundle j18-composition-v1
+  --source-artifact-id "$MEDIA_SOURCE_ARTIFACT_ID"
+  --source-version-id "$MEDIA_SOURCE_VERSION_ID"
+  --source-kind "$MEDIA_SOURCE_KIND"
+  --human-consent-disposition "$MEDIA_HUMAN_CONSENT_DISPOSITION"
+  --consent-decision-id "$MEDIA_CONSENT_DECISION_ID"
+  --source-clock-evidence-ref "$MEDIA_SOURCE_CLOCK_EVIDENCE_REF"
+  --provenance-ref "$MEDIA_SOURCE_PROVENANCE_REF"
+  --region "$OWNER_APPROVED_REGION"
+  --provider-retention "$OWNER_APPROVED_PROVIDER_RETENTION"
+  --expires-at "$OWNER_APPROVED_EXPIRY"
+  --correlation-id "$MEDIA_SOURCE_RIGHTS_CORRELATION_ID"
+)
+launcher/build/install/launcher/bin/media-dev-source-rights plan "${source_args[@]}" \
+  < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
+# Inspect PLAN_VALID and the exact pair/readback output, then apply the same request.
+launcher/build/install/launcher/bin/media-dev-source-rights apply "${source_args[@]}" \
+  < "$MEDIA_SOURCE_RIGHTS_TOKEN_FILE"
+```
+
+Repeat for each source version with an owner-selected correlation ID. Do not
+silently expand, replace, or backfill an immutable registration; if a version
+already has a different bundle, use a legitimate replacement version or a
+supported rights-revision workflow. Prepare the
+existing `media.policy-snapshot.v1` from actual project and source readbacks;
+bind the authenticated actor, workspace, exact operation-purpose pair, source
+versions, and applicable project facts. Pin its exact SHA-256 through the
+existing stack configuration, and require the healthy durable policy-audit
+sink. No wildcard or blanket ALLOW rule is appropriate. The source-rights
+bundle itself does not create policy or authorize a render.
+
+The genuine source holder then completes upload/readback, source authorization,
+policy and the prepared J18 render in that one authenticated session. The
+packaged SDK prepares from the authenticated project revision via
+`prepareJ18FinalRenderJob`; show the returned plan and `effectDigest` to the
+owner, then call `submitPreparedFinalRenderJob` only after explicit confirmation
+of that same digest. Inspect the durable job and download the exact published
+result through the SDK. Keep the J18 journey open until this real owner-hosted
+result is read back; synthetic fixture or pack registration does not close it.
+
+### J19 quality and optional project follow-up
+
+Use the DEV-only quality panel with the exact degraded source version and a
+separate owner-provided lossless reference version, plus its truthful
+provenance reference. The host requires current PROCESSING admission for both
+exact versions, checks matching geometry and presentation instants, and binds
+the reference, source, objective and measured attempt rows into the immutable
+report. This measurement does not establish external authorship or rights. The
+J18 composition bundle covers only its two attach/render pairs; it does not
+grant J19 PROCESSING rights.
+
+For the video source and reference, follow [Private development authorization
+provisioning](#private-development-authorization-provisioning): upload each
+through the authenticated owner workflow, read back the exact artifact,
+version, digest, owner and workspace, then use the existing `source` plan/apply
+path for truthful PROCESSING-only records with the owner-approved operation
+and purpose. Do not use the J18 authorization bundle for J19. A generated
+reference pack or fixture does not supply external provenance or owner rights.
+If the optional project apply is used, attest the exact derived candidate
+version separately before applying; it never inherits the original's rights.
+
+The explicit `SELECT_SUCCESSOR` or `DECLINE_SUCCESSOR` action is local-only and
+remains the J19 choice result. Any project edit is a separate optional action
+after selection. Applying requires the exact project, timeline, clip
+occurrence and current head revision; the project owner checks current write
+membership, source-use policy, and current PROCESSING rights for the original
+and candidate before its compare-and-set edit. A derived candidate inherits no
+rights. Provision only truthful rights for its exact version through the
+existing owner workflow. The edit replaces only that clip's source reference;
+undo is a separate owner revision tied to the exact apply receipt and direct
+parent revision. Stale heads are refused, and current original rights are
+required to restore the prior version. J19 remains open until the owner-authorized
+source/reference measurement and explicit local SELECT_SUCCESSOR or
+DECLINE_SUCCESSOR choice have been read back on the authorized host. Read back
+the project effect only if the separately optional apply or undo is performed;
+that follow-up does not change J19 completion.
+
 Use `ORIGINAL_NONHUMAN` with `NOT_APPLICABLE_HUMAN_CONSENT` and an empty
 `--consent-decision-id` only for an owner-attested nonhuman source. A
 `HUMAN_RECORDING` or `THIRD_PARTY` source requires `REQUIRED` and the actual

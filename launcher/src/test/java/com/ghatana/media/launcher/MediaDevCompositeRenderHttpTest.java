@@ -1272,6 +1272,76 @@ class MediaDevCompositeRenderHttpTest {
         }
     }
 
+    @Test
+    void limiterOutputThatExceedsStagingCapIsRefusedBeforeEncodeWithoutPublicationAndCleansWorkspace() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-limiter-staging-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        long stagingCap = 16L << 20;
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(
+                root.resolve("store"), 4, 4, stagingCap, 4L << 20);
+        Path outputEncodeMarker = root.resolve("output-encoder-dispatched");
+        Path wrappedFfmpeg = root.resolve("ffmpeg-track-output.sh");
+        Files.writeString(wrappedFfmpeg, "#!/bin/sh\ncase \"$*\" in */out.mp4*) touch '"
+                + outputEncodeMarker + "' ;; esac\nexec '" + ffmpeg.replace("'", "'\\''")
+                + "' \"$@\"\n", StandardCharsets.UTF_8);
+        assertThat(wrappedFfmpeg.toFile().setExecutable(true)).isTrue();
+        var baseConfig = config(temp, "ultrafast", 120, 64L << 20, 0);
+        var trackedConfig = new MediaDevCompositeRenderRuntime.Config(
+                wrappedFfmpeg, baseConfig.ffprobe(), temp, baseConfig.timeout(), baseConfig.maxSourceBytes(),
+                baseConfig.maxTotalSourceBytes(), baseConfig.maxOutputBytes(), baseConfig.spaceReserveBytes(),
+                baseConfig.maxClips(), baseConfig.maxSeconds(), baseConfig.preset());
+        HttpServer server = server(runtime, trackedConfig);
+        try {
+            String base = base(server);
+            Fixture fx = fixture(base, runtime, root);
+            Path longAudioPath = root.resolve("hot-25s.wav");
+            Path longVideoPath = root.resolve("video-tail-21s.mp4");
+            run(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "aevalsrc=0.8*sin(2*PI*440*t):s=48000:d=25", "-ac", "1", "-ar", "48000",
+                    "-c:a", "pcm_s16le", longAudioPath.toString());
+            run(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "color=c=0x365b74:s=320x240:r=25:d=21", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-pix_fmt", "yuv420p", "-threads", "1", "-movflags", "+faststart", longVideoPath.toString());
+            MediaArtifact hotAudio = upload(runtime, "hot-25s.wav", "audio/wav", Files.readAllBytes(longAudioPath));
+            MediaArtifact videoTail = upload(runtime, "video-tail-21s.mp4", "video/mp4", Files.readAllBytes(longVideoPath));
+            String longRevision = edit(base, fx.projectId(), fx.revisionId(), List.of(
+                    clip("v-tail", "video-main", videoTail, 0, 21_000, 4_000, 21_000),
+                    clip("aud-nar", "audio-nar", hotAudio, 0, 25_000, 0, 25_000),
+                    clip("aud-mus", "audio-mus", hotAudio, 0, 25_000, 0, 25_000)));
+
+            long stagedSourceBytes = fx.a().sizeBytes() + fx.b().sizeBytes() + fx.graphic().sizeBytes()
+                    + hotAudio.sizeBytes() + videoTail.sizeBytes();
+            long audioScratchBytes = 25L * 48_000 * 2 * Float.BYTES;
+            long baseStaging = MediaDevCompositeRenderRuntime.audioStagingBytes(
+                    stagedSourceBytes, audioScratchBytes, 0, false);
+            long withLimiterOutput = MediaDevCompositeRenderRuntime.audioStagingBytes(
+                    stagedSourceBytes, audioScratchBytes, 0, true);
+            assertThat(baseStaging).as("initial staging fits under the configured server cap")
+                    .isLessThanOrEqualTo(stagingCap);
+            assertThat(withLimiterOutput).as("the additional limiter output crosses that same cap")
+                    .isGreaterThan(stagingCap);
+
+            Map<String, Object> request = spec(longRevision, "limiter-staging-cap", "MUX", null);
+            request.put("audio", List.of(Map.of("clipId", "aud-mus", "gainDb", 0.0),
+                    Map.of("clipId", "aud-nar", "gainDb", 0.0)));
+            request.put("audioPeakPolicy", "LIMIT");
+            int registrationsBefore = registrations.get();
+
+            HttpResponse<String> refused = post(base, request);
+
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+            assertThat(refused.body()).contains("STAGING_BUDGET_EXCEEDED", "limits.staging",
+                    "encoder dispatch has not occurred");
+            assertThat(Files.exists(outputEncodeMarker)).as("the final MP4 encoder never starts").isFalse();
+            assertThat(registrations.get()).as("no output artifact was published").isEqualTo(registrationsBefore);
+            assertNoRenderWorkspace(temp);
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
     private static MediaDevCompositeRenderRuntime.Config config(Path temp, String preset, double maxSeconds,
                                                                 long maxOutput, long reserve) {
         String ffmpeg = System.getenv(MediaDevProjectRenderRuntime.FFMPEG_ENV);

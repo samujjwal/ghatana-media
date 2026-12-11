@@ -706,6 +706,51 @@ export interface FinalRenderJobSubmissionInput {
   readonly purposeRef: string;
 }
 
+/** Exact read-only J18 plan projection returned by the authenticated Media host. */
+export interface PreparedJ18FinalRenderJob {
+  readonly schemaVersion: "media.canonical-render-preparation.j18.v1";
+  readonly authenticatedContext: RecorderRenderAuthenticatedContext;
+  readonly projectRevisionRef: Readonly<{ readonly tenantId: string; readonly projectId: string; readonly revisionId: string }>;
+  readonly requestId: string;
+  readonly resolvedPlan: Readonly<{ readonly planId: string; readonly fingerprint: string }>;
+  readonly sourceSnapshot: RecorderRenderSourceSnapshot;
+  readonly profile: RecorderRenderProfileIdentity;
+  readonly deadline: Readonly<{ readonly maximumDurationMs: number }>;
+  readonly resourceBudget: FinalRenderJobSubmissionInput["resourceBudget"];
+  readonly purpose: string;
+  readonly purposeRef: string;
+  readonly requiredCompanionArtifacts: readonly Readonly<{
+    readonly kind: "CAPTION_WEBVTT_SIDECAR";
+    readonly expectedOutputSlotRef: string;
+    readonly exactOrderedCaptionSourceVersionRefs: readonly RecorderRenderSourceVersionRef[];
+    readonly timingBinding: Readonly<{
+      readonly schemaId: "media.recorder.caption-timing-binding.v1";
+      readonly planDigest: string;
+      readonly comparisonRule: string;
+    }>;
+  }>[];
+  readonly immutableInputFingerprint: string;
+  readonly effectDigest: string;
+  readonly summary: Readonly<{
+    readonly timelineRef: Readonly<{
+      readonly tenantId: string; readonly projectId: string; readonly timelineId: string;
+      readonly semanticVersionId: string;
+    }>;
+    readonly sourceSnapshotDigest: string;
+    readonly sourceCount: number;
+    readonly durationFrames: number;
+    readonly frameRateNumerator: 25;
+    readonly frameRateDenominator: 1;
+    readonly captionCompanionRequired: boolean;
+  }>;
+}
+
+/** Confirmation is a deliberate UI action over the exact digest shown with the preparation summary. */
+export interface FinalRenderUserConfirmation {
+  readonly confirmed: true;
+  readonly effectDigest: string;
+}
+
 export interface CanonicalFinalRenderJobSubmitRequest {
   readonly operationRef: "media.operation.job.submit.v1";
   readonly operationVersion: 1;
@@ -984,6 +1029,119 @@ export function createFinalRenderJobSubmission(
     purposeRef,
   };
   return freezeRenderValue(submission);
+}
+
+/**
+ * Bind the user's explicit confirmation to the exact owner-provided J18 preparation.
+ * This method never derives a fingerprint or effect digest; both remain host-owned.
+ */
+export function finalRenderSubmissionInputFromPreparation(
+  preparation: PreparedJ18FinalRenderJob,
+  confirmation: FinalRenderUserConfirmation,
+): FinalRenderJobSubmissionInput {
+  const prepared = renderJobRecord(preparation, "J18 render preparation", [
+    "schemaVersion", "authenticatedContext", "projectRevisionRef", "requestId", "resolvedPlan",
+    "sourceSnapshot", "profile", "deadline", "resourceBudget", "purpose", "purposeRef",
+    "requiredCompanionArtifacts", "immutableInputFingerprint", "effectDigest", "summary",
+  ]);
+  const effectDigest = renderJobDigest(prepared.effectDigest, "J18 render preparation.effectDigest");
+  renderJobDigest(prepared.immutableInputFingerprint,
+    "J18 render preparation.immutableInputFingerprint");
+  const confirmationRecord = renderJobRecord(confirmation, "user confirmation", ["confirmed", "effectDigest"]);
+  if (prepared.schemaVersion !== "media.canonical-render-preparation.j18.v1"
+    || confirmationRecord.confirmed !== true
+    || renderJobDigest(confirmationRecord.effectDigest, "user confirmation.effectDigest") !== effectDigest) {
+    throw new ScenarioError("INVALID_SCENARIO",
+      "J18 render submission requires explicit confirmation of the exact prepared effect digest");
+  }
+  const summary = renderJobRecord(prepared.summary, "J18 render preparation.summary", [
+    "timelineRef", "sourceSnapshotDigest", "sourceCount", "durationFrames", "frameRateNumerator",
+    "frameRateDenominator", "captionCompanionRequired",
+  ]);
+  const companions = prepared.requiredCompanionArtifacts;
+  if (!Array.isArray(companions)
+    || (summary.captionCompanionRequired !== (companions.length === 1))
+    || (companions.length > 1)) {
+    throw new ScenarioError("INVALID_SCENARIO",
+      "J18 render preparation caption requirement does not match its exact required companion set");
+  }
+  for (const [index, rawCompanion] of companions.entries()) {
+    const companion = renderJobRecord(rawCompanion,
+      `J18 render preparation.requiredCompanionArtifacts[${index}]`, [
+        "kind", "expectedOutputSlotRef", "exactOrderedCaptionSourceVersionRefs", "timingBinding",
+      ]);
+    if (companion.kind !== "CAPTION_WEBVTT_SIDECAR" || !Array.isArray(companion.exactOrderedCaptionSourceVersionRefs)
+      || companion.exactOrderedCaptionSourceVersionRefs.length === 0) {
+      throw new ScenarioError("INVALID_SCENARIO", "J18 render preparation caption companion is malformed");
+    }
+    renderJobText(companion.expectedOutputSlotRef as string, "caption companion.expectedOutputSlotRef", 128);
+    for (const [sourceIndex, rawReference] of companion.exactOrderedCaptionSourceVersionRefs.entries()) {
+      const reference = renderJobRecord(rawReference,
+        `caption companion.exactOrderedCaptionSourceVersionRefs[${sourceIndex}]`, ["objectType", "identity"]);
+      const identity = renderJobRecord(reference.identity,
+        `caption companion.exactOrderedCaptionSourceVersionRefs[${sourceIndex}].identity`,
+        ["tenantId", "artifactId", "versionId"]);
+      if (reference.objectType !== ARTIFACT_VERSION_OBJECT
+        || identity.tenantId !== preparation.authenticatedContext.tenantId) {
+        throw new ScenarioError("INVALID_SCENARIO", "caption companion source is outside the exact render tenant");
+      }
+      renderJobText(identity.artifactId as string, "caption companion source.artifactId", 128, RENDER_JOB_OPAQUE_ID);
+      renderJobText(identity.versionId as string, "caption companion source.versionId", 128, RENDER_JOB_VERSION_ID);
+    }
+    const timingBinding = renderJobRecord(companion.timingBinding,
+      `caption companion.timingBinding`, ["schemaId", "planDigest", "comparisonRule"]);
+    if (timingBinding.schemaId !== "media.recorder.caption-timing-binding.v1") {
+      throw new ScenarioError("INVALID_SCENARIO", "caption companion timing binding schema is invalid");
+    }
+    renderJobDigest(timingBinding.planDigest, "caption companion.timingBinding.planDigest");
+    renderJobText(timingBinding.comparisonRule as string, "caption companion.timingBinding.comparisonRule", 512);
+  }
+
+  const context = renderJobRecord(prepared.authenticatedContext,
+    "J18 render preparation.authenticatedContext", ["tenantId", "principalId"]);
+  const plan = renderJobRecord(prepared.resolvedPlan, "J18 render preparation.resolvedPlan", ["planId", "fingerprint"]);
+  const tenantId = renderJobText(context.tenantId, "authenticatedContext.tenantId", 128, RENDER_JOB_OPAQUE_ID);
+  const planId = renderJobText(plan.planId, "resolvedPlan.planId", 128, RENDER_JOB_OPAQUE_ID);
+  const sourceSnapshot = prepared.sourceSnapshot as RecorderRenderSourceSnapshot;
+  if (summary.sourceSnapshotDigest !== sourceSnapshot?.snapshotDigest
+    || !Number.isSafeInteger(summary.sourceCount)
+    || summary.sourceCount !== sourceSnapshot?.artifactVersionRefs?.length
+    || summary.frameRateNumerator !== 25 || summary.frameRateDenominator !== 1
+    || summary.captionCompanionRequired !== (companions.length === 1)) {
+    throw new ScenarioError("INVALID_SCENARIO", "J18 render preparation summary does not match its exact plan snapshot");
+  }
+  const projectRevision = renderJobRecord(prepared.projectRevisionRef,
+    "J18 render preparation.projectRevisionRef", ["tenantId", "projectId", "revisionId"]);
+  const projectIdentity = renderJobRecord(sourceSnapshot.projectRevisionRef?.identity,
+    "J18 render preparation.sourceSnapshot.projectRevisionRef.identity", ["tenantId", "projectId", "revisionId"]);
+  if (projectRevision.tenantId !== projectIdentity.tenantId || projectRevision.projectId !== projectIdentity.projectId
+    || projectRevision.revisionId !== projectIdentity.revisionId) {
+    throw new ScenarioError("INVALID_SCENARIO", "J18 render preparation source snapshot is for a different project revision");
+  }
+  const timelineRef = renderJobRecord(summary.timelineRef, "J18 render preparation.summary.timelineRef",
+    ["tenantId", "projectId", "timelineId", "semanticVersionId"]);
+  if (timelineRef.tenantId !== projectRevision.tenantId || timelineRef.projectId !== projectRevision.projectId) {
+    throw new ScenarioError("INVALID_SCENARIO", "J18 render preparation timeline is outside its exact project revision");
+  }
+  const input: FinalRenderJobSubmissionInput = {
+    requestId: renderJobText(prepared.requestId as string, "J18 render preparation.requestId", 128, RENDER_JOB_REQUEST_ID),
+    authenticatedContext: context as unknown as RecorderRenderAuthenticatedContext,
+    resolvedPlan: { planId, fingerprint: renderJobDigest(plan.fingerprint, "resolvedPlan.fingerprint") },
+    explicitConfirmation: {
+      confirmed: true,
+      targetRef: { objectType: RESOLVED_PLAN_OBJECT, identity: { tenantId, planId } },
+      effectDigest,
+    },
+    sourceSnapshot,
+    profile: prepared.profile as RecorderRenderProfileIdentity,
+    deadline: prepared.deadline as FinalRenderJobSubmissionInput["deadline"],
+    resourceBudget: prepared.resourceBudget as FinalRenderJobSubmissionInput["resourceBudget"],
+    purpose: prepared.purpose as string,
+    purposeRef: prepared.purposeRef as string,
+  };
+  // Validate the precise request shape and profile/source joins before the client dispatches it.
+  createFinalRenderJobSubmission(input);
+  return freezeRenderValue(input);
 }
 
 function renderJobDateTime(value: unknown, field: string): string {

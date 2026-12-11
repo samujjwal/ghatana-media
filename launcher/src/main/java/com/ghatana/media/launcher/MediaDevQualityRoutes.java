@@ -24,25 +24,35 @@ import java.util.regex.Pattern;
  * DEV_ONLY quality-optimization routes (outside the canonical manifest/OpenAPI), J-19:
  * {@code GET /dev/v1/quality/status}, {@code POST /dev/v1/quality/optimizations},
  * {@code GET /dev/v1/quality/optimizations/{reportArtifactId}},
+ * {@code POST /dev/v1/quality/optimizations/{reportArtifactId}/local-choice},
  * {@code POST /dev/v1/quality/optimizations/{requestId}/cancel}, {@code GET /dev/v1/quality/lineages/{lineageId}} and
- * {@code POST /dev/v1/quality/lineages/{lineageId}/undo}. Permissions are {@code media:project:dev:write|read} plus
- * {@code media:artifact:read} (and {@code media:artifact:create} for the optimization POST). The acting principal is the
- * authenticated caller; no body field names one. Every bound is validated while the body is parsed, so an out-of-range
- * request is refused (422 {@code QUALITY_PARAMETER_OUT_OF_RANGE}) before any source lookup, rights check or process.
+ * {@code POST /dev/v1/quality/lineages/{lineageId}/undo}, plus separate explicit project clip {@code apply} and
+ * {@code undo} commands. Quality report and lineage reads, and the local-choice projection, require authenticated
+ * DEV_ONLY artifact-read permission; optimization also requires artifact-create. The project follow-up additionally
+ * requires current project timeline write membership and fresh exact source-use/PROCESSING checks. The acting principal
+ * is always the authenticated caller; no body field names one. The local-choice projection is non-persistent and has
+ * no project effect. Every optimization bound is validated during parsing, so an out-of-range request is refused (422
+ * {@code QUALITY_PARAMETER_OUT_OF_RANGE}) before source lookup, rights admission or process launch.
  */
 final class MediaDevQualityRoutes {
     static final String PREFIX = "/dev/v1/quality/";
     static final String OPTIMIZATIONS = "/dev/v1/quality/optimizations";
     private static final Pattern OPTIMIZATION = Pattern.compile("^/dev/v1/quality/optimizations/([^/]+)$");
+    private static final Pattern LOCAL_CHOICE = Pattern.compile("^/dev/v1/quality/optimizations/([^/]+)/local-choice$");
     private static final Pattern CANCEL = Pattern.compile("^/dev/v1/quality/optimizations/([^/]+)/cancel$");
     private static final Pattern LINEAGE = Pattern.compile("^/dev/v1/quality/lineages/([^/]+)$");
     private static final Pattern UNDO = Pattern.compile("^/dev/v1/quality/lineages/([^/]+)/undo$");
+    private static final Pattern PROJECT_APPLY = Pattern.compile(
+            "^/dev/v1/quality/projects/([^/]+)/timelines/([^/]+)/clips/([^/]+)/apply$");
+    private static final Pattern PROJECT_UNDO = Pattern.compile(
+            "^/dev/v1/quality/projects/([^/]+)/timelines/([^/]+)/clips/([^/]+)/undo$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
 
     private final MediaDevQualityOptimizationRuntime quality;
     private final MediaRuntime runtime;
     private final RegistrationContextResolver registrationContextResolver;
+    private final ProjectTimelineCommands projectTimelineCommands;
 
     @FunctionalInterface
     interface RegistrationContextResolver {
@@ -50,15 +60,36 @@ final class MediaDevQualityRoutes {
                 HttpExchange exchange, String tenantId, String principalId, String requestId);
     }
 
+    record ProjectApplyCommand(String expectedHeadRevisionId, String requestId,
+                               MediaDevQualityOptimizationRuntime.ProjectApplyInputs inputs) { }
+
+    record ProjectUndoCommand(String expectedHeadRevisionId, String requestId, String applyRevisionId,
+                              String previousRevisionId, String applyRequestId,
+                              MediaDevQualityOptimizationRuntime.ProjectApplyInputs inputs) { }
+
+    interface ProjectTimelineCommands {
+        Map<String, Object> apply(HttpExchange exchange, String tenantId, String principalId, String projectId,
+                                  String timelineId, String clipId, ProjectApplyCommand command);
+        Map<String, Object> undo(HttpExchange exchange, String tenantId, String principalId, String projectId,
+                                 String timelineId, String clipId, ProjectUndoCommand command);
+    }
+
     MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime) {
-        this(quality, runtime, null);
+        this(quality, runtime, null, null);
     }
 
     MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime,
                           RegistrationContextResolver registrationContextResolver) {
+        this(quality, runtime, registrationContextResolver, null);
+    }
+
+    MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver,
+                          ProjectTimelineCommands projectTimelineCommands) {
         this.quality = quality;
         this.runtime = runtime;
         this.registrationContextResolver = registrationContextResolver;
+        this.projectTimelineCommands = projectTimelineCommands;
     }
 
     static boolean handles(String path) { return path.startsWith(PREFIX); }
@@ -87,6 +118,25 @@ final class MediaDevQualityRoutes {
                     denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
                     denied ? "Current workspace membership does not authorize this operation"
                             : "Current producer or output registration authority is unavailable", Map.of());
+        } catch (MediaDevProjectRenderRuntime.SourceUseAuthorityUnavailableException failure) {
+            out.error(exchange, 503, "SOURCE_USE_AUTHORITY_UNAVAILABLE",
+                    "Current project source-use authority is unavailable; no project change was made",
+                    Map.of("scope", "DEV_ONLY", "outcome", "UNAVAILABLE"));
+        } catch (MediaRuntime.SourceUseAuthorizationException failure) {
+            switch (failure.status()) {
+                case UNAVAILABLE -> out.error(exchange, 503, "SOURCE_USE_AUTHORITY_UNAVAILABLE",
+                        "Current project source-use authority is unavailable; no project change was made",
+                        Map.of("scope", "DEV_ONLY", "outcome", "UNAVAILABLE"));
+                case STALE -> out.error(exchange, 409, "SOURCE_USE_AUTHORITY_STALE",
+                        "Current project source-use authority changed before the project change",
+                        Map.of("scope", "DEV_ONLY", "outcome", "STALE"));
+                case REVOKED -> out.error(exchange, 403, "SOURCE_USE_REVOKED",
+                        "Current project source-use authority does not allow this change",
+                        Map.of("scope", "DEV_ONLY", "outcome", "REVOKED"));
+                case DENIED -> out.error(exchange, 403, "SOURCE_USE_NOT_AUTHORIZED",
+                        "Current project source-use authority does not allow this change",
+                        Map.of("scope", "DEV_ONLY", "outcome", "DENIED"));
+            }
         } catch (MediaDevVideoRuntime.VideoRightsNotAdmittedException failure) {
             runtime.recordDeniedRequest();
             out.error(exchange, "RIGHTS_AUTHORITY_UNAVAILABLE".equals(failure.code()) ? 503 : 403, failure.code(),
@@ -139,6 +189,62 @@ final class MediaDevQualityRoutes {
             MediaDevQualityOptimizationRuntime.QualityResult result =
                     quality.optimize(context, tenantId, principalId, request);
             out.json(exchange, result.replayed() ? 200 : 201, view(tenantId, principalId, result, lineageIdOf(body)));
+            return;
+        }
+        Matcher localChoice = LOCAL_CHOICE.matcher(path);
+        if (localChoice.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!artifactPermissions(exchange, out, false)) return;
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("reportArtifactVersionId", "choice"), Set.of(), "local successor choice");
+            Map<String, Object> receipt = quality.localSuccessorChoice(tenantId, principalId,
+                    pathSegment(localChoice.group(1)), string(body.get("reportArtifactVersionId"),
+                            "reportArtifactVersionId"), string(body.get("choice"), "choice"));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            out.json(exchange, 200, receipt);
+            return;
+        }
+        Matcher projectApply = PROJECT_APPLY.matcher(path);
+        if (projectApply.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!artifactPermissions(exchange, out, false)) return;
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("expectedHeadRevisionId", "requestId", "choiceReceipt"), Set.of(),
+                    "quality project apply request");
+            var inputs = quality.bindProjectApplyChoice(tenantId, principalId,
+                    object(body.get("choiceReceipt"), "choiceReceipt"));
+            if (projectTimelineCommands == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            Map<String, Object> response = projectTimelineCommands.apply(exchange, tenantId, principalId,
+                    pathSegment(projectApply.group(1)), pathSegment(projectApply.group(2)),
+                    pathSegment(projectApply.group(3)), new ProjectApplyCommand(
+                            string(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
+                            string(body.get("requestId"), "requestId"), inputs));
+            out.json(exchange, Boolean.TRUE.equals(response.get("replayed")) ? 200 : 201, response);
+            return;
+        }
+        Matcher projectUndo = PROJECT_UNDO.matcher(path);
+        if (projectUndo.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!artifactPermissions(exchange, out, false)) return;
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("expectedHeadRevisionId", "requestId", "applyRevisionId",
+                    "previousRevisionId", "applyRequestId", "choiceReceipt"), Set.of(),
+                    "quality project undo request");
+            var inputs = quality.bindProjectApplyChoice(tenantId, principalId,
+                    object(body.get("choiceReceipt"), "choiceReceipt"));
+            if (projectTimelineCommands == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            Map<String, Object> response = projectTimelineCommands.undo(exchange, tenantId, principalId,
+                    pathSegment(projectUndo.group(1)), pathSegment(projectUndo.group(2)),
+                    pathSegment(projectUndo.group(3)), new ProjectUndoCommand(
+                            string(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
+                            string(body.get("requestId"), "requestId"), string(body.get("applyRevisionId"), "applyRevisionId"),
+                            string(body.get("previousRevisionId"), "previousRevisionId"),
+                            string(body.get("applyRequestId"), "applyRequestId"), inputs));
+            out.json(exchange, Boolean.TRUE.equals(response.get("replayed")) ? 200 : 201, response);
             return;
         }
         Matcher cancel = CANCEL.matcher(path);
@@ -228,8 +334,10 @@ final class MediaDevQualityRoutes {
     private static String lineageIdOf(Map<String, Object> body) { return (String) body.get("lineageId"); }
 
     private static MediaDevQualityOptimizationRuntime.OptimizeRequest parseOptimization(Map<String, Object> body) {
-        requireKeys(body, Set.of("requestId", "lineageId", "artifactId", "artifactVersionId", "target"),
+        requireKeys(body, Set.of("requestId", "lineageId", "artifactId", "artifactVersionId", "reference", "target"),
                 Set.of("search"), "optimization request");
+        Map<String, Object> reference = object(body.get("reference"), "reference");
+        requireKeys(reference, Set.of("artifactId", "artifactVersionId", "provenanceRef"), Set.of(), "reference");
         Map<String, Object> target = object(body.get("target"), "target");
         String type = string(target.get("type"), "target.type");
         MediaDevQualityOptimizationRuntime.Target parsed;
@@ -261,7 +369,11 @@ final class MediaDevQualityRoutes {
         }
         return new MediaDevQualityOptimizationRuntime.OptimizeRequest(string(body.get("requestId"), "requestId"),
                 string(body.get("lineageId"), "lineageId"), string(body.get("artifactId"), "artifactId"),
-                string(body.get("artifactVersionId"), "artifactVersionId"), parsed, crfMin, crfMax, attempts);
+                string(body.get("artifactVersionId"), "artifactVersionId"),
+                new MediaDevQualityOptimizationRuntime.Reference(string(reference.get("artifactId"),
+                        "reference.artifactId"), string(reference.get("artifactVersionId"),
+                        "reference.artifactVersionId"), string(reference.get("provenanceRef"),
+                        "reference.provenanceRef")), parsed, crfMin, crfMax, attempts);
     }
 
     // ------------------------------------------------------------------ response
@@ -269,7 +381,7 @@ final class MediaDevQualityRoutes {
     private Map<String, Object> view(String tenantId, String principalId,
                                      MediaDevQualityOptimizationRuntime.QualityResult result, String lineageId) {
         Map<String, Object> view = new LinkedHashMap<>();
-        view.put("schema", MediaDevQualityOptimizationRuntime.REPORT_SCHEMA);
+        view.put("schema", result.document().getOrDefault("schema", MediaDevQualityOptimizationRuntime.REPORT_SCHEMA));
         view.put("outcome", result.selected() ? "SELECTED" : "ABSTAINED");
         view.put("report", result.document());
         view.put("reportSha256", result.reportLineage().get("reportSha256"));
@@ -290,6 +402,12 @@ final class MediaDevQualityRoutes {
             view.put("admission", Map.of("scope", "PROCESSING", "verdict", result.admission().verdict().name(),
                     "attestationIds", result.admission().attestationIds(),
                     "resolverId", result.admission().resolverId()));
+        }
+        if (result.referenceAdmission() != null) {
+            view.put("referenceAdmission", Map.of("scope", "PROCESSING",
+                    "verdict", result.referenceAdmission().verdict().name(),
+                    "attestationIds", result.referenceAdmission().attestationIds(),
+                    "resolverId", result.referenceAdmission().resolverId()));
         }
         view.put("scope", "DEV_ONLY");
         view.put("note", "DEV_ONLY measured luma SSIM/PSNR of real encodes; the chosen version is a new immutable "

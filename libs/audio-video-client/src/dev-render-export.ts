@@ -379,7 +379,11 @@ export class MediaDevOnlyRenderExportClient {
     return this.readCaptionCompanion(companions, maxBytes, signal);
   }
 
-  /** Reads the J-18 MP4 and its required WebVTT sidecar from one exact published result. */
+  /**
+   * Reads J18 playback for the caption-containing multitrack scenario. The accepted plan must require exactly
+   * one WebVTT companion; a missing companion fails closed. Caption-free J18 results are outside this helper's
+   * contract and need a separate exact-plan-aware playback projection before download is exposed.
+   */
   public async readJ18MultitrackPlaybackBundle(
     readback: CanonicalFinalRenderJobReadback,
     options: { readonly maxVideoBytes?: number; readonly maxCaptionBytes?: number; readonly signal?: AbortSignal } = {},

@@ -28,8 +28,12 @@ public final class MediaDevSourceRightsProvisioningCommand {
     static final String OPERATOR_PERMISSION = "media:source-rights:dev:provision";
     private static final int MAX_TOKEN_CHARS = 16_384;
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Set<String> BASE_OPTIONS = Set.of("--region", "--provider-retention",
+            "--expires-at", "--correlation-id");
+    private static final Set<String> OPERATION_PURPOSE_OPTIONS = Set.of("--operation", "--purpose");
     private static final Set<String> COMMON_OPTIONS = Set.of("--operation", "--purpose", "--region",
             "--provider-retention", "--expires-at", "--correlation-id");
+    private static final Set<String> BUNDLE_OPTIONS = Set.of("--authorization-bundle");
     private static final Set<String> REPORT_OPTIONS = Set.of("--report-artifact-id", "--report-version-id");
     private static final Set<String> SOURCE_OPTIONS = Set.of("--source-artifact-id", "--source-version-id",
             "--source-kind", "--human-consent-disposition", "--consent-decision-id",
@@ -81,18 +85,35 @@ public final class MediaDevSourceRightsProvisioningCommand {
                         store, rights, clock, runtimeConfig.maximumArtifactBytes());
                 Map<String, Object> response = new HashMap<>();
                 if (parsed.sourceInputs() != null) {
+                    MediaDevSourceRightsProvisioning.SourceInputs sourceInputs = parsed.sourceInputs();
                     MediaDevSourceRightsProvisioning.SourceResult result = provisioning.executeSource(
-                            parsed.mode(), parsed.sourceInputs(), identity);
+                            parsed.mode(), sourceInputs, identity);
                     response.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
                             ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
                             : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
                     response.put("source", com.ghatana.media.runtime.MediaArtifactVersionReference
                             .from(result.source()).canonicalRef());
                     response.put("sourceSha256", result.source().sha256());
+                    response.put("tenantId", identity.tenantId());
+                    response.put("principalId", identity.principalId());
+                    response.put("sourceOwnerId", identity.principalId());
+                    response.put("sourceWorkspaceId", result.sourceWorkspaceId());
+                    response.put("authorizationBundle", sourceInputs.authorizationBundleId());
+                    response.put("allowedOperationPurposePairs", result.allowedOperationPurposePairs().stream()
+                            .sorted(java.util.Comparator.comparing(
+                                    com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair::operation)
+                                    .thenComparing(
+                                            com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair::purpose))
+                            .map(pair -> Map.of("operation", pair.operation(), "purpose", pair.purpose())).toList());
+                    response.put("allowedRegions", List.of(sourceInputs.region()));
+                    response.put("providerRetention", sourceInputs.providerRetention().name());
+                    response.put("expiresAt", sourceInputs.expiresAt().toString());
+                    response.put("correlationId", sourceInputs.correlationId());
                     response.put("provenance", result.provenanceRef());
                     response.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
-                    response.put("sourceKind", parsed.sourceInputs().sourceKind().name());
-                    response.put("consentDecisionId", parsed.sourceInputs().consentDecisionId());
+                    response.put("sourceKind", sourceInputs.sourceKind().name());
+                    response.put("humanConsentDisposition", sourceInputs.humanConsentDisposition().name());
+                    response.put("consentDecisionId", sourceInputs.consentDecisionId());
                     response.put("rightsRecordPersisted", result.record() != null);
                 } else {
                     MediaDevSourceRightsProvisioning.Result result = provisioning.execute(
@@ -141,7 +162,8 @@ public final class MediaDevSourceRightsProvisioningCommand {
         for (int index = 1; index < args.length; index += 2) {
             String key = args[index];
             String value = args[index + 1];
-            if (!COMMON_OPTIONS.contains(key) && !REPORT_OPTIONS.contains(key) && !SOURCE_OPTIONS.contains(key)
+            if (!BASE_OPTIONS.contains(key) && !OPERATION_PURPOSE_OPTIONS.contains(key)
+                    && !BUNDLE_OPTIONS.contains(key) && !REPORT_OPTIONS.contains(key) && !SOURCE_OPTIONS.contains(key)
                     || value == null || values.putIfAbsent(key, value) != null) {
                 throw new CommandFailure("INVALID_OR_DUPLICATE_OPTION");
             }
@@ -152,7 +174,14 @@ public final class MediaDevSourceRightsProvisioningCommand {
         boolean sourceMode = values.keySet().containsAll(COMMON_OPTIONS)
                 && values.keySet().containsAll(SOURCE_OPTIONS)
                 && values.keySet().size() == COMMON_OPTIONS.size() + SOURCE_OPTIONS.size();
-        if (!reportMode && !sourceMode) throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
+        Set<String> bundleSourceRequired = new java.util.HashSet<>(BASE_OPTIONS);
+        bundleSourceRequired.addAll(BUNDLE_OPTIONS);
+        bundleSourceRequired.addAll(SOURCE_OPTIONS);
+        boolean bundleSourceMode = values.keySet().containsAll(bundleSourceRequired)
+                && values.keySet().size() == bundleSourceRequired.size();
+        if (!reportMode && !sourceMode && !bundleSourceMode) {
+            throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
+        }
         ProviderDataRetention retention;
         try {
             retention = ProviderDataRetention.valueOf(values.get("--provider-retention"));
@@ -166,7 +195,7 @@ public final class MediaDevSourceRightsProvisioningCommand {
         } catch (RuntimeException invalid) {
             throw new CommandFailure("ISO_INSTANT_EXPIRY_REQUIRED");
         }
-        if (sourceMode) {
+        if (sourceMode || bundleSourceMode) {
             final MediaSourceAuthorizationContracts.SourceKind sourceKind;
             final MediaSourceAuthorizationContracts.HumanConsentDisposition consentDisposition;
             try {
@@ -176,12 +205,26 @@ public final class MediaDevSourceRightsProvisioningCommand {
             } catch (RuntimeException invalid) {
                 throw new CommandFailure("SOURCE_KIND_AND_CONSENT_DISPOSITION_REQUIRED");
             }
-            return new Parsed(mode, null, new MediaDevSourceRightsProvisioning.SourceInputs(
-                    values.get("--source-artifact-id"), values.get("--source-version-id"), sourceKind,
-                    consentDisposition, values.get("--consent-decision-id"),
-                    values.get("--source-clock-evidence-ref"), values.get("--provenance-ref"),
-                    values.get("--operation"), values.get("--purpose"), values.get("--region"),
-                    retention, expiresAt, values.get("--correlation-id")));
+            MediaDevSourceRightsProvisioning.SourceInputs sourceInputs;
+            if (bundleSourceMode) {
+                if (!MediaDevSourceRightsProvisioning.J18_COMPOSITION_BUNDLE_ID.equals(
+                        values.get("--authorization-bundle"))) {
+                    throw new CommandFailure("UNSUPPORTED_SOURCE_AUTHORIZATION_BUNDLE");
+                }
+                sourceInputs = MediaDevSourceRightsProvisioning.SourceInputs.j18Composition(
+                        values.get("--source-artifact-id"), values.get("--source-version-id"), sourceKind,
+                        consentDisposition, values.get("--consent-decision-id"),
+                        values.get("--source-clock-evidence-ref"), values.get("--provenance-ref"),
+                        values.get("--region"), retention, expiresAt, values.get("--correlation-id"));
+            } else {
+                sourceInputs = new MediaDevSourceRightsProvisioning.SourceInputs(
+                        values.get("--source-artifact-id"), values.get("--source-version-id"), sourceKind,
+                        consentDisposition, values.get("--consent-decision-id"),
+                        values.get("--source-clock-evidence-ref"), values.get("--provenance-ref"),
+                        values.get("--operation"), values.get("--purpose"), values.get("--region"),
+                        retention, expiresAt, values.get("--correlation-id"));
+            }
+            return new Parsed(mode, null, sourceInputs);
         }
         return new Parsed(mode, new MediaDevSourceRightsProvisioning.Inputs(
                 values.get("--report-artifact-id"), values.get("--report-version-id"),

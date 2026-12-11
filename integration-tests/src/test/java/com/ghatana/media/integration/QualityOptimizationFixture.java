@@ -25,6 +25,16 @@ final class QualityOptimizationFixture {
         return Files.readAllBytes(out);
     }
 
+    static byte[] losslessReference(Path ffmpeg, Path work) throws Exception {
+        Path out = work.resolve("independent-lossless-reference.mkv");
+        run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=640x360:rate=25:duration=2,noise=alls=5:allf=t:all_seed=7",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p",
+                "-c:a", "pcm_s16le", "-shortest", "-y", out.toString()));
+        return Files.readAllBytes(out);
+    }
+
     /** The lane's documented encode, run independently of the product: identical inputs give identical bytes. */
     static byte[] independentEncode(Path ffmpeg, Path work, Path source, int crf, String comment) throws Exception {
         Path out = work.resolve("independent-" + crf + ".mp4");

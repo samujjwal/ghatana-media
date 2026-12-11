@@ -174,6 +174,63 @@ function finalRenderInput(tenantId = "tenant-1", principalId = "principal-1") {
   };
 }
 
+function preparedJ18Response(overrides: Record<string, unknown> = {}) {
+  const tenantId = "tenant-1";
+  const projectId = "project-j18";
+  const revisionId = "revision-j18";
+  return {
+    scope: "DEV_ONLY",
+    renderPreparation: {
+      schemaVersion: "media.canonical-render-preparation.j18.v1",
+      authenticatedContext: { tenantId, principalId: "principal-1" },
+      projectRevisionRef: { tenantId, projectId, revisionId },
+      requestId: "render-intent:j18-client-v1",
+      resolvedPlan: { planId: "plan-j18", fingerprint: renderDigest("a") },
+      sourceSnapshot: {
+        snapshotId: "snapshot-j18",
+        artifactVersionRefs: [{
+          objectType: "media.domain.artifact-version",
+          identity: { tenantId, artifactId: "source-j18", versionId: "source-j18-v1" },
+        }],
+        snapshotDigest: renderDigest("b"),
+        projectBacked: true,
+        projectRevisionRef: {
+          objectType: "media.domain.project-revision",
+          identity: { tenantId, projectId, revisionId },
+        },
+      },
+      profile: {
+        profileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+        profileVersion: "1",
+        profileVersionRef: "media.profile-version:j18-v1",
+        configurationDigest: renderDigest("c"),
+      },
+      deadline: { maximumDurationMs: 60_000 },
+      resourceBudget: {
+        maximumInputBytes: 268_435_456,
+        maximumOutputBytes: 1_073_741_824,
+        maximumAttempts: 1,
+        maximumCostUnits: 0,
+      },
+      purpose: "media.recording.render",
+      purposeRef: "purpose:render",
+      requiredCompanionArtifacts: [],
+      immutableInputFingerprint: renderDigest("d"),
+      effectDigest: renderDigest("e"),
+      summary: {
+        timelineRef: { tenantId, projectId, timelineId: "timeline-j18", semanticVersionId: "timeline-v1" },
+        sourceSnapshotDigest: renderDigest("b"),
+        sourceCount: 1,
+        durationFrames: 50,
+        frameRateNumerator: 25,
+        frameRateDenominator: 1,
+        captionCompanionRequired: false,
+      },
+      ...overrides,
+    },
+  };
+}
+
 function acknowledgedRenderSubmission(submission: ReturnType<typeof createFinalRenderJobSubmission>) {
   const durableAdmissionReceipt = {
     operationRef: "media.operation.job.submit.v1",
@@ -207,6 +264,61 @@ function acknowledgedRenderSubmission(submission: ReturnType<typeof createFinalR
 }
 
 describe("MediaCanonicalClient canonical final-render job submit", () => {
+  it("prepares J18 from the authenticated revision owner and submits only after exact digest confirmation", async () => {
+    const { fetchImpl, calls } = recordedFetch((url, init) => {
+      if (url.includes("/dev/v1/projects/project-j18/revisions/revision-j18?")) {
+        return jsonResponse(preparedJ18Response(), 200, { "Cache-Control": "private, no-store" });
+      }
+      const submitted = JSON.parse(String(init.body)) as ReturnType<typeof createFinalRenderJobSubmission>;
+      return jsonResponse(acknowledgedRenderSubmission(submitted), 202);
+    });
+    const client = clientWith(fetchImpl);
+    const preparation = await client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render",
+    );
+
+    expect(preparation.summary).toMatchObject({
+      timelineRef: { projectId: "project-j18", timelineId: "timeline-j18" },
+      captionCompanionRequired: false,
+    });
+    expect(Object.hasOwn(preparation, "explicitConfirmation")).toBe(false);
+    expect(calls[0]?.url).toBe("https://media.example.test/dev/v1/projects/project-j18/revisions/revision-j18?prepareRender=j18&requestId=render-intent%3Aj18-client-v1&purposeRef=purpose%3Arender");
+    expect(new Headers(calls[0]?.init.headers).get("Authorization")).toBe("Bearer bearer-secret");
+
+    const result = await client.submitPreparedFinalRenderJob(preparation, {
+      confirmed: true, effectDigest: preparation.effectDigest,
+    });
+
+    expect(result.outcome).toBe("REQUEST_ACKNOWLEDGED");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe("https://media.example.test/api/v2/jobs");
+    const submitted = JSON.parse(String(calls[1]?.init.body)) as ReturnType<typeof createFinalRenderJobSubmission>;
+    expect(submitted.requestId).toBe(preparation.requestId);
+    expect(submitted.directRequestFields.explicitConfirmation).toMatchObject({
+      confirmed: true,
+      effectDigest: preparation.effectDigest,
+      targetRef: { identity: { tenantId: "tenant-1", planId: "plan-j18" } },
+    });
+    expect(submitted.directRequestFields.sourceSnapshot).toEqual(preparation.sourceSnapshot);
+    expect(submitted.profile).toEqual(preparation.profile);
+    expect(submitted).not.toHaveProperty("immutableInputFingerprint");
+  });
+
+  it("does not submit a prepared J18 render without exact user confirmation", async () => {
+    const { fetchImpl, calls } = recordedFetch((url) => url.includes("/dev/v1/projects/")
+      ? jsonResponse(preparedJ18Response())
+      : jsonResponse({ outcome: "invalid" }, 202));
+    const client = clientWith(fetchImpl);
+    const preparation = await client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render",
+    );
+
+    expect(() => client.submitPreparedFinalRenderJob(preparation, {
+      confirmed: true, effectDigest: renderDigest("f"),
+    })).toThrow(/explicit confirmation of the exact prepared effect digest/u);
+    expect(calls).toHaveLength(1);
+  });
+
   it("sends the exact stable job.submit.v1 body to /api/v2/jobs under configured identity", async () => {
     const expectedSubmission = createFinalRenderJobSubmission(finalRenderInput());
     const { fetchImpl, calls } = recordedFetch(() =>

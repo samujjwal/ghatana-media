@@ -117,8 +117,12 @@ final class MediaDevOnlyRoutePermissions {
         // require media:artifact:read (and create for the optimization POST).
         if ("GET".equals(method) && "/dev/v1/quality/status".equals(path)) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/quality/optimizations(/[^/]+/cancel)?$")) return PROJECT_WRITE;
+        if ("POST".equals(method)
+                && path.matches("^/dev/v1/quality/optimizations/[^/]+/local-choice$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/quality/(optimizations|lineages)/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/quality/lineages/[^/]+/undo$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && path.matches(
+                "^/dev/v1/quality/projects/[^/]+/timelines/[^/]+/clips/[^/]+/(apply|undo)$")) return PROJECT_WRITE;
         // Deterministic 2D animation render (J-12); the routes additionally require media:artifact:{read,create}.
         if ("GET".equals(method) && "/dev/v1/animations/status".equals(path)) return PROJECT_READ;
         if ("POST".equals(method) && "/dev/v1/animations/renders".equals(path)) return PROJECT_WRITE;

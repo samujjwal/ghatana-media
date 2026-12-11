@@ -241,6 +241,10 @@ class MediaDevSourceRightsProvisioningIT {
             assertThat(plannedSource.path("source").asString())
                     .isEqualTo(new MediaArtifactVersionReference(imageId, imageVersion).canonicalRef());
             assertThat(plannedSource.path("sourceSha256").asString()).isEqualTo(imageSha);
+            assertThat(plannedSource.path("authorizationBundle").asString()).isEqualTo("single-operation-v1");
+            assertThat(plannedSource.path("allowedOperationPurposePairs")).isEqualTo(JSON.readTree("""
+                    [{"operation":"vision.inspect.v1","purpose":"dev.vision-inspection"}]
+                    """));
             assertThat(plannedSource.path("sourceKind").asString()).isEqualTo("THIRD_PARTY");
             assertThat(plannedSource.path("consentDecisionId").asString()).isEqualTo(consentReference);
             assertThat(plannedSource.path("rightsRecordPersisted").asBoolean()).isFalse();
@@ -273,6 +277,113 @@ class MediaDevSourceRightsProvisioningIT {
             assertThat(sourceConflict.exitCode()).as(sourceConflict.output()).isNotZero();
             assertThat(sourceConflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
             assertThat(sourceRecordCount(tenant, imageId, imageVersion)).isEqualTo(1);
+
+            String bundleRun = UUID.randomUUID().toString().replace("-", "");
+            CommandResult uploadedBundleImage = runCoreProvisioner(launcherClasspath, environment, token,
+                    commandLog, "image-upload", List.of(bundleRun));
+            assertThat(uploadedBundleImage.exitCode()).as(uploadedBundleImage.output()).isZero();
+            JsonNode bundleImage = JSON.readTree(uploadedBundleImage.output());
+            String bundleImageId = bundleImage.path("artifactId").asString();
+            String bundleImageVersion = bundleImage.path("artifactVersionId").asString();
+            String bundleImageSha = bundleImage.path("sha256").asString();
+            String bundleConsent = "synthetic-bundle-consent-" + bundleRun;
+            String bundleClock = "synthetic-bundle-clock-" + bundleRun;
+            String bundleProvenance = "synthetic-bundle-provenance-" + bundleRun;
+            String bundleExpiry = Instant.now().plus(Duration.ofMinutes(20)).toString();
+            Instant persistedBundleExpiry = Instant.ofEpochMilli(Instant.parse(bundleExpiry).toEpochMilli());
+            String bundleCorrelation = "source-rights-j18-bundle-" + bundleRun;
+            List<String> bundleOptions = List.of(
+                    "--source-artifact-id", bundleImageId,
+                    "--source-version-id", bundleImageVersion,
+                    "--source-kind", "THIRD_PARTY",
+                    "--human-consent-disposition", "REQUIRED",
+                    "--consent-decision-id", bundleConsent,
+                    "--source-clock-evidence-ref", bundleClock,
+                    "--provenance-ref", bundleProvenance,
+                    "--authorization-bundle", "j18-composition-v1",
+                    "--region", "local-dev",
+                    "--provider-retention", "NONE",
+                    "--expires-at", bundleExpiry,
+                    "--correlation-id", bundleCorrelation);
+
+            List<String> crossedBundleOptions = new java.util.ArrayList<>(bundleOptions);
+            crossedBundleOptions.addAll(List.of("--operation", "media.operation.action.submit-render",
+                    "--purpose", "media.project.source-asset.attach"));
+            CommandResult crossedBundle = runCoreProvisioner(launcherClasspath, environment, token,
+                    commandLog, "plan", crossedBundleOptions);
+            assertThat(crossedBundle.exitCode()).as(crossedBundle.output()).isNotZero();
+            assertThat(crossedBundle.output()).contains("EXACT_OPTIONS_REQUIRED");
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isZero();
+
+            List<String> unsupportedBundleOptions = new java.util.ArrayList<>(bundleOptions);
+            unsupportedBundleOptions.set(unsupportedBundleOptions.indexOf("j18-composition-v1"),
+                    "j18-composition-v2");
+            CommandResult unsupportedBundle = runCoreProvisioner(launcherClasspath, environment, token,
+                    commandLog, "plan", unsupportedBundleOptions);
+            assertThat(unsupportedBundle.exitCode()).as(unsupportedBundle.output()).isNotZero();
+            assertThat(unsupportedBundle.output()).contains("UNSUPPORTED_SOURCE_AUTHORIZATION_BUNDLE");
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isZero();
+
+            CommandResult bundlePlan = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "plan", bundleOptions);
+            assertThat(bundlePlan.exitCode()).as(bundlePlan.output()).isZero();
+            JsonNode plannedBundle = JSON.readTree(bundlePlan.output());
+            assertThat(plannedBundle.path("status").asString()).isEqualTo("PLAN_VALID");
+            assertThat(plannedBundle.path("authorizationBundle").asString()).isEqualTo("j18-composition-v1");
+            assertThat(plannedBundle.path("source").asString()).isEqualTo(
+                    new MediaArtifactVersionReference(bundleImageId, bundleImageVersion).canonicalRef());
+            assertThat(plannedBundle.path("sourceSha256").asString()).isEqualTo(bundleImageSha);
+            assertThat(plannedBundle.path("tenantId").asString()).isEqualTo(tenant);
+            assertThat(plannedBundle.path("principalId").asString()).isEqualTo(principal);
+            assertThat(plannedBundle.path("sourceOwnerId").asString()).isEqualTo(principal);
+            assertThat(plannedBundle.path("sourceWorkspaceId").asString()).isEqualTo(workspaceId);
+            assertThat(plannedBundle.path("allowedOperationPurposePairs")).isEqualTo(JSON.readTree("""
+                    [
+                      {"operation":"media.operation-slice.attach-source-asset","purpose":"media.project.source-asset.attach"},
+                      {"operation":"media.operation.action.submit-render","purpose":"media.recording.render"}
+                    ]
+                    """));
+            assertThat(plannedBundle.path("allowedRegions")).isEqualTo(JSON.readTree("[\"local-dev\"]"));
+            assertThat(plannedBundle.path("providerRetention").asString()).isEqualTo("NONE");
+            assertThat(plannedBundle.path("expiresAt").asString()).isEqualTo(persistedBundleExpiry.toString());
+            assertThat(plannedBundle.path("correlationId").asString()).isEqualTo(bundleCorrelation);
+            assertThat(plannedBundle.path("provenance").asString()).isEqualTo(bundleProvenance);
+            assertThat(plannedBundle.path("sourceClockEvidenceRef").asString()).isEqualTo(bundleClock);
+            assertThat(plannedBundle.path("sourceKind").asString()).isEqualTo("THIRD_PARTY");
+            assertThat(plannedBundle.path("humanConsentDisposition").asString()).isEqualTo("REQUIRED");
+            assertThat(plannedBundle.path("consentDecisionId").asString()).isEqualTo(bundleConsent);
+            assertThat(plannedBundle.path("rightsRecordPersisted").asBoolean()).isFalse();
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isZero();
+
+            CommandResult bundleApply = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "apply", bundleOptions);
+            assertThat(bundleApply.exitCode()).as(bundleApply.output()).isZero();
+            JsonNode appliedBundle = JSON.readTree(bundleApply.output());
+            assertThat(appliedBundle.path("status").asString()).isEqualTo("APPLIED");
+            assertThat(appliedBundle.path("allowedOperationPurposePairs")).isEqualTo(
+                    plannedBundle.path("allowedOperationPurposePairs"));
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isEqualTo(1);
+            assertPersistedBundleRecord(tenant, principal, workspaceId, bundleImageId, bundleImageVersion,
+                    bundleImageSha, bundleConsent, bundleClock, bundleProvenance, persistedBundleExpiry);
+
+            CommandResult bundleReplay = runCoreProvisioner(launcherClasspath, environment, token, commandLog,
+                    "apply", bundleOptions);
+            assertThat(bundleReplay.exitCode()).as(bundleReplay.output()).isZero();
+            assertThat(JSON.readTree(bundleReplay.output()).path("status").asString())
+                    .isEqualTo("APPLIED_EXACT_REPLAY");
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isEqualTo(1);
+
+            List<String> narrowedBundle = new java.util.ArrayList<>(bundleOptions);
+            int bundleFlag = narrowedBundle.indexOf("--authorization-bundle");
+            narrowedBundle.remove(bundleFlag + 1);
+            narrowedBundle.remove(bundleFlag);
+            narrowedBundle.addAll(List.of("--operation", "media.operation.action.submit-render",
+                    "--purpose", "media.recording.render"));
+            CommandResult bundleConflict = runCoreProvisioner(launcherClasspath, environment, token,
+                    commandLog, "apply", narrowedBundle);
+            assertThat(bundleConflict.exitCode()).as(bundleConflict.output()).isNotZero();
+            assertThat(bundleConflict.output()).contains("SOURCE_RIGHTS_REPLAY_CONFLICT");
+            assertThat(sourceRecordCount(tenant, bundleImageId, bundleImageVersion)).isEqualTo(1);
         } finally {
             if (idp != null) idp.stop(0);
             Files.deleteIfExists(commandLog);
@@ -355,8 +466,9 @@ class MediaDevSourceRightsProvisioningIT {
                     POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.prepareStatement("SELECT source_version, source_sha256, principal_id, source_owner_id, "
                         + "source_kind, human_consent_disposition, consent_decision_id, allowed_operations_csv, "
-                        + "allowed_purposes_csv, allowed_regions_csv, allowed_provider_retentions_csv, "
-                        + "source_clock_evidence_ref, provenance_ref, registered_by, revocation_epoch, revoked_at "
+                        + "allowed_purposes_csv, allowed_operation_purpose_pairs_csv, allowed_regions_csv, allowed_provider_retentions_csv, "
+                        + "source_clock_evidence_ref, provenance_ref, "
+                        + "registered_by, revocation_epoch, revoked_at "
                         + "FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
             statement.setString(1, tenant);
             statement.setString(2, artifactId);
@@ -372,6 +484,8 @@ class MediaDevSourceRightsProvisioningIT {
                 assertThat(row.getString("consent_decision_id")).isEmpty();
                 assertThat(row.getString("allowed_operations_csv")).isEqualTo("master");
                 assertThat(row.getString("allowed_purposes_csv")).isEqualTo("dev.sound-design");
+                assertThat(row.getString("allowed_operation_purpose_pairs_csv"))
+                        .isEqualTo("PAIR_V1:master=dev.sound-design");
                 assertThat(row.getString("allowed_regions_csv")).isEqualTo("local-dev");
                 assertThat(row.getString("allowed_provider_retentions_csv")).isEqualTo("NONE");
                 assertThat(row.getString("source_clock_evidence_ref")).isEqualTo(clockEvidence);
@@ -410,7 +524,8 @@ class MediaDevSourceRightsProvisioningIT {
                     POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.prepareStatement("SELECT source_sha256, principal_id, source_owner_id, "
                         + "source_kind, human_consent_disposition, consent_decision_id, source_workspace_id, "
-                        + "source_clock_evidence_ref, provenance_ref, registered_by, revocation_epoch, revoked_at "
+                        + "source_clock_evidence_ref, provenance_ref, allowed_operation_purpose_pairs_csv, "
+                        + "registered_by, revocation_epoch, revoked_at "
                         + "FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
             statement.setString(1, tenant);
             statement.setString(2, artifactId);
@@ -426,6 +541,53 @@ class MediaDevSourceRightsProvisioningIT {
                 assertThat(row.getString("source_workspace_id")).isEqualTo(workspace);
                 assertThat(row.getString("source_clock_evidence_ref")).isEqualTo(clockReference);
                 assertThat(row.getString("provenance_ref")).isEqualTo(provenanceReference);
+                assertThat(row.getString("allowed_operation_purpose_pairs_csv"))
+                        .isEqualTo("PAIR_V1:vision.inspect.v1=dev.vision-inspection");
+                assertThat(row.getString("registered_by")).isEqualTo(principal);
+                assertThat(row.getLong("revocation_epoch")).isZero();
+                assertThat(row.getObject("revoked_at")).isNull();
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    private static void assertPersistedBundleRecord(String tenant, String principal, String workspace,
+            String artifactId, String version, String sha, String consent, String clock, String provenance,
+            Instant expiry) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.prepareStatement("SELECT source_version,source_sha256,principal_id,"
+                        + "source_owner_id,source_workspace_id,source_kind,human_consent_disposition,"
+                        + "consent_decision_id,allowed_operations_csv,allowed_purposes_csv,"
+                        + "allowed_operation_purpose_pairs_csv,allowed_regions_csv,allowed_provider_retentions_csv,"
+                        + "source_clock_evidence_ref,provenance_ref,expires_at,registered_by,revocation_epoch,revoked_at "
+                        + "FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, version);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString("source_version")).isEqualTo(version);
+                assertThat(row.getString("source_sha256")).isEqualTo(sha);
+                assertThat(row.getString("principal_id")).isEqualTo(principal);
+                assertThat(row.getString("source_owner_id")).isEqualTo(principal);
+                assertThat(row.getString("source_workspace_id")).isEqualTo(workspace);
+                assertThat(row.getString("source_kind")).isEqualTo("THIRD_PARTY");
+                assertThat(row.getString("human_consent_disposition")).isEqualTo("REQUIRED");
+                assertThat(row.getString("consent_decision_id")).isEqualTo(consent);
+                assertThat(row.getString("allowed_operations_csv").split(","))
+                        .containsExactlyInAnyOrder("media.operation-slice.attach-source-asset",
+                                "media.operation.action.submit-render");
+                assertThat(row.getString("allowed_purposes_csv").split(","))
+                        .containsExactlyInAnyOrder("media.project.source-asset.attach", "media.recording.render");
+                assertThat(row.getString("allowed_operation_purpose_pairs_csv")).isEqualTo("PAIR_V1:"
+                        + "media.operation-slice.attach-source-asset=media.project.source-asset.attach,"
+                        + "media.operation.action.submit-render=media.recording.render");
+                assertThat(row.getString("allowed_regions_csv")).isEqualTo("local-dev");
+                assertThat(row.getString("allowed_provider_retentions_csv")).isEqualTo("NONE");
+                assertThat(row.getString("source_clock_evidence_ref")).isEqualTo(clock);
+                assertThat(row.getString("provenance_ref")).isEqualTo(provenance);
+                assertThat(row.getLong("expires_at")).isEqualTo(expiry.toEpochMilli());
                 assertThat(row.getString("registered_by")).isEqualTo(principal);
                 assertThat(row.getLong("revocation_epoch")).isZero();
                 assertThat(row.getObject("revoked_at")).isNull();

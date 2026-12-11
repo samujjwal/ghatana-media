@@ -135,6 +135,33 @@ terminalOutcomeBinding:
     require: The paired result names two distinct immutable versions and the requested metric rows; each required metric side is OBSERVED and CURRENT and comparability is SAME_DECLARED_SCOPE.
     otherwise: Keep completion UNKNOWN/incomplete, preserve NOT_COMPARABLE and UNKNOWN, and follow the PDP-0 critical path; do not record a terminal choice.
   boundary: The choice records user selection or decline only and is J19 completion. It does not commit a version, mutate a source, submit a render, approve, publish, deliver, or assert render completion. The optional M-RENDER next action remains separate and cannot change or defer this choice result.
+optionalPostChoiceProjectApply:
+  status: SOURCE_LINKED_OPTIONAL_ACTION; OWNER_HOSTED_INTEGRATED_ACCEPTANCE_PENDING
+  completionEffect: NONE; J-19 remains complete at the explicit local SELECT_SUCCESSOR or DECLINE_SUCCESSOR choice.
+  rationaleSourceRefs:
+    - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/terminalOutcomeBinding
+    - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-update
+    - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+    - .product-experience/pdp-1-domain-data/decisions.yaml#decisions/@id=media.pdp1.decision.project-render-source-use
+  apply:
+    trigger: A separately authenticated, explicit project apply command after SELECT_SUCCESSOR.
+    binding: Bind the exact expected project head, project/timeline/clip occurrence, original source version, selected candidate version, report version, local-choice digest, paired metric rows, objective and measured presentation-clock binding.
+    admission: Immediately before a new CAS, require current project write membership, PROCESSING admission for the original and candidate versions, and current source-use policy for the exact candidate on the named project head, revision, timeline and clip.
+    effect: Through the existing project owner update operation and expected-head CAS, replace only the source on that one stable clip occurrence; preserve timing, track, scene, registered credit, file narration and owner provenance.
+    finality: The owner request receipt binds caller request identity and the exact choice/report digest; an exact replay reads that receipt and performs no new effect.
+  undo:
+    trigger: A separately explicit project undo command naming the exact apply revision and its direct parent.
+    effect: Restore the exact parent through the existing project owner restore operation and expected-head CAS; require current project write authority and current authorization for the restored original.
+    replay: Reconcile only the exact owner request receipt and exact apply/restore revision pair; refuse stale heads, mismatched clips, request reuse and unrelated successor revisions.
+  negativeAcceptance:
+    - SELECT_SUCCESSOR and DECLINE_SUCCESSOR remain local-only; neither action changes a project or versioned object.
+    - An optimizer SELECTED result or V041 lineage head is never treated as the user's explicit choice.
+    - Apply never runs automatically from a local choice; absent or mismatched exact source, reference, candidate, report, metric rows, PTS clock, head, timeline or clip binding refuses without project mutation.
+    - Candidate PROCESSING rights are never inherited from the original; missing, stale, revoked or unavailable current admission refuses a new apply.
+    - Missing current project membership or source-use policy refuses a new apply; stale expected head refuses without changing the project.
+    - Undo does not require current candidate PROCESSING rights solely to remove that candidate, and cannot restore through a stale or mismatched apply revision.
+  runtimeAdmission: NOT_ADMITTED
+  ownerHostedIntegratedAcceptance: PENDING
 preconditions:
   - Applicable metrics, thresholds, budget, stop conditions, and protected
     properties are defined.

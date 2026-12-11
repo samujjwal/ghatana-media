@@ -72,16 +72,33 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                 MediaDevSourceRightsProvisioning provisioning = new MediaDevSourceRightsProvisioning(
                         artifacts, rights, Clock.systemUTC());
                 if (parsed.sourceInputs() != null) {
-                    var result = provisioning.executeSource(parsed.mode(), parsed.sourceInputs(), verified.identity());
+                    var sourceInputs = parsed.sourceInputs();
+                    var result = provisioning.executeSource(parsed.mode(), sourceInputs, verified.identity());
                     output.put("status", parsed.mode() == MediaDevSourceRightsProvisioning.Mode.PLAN
                             ? (result.replayed() ? "ALREADY_REGISTERED_EXACT" : "PLAN_VALID")
                             : (result.replayed() ? "APPLIED_EXACT_REPLAY" : "APPLIED"));
                     output.put("source", MediaArtifactVersionReference.from(result.source()).canonicalRef());
                     output.put("sourceSha256", result.source().sha256());
+                    output.put("tenantId", verified.identity().tenantId());
+                    output.put("principalId", verified.identity().principalId());
+                    output.put("sourceOwnerId", verified.identity().principalId());
+                    output.put("sourceWorkspaceId", result.sourceWorkspaceId());
+                    output.put("authorizationBundle", sourceInputs.authorizationBundleId());
+                    output.put("allowedOperationPurposePairs", result.allowedOperationPurposePairs().stream()
+                            .sorted(java.util.Comparator.comparing(
+                                    com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair::operation)
+                                    .thenComparing(
+                                            com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair::purpose))
+                            .map(pair -> Map.of("operation", pair.operation(), "purpose", pair.purpose())).toList());
+                    output.put("allowedRegions", List.of(sourceInputs.region()));
+                    output.put("providerRetention", sourceInputs.providerRetention().name());
+                    output.put("expiresAt", sourceInputs.expiresAt().toString());
+                    output.put("correlationId", sourceInputs.correlationId());
                     output.put("provenance", result.provenanceRef());
                     output.put("sourceClockEvidenceRef", result.sourceClockEvidenceRef());
-                    output.put("sourceKind", parsed.sourceInputs().sourceKind().name());
-                    output.put("consentDecisionId", parsed.sourceInputs().consentDecisionId());
+                    output.put("sourceKind", sourceInputs.sourceKind().name());
+                    output.put("humanConsentDisposition", sourceInputs.humanConsentDisposition().name());
+                    output.put("consentDecisionId", sourceInputs.consentDecisionId());
                     output.put("rightsRecordPersisted", result.record() != null);
                 } else {
                     var result = provisioning.execute(parsed.mode(), parsed.inputs(), verified.identity());

@@ -7,8 +7,22 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -57,14 +71,20 @@ class MediaDevQualityOptimizationHttpTest {
     private static final Set<String> PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
             "media:project:dev:write", "media:artifact:read", "media:artifact:create");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final Set<String> sourceUseDeniedArtifacts = ConcurrentHashMap.newKeySet();
 
     private static Path ffmpeg;
     private static Path ffprobe;
     private static Path work;
     private static byte[] sourceBytes;
     private static Path sourceFile;
+    private static byte[] referenceBytes;
+    private static Path referenceFile;
 
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
+    private final Set<String> revokedArtifacts = ConcurrentHashMap.newKeySet();
+    private MediaArtifact referenceArtifact;
+    private MediaDevProjectTimelineRuntime projects;
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final AtomicBoolean unavailable = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
@@ -75,7 +95,9 @@ class MediaDevQualityOptimizationHttpTest {
             if (!admitted.contains(request.artifactId())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
-            if (revoked.get()) return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            if (revoked.get() || revokedArtifacts.contains(request.artifactId())) {
+                return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            }
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
@@ -125,8 +147,11 @@ class MediaDevQualityOptimizationHttpTest {
         ffprobe = Path.of(fp);
         work = Files.createTempDirectory("media-dev-quality-http-");
         sourceBytes = QualityOptimizationFixture.noisySource(ffmpeg, work);
+        referenceBytes = QualityOptimizationFixture.losslessReference(ffmpeg, work);
         sourceFile = work.resolve("p-source.mp4");
         Files.write(sourceFile, sourceBytes);
+        referenceFile = work.resolve("p-reference.mkv");
+        Files.write(referenceFile, referenceBytes);
     }
 
     @AfterAll
@@ -189,9 +214,9 @@ class MediaDevQualityOptimizationHttpTest {
                         .as("attempt crf %d is a real, reproducible encode", crf).isEqualTo(attempt.get("videoStreamSha256"));
                 assertThat((long) independent.length).isEqualTo(((Number) attempt.get("bytes")).longValue());
                 assertThat(num(attempt, "globalPsnrY")).isCloseTo(
-                        VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, encoded, sourceFile), offset(0.3));
+                        VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, encoded, referenceFile), offset(0.3));
                 assertThat(num(attempt, "meanSsimY")).isCloseTo(
-                        VideoEnhancementFixture.ffmpegSsimY(ffmpeg, encoded, sourceFile), offset(0.02));
+                        VideoEnhancementFixture.ffmpegSsimY(ffmpeg, encoded, referenceFile), offset(0.02));
             }
 
             // The chosen attempt became a NEW immutable version; the source is untouched.
@@ -213,6 +238,16 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(object(chosenLineage.get("source"))).containsEntry("artifactId", source.artifactId())
                     .containsEntry("sha256", source.sha256());
             assertThat(object(view.get("admission"))).containsEntry("verdict", "ADMITTED");
+            assertThat(object(view.get("referenceAdmission"))).containsEntry("verdict", "ADMITTED");
+            assertThat(object(report.get("source"))).containsEntry("artifactId", source.artifactId())
+                    .containsEntry("artifactVersionId", source.versionId());
+            assertThat(object(report.get("reference"))).containsEntry("artifactId", referenceArtifact.artifactId())
+                    .containsEntry("artifactVersionId", referenceArtifact.versionId())
+                    .containsEntry("codec", "ffv1");
+            assertThat(object(report.get("objective"))).containsEntry("measurementMethodRef",
+                    "media.dev.quality-measurement.luma.v1").containsEntry("metricScope", "LUMA_FRAME_SEQUENCE");
+            assertThat(object(report.get("presentationClock"))).containsKey("exactPresentationInstants")
+                    .containsKey("exactPresentationInstantsSha256");
 
             // The head moved to the chosen version (BASE then APPLY); the report is readable by its artifact id.
             Map<String, Object> lineage = object(view.get("lineage"));
@@ -402,6 +437,195 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(object(read(limited.body()).get("report"))).containsEntry("stopReason", "ATTEMPT_BUDGET_EXHAUSTED");
             assertThat(attemptsOf(object(read(limited.body()).get("report")))).hasSize(2);
         } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void explicitLocalChoiceProjectApplyAndExactUndoUseSeparateOwnerReceipts() throws Exception {
+        MediaRuntime runtime = runtime();
+        Port port = new Port();
+        HttpServer server = server(runtime, port);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "project-source.mp4", "video/mp4", sourceBytes,
+                    projects.workspaceId(TENANT, OWNER));
+            admitted.add(source.artifactId());
+            admitted.remove(referenceArtifact.artifactId());
+            HttpResponse<String> unadmittedReference = send(base, "POST", OPTIMIZATIONS,
+                    body("reference-rights-missing", "reference-rights-missing", source,
+                            minBytes("ssim", 0.90), 16, 40, 6), OWNER, PERMISSIONS);
+            assertThat(unadmittedReference.statusCode()).as(unadmittedReference.body()).isEqualTo(403);
+            assertThat(unadmittedReference.body()).contains("RIGHTS_DENIED").contains(referenceArtifact.artifactId());
+            assertThat(port.encodes.get()).isZero();
+            admitted.add(referenceArtifact.artifactId());
+            Map<String, Object> optimized = read(send(base, "POST", OPTIMIZATIONS,
+                    body("project-opt", "project-lineage", source, minBytes("ssim", 0.90), 16, 40, 6),
+                    OWNER, PERMISSIONS).body());
+            assertThat(optimized).containsEntry("outcome", "SELECTED");
+            Map<String, Object> optimizationReport = object(optimized.get("report"));
+            assertThat(object(object(optimizationReport.get("objective")).get("presentationClockBinding")))
+                    .containsEntry("source", "reference")
+                    .containsEntry("candidate", "reference")
+                    .containsEntry("pairing", "EXACT_RATIONAL_PRESENTATION_INSTANT")
+                    .containsEntry("tolerance", "ZERO");
+            Map<String, Object> reportArtifact = object(optimized.get("reportArtifact"));
+            Map<String, Object> chosen = object(optimized.get("chosen"));
+            assertThat(admitted).doesNotContain((String) chosen.get("artifactId"));
+
+            var created = projects.createProject(TENANT, OWNER, projects.workspaceId(TENANT, OWNER),
+                    "Quality project", "quality-project");
+            String projectId = created.project().projectId();
+            Revision withTimeline = projects.createTimeline(TENANT, OWNER, projectId,
+                    created.initialRevision().revisionId(), "timeline-quality");
+            RationalTime zeroSource = new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime oneSecondSource = new RationalTime(1, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime zeroStory = new RationalTime(0, 1, 1, Clock.STORY);
+            RationalTime oneSecondStory = new RationalTime(1, 1, 1, Clock.STORY);
+            Clip originalClip = new Clip("clip-quality", "scene-quality", "track-quality",
+                    new SourceVersion(source.artifactId(), source.versionId()), zeroSource, oneSecondSource,
+                    zeroStory, oneSecondStory);
+            Revision originalRevision = projects.editTimeline(TENANT, OWNER, projectId, "timeline-quality",
+                    withTimeline.revisionId(), List.of(new AddScene(new Scene("scene-quality", 0)),
+                            new AddTrack(new Track("track-quality", "scene-quality", TrackKind.VIDEO, 0)),
+                            new PutClip(originalClip)), "quality-project-seed");
+
+            String choicePath = OPTIMIZATIONS + "/" + reportArtifact.get("artifactId") + "/local-choice";
+            Map<String, Object> selectBody = Map.of("reportArtifactVersionId", reportArtifact.get("artifactVersionId"),
+                    "choice", "SELECT_SUCCESSOR");
+            HttpResponse<String> selected = send(base, "POST", choicePath, JSON.writeValueAsString(selectBody), OWNER, PERMISSIONS);
+            assertThat(selected.statusCode()).as(selected.body()).isEqualTo(200);
+            Map<String, Object> choice = read(selected.body());
+            assertThat(choice).containsEntry("effect", "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION")
+                    .containsEntry("choice", "SELECT_SUCCESSOR");
+            assertThat(object(choice.get("originalArtifactVersionRef"))).containsEntry("artifactId", source.artifactId())
+                    .containsEntry("artifactVersionId", source.versionId());
+            assertThat(object(choice.get("referenceArtifactVersionRef"))).containsEntry("artifactId", referenceArtifact.artifactId())
+                    .containsEntry("artifactVersionId", referenceArtifact.versionId());
+            Map<String, Object> paired = object(((List<?>) choice.get("metricResults")).getFirst());
+            assertThat(paired).containsEntry("metric", "ssim").containsEntry("scope", "LUMA_FRAME_SEQUENCE")
+                    .containsKey("presentationClock").containsEntry("referenceArtifactVersionRef", choice.get("referenceArtifactVersionRef"));
+            assertThat(object(paired.get("original"))).containsEntry("rawValue",
+                    object(object(optimized.get("report")).get("originalMeasurement")).get("meanSsimY"));
+            assertThat(object(paired.get("candidate"))).containsEntry("rawValue",
+                    object(((List<?>) object(optimized.get("report")).get("attempts")).stream()
+                            .map(row -> object(row))
+                            .filter(attempt -> attempt.get("attempt").equals(object(optimized.get("report")).get("chosenAttempt")))
+                            .findFirst().orElseThrow()).get("qualityValue"));
+            assertThat(projects.currentRevision(TENANT, OWNER, projectId).revisionId())
+                    .as("local selection does not mutate project state").isEqualTo(originalRevision.revisionId());
+
+            Map<String, Object> secondOptimization = read(send(base, "POST", OPTIMIZATIONS,
+                    body("project-opt-second", "project-lineage-second", source, minBytes("ssim", 0.90), 16, 40, 6),
+                    OWNER, PERMISSIONS).body());
+            Map<String, Object> secondReport = object(secondOptimization.get("reportArtifact"));
+            HttpResponse<String> secondSelected = send(base, "POST",
+                    OPTIMIZATIONS + "/" + secondReport.get("artifactId") + "/local-choice",
+                    JSON.writeValueAsString(Map.of("reportArtifactVersionId", secondReport.get("artifactVersionId"),
+                            "choice", "SELECT_SUCCESSOR")), OWNER, PERMISSIONS);
+            assertThat(secondSelected.statusCode()).as(secondSelected.body()).isEqualTo(200);
+            Map<String, Object> secondChoice = read(secondSelected.body());
+            assertThat(secondChoice.get("receiptDigest")).isNotEqualTo(choice.get("receiptDigest"));
+
+            HttpResponse<String> declined = send(base, "POST", choicePath,
+                    JSON.writeValueAsString(Map.of("reportArtifactVersionId", reportArtifact.get("artifactVersionId"),
+                            "choice", "DECLINE_SUCCESSOR")), OWNER, PERMISSIONS);
+            assertThat(declined.statusCode()).isEqualTo(200);
+            assertThat(read(declined.body())).containsEntry("choice", "DECLINE_SUCCESSOR")
+                    .containsEntry("selectedArtifactVersionRef", null);
+            Map<String, Object> applyBody = qualityProjectApplyBody("quality-apply", originalRevision.revisionId(), choice);
+            String applyPath = qualityProjectClipPath(projectId, "timeline-quality", "clip-quality", "apply");
+            HttpResponse<String> refusedWithoutCandidateRights = send(base, "POST", applyPath,
+                    JSON.writeValueAsString(qualityProjectApplyBody("quality-decline-apply", originalRevision.revisionId(),
+                            read(declined.body()))), OWNER, PERMISSIONS);
+            assertThat(refusedWithoutCandidateRights.statusCode()).as(refusedWithoutCandidateRights.body()).isEqualTo(409);
+            assertThat(refusedWithoutCandidateRights.body()).contains("QUALITY_SUCCESSOR_NOT_SELECTED");
+            HttpResponse<String> deniedCandidateRights = send(base, "POST", applyPath,
+                    JSON.writeValueAsString(applyBody), OWNER, PERMISSIONS);
+            assertThat(deniedCandidateRights.statusCode()).as(deniedCandidateRights.body()).isEqualTo(403);
+            assertThat(deniedCandidateRights.body()).contains("RIGHTS_DENIED");
+            assertThat(projects.currentRevision(TENANT, OWNER, projectId).revisionId()).isEqualTo(originalRevision.revisionId());
+
+            // The optimization output owns no inherited rights; this fixture grants an independent current decision.
+            admitted.add((String) chosen.get("artifactId"));
+            sourceUseDeniedArtifacts.add((String) chosen.get("artifactId"));
+            HttpResponse<String> deniedCurrentSourceUse = send(base, "POST", applyPath,
+                    JSON.writeValueAsString(qualityProjectApplyBody("quality-source-use-denied",
+                            originalRevision.revisionId(), choice)), OWNER, PERMISSIONS);
+            assertThat(deniedCurrentSourceUse.statusCode()).as(deniedCurrentSourceUse.body()).isEqualTo(404);
+            assertThat(deniedCurrentSourceUse.body()).contains("SOURCE_VERSION_NOT_FOUND");
+            sourceUseDeniedArtifacts.remove((String) chosen.get("artifactId"));
+            HttpResponse<String> appliedResponse = send(base, "POST", applyPath, JSON.writeValueAsString(applyBody), OWNER, PERMISSIONS);
+            assertThat(appliedResponse.statusCode()).as(appliedResponse.body()).isEqualTo(201);
+            Map<String, Object> applied = read(appliedResponse.body());
+            assertThat(applied).containsEntry("requestId", "quality-apply").containsEntry("replayed", false)
+                    .containsKey("ownerRequestId");
+            Revision applyRevision = projects.currentRevision(TENANT, OWNER, projectId);
+            assertThat(applyRevision.revisionId()).isEqualTo(applied.get("applyRevisionId"));
+            assertThat(applyRevision.parentRevisionId()).isEqualTo(originalRevision.revisionId());
+            Clip appliedClip = applyRevision.timelines().getFirst().graph().clips().getFirst();
+            assertThat(appliedClip).isEqualTo(new Clip(originalClip.clipId(), originalClip.sceneId(), originalClip.trackId(),
+                    new SourceVersion((String) chosen.get("artifactId"), (String) chosen.get("artifactVersionId")),
+                    originalClip.sourceIn(), originalClip.sourceOut(), originalClip.storyStart(), originalClip.storyDuration(),
+                    originalClip.videoSourceProvenance(), originalClip.registeredCreditSource(), originalClip.fileNarrationSource()));
+
+            // Exact durable receipt replay remains reconcilable after the candidate's rights are revoked.
+            revokedArtifacts.add((String) chosen.get("artifactId"));
+            HttpResponse<String> applyReplay = send(base, "POST", applyPath, JSON.writeValueAsString(applyBody), OWNER, PERMISSIONS);
+            assertThat(applyReplay.statusCode()).as(applyReplay.body()).isEqualTo(200);
+            assertThat(read(applyReplay.body())).containsEntry("replayed", true)
+                    .containsEntry("applyRevisionId", applied.get("applyRevisionId"));
+            Map<String, Object> sameCallerIdDifferentChoice = qualityProjectApplyBody("quality-apply",
+                    originalRevision.revisionId(), secondChoice);
+            HttpResponse<String> reusedApplyId = send(base, "POST", applyPath,
+                    JSON.writeValueAsString(sameCallerIdDifferentChoice), OWNER, PERMISSIONS);
+            assertThat(reusedApplyId.statusCode()).as(reusedApplyId.body()).isEqualTo(409);
+            assertThat(reusedApplyId.body()).contains("QUALITY_APPLY_REQUEST_ID_REUSED");
+            assertThat(projects.currentRevision(TENANT, OWNER, projectId).revisionId())
+                    .as("a caller request ID cannot bind to a second local-choice digest")
+                    .isEqualTo(applyRevision.revisionId());
+            Map<String, Object> staleApply = qualityProjectApplyBody("quality-apply-stale", originalRevision.revisionId(), choice);
+            HttpResponse<String> stale = send(base, "POST", applyPath, JSON.writeValueAsString(staleApply), OWNER, PERMISSIONS);
+            assertThat(stale.statusCode()).isEqualTo(409);
+            assertThat(stale.body()).contains("QUALITY_APPLY_HEAD_MOVED");
+
+            Map<String, Object> undoBody = new LinkedHashMap<>();
+            undoBody.put("requestId", "quality-undo");
+            undoBody.put("expectedHeadRevisionId", applyRevision.revisionId());
+            undoBody.put("applyRevisionId", applyRevision.revisionId());
+            undoBody.put("previousRevisionId", originalRevision.revisionId());
+            undoBody.put("applyRequestId", "quality-apply");
+            undoBody.put("choiceReceipt", choice);
+            String undoPath = qualityProjectClipPath(projectId, "timeline-quality", "clip-quality", "undo");
+            revokedArtifacts.add(source.artifactId());
+            Map<String, Object> freshUndoWithoutOriginalRights = new LinkedHashMap<>(undoBody);
+            freshUndoWithoutOriginalRights.put("requestId", "quality-undo-without-original-rights");
+            HttpResponse<String> deniedOriginalRightsUndo = send(base, "POST", undoPath,
+                    JSON.writeValueAsString(freshUndoWithoutOriginalRights), OWNER, PERMISSIONS);
+            assertThat(deniedOriginalRightsUndo.statusCode()).as(deniedOriginalRightsUndo.body()).isEqualTo(403);
+            assertThat(deniedOriginalRightsUndo.body()).contains("RIGHTS_REVOKED");
+            assertThat(projects.currentRevision(TENANT, OWNER, projectId).revisionId()).isEqualTo(applyRevision.revisionId());
+            revokedArtifacts.remove(source.artifactId());
+            HttpResponse<String> undoneResponse = send(base, "POST", undoPath, JSON.writeValueAsString(undoBody), OWNER, PERMISSIONS);
+            assertThat(undoneResponse.statusCode()).as(undoneResponse.body()).isEqualTo(201);
+            Map<String, Object> undone = read(undoneResponse.body());
+            Revision restored = projects.currentRevision(TENANT, OWNER, projectId);
+            assertThat(restored.revisionId()).isEqualTo(undone.get("restoredRevisionId"));
+            assertThat(restored.parentRevisionId()).isEqualTo(applyRevision.revisionId());
+            assertThat(restored.timelines().getFirst().graph().clips().getFirst()).isEqualTo(originalClip);
+            revokedArtifacts.add(source.artifactId());
+            HttpResponse<String> undoReplay = send(base, "POST", undoPath, JSON.writeValueAsString(undoBody), OWNER, PERMISSIONS);
+            assertThat(undoReplay.statusCode()).as(undoReplay.body()).isEqualTo(200);
+            assertThat(read(undoReplay.body())).containsEntry("replayed", true)
+                    .containsEntry("restoredRevisionId", restored.revisionId());
+            revokedArtifacts.remove(source.artifactId());
+            Map<String, Object> mismatchedUndo = new LinkedHashMap<>(undoBody);
+            mismatchedUndo.put("requestId", "quality-undo-replay-conflict");
+            HttpResponse<String> undoConflict = send(base, "POST", undoPath, JSON.writeValueAsString(mismatchedUndo), OWNER, PERMISSIONS);
+            assertThat(undoConflict.statusCode()).isEqualTo(409);
+        } finally {
+            sourceUseDeniedArtifacts.clear();
             server.stop(0);
             runtime.close();
         }
@@ -641,7 +865,9 @@ class MediaDevQualityOptimizationHttpTest {
     // ------------------------------------------------------------------ helpers
 
     private HttpServer server(MediaRuntime runtime, MediaDevVideoRuntime.ProcessPort port) throws Exception {
-        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        referenceArtifact = upload(runtime, "reference.mkv", "video/x-matroska", referenceBytes);
+        admitted.add(referenceArtifact.artifactId());
+        projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaDevRequestLedger ledger = MediaDevRequestLedger.inMemory();
@@ -666,10 +892,60 @@ class MediaDevQualityOptimizationHttpTest {
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 64L * 1024 * 1024, Duration.ofSeconds(2),
                         2, "", "", true, false, root, 0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
                         MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                store, new LocalMediaRuntimeSupport.JobStore(false),
-                new LocalMediaRuntimeSupport.StreamStore(), null,
+                store, new LocalMediaRuntimeSupport.JobStore(false), new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
                 List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
-                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), sourceUseAuthority(), null,
+                java.time.Clock.systemUTC());
+    }
+
+    private static MediaSourceAuthorizationContracts.Authority sourceUseAuthority() {
+        return new MediaSourceAuthorizationContracts.Authority() {
+            private final AtomicInteger decisions = new AtomicInteger();
+            @Override public String authorityId() { return "j19-test-project-source-policy"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                if (sourceUseDeniedArtifacts.contains(request.artifactId())) {
+                    return new MediaSourceAuthorizationContracts.Decision(
+                            MediaSourceAuthorizationContracts.Status.DENIED, null);
+                }
+                if (authenticated == null || !authenticated.tenantId().equals(request.tenantId())
+                        || !authenticated.principalId().equals(request.principalId())
+                        || request.useMode() != MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE
+                        || request.projectReferenceBinding() == null) {
+                    return new MediaSourceAuthorizationContracts.Decision(
+                            MediaSourceAuthorizationContracts.Status.DENIED, null);
+                }
+                String id = "j19-policy-" + decisions.incrementAndGet();
+                java.time.Instant now = java.time.Instant.now();
+                var evidence = new MediaSourceAuthorizationContracts.Evidence(authorityId(), id,
+                        request.tenantId(), request.principalId(), "j19-test-source-owner", request.artifactId(),
+                        request.sourceVersion(), request.sourceSha256(), request.operation(), request.purpose(), "", "",
+                        request.processingBoundary(), request.processingRegion(), request.providerRetention(),
+                        Set.of(request.operation()), Set.of(request.processingRegion()), Set.of(request.providerRetention()),
+                        id + "-rights", id + "-policy", id + "-project-policy", "fixture-policy-v1",
+                        MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                        MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                        "", "j19-test-source-clock", 0, now, now.plusSeconds(300), request.sourceVersionId(),
+                        request.useMode(), request.projectReferenceBinding(), null);
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                if (expectedEvidence == null || !expectedEvidence.matches(request)) {
+                    return new MediaSourceAuthorizationContracts.Decision(
+                            MediaSourceAuthorizationContracts.Status.DENIED, null);
+                }
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, expectedEvidence);
+            }
+        };
     }
 
     private static int artifactCount(MediaRuntime runtime) throws Exception {
@@ -680,16 +956,35 @@ class MediaDevQualityOptimizationHttpTest {
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
+        return upload(runtime, name, contentType, bytes, null);
+    }
+
+    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                        String workspaceId) throws Exception {
         String digest = sha256(bytes);
-        var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), Map.of()), "fixture-" + digest);
+        var request = new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
+                "INTERNAL", Duration.ofMinutes(30), Map.of());
+        if (workspaceId == null) {
+            var session = runtime.beginUpload(request, "fixture-" + digest);
+            int chunk = runtime.config().maximumChunkBytes();
+            int index = 0;
+            for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
+                runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+                        java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
+            }
+            return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+        }
+        var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, OWNER,
+                java.time.Instant.now(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+        var session = runtime.beginUpload(request, "fixture-" + digest, actor, "fixture-" + digest, workspaceId);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+            runtime.appendUploadChunk(actor, session.uploadId(), index,
                     java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+        return runtime.completeUpload(actor, session.uploadId());
     }
 
     private static byte[] content(MediaRuntime runtime, String artifactId) throws Exception {
@@ -711,23 +1006,34 @@ class MediaDevQualityOptimizationHttpTest {
         return Map.of("type", "MAX_QUALITY_UNDER_BYTES", "metric", metric, "maxBytes", maxBytes);
     }
 
-    private static String body(String requestId, String lineageId, MediaArtifact source, Map<String, Object> target,
-                               int crfMin, int crfMax, int attempts) throws Exception {
+    private static String qualityProjectClipPath(String projectId, String timelineId, String clipId, String action) {
+        return "/dev/v1/quality/projects/" + projectId + "/timelines/" + timelineId + "/clips/" + clipId + "/" + action;
+    }
+
+    private static Map<String, Object> qualityProjectApplyBody(String requestId, String expectedHead,
+                                                                Map<String, Object> choice) {
+        return Map.of("requestId", requestId, "expectedHeadRevisionId", expectedHead, "choiceReceipt", choice);
+    }
+
+    private String body(String requestId, String lineageId, MediaArtifact source, Map<String, Object> target,
+                        int crfMin, int crfMax, int attempts) throws Exception {
         return body(requestId, lineageId, source.artifactId(), source.versionId(), target, crfMin, crfMax, attempts);
     }
 
-    private static String body(String requestId, String lineageId, String artifactId, String version,
-                               Map<String, Object> target, int crfMin, int crfMax, int attempts) throws Exception {
+    private String body(String requestId, String lineageId, String artifactId, String version,
+                        Map<String, Object> target, int crfMin, int crfMax, int attempts) throws Exception {
         return JSON.writeValueAsString(bodyMap(requestId, lineageId, artifactId, version, target, crfMin, crfMax, attempts));
     }
 
-    private static Map<String, Object> bodyMap(String requestId, String lineageId, String artifactId, String version,
-                                               Map<String, Object> target, int crfMin, int crfMax, int attempts) {
+    private Map<String, Object> bodyMap(String requestId, String lineageId, String artifactId, String version,
+                                        Map<String, Object> target, int crfMin, int crfMax, int attempts) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId);
         body.put("lineageId", lineageId);
         body.put("artifactId", artifactId);
         body.put("artifactVersionId", version);
+        body.put("reference", Map.of("artifactId", referenceArtifact.artifactId(),
+                "artifactVersionId", referenceArtifact.versionId(), "provenanceRef", "fixture.j19.lossless-reference.v1"));
         body.put("target", target);
         body.put("search", Map.of("crfMin", crfMin, "crfMax", crfMax, "maxAttempts", attempts));
         return body;

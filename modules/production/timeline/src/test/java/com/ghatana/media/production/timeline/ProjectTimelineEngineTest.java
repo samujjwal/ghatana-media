@@ -1027,6 +1027,39 @@ class ProjectTimelineEngineTest {
     }
 
     @Test
+    void exactEvidenceDigestIsBoundToExistingEditAndRestoreReceipts() {
+        ProjectTimelineEngine engine = engine();
+        Created created = engine.createProject(OWNER, "workspace-evidence-binding", "Cut", "create-evidence-binding");
+        String projectId = created.project().projectId();
+        Revision timeline = engine.createTimeline(OWNER, projectId, created.initialRevision().revisionId(),
+                "timeline-evidence-binding");
+        List<ProjectTimelineEngine.Edit> edits = List.of(
+                new ProjectTimelineEngine.AddScene(new Scene("scene-evidence-binding", 0)));
+        String requestId = "evidence-bound-edit";
+        String firstDigest = "a".repeat(64);
+        String secondDigest = "b".repeat(64);
+
+        Revision edited = engine.edit(OWNER, projectId, "timeline-evidence-binding", timeline.revisionId(),
+                edits, requestId, firstDigest);
+        assertThat(engine.edit(OWNER, projectId, "timeline-evidence-binding", timeline.revisionId(),
+                edits, requestId, firstDigest)).isEqualTo(edited);
+        assertThat(engine.readEditReceipt(OWNER, projectId, "timeline-evidence-binding", timeline.revisionId(),
+                edits, requestId, firstDigest)).isEqualTo(edited);
+        assertThatThrownBy(() -> engine.readEditReceipt(OWNER, projectId, "timeline-evidence-binding",
+                timeline.revisionId(), edits, requestId, secondDigest))
+                .isInstanceOf(IdempotencyConflictException.class);
+
+        String undoRequestId = "evidence-bound-restore";
+        Revision restored = engine.restore(OWNER, projectId, edited.revisionId(), timeline.revisionId(), undoRequestId,
+                ignored -> { }, firstDigest);
+        assertThat(engine.restore(OWNER, projectId, edited.revisionId(), timeline.revisionId(), undoRequestId,
+                ignored -> { }, firstDigest)).isEqualTo(restored);
+        assertThatThrownBy(() -> engine.restore(OWNER, projectId, edited.revisionId(), timeline.revisionId(),
+                undoRequestId, ignored -> { }, secondDigest))
+                .isInstanceOf(IdempotencyConflictException.class);
+    }
+
+    @Test
     void addTrackReplayFingerprintBindsSemanticRole() {
         ProjectTimelineEngine engine = engine();
         Created created = engine.createProject(OWNER, "workspace-track-role-replay", "Cut", "create-track-role-replay");

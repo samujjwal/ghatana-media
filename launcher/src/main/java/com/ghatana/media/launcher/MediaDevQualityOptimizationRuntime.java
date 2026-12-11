@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.ServiceLoader;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -65,7 +66,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @doc.pattern Service
  */
 final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
-    static final String REPORT_SCHEMA = "media.dev.quality-optimization-report.v1";
+    static final String REPORT_SCHEMA = "media.dev.quality-optimization-report.v2";
+    private static final String LEGACY_REPORT_SCHEMA = "media.dev.quality-optimization-report.v1";
     static final String VIDEO_SCHEMA = "media.dev.quality-optimized-video.v1";
     static final String REGISTERED_REPORT_SCHEMA = "media.dev.quality-optimization-report-record.v1";
     static final String KIND_REPORT = "QUALITY_OPTIMIZATION_REPORT";
@@ -124,14 +126,26 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
     }
 
+    record Reference(String artifactId, String artifactVersionId, String provenanceRef) {
+        Reference {
+            artifactId = shortId(artifactId, "reference.artifactId");
+            artifactVersionId = shortId(artifactVersionId, "reference.artifactVersionId");
+            provenanceRef = shortId(provenanceRef, "reference.provenanceRef");
+        }
+    }
+
     record OptimizeRequest(String requestId, String lineageId, String artifactId, String artifactVersionId,
-                           Target target, int crfMin, int crfMax, int maxAttempts) {
+                           Reference reference, Target target, int crfMin, int crfMax, int maxAttempts) {
         OptimizeRequest {
             requestId = shortId(requestId, "requestId");
             lineageId = shortId(lineageId, "lineageId");
             Objects.requireNonNull(artifactId, "artifactId");
             Objects.requireNonNull(artifactVersionId, "artifactVersionId");
+            Objects.requireNonNull(reference, "reference");
             Objects.requireNonNull(target, "target");
+            if (artifactId.equals(reference.artifactId()) && artifactVersionId.equals(reference.artifactVersionId())) {
+                throw parameter("reference", "the quality reference must be a distinct exact artifact version");
+            }
             if (crfMin < CRF_FLOOR || crfMax > CRF_CEILING || crfMin > crfMax) {
                 throw parameter("search.crf", "search.crfMin and search.crfMax must satisfy " + CRF_FLOOR
                         + " <= crfMin <= crfMax <= " + CRF_CEILING);
@@ -145,12 +159,15 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     /** Durable view of one optimization: the report, the chosen version (when SELECTED) and the head event. */
     record QualityResult(MediaArtifact report, Map<String, Object> reportLineage, Map<String, Object> document,
                          MediaArtifact chosen, Map<String, Object> chosenLineage, Event applied, boolean replayed,
-                         Resolution admission) implements MediaDevRenderAdmission.ReplayAware {
+                         Resolution admission, Resolution referenceAdmission) implements MediaDevRenderAdmission.ReplayAware {
         @Override public boolean replayedResult() { return replayed; }
         boolean selected() { return chosen != null; }
     }
 
     record LineageView(String lineageId, List<Event> events, HeadState state) { }
+
+    record ProjectApplyInputs(MediaArtifact report, MediaArtifact original, MediaArtifact candidate,
+                              Map<String, Object> localChoice) { }
 
     record UndoResult(Event undone, Event head, boolean replayed, HeadState state) { }
 
@@ -270,7 +287,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     /** Reopens a registered report (with its parsed document) for its owner, or empty. */
     Optional<QualityResult> reopenReport(String tenantId, String principalId, String reportArtifactId) {
         Optional<MediaArtifact> found = runtime.artifact(tenantId, principalId, reportArtifactId)
-                .filter(artifact -> REPORT_SCHEMA.equals(artifact.metadata().get("videoSchema")));
+                .filter(artifact -> REPORT_SCHEMA.equals(artifact.metadata().get("videoSchema"))
+                        || LEGACY_REPORT_SCHEMA.equals(artifact.metadata().get("videoSchema")));
         if (found.isEmpty()) return Optional.empty();
         MediaArtifact report = found.get();
         Map<String, Object> lineage = lineageOf(report);
@@ -288,7 +306,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 chosenLineage = lineageOf(chosen);
             }
         }
-        return Optional.of(new QualityResult(report, lineage, document, chosen, chosenLineage, null, true, null));
+        return Optional.of(new QualityResult(report, lineage, document, chosen, chosenLineage, null, true, null, null));
     }
 
     private Map<String, Object> readDocument(String tenantId, String principalId, MediaArtifact report) {
@@ -325,6 +343,175 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         List<Event> events = readEvents(tenantId, principalId, lineageId);
         return events.isEmpty() ? Optional.empty()
                 : Optional.of(new LineageView(lineageId, events, HeadState.of(events)));
+    }
+
+    /**
+     * Returns a non-persistent local choice projection. The explicit user action is bound to exact immutable versions
+     * and the selected measured row; current PROCESSING admission belongs to the separately explicit project command.
+     */
+    Map<String, Object> localSuccessorChoice(String tenantId, String principalId, String reportArtifactId,
+                                             String reportArtifactVersionId, String choice) {
+        if (!"SELECT_SUCCESSOR".equals(choice) && !"DECLINE_SUCCESSOR".equals(choice)) {
+            throw parameter("choice", "choice must be SELECT_SUCCESSOR or DECLINE_SUCCESSOR");
+        }
+        QualityResult result = reopenReport(tenantId, principalId, reportArtifactId)
+                .filter(found -> found.report().versionId().equals(reportArtifactVersionId))
+                .orElseThrow(() -> new QualityRefusedException(404, "QUALITY_OUTPUT_NOT_FOUND",
+                        "The exact optimization report is not available to this principal"));
+        Map<String, Object> source = objectValue(result.document().get("source"), "source");
+        Map<String, Object> reference = objectValue(result.document().get("reference"), "reference");
+        if (!"SELECTED".equals(result.document().get("outcome")) || result.chosen() == null) {
+            throw new QualityRefusedException(409, "QUALITY_CANDIDATE_UNAVAILABLE",
+                    "A local successor choice requires an exact measured candidate");
+        }
+        String sourceId = mapText(source, "artifactId");
+        String sourceVersion = mapText(source, "artifactVersionId");
+        String candidateId = result.chosen().artifactId();
+        String candidateVersion = result.chosen().versionId();
+        if (sourceId.equals(candidateId) && sourceVersion.equals(candidateVersion)) {
+            throw new QualityRefusedException(409, "QUALITY_CANDIDATE_NOT_DISTINCT",
+                    "The measured candidate must be a distinct immutable version");
+        }
+        MediaArtifact currentSource = video.source(tenantId, principalId, sourceId, sourceVersion);
+        MediaArtifact currentReference = video.source(tenantId, principalId,
+                mapText(reference, "artifactId"), mapText(reference, "artifactVersionId"));
+        MediaArtifact currentCandidate = video.source(tenantId, principalId, candidateId, candidateVersion);
+        Map<String, Object> reportCandidate = objectValue(result.document().get("candidateArtifactVersionRef"),
+                "candidateArtifactVersionRef");
+        if (!MediaDevVideoRuntime.sourceRef(currentCandidate).equals(reportCandidate)) {
+            throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID",
+                    "The report does not bind the exact immutable selected candidate version");
+        }
+        List<Map<String, Object>> attempts = objectRows(result.document().get("attempts"), "attempts");
+        int chosenAttempt = number(result.document().get("chosenAttempt"), "chosenAttempt").intValue();
+        Map<String, Object> measured = attempts.stream()
+                .filter(row -> number(row.get("attempt"), "attempt").intValue() == chosenAttempt)
+                .findFirst().orElseThrow(() -> new QualityRefusedException(409, "QUALITY_REPORT_INVALID",
+                        "The exact selected attempt is missing from the report"));
+        Map<String, Object> originalRef = exactVersionRef(currentSource);
+        Map<String, Object> candidateRef = exactVersionRef(currentCandidate);
+        Map<String, Object> reportRef = exactVersionRef(result.report());
+        Map<String, Object> originalMeasurement = objectValue(result.document().get("originalMeasurement"),
+                "originalMeasurement");
+        String metricName = mapText(measured, "qualityMetric");
+        if (!metricName.equals(mapText(originalMeasurement, "metric"))) {
+            throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID",
+                    "Original and candidate metrics do not share the same declared metric");
+        }
+        Object originalValue = "ssim".equals(metricName) ? originalMeasurement.get("meanSsimY")
+                : originalMeasurement.get("globalPsnrY");
+        Object candidateValue = measured.get("qualityValue");
+        Map<String, Object> clock = objectValue(result.document().get("presentationClock"), "presentationClock");
+        Map<String, Object> referenceRef = exactVersionRef(currentReference);
+        Map<String, Object> commonMetric = ordered("metricRef", "media.quality.metric." + metricName + ".luma.v1",
+                "metric", metricName, "scope", "LUMA_FRAME_SEQUENCE", "comparability", "SAME_DECLARED_SCOPE",
+                "status", "OBSERVED",
+                "currentness", "CURRENT", "methodRef", "media.dev.quality-measurement.luma.v1",
+                "methodVersion", "1", "referenceArtifactVersionRef", referenceRef,
+                "objectiveSha256", result.document().get("objectiveSha256"), "presentationClock", clock);
+        Map<String, Object> metric = new LinkedHashMap<>(commonMetric);
+        metric.put("originalArtifactVersionRef", originalRef);
+        metric.put("candidateArtifactVersionRef", candidateRef);
+        metric.put("original", ordered("rawValue", originalValue, "status", "OBSERVED", "currentness", "CURRENT"));
+        metric.put("candidate", ordered("rawValue", candidateValue, "status", "OBSERVED", "currentness", "CURRENT"));
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("schema", "media.dev.quality-successor-choice.local.v1");
+        receipt.put("scope", "DEV_ONLY");
+        receipt.put("principalId", principalId);
+        receipt.put("choice", choice);
+        receipt.put("reportArtifactVersionRef", reportRef);
+        receipt.put("originalArtifactVersionRef", originalRef);
+        receipt.put("referenceArtifactVersionRef", referenceRef);
+        receipt.put("candidateArtifactVersionRef", candidateRef);
+        receipt.put("selectedArtifactVersionRef", "SELECT_SUCCESSOR".equals(choice) ? candidateRef : null);
+        receipt.put("metricRefs", List.of(commonMetric.get("metricRef")));
+        receipt.put("metricResults", List.of(metric));
+        receipt.put("objectiveSha256", result.document().get("objectiveSha256"));
+        receipt.put("effect", "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
+        receipt.put("receiptDigest", MediaDevProjectRenderRuntime.sha256Hex(MediaDevVideoRuntime.jsonBytes(receipt)));
+        return java.util.Collections.unmodifiableMap(receipt);
+    }
+
+    ProjectApplyInputs bindProjectApplyChoice(String tenantId, String principalId, Map<String, Object> supplied) {
+        if (supplied == null || !"SELECT_SUCCESSOR".equals(supplied.get("choice"))) {
+            throw new QualityRefusedException(409, "QUALITY_SUCCESSOR_NOT_SELECTED",
+                    "Project apply requires the explicit local SELECT_SUCCESSOR choice");
+        }
+        Map<String, Object> reportRef = objectValue(supplied.get("reportArtifactVersionRef"), "reportArtifactVersionRef");
+        String reportId = mapText(reportRef, "artifactId");
+        String reportVersion = mapText(reportRef, "artifactVersionId");
+        Map<String, Object> recomputed = localSuccessorChoice(tenantId, principalId, reportId, reportVersion,
+                "SELECT_SUCCESSOR");
+        if (!recomputed.equals(supplied)) {
+            throw new QualityRefusedException(409, "QUALITY_CHOICE_RECEIPT_MISMATCH",
+                    "The supplied local choice does not match the exact current report and metric row");
+        }
+        if (!"LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION".equals(supplied.get("effect"))) {
+            throw new QualityRefusedException(409, "QUALITY_CHOICE_RECEIPT_MISMATCH",
+                    "The local choice receipt has an unsupported effect");
+        }
+        Map<String, Object> originalRef = objectValue(supplied.get("originalArtifactVersionRef"), "originalArtifactVersionRef");
+        Map<String, Object> candidateRef = objectValue(supplied.get("candidateArtifactVersionRef"), "candidateArtifactVersionRef");
+        if (!Objects.equals(supplied.get("receiptDigest"), recomputed.get("receiptDigest"))) {
+            throw new QualityRefusedException(409, "QUALITY_CHOICE_RECEIPT_MISMATCH",
+                    "The local choice digest does not bind the exact report and candidate");
+        }
+        MediaArtifact report = video.source(tenantId, principalId, reportId, reportVersion);
+        MediaArtifact original = video.source(tenantId, principalId, mapText(originalRef, "artifactId"),
+                mapText(originalRef, "artifactVersionId"));
+        MediaArtifact candidate = video.source(tenantId, principalId, mapText(candidateRef, "artifactId"),
+                mapText(candidateRef, "artifactVersionId"));
+        return new ProjectApplyInputs(report, original, candidate, recomputed);
+    }
+
+    ProjectApplyInputs validateProjectApplyChoice(String tenantId, String principalId, Map<String, Object> supplied) {
+        ProjectApplyInputs inputs = bindProjectApplyChoice(tenantId, principalId, supplied);
+        // Local choices are projections, never authorization. Refresh original and candidate rights immediately
+        // before the separately explicit project-owner CAS.
+        video.admit(tenantId, inputs.original());
+        video.admit(tenantId, inputs.candidate());
+        return inputs;
+    }
+
+    ProjectApplyInputs validateProjectUndoChoice(String tenantId, String principalId, Map<String, Object> supplied) {
+        ProjectApplyInputs inputs = bindProjectApplyChoice(tenantId, principalId, supplied);
+        // Undo removes the candidate; a later candidate-rights revocation must not trap the project in that choice.
+        video.admit(tenantId, inputs.original());
+        return inputs;
+    }
+
+    private static Map<String, Object> exactVersionRef(MediaArtifact artifact) {
+        return ordered("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                "sha256", artifact.sha256());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> objectValue(Object value, String field) {
+        if (!(value instanceof Map<?, ?> map)) throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID",
+                "The exact report field " + field + " is unavailable");
+        return (Map<String, Object>) map;
+    }
+
+    private static String mapText(Map<String, Object> value, String field) {
+        if (!(value.get(field) instanceof String text) || text.isBlank()) {
+            throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID", "The exact report field " + field + " is invalid");
+        }
+        return text;
+    }
+
+    private static Number number(Object value, String field) {
+        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+            throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID", "The exact report field " + field + " is invalid");
+        }
+        return number;
+    }
+
+    private static List<Map<String, Object>> objectRows(Object value, String field) {
+        if (!(value instanceof List<?> list)) throw new QualityRefusedException(409, "QUALITY_REPORT_INVALID",
+                "The exact report field " + field + " is invalid");
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Object entry : list) rows.add(objectValue(entry, field));
+        return List.copyOf(rows);
     }
 
     private List<Event> readEvents(String tenantId, String principalId, String lineageId) {
@@ -379,14 +566,24 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         if (source.sizeBytes() > MediaDevVideoRuntime.MAX_SOURCE_BYTES) {
             throw new QualityRefusedException(422, "VIDEO_LIMIT_EXCEEDED", "the source exceeds the byte ceiling");
         }
+        MediaArtifact reference = video.source(tenantId, principalId, request.reference().artifactId(),
+                request.reference().artifactVersionId());
+        Resolution referenceResolution = video.admit(tenantId, reference);
+        MediaDevVideoRuntime.requireVideo(reference);
+        if (reference.sizeBytes() > MediaDevVideoRuntime.MAX_SOURCE_BYTES) {
+            throw new QualityRefusedException(422, "VIDEO_LIMIT_EXCEEDED", "the quality reference exceeds the byte ceiling");
+        }
         Target target = request.target();
-        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.quality.optimize.v1", request.lineageId(),
-                source.artifactId(), source.versionId(), source.sha256(), target.goal(), target.metric(),
+        Map<String, Object> objective = objective(request, source, reference);
+        String objectiveDigest = MediaDevProjectRenderRuntime.sha256Hex(MediaDevVideoRuntime.jsonBytes(objective));
+        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.quality.optimize.v2", request.lineageId(),
+                source.artifactId(), source.versionId(), source.sha256(), reference.artifactId(), reference.versionId(),
+                reference.sha256(), request.reference().provenanceRef(), objectiveDigest, target.goal(), target.metric(),
                 target.goal() == MediaDevQualitySearch.Goal.MIN_BYTES_AT_QUALITY ? target.minQuality() : target.maxBytes(),
                 request.crfMin(), request.crfMax(), request.maxAttempts());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(context, tenantId, principalId, request, outputs, resolution),
-                () -> produce(context, tenantId, principalId, request, source),
+                outputs -> replay(context, tenantId, principalId, request, outputs, resolution, referenceResolution),
+                () -> produce(context, tenantId, principalId, request, source, reference),
                 result -> {
                     List<OutputRef> refs = new ArrayList<>();
                     refs.add(new OutputRef("result", result.report().artifactId(), result.report().versionId()));
@@ -400,7 +597,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     private QualityResult replay(MediaDevProjectRenderRuntime.RegistrationContext context,
                                  String tenantId, String principalId, OptimizeRequest request, List<OutputRef> outputs,
-                                 Resolution resolution) {
+                                 Resolution resolution, Resolution referenceResolution) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.isEmpty() || outputs.size() > 2 || !"result".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
@@ -409,6 +606,10 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         QualityResult found = reopenReport(tenantId, principalId, reportRef.artifactId())
                 .filter(r -> MediaDevRequestLedger.matchesOutput(r.report(), reportRef)
                         && request.requestId().equals(r.reportLineage().get("requestId"))
+                        && request.artifactId().equals(mapString(r.document().get("source"), "artifactId"))
+                        && request.artifactVersionId().equals(mapString(r.document().get("source"), "artifactVersionId"))
+                        && request.reference().artifactId().equals(mapString(r.document().get("reference"), "artifactId"))
+                        && request.reference().artifactVersionId().equals(mapString(r.document().get("reference"), "artifactVersionId"))
                         && video.outputInWorkspace(context, r.report()))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         if (outputs.size() == 2) {
@@ -427,7 +628,12 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                     .orElse(null);
         }
         return new QualityResult(found.report(), found.reportLineage(), found.document(), found.chosen(),
-                found.chosenLineage(), applied, true, resolution);
+                found.chosenLineage(), applied, true, resolution, referenceResolution);
+    }
+
+    private static String mapString(Object raw, String field) {
+        if (!(raw instanceof Map<?, ?> map) || !(map.get(field) instanceof String value)) return "";
+        return value;
     }
 
     /** One finished attempt held on disk until the search ends. */
@@ -435,7 +641,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                            MediaDevQualitySearch.Candidate candidate, MediaDevVideoRuntime.Probe probe) { }
 
     private QualityResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                  String tenantId, String principalId, OptimizeRequest request, MediaArtifact source) {
+                                  String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
+                                  MediaArtifact reference) {
         Run run = new Run();
         String key = runKey(tenantId, principalId, request.requestId());
         if (inflight.putIfAbsent(key, run) != null) {
@@ -444,7 +651,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
-            return search(context, tenantId, principalId, request, source, run, dir);
+            return search(context, tenantId, principalId, request, source, reference, run, dir);
         } catch (MediaDevVideoRuntime.VideoOutcomeUnknownException unknown) {
             if (run.cancelled()) throw new QualityCancelledException();
             throw unknown;
@@ -459,14 +666,24 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     private QualityResult search(MediaDevProjectRenderRuntime.RegistrationContext context,
                                  String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
+                                 MediaArtifact referenceSource,
                                  Run run, Path dir) throws IOException {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         headPrecheck(tenantId, principalId, request, source);
         Path in = dir.resolve("source.bin");
+        Path referenceFile = dir.resolve("reference.bin");
         video.stage(tenantId, principalId, source, in);
+        video.stage(tenantId, principalId, referenceSource, referenceFile);
         MediaDevVideoRuntime.Probe before = video.probe(in, dir, MediaDevVideoRuntime.MAX_COMPARE_PIXELS,
                 MediaDevVideoRuntime.MAX_COMPARE_FRAMES, run.token);
-        MediaDevVideoRuntime.Decoded reference = video.decodeLuma(in, before, dir, "source", run.token);
+        MediaDevVideoRuntime.Probe independent = video.probe(referenceFile, dir, MediaDevVideoRuntime.MAX_COMPARE_PIXELS,
+                MediaDevVideoRuntime.MAX_COMPARE_FRAMES, run.token);
+        requireSameTimeline(independent, before);
+        requireLosslessReference(independent);
+        MediaDevVideoRuntime.Decoded sourceDecoded = video.decodeLuma(in, before, dir, "original", run.token);
+        MediaDevVideoRuntime.Decoded reference = video.decodeLuma(referenceFile, independent, dir, "reference", run.token);
+        Measured originalMeasurement = measure(independent, reference, sourceDecoded);
+        Files.deleteIfExists(sourceDecoded.raw());
         Target target = request.target();
         String comment = containerComment(tenantId, principalId, request.requestId());
         MediaDevQualitySearch ladder = new MediaDevQualitySearch(target.goal(), request.crfMin(), request.crfMax(),
@@ -485,14 +702,26 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         Attempt chosen = best.map(c -> attempts.get(c.index() - 1)).orElse(null);
         Map<String, Object> audio = null;
         if (chosen != null) audio = verifyAudio(in, chosen, before, dir, run);
-        Map<String, Object> document = document(source, before, request, attempts, chosen, ladder.stopReason(), audio);
+        Map<String, Object> document = document(source, referenceSource, before, independent, originalMeasurement,
+                request, attempts, chosen, ladder.stopReason(), audio);
         MediaArtifact current = video.source(tenantId, principalId, source.artifactId(), source.versionId());
         if (!source.sha256().equals(current.sha256())) {
             throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
         }
         Resolution currentResolution = video.admit(tenantId, current);
+        MediaArtifact currentReference = video.source(tenantId, principalId, referenceSource.artifactId(),
+                referenceSource.versionId());
+        if (!referenceSource.sha256().equals(currentReference.sha256())) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        Resolution currentReferenceResolution = video.admit(tenantId, currentReference);
         if (!run.commit()) throw new QualityCancelledException();
-        return register(context, tenantId, principalId, request, current, currentResolution, chosen, document);
+        document.put("sourceProcessingAdmission", admissionView(currentResolution));
+        document.put("referenceProcessingAdmission", admissionView(currentReferenceResolution));
+        document.put("candidateProcessingAdmission", ordered("scope", "PROCESSING", "status", "NOT_ADMITTED",
+                "reason", "DERIVED_CANDIDATE_HAS_NO_INHERITED_RIGHTS"));
+        return register(context, tenantId, principalId, request, current, currentReference, currentResolution,
+                currentReferenceResolution, chosen, document);
     }
 
     /** The lineage head (when the lineage exists) must be the named source; checked before any process runs. */
@@ -610,9 +839,56 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         if (!same) {
             throw new MediaDevVideoRuntime.VideoRefusedException(422, "OPTIMIZATION_TIMELINE_MISMATCH",
-                    "an encoded attempt does not keep the source frame count, geometry and presentation instants; "
+                    "the compared video does not keep the exact frame count, geometry and presentation instants; "
                             + "nothing was registered");
         }
+    }
+
+    private static void requireLosslessReference(MediaDevVideoRuntime.Probe reference) {
+        if (!Set.of("ffv1", "rawvideo", "png", "huffyuv", "ffvhuff", "utvideo", "magicyuv")
+                .contains(reference.videoCodec)) {
+            throw new QualityRefusedException(422, "QUALITY_REFERENCE_NOT_LOSSLESS",
+                    "the exact quality reference must use a supported lossless video codec",
+                    Map.of("codec", reference.videoCodec == null ? "unknown" : reference.videoCodec));
+        }
+    }
+
+    private static Map<String, Object> objective(OptimizeRequest request, MediaArtifact source,
+                                                MediaArtifact reference) {
+        Map<String, Object> objective = new LinkedHashMap<>();
+        objective.put("schema", "media.dev.quality-objective.v2");
+        objective.put("profileRef", "media.dev.quality-objective.bounded-lossless-reference.v1");
+        objective.put("reference", MediaDevVideoRuntime.sourceRef(reference));
+        objective.put("referenceProvenanceRef", request.reference().provenanceRef());
+        objective.put("source", MediaDevVideoRuntime.sourceRef(source));
+        objective.put("target", request.target().view());
+        objective.put("searchBounds", ordered("crfMin", request.crfMin(), "crfMax", request.crfMax(),
+                "maxAttempts", request.maxAttempts()));
+        objective.put("measurementMethodRef", "media.dev.quality-measurement.luma.v1");
+        objective.put("measurementMethodVersion", "1");
+        objective.put("metricScope", "LUMA_FRAME_SEQUENCE");
+        objective.put("presentationClockBinding", ordered(
+                "source", "reference", "candidate", "reference",
+                "pairing", "EXACT_RATIONAL_PRESENTATION_INSTANT", "tolerance", "ZERO"));
+        objective.put("stopConditions", List.of("bounded-search-exhausted", "target-met-within-bounds",
+                "cancelled-before-registration", "source-or-reference-currentness-lost"));
+        objective.put("methodVersion", "media.dev.quality-search.v1");
+        return objective;
+    }
+
+    private static Map<String, Object> presentationClock(MediaDevVideoRuntime.Probe reference) {
+        List<String> exactInstants = reference.timeline.frames().stream()
+                .map(frame -> MediaDevVideoRuntime.instantKey(frame.pts(), reference)).toList();
+        Map<String, Object> binding = new LinkedHashMap<>();
+        binding.put("frameCount", exactInstants.size());
+        binding.put("width", reference.width);
+        binding.put("height", reference.height);
+        binding.put("exactPresentationInstants", exactInstants);
+        binding.put("exactPresentationInstantsSha256", MediaDevProjectRenderRuntime.sha256Hex(
+                String.join("\n", exactInstants).getBytes(StandardCharsets.US_ASCII)));
+        binding.put("referenceTimeBase", reference.timeBaseNum + "/" + reference.timeBaseDen);
+        binding.put("sourceTimeBase", "same-exact-instants-verified");
+        return binding;
     }
 
     private record Measured(int frames, double meanPsnr, double globalPsnr, double minPsnr, double meanSsim,
@@ -656,7 +932,10 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     // ------------------------------------------------------------------ report and registration
 
-    private Map<String, Object> document(MediaArtifact source, MediaDevVideoRuntime.Probe before, OptimizeRequest request,
+    private Map<String, Object> document(MediaArtifact source, MediaArtifact reference,
+                                         MediaDevVideoRuntime.Probe before,
+                                         MediaDevVideoRuntime.Probe referenceProbe, Measured originalMeasurement,
+                                         OptimizeRequest request,
                                          List<Attempt> attempts, Attempt chosen, MediaDevQualitySearch.StopReason stop,
                                          Map<String, Object> audio) {
         Map<String, Object> document = new LinkedHashMap<>();
@@ -665,8 +944,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         document.put("kind", KIND_REPORT);
         Map<String, Object> method = new LinkedHashMap<>();
         method.put("metrics", "mean luma SSIM (8x8 windows, stride 4) and global luma PSNR (10*log10(255^2/mean MSE), "
-                + "identical frames capped at 100 dB) of the DECODED attempt against the DECODED source, frames paired by "
-                + "exact presentation instant; independent of FFmpeg's psnr/ssim filters");
+                + "identical frames capped at 100 dB) of the DECODED attempt against the DECODED owner-supplied "
+                + "lossless reference, frames paired by exact presentation instant; independent of FFmpeg's psnr/ssim filters");
         method.put("search", "deterministic bisection over the integer CRF range; each attempt is a real encode; the "
                 + "chosen attempt is always a measured attempt that satisfied the target");
         method.put("encoder", ordered("videoCodec", "libx264", "preset", "medium", "pixelFormat", "yuv420p",
@@ -686,6 +965,23 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         src.put("frameCount", before.timeline.frames().size());
         src.put("timeBase", before.timeBaseNum + "/" + before.timeBaseDen);
         document.put("source", src);
+        Map<String, Object> referenceView = new LinkedHashMap<>();
+        referenceView.put("artifactId", reference.artifactId());
+        referenceView.put("artifactVersionId", reference.versionId());
+        referenceView.put("sha256", reference.sha256());
+        referenceView.put("sizeBytes", reference.sizeBytes());
+        referenceView.put("codec", referenceProbe.videoCodec);
+        referenceView.put("width", referenceProbe.width);
+        referenceView.put("height", referenceProbe.height);
+        referenceView.put("frameCount", referenceProbe.timeline.frames().size());
+        referenceView.put("provenanceRef", request.reference().provenanceRef());
+        referenceView.put("independence", "DISTINCT_OWNER_VISIBLE_IMMUTABLE_VERSION");
+        document.put("reference", referenceView);
+        Map<String, Object> objective = objective(request, source, reference);
+        document.put("objective", objective);
+        document.put("objectiveSha256", MediaDevProjectRenderRuntime.sha256Hex(MediaDevVideoRuntime.jsonBytes(objective)));
+        document.put("presentationClock", presentationClock(referenceProbe));
+        document.put("originalMeasurement", measuredView(originalMeasurement, request.target().metric().wire));
         document.put("target", request.target().view());
         Map<String, Object> bounds = new LinkedHashMap<>();
         bounds.put("crfMin", request.crfMin());
@@ -700,16 +996,45 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                         + request.target().metric().wire + " (then the fewest bytes, then the lowest CRF) is chosen");
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Attempt attempt : attempts) rows.add(attempt.view());
+        String ptsDigest = mapString(presentationClock(referenceProbe), "exactPresentationInstantsSha256");
+        for (Map<String, Object> row : rows) {
+            row.put("metricScope", "LUMA_FRAME_SEQUENCE");
+            row.put("methodRef", "media.dev.quality-measurement.luma.v1");
+            row.put("methodVersion", "1");
+            row.put("status", "OBSERVED");
+            row.put("currentness", "CURRENT");
+            row.put("presentationClockSha256", ptsDigest);
+            row.put("candidateArtifactVersionRef", null);
+        }
         document.put("attempts", rows);
+        document.put("candidateArtifactVersionRef", null);
         document.put("stopReason", stop.name());
         document.put("outcome", chosen == null ? "ABSTAINED" : "SELECTED");
         document.put("chosenAttempt", chosen == null ? null : chosen.index());
         document.put("abstainReason", chosen == null ? "NO_ATTEMPT_MET_TARGET" : null);
         if (audio != null) document.put("audio", audio);
         document.put("claims", ordered("quality", "MEASURED_LUMA_ONLY",
-                "note", "Luma SSIM/PSNR of real encodes against the decoded source; not perceptual, rights, approval "
-                        + "or production claims. A bounded search proves nothing about untried CRFs."));
+                "note", "Luma SSIM/PSNR of real encodes against a distinct decoded lossless reference. The report binds "
+                        + "exact source/reference versions and the presentation clock, but does not independently verify "
+                        + "external authorship or rights and makes no perceptual, approval, or production claim. A bounded "
+                        + "search proves nothing about untried CRFs."));
         return document;
+    }
+
+    private static Map<String, Object> measuredView(Measured measured, String metric) {
+        return ordered("methodRef", "media.dev.quality-measurement.luma.v1", "methodVersion", "1",
+                "scope", "LUMA_FRAME_SEQUENCE", "metric", metric,
+                "status", "OBSERVED", "currentness", "CURRENT", "meanPsnrY", measured.meanPsnr,
+                "globalPsnrY", measured.globalPsnr, "meanSsimY", measured.meanSsim,
+                "minSsimY", measured.minSsim, "minPsnrY", measured.minPsnr,
+                "alignedFrames", measured.frames, "identicalFrames", measured.identical);
+    }
+
+    private static Map<String, Object> admissionView(Resolution resolution) {
+        return ordered("scope", "PROCESSING", "status", resolution.verdict().name(),
+                "resolverId", resolution.resolverId(),
+                "attestationIds", resolution.attestationIds(),
+                "reasons", resolution.reasons().stream().map(Enum::name).sorted().toList());
     }
 
     /**
@@ -744,7 +1069,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     private QualityResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
-                                   Resolution resolution, Attempt chosen, Map<String, Object> document) {
+                                   MediaArtifact reference, Resolution resolution, Resolution referenceResolution,
+                                   Attempt chosen, Map<String, Object> document) {
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact chosenArtifact = null;
@@ -760,6 +1086,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
             Map<String, Object> lineage = MediaDevVideoRuntime.baseLineage(VIDEO_SCHEMA, KIND_VIDEO,
                     request.requestId(), resolution, bytes);
             lineage.put("source", MediaDevVideoRuntime.sourceRef(source));
+            lineage.put("reference", MediaDevVideoRuntime.sourceRef(reference));
+            lineage.put("objectiveSha256", document.get("objectiveSha256"));
             lineage.put("optimization", Map.of("target", request.target().view(), "attempt", chosen.index(),
                     "crf", chosen.crf(), "measured", chosen.view()));
             lineage.put("encoder", Map.of("videoCodec", "libx264", "preset", "medium", "crf", chosen.crf(),
@@ -771,6 +1099,12 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                     KIND_VIDEO, request.requestId(), bytes, lineage, resolution);
             chosenArtifact = registered.artifact();
             chosenLineage = registered.lineage();
+            Map<String, Object> candidateRef = MediaDevVideoRuntime.sourceRef(chosenArtifact);
+            document.put("candidateArtifactVersionRef", candidateRef);
+            int chosenAttemptIndex = chosen.index();
+            objectRows(document.get("attempts"), "attempts").stream()
+                    .filter(row -> number(row.get("attempt"), "attempt").intValue() == chosenAttemptIndex)
+                    .findFirst().ifPresent(row -> row.put("candidateArtifactVersionRef", candidateRef));
         }
         String reportSha256 = MediaDevProjectRenderRuntime.sha256Hex(MediaDevVideoRuntime.jsonBytes(document));
         Map<String, Object> record = new LinkedHashMap<>();
@@ -783,6 +1117,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 resolution, reportBytes);
         lineage.put("reportSha256", reportSha256);
         lineage.put("source", MediaDevVideoRuntime.sourceRef(source));
+        lineage.put("reference", MediaDevVideoRuntime.sourceRef(reference));
+        lineage.put("objectiveSha256", document.get("objectiveSha256"));
         lineage.put("target", request.target().view());
         lineage.put("outcome", document.get("outcome"));
         lineage.put("attemptCount", ((List<?>) document.get("attempts")).size());
@@ -799,7 +1135,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         if (chosenArtifact != null) applied = applyHead(tenantId, principalId, request, source, chosenArtifact,
                 report.artifact());
         return new QualityResult(report.artifact(), report.lineage(), document, chosenArtifact, chosenLineage, applied,
-                false, resolution);
+                false, resolution, referenceResolution);
     }
 
     private Event applyHead(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,

@@ -53,6 +53,8 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevQualityOptimizationIT {
     private static final String OPTIMIZATIONS = "/dev/v1/quality/optimizations";
     private static final String LINEAGES = "/dev/v1/quality/lineages/";
+    private static String referenceArtifactId;
+    private static String referenceArtifactVersion;
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -107,10 +109,16 @@ class MediaDevQualityOptimizationIT {
 
             // ---- real input: an FFmpeg-generated noisy source so CRF changes quality and size a lot ----
             byte[] source = QualityOptimizationFixture.noisySource(ffmpeg, work);
+            byte[] losslessReference = QualityOptimizationFixture.losslessReference(ffmpeg, work);
             Path sourceFile = work.resolve("p-source.mp4");
             Files.write(sourceFile, source);
+            Path referenceFile = work.resolve("p-reference.mkv");
+            Files.write(referenceFile, losslessReference);
             String sourceId = upload(port, tenant, principal, token, run + "-src", "source.mp4", "video/mp4", source);
             String sourceVersion = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
+            referenceArtifactId = upload(port, tenant, principal, token, run + "-reference", "reference.mkv",
+                    "video/x-matroska", losslessReference);
+            referenceArtifactVersion = storedArtifact(POSTGRES, tenant, principal, referenceArtifactId).versionId();
             int uploadedVideos = countArtifacts(tenant, principal, "video/mp4");
             assertThat(uploadedVideos).isEqualTo(1);
 
@@ -140,6 +148,13 @@ class MediaDevQualityOptimizationIT {
 
             // ---- rights granted for the exact version; stale, foreign principal and foreign tenant are 404 ----
             String attestation = attest(port, tenant, token, sourceId, sourceVersion);
+            HttpResponse<String> missingReferenceRights = send(port, tenant, token, "POST", OPTIMIZATIONS,
+                    JSON.writeValueAsString(request));
+            assertThat(missingReferenceRights.statusCode()).as(missingReferenceRights.body()).isEqualTo(403);
+            assertThat(missingReferenceRights.body()).contains("RIGHTS_DENIED").contains(referenceArtifactId);
+            assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(uploadedVideos);
+            String referenceAttestation = attest(port, tenant, token, referenceArtifactId, referenceArtifactVersion);
+            assertThat(referenceAttestation).isNotBlank();
             HttpResponse<String> stale = send(port, tenant, token, "POST", OPTIMIZATIONS, JSON.writeValueAsString(
                     request("stale-" + run, "lin-stale", sourceId, "av1-stale-source-version", minBytes("ssim", 0.9), 16, 40, 4)));
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(404);
@@ -163,6 +178,20 @@ class MediaDevQualityOptimizationIT {
             System.out.println("J19-IT-SEARCH millis=" + searchMillis + " attempts=" + created.path("report").path("attempts").size());
             assertThat(created.path("outcome").asString()).isEqualTo("SELECTED");
             JsonNode report = created.path("report");
+            assertThat(report.path("reference").path("artifactId").asString()).isEqualTo(referenceArtifactId);
+            assertThat(report.path("reference").path("artifactVersionId").asString()).isEqualTo(referenceArtifactVersion);
+            assertThat(report.path("objective").path("source").path("artifactVersionId").asString()).isEqualTo(sourceVersion);
+            assertThat(report.path("objective").path("reference").path("artifactVersionId").asString())
+                    .isEqualTo(referenceArtifactVersion);
+            assertThat(report.path("presentationClock").path("exactPresentationInstants").size()).isGreaterThan(0);
+            JsonNode originalMeasurement = report.path("originalMeasurement");
+            assertThat(originalMeasurement.path("metric").asString()).isEqualTo("ssim");
+            assertThat(originalMeasurement.path("status").asString()).isEqualTo("OBSERVED");
+            assertThat(originalMeasurement.path("currentness").asString()).isEqualTo("CURRENT");
+            assertThat(originalMeasurement.path("meanSsimY").asDouble()).isCloseTo(
+                    VideoEnhancementFixture.ffmpegSsimY(ffmpeg, sourceFile, referenceFile), offset(0.02));
+            assertThat(originalMeasurement.path("globalPsnrY").asDouble()).isCloseTo(
+                    VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, sourceFile, referenceFile), offset(0.3));
             JsonNode attempts = report.path("attempts");
             assertThat(attempts.size()).isBetween(2, 6);
             int chosenIndex = report.path("chosenAttempt").asInt();
@@ -190,9 +219,9 @@ class MediaDevQualityOptimizationIT {
                         .as("attempt crf %d is a real reproducible encode", crf).isEqualTo(attempt.path("videoStreamSha256").asString());
                 assertThat((long) independent.length).isEqualTo(attempt.path("bytes").asLong());
                 assertThat(attempt.path("globalPsnrY").asDouble()).isCloseTo(
-                        VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, encoded, sourceFile), offset(0.3));
+                        VideoEnhancementFixture.ffmpegPsnrY(ffmpeg, encoded, referenceFile), offset(0.3));
                 assertThat(attempt.path("meanSsimY").asDouble()).isCloseTo(
-                        VideoEnhancementFixture.ffmpegSsimY(ffmpeg, encoded, sourceFile), offset(0.02));
+                        VideoEnhancementFixture.ffmpegSsimY(ffmpeg, encoded, referenceFile), offset(0.02));
             }
             String chosenId = created.path("chosen").path("artifactId").asString();
             String chosenVersion = created.path("chosen").path("artifactVersionId").asString();
@@ -212,6 +241,15 @@ class MediaDevQualityOptimizationIT {
                     .as("the stored bytes carry exactly the measured video packets").isEqualTo(chosenStream);
             assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, sourceId)))
                     .as("the source is untouched").isEqualTo(source);
+            int mp4sBeforeCandidateAsSource = countArtifacts(tenant, principal, "video/mp4");
+            HttpResponse<String> candidateWithoutRights = send(port, tenant, token, "POST", OPTIMIZATIONS,
+                    JSON.writeValueAsString(request("candidate-rights-" + run, "lin-candidate-rights-" + run,
+                            chosenId, chosenVersion, minBytes("ssim", 0.9), 16, 40, 4)));
+            assertThat(candidateWithoutRights.statusCode()).as(candidateWithoutRights.body()).isEqualTo(403);
+            assertThat(candidateWithoutRights.body()).contains("RIGHTS_DENIED").contains(chosenId);
+            assertThat(countArtifacts(tenant, principal, "video/mp4"))
+                    .as("a derived candidate receives no inherited PROCESSING admission and registers no new output")
+                    .isEqualTo(mp4sBeforeCandidateAsSource);
             // The registered report record carries exactly the report in the response and its canonical digest.
             JsonNode record = JSON.readTree(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, reportId)));
             assertThat(record.path("report")).isEqualTo(report);
@@ -399,6 +437,9 @@ class MediaDevQualityOptimizationIT {
             env.put("MEDIA_DEV_QUALITY_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_QUALITY_BROWSER_SOURCE_ID", sourceId);
             env.put("MEDIA_DEV_QUALITY_BROWSER_SOURCE_VERSION", sourceVersion);
+            env.put("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_ID", referenceArtifactId);
+            env.put("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_VERSION", referenceArtifactVersion);
+            env.put("MEDIA_DEV_QUALITY_BROWSER_REFERENCE_PROVENANCE", "fixture.j19.lossless-reference.v1");
             env.put("MEDIA_DEV_QUALITY_BROWSER_VITE_PORT", Integer.toString(vitePort));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
@@ -439,8 +480,24 @@ class MediaDevQualityOptimizationIT {
             }
             browser = null;
 
-            // ---- rights revoked on the exact source: a new search and a replay are both refused ----
+            // ---- reference PROCESSING revocation blocks both a fresh search and an exact request replay ----
             token = issueDevToken(tenant, principal);
+            HttpResponse<String> revokeReference = send(port, tenant, token, "POST",
+                    "/dev/v1/rights/attestations/" + referenceAttestation + "/revoke",
+                    JSON.writeValueAsString(Map.of("reason", "TEST: revoked reference to prove fail-closed")));
+            assertThat(revokeReference.statusCode()).as(revokeReference.body()).isEqualTo(200);
+            HttpResponse<String> referenceRevokedFresh = send(port, tenant, token, "POST", OPTIMIZATIONS,
+                    JSON.writeValueAsString(request("reference-revoked-" + run, "lin-reference-revoked-" + run,
+                            sourceId, sourceVersion, minBytes("ssim", 0.9), 16, 40, 4)));
+            assertThat(referenceRevokedFresh.statusCode()).as(referenceRevokedFresh.body()).isEqualTo(403);
+            assertThat(referenceRevokedFresh.body()).contains("RIGHTS_REVOKED").contains(referenceArtifactId);
+            HttpResponse<String> replayReferenceRevoked = send(port, tenant, token, "POST", OPTIMIZATIONS,
+                    JSON.writeValueAsString(request));
+            assertThat(replayReferenceRevoked.statusCode()).as(replayReferenceRevoked.body()).isEqualTo(403);
+            assertThat(replayReferenceRevoked.body()).contains("RIGHTS_REVOKED").contains(referenceArtifactId);
+            referenceAttestation = attest(port, tenant, token, referenceArtifactId, referenceArtifactVersion);
+
+            // ---- rights revoked on the exact source: a new search and a replay are both refused ----
             HttpResponse<String> revoke = send(port, tenant, token, "POST", "/dev/v1/rights/attestations/" + attestation + "/revoke",
                     JSON.writeValueAsString(Map.of("reason", "TEST: revoked to prove fail-closed")));
             assertThat(revoke.statusCode()).as(revoke.body()).isEqualTo(200);
@@ -522,6 +579,8 @@ class MediaDevQualityOptimizationIT {
         body.put("lineageId", lineageId);
         body.put("artifactId", artifactId);
         body.put("artifactVersionId", version);
+        body.put("reference", Map.of("artifactId", referenceArtifactId,
+                "artifactVersionId", referenceArtifactVersion, "provenanceRef", "fixture.j19.lossless-reference.v1"));
         body.put("target", target);
         body.put("search", Map.of("crfMin", crfMin, "crfMax", crfMax, "maxAttempts", attempts));
         return body;

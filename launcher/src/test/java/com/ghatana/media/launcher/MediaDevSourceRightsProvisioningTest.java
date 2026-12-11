@@ -86,6 +86,35 @@ class MediaDevSourceRightsProvisioningTest {
     }
 
     @Test
+    void sourceCommandParserAcceptsOnlyTheExactJ18CompositionBundle() {
+        var parsed = MediaDevSourceRightsProvisioningCommand.parse(new String[] {
+                "plan", "--authorization-bundle", "j18-composition-v1",
+                "--region", "local-dev", "--provider-retention", "NONE",
+                "--expires-at", "2099-01-01T01:00:00Z", "--correlation-id", "j18-bundle-parse-1",
+                "--source-artifact-id", "owner-artifact", "--source-version-id", "av1_sourceversion1",
+                "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition",
+                "NOT_APPLICABLE_HUMAN_CONSENT", "--consent-decision-id", "",
+                "--source-clock-evidence-ref", "owner-clock-1", "--provenance-ref", "owner-provenance-1"});
+
+        assertThat(parsed.sourceInputs().authorizationBundleId())
+                .isEqualTo(MediaDevSourceRightsProvisioning.J18_COMPOSITION_BUNDLE_ID);
+        assertThat(parsed.sourceInputs().allowedOperationPurposePairs()).containsExactlyInAnyOrder(
+                new MediaSourceRightsAdministration.OperationPurposePair(
+                        "media.operation-slice.attach-source-asset", "media.project.source-asset.attach"),
+                new MediaSourceRightsAdministration.OperationPurposePair(
+                        "media.operation.action.submit-render", "media.recording.render"));
+        assertThatThrownBy(() -> MediaDevSourceRightsProvisioningCommand.parse(new String[] {
+                "plan", "--authorization-bundle", "arbitrary-bundle-v1",
+                "--region", "local-dev", "--provider-retention", "NONE",
+                "--expires-at", "2099-01-01T01:00:00Z", "--correlation-id", "j18-bundle-parse-2",
+                "--source-artifact-id", "owner-artifact", "--source-version-id", "av1_sourceversion1",
+                "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition",
+                "NOT_APPLICABLE_HUMAN_CONSENT", "--consent-decision-id", "",
+                "--source-clock-evidence-ref", "owner-clock-1", "--provenance-ref", "owner-provenance-1"}))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
     void sourceModePlansAndRegistersAnExactOwnerImageVersionWithExplicitConsentAndWorkspace() {
         Fixture fixture = new Fixture();
         byte[] imageBytes = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3};

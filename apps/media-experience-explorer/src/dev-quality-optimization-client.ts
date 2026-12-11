@@ -25,6 +25,9 @@ export interface DevQualityPort {
   getReport(reportArtifactId: string): Promise<DevQualityHostResponse>;
   getLineage(lineageId: string): Promise<DevQualityHostResponse>;
   undo(lineageId: string, request: unknown): Promise<DevQualityHostResponse>;
+  localChoice(reportArtifactId: string, request: unknown): Promise<DevQualityHostResponse>;
+  applyProject(projectId: string, timelineId: string, clipId: string, request: unknown): Promise<DevQualityHostResponse>;
+  undoProject(projectId: string, timelineId: string, clipId: string, request: unknown): Promise<DevQualityHostResponse>;
 }
 
 export function createDevQualityClient(options: {
@@ -65,5 +68,11 @@ export function createDevQualityClient(options: {
     getReport: (reportArtifactId) => call("GET", `/dev/v1/quality/optimizations/${id(reportArtifactId)}`, undefined),
     getLineage: (lineageId) => call("GET", `/dev/v1/quality/lineages/${id(lineageId)}`, undefined),
     undo: (lineageId, request) => call("POST", `/dev/v1/quality/lineages/${id(lineageId)}/undo`, request),
+    localChoice: (reportArtifactId, request) => call("POST",
+      `/dev/v1/quality/optimizations/${id(reportArtifactId)}/local-choice`, request),
+    applyProject: (projectId, timelineId, clipId, request) => call("POST",
+      `/dev/v1/quality/projects/${id(projectId)}/timelines/${id(timelineId)}/clips/${id(clipId)}/apply`, request),
+    undoProject: (projectId, timelineId, clipId, request) => call("POST",
+      `/dev/v1/quality/projects/${id(projectId)}/timelines/${id(timelineId)}/clips/${id(clipId)}/undo`, request),
   };
 }

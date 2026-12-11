@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
@@ -664,11 +665,18 @@ class MediaDevIssuerHeadlessRestartIT {
                             ? Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
                                     CANONICAL_RENDER_PURPOSE)
                             : Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+                    Set<OperationPurposePair> allowedPairs = renderAllowed
+                            ? Set.of(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                                            MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE),
+                                    new OperationPurposePair(RenderSubmissionSnapshot.OPERATION_REF,
+                                            CANONICAL_RENDER_PURPOSE))
+                            : Set.of(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
                     rights.register(new MediaSourceRightsAdministration.RegisterRequest(
                             tenant, principal, source.artifactId(), source.versionId(), source.sha256(), principal,
                             MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                             MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                            "", allowedOperations, allowedPurposes,
+                            "", allowedOperations, allowedPurposes, allowedPairs,
                             Set.of("local"), Set.of(ProviderDataRetention.NONE),
                             "fixture-clock-evidence-" + run, "fixture:canonical-render-r8",
                             Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run, workspaceId),
@@ -804,18 +812,33 @@ class MediaDevIssuerHeadlessRestartIT {
                     tenant, j18BudgetRequestId)).isZero();
 
             String j18RequestId = "render-j18-canonical-" + run;
-            Map<String, Object> j18Request = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolveJ18(
-                    environment, tenant, principal, j18Project.projectId(), j18RevisionId, j18RequestId);
-            String j18RequestJson = JSON.writeValueAsString(j18Request);
+            JsonNode j18Preparation = runJ18ClientAction(port, tenant, principal, token, run, work,
+                    "prepare", Map.of("projectId", j18Project.projectId(),
+                            "expectedHeadRevisionId", j18RevisionId,
+                            "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
+                            "requestId", j18RequestId, "purposeRef", "purpose-render"));
+            assertThat(j18Preparation.path("outcome").asString()).isEqualTo("PREPARED");
+            JsonNode j18Prepared = j18Preparation.path("preparation");
+            assertThat(j18Prepared.path("requestId").asString()).isEqualTo(j18RequestId);
+            assertThat(j18Prepared.path("effectDigest").asString()).matches("sha256:[a-f0-9]{64}");
+            assertThat(j18Prepared.path("summary").path("timelineRef").path("timelineId").asString())
+                    .isEqualTo("timeline-main");
+            assertThat(j18Prepared.path("summary").path("captionCompanionRequired").asBoolean()).isTrue();
+            JsonNode j18BuiltRequest = runJ18ClientAction(port, tenant, principal, token, run, work,
+                    "build", Map.of("preparation", j18Prepared,
+                            "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
+            assertThat(j18BuiltRequest.path("outcome").asString()).isEqualTo("BUILT");
+            String j18RequestJson = JSON.writeValueAsString(j18BuiltRequest.path("submission"));
             int j18MuxCountBeforeLostAck = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
             // The first J18 submit commits, but its caller drops the response. Recover with the built client and
-            // the same request identity; this must observe the original job without dispatching another render.
+            // the exact SDK-prepared request identity; this must observe the original job without another render.
             postCanonicalRenderAndDropAcknowledgment(port, tenant, token, j18RequestId, j18RequestJson);
             JsonNode j18Acknowledgment = runJ18ClientAction(port, tenant, principal, token, run, work,
                     "submit", Map.of("projectId", j18Project.projectId(),
                             "expectedHeadRevisionId", j18RevisionId,
                             "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
-                            "request", j18Request));
+                            "requestId", j18RequestId, "purposeRef", "purpose-render",
+                            "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
             assertThat(j18Acknowledgment.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
             assertThat(j18Acknowledgment.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
             String j18JobId = j18Acknowledgment.path("logicalJobId").asString();
@@ -986,7 +1009,8 @@ class MediaDevIssuerHeadlessRestartIT {
                     "submit", Map.of("projectId", j18Project.projectId(),
                             "expectedHeadRevisionId", j18RevisionId,
                             "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
-                            "request", j18Request));
+                            "requestId", j18RequestId, "purposeRef", "purpose-render",
+                            "confirmedEffectDigest", j18Prepared.path("effectDigest").asText()));
             assertThat(j18ReplayBody.path("logicalJobId").asString()).isEqualTo(j18JobId);
             assertThat(j18ReplayBody.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
             assertCanonicalSdkDownload(port, tenant, principal, token, acknowledgmentA,

@@ -114,13 +114,15 @@ const devProjectRoutes = [
   { method: "POST", path: /^\/dev\/v1\/simulations$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/simulations/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY bounded quality optimization (J-19) used by the "Quality optimization" page (status, search, cancel,
-  // report reopen, lineage read, undo; no DELETE).
+  // report reopen, explicit local choice, project apply/undo and lineage read/undo; no DELETE).
   { method: "GET", path: /^\/dev\/v1\/quality\/status$/u },
   { method: "POST", path: /^\/dev\/v1\/quality\/optimizations$/u },
   { method: "POST", path: new RegExp(`^/dev/v1/quality/optimizations/${OPAQUE_ID}/cancel$`, "u") },
+  { method: "POST", path: new RegExp(`^/dev/v1/quality/optimizations/${OPAQUE_ID}/local-choice$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/quality/optimizations/${OPAQUE_ID}$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/quality/lineages/${OPAQUE_ID}$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/quality/lineages/${OPAQUE_ID}/undo$`, "u") },
+  { method: "POST", path: new RegExp(`^/dev/v1/quality/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/clips/${OPAQUE_ID}/(apply|undo)$`, "u") },
   // DEV_ONLY tracked region edit (J-11) used by the "Region edit" page (status, lineage, edit, undo; no DELETE).
   { method: "GET", path: /^\/dev\/v1\/region-edits\/status$/u },
   { method: "POST", path: /^\/dev\/v1\/region-edits\/lineages$/u },

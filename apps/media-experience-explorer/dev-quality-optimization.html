@@ -11,7 +11,7 @@
   <body>
     <main class="shell">
       <header><a href="/">← Media Experience Explorer</a><p class="eyebrow">Local development only</p><h1>Quality optimization</h1></header>
-      <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>A bounded search over real FFmpeg encodes of a video you own. Every attempt is decoded and measured (luma SSIM and PSNR) against the decoded source and listed, including the ones that failed. The best attempt that meets your target becomes a new immutable version; if none does, nothing is chosen. Undo restores the previous version exactly. Not a perceptual, rights, approval or production claim.</p></aside>
+      <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>A bounded search over real FFmpeg encodes of an exact source version. Every attempt is decoded and measured (luma SSIM and PSNR) against a separately admitted lossless reference version, with exact presentation instants bound in the report. All attempts are listed, including failures. The optimizer presents one measured candidate when the target is met; only an explicit local choice records SELECT or DECLINE, and neither choice changes a project. Project apply and undo are separate commands. Not a perceptual, rights, approval or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
         <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>

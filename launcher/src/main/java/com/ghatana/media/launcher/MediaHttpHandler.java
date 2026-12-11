@@ -154,6 +154,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevRigRoutes devRig;
     private MediaDevSimulationRoutes devSimulation;
     private MediaDevQualityRoutes devQuality;
+    private MediaDevQualityOptimizationRuntime devQualityRuntime;
     private MediaDevRegionEditRoutes devRegionEdit;
     private MediaDevErasureRoutes devErasure;
     private MediaDevDubRoutes devDub;
@@ -478,9 +479,274 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY bounded quality optimization routes (J-19). */
     MediaHttpHandler withDevQuality(MediaDevQualityOptimizationRuntime qualityRuntime) {
+        this.devQualityRuntime = qualityRuntime;
         this.devQuality = qualityRuntime == null ? null
-                : new MediaDevQualityRoutes(qualityRuntime, runtime, this::simulationRegistrationContext);
+                : new MediaDevQualityRoutes(qualityRuntime, runtime, this::simulationRegistrationContext,
+                        new MediaDevQualityRoutes.ProjectTimelineCommands() {
+                            @Override
+                            public Map<String, Object> apply(HttpExchange exchange, String tenantId, String principalId,
+                                    String projectId, String timelineId, String clipId,
+                                    MediaDevQualityRoutes.ProjectApplyCommand command) {
+                                return applyQualitySuccessor(exchange, tenantId, principalId, projectId, timelineId,
+                                        clipId, command);
+                            }
+
+                            @Override
+                            public Map<String, Object> undo(HttpExchange exchange, String tenantId, String principalId,
+                                    String projectId, String timelineId, String clipId,
+                                    MediaDevQualityRoutes.ProjectUndoCommand command) {
+                                return undoQualitySuccessor(exchange, tenantId, principalId, projectId, timelineId,
+                                        clipId, command);
+                            }
+                        });
         return this;
+    }
+
+    private Map<String, Object> applyQualitySuccessor(HttpExchange exchange, String tenantId, String principalId,
+            String projectId, String timelineId, String clipId, MediaDevQualityRoutes.ProjectApplyCommand command) {
+        if (devProjectTimeline == null || devQualityRuntime == null) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId, projectId,
+                MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+        if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+            runtime.recordDeniedRequest();
+            throw new WorkspaceProducerAuthorityDeniedException();
+        }
+        Revision sourceRevision = devProjectTimeline.revision(tenantId, principalId, projectId,
+                command.expectedHeadRevisionId());
+        TimelineSnapshot timeline = requireTimelineSnapshot(sourceRevision, timelineId);
+        Clip existing = timeline.graph().clips().stream().filter(clip -> clip.clipId().equals(clipId)).findFirst()
+                .orElseThrow(() -> new MediaDevQualityOptimizationRuntime.QualityRefusedException(404,
+                        "QUALITY_APPLY_TARGET_NOT_FOUND", "The exact clip occurrence is not present on this revision"));
+        var inputs = command.inputs();
+        if (!existing.source().artifactId().equals(inputs.original().artifactId())
+                || !existing.source().artifactVersionId().equals(inputs.original().versionId())) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_APPLY_SOURCE_MOVED", "The exact clip occurrence no longer references the selected original version");
+        }
+        Clip replacement = qualityClipWithSource(existing, inputs.candidate());
+        Revision current = devProjectTimeline.currentRevision(tenantId, principalId, projectId);
+        String ownerRequestId = qualityProjectOwnerRequestId("apply", command.requestId(), inputs.localChoice());
+        if (!current.revisionId().equals(command.expectedHeadRevisionId())) {
+            if (!devProjectTimeline.editReceiptEnabled()) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(503,
+                        "QUALITY_APPLY_RECEIPT_UNAVAILABLE",
+                        "Exact apply replay readback is unavailable on this project owner");
+            }
+            Revision recorded;
+            try {
+                recorded = devProjectTimeline.readEditReceipt(tenantId, principalId, projectId, timelineId,
+                        command.expectedHeadRevisionId(), List.of(new PutClip(replacement)), ownerRequestId,
+                        qualityProjectOwnerFingerprintBinding(inputs.localChoice()));
+            } catch (IdempotencyConflictException conflict) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_APPLY_REQUEST_ID_REUSED", "The requestId is already bound to another apply");
+            }
+            if (recorded == null || !recorded.revisionId().equals(current.revisionId())
+                    || !command.expectedHeadRevisionId().equals(current.parentRevisionId())) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_APPLY_HEAD_MOVED", "The project head moved after the exact apply command");
+            }
+            TimelineSnapshot currentTimeline = requireTimelineSnapshot(current, timelineId);
+            Clip currentClip = currentTimeline.graph().clips().stream().filter(clip -> clip.clipId().equals(clipId))
+                    .findFirst().orElseThrow(() -> new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                            "QUALITY_APPLY_TARGET_MOVED", "The exact applied clip occurrence is no longer present"));
+            if (!replacement.equals(currentClip)) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_APPLY_TARGET_MOVED", "The exact applied clip occurrence changed after apply");
+            }
+            // The exact owner receipt proves this command already committed. Reconcile it without new PROCESSING or
+            // source-use admission; a revoked right cannot change the meaning of a no-effect receipt read.
+            return Map.ofEntries(Map.entry("schema", "media.dev.quality-project-apply.v1"),
+                    Map.entry("scope", "DEV_ONLY"), Map.entry("requestId", command.requestId()),
+                    Map.entry("ownerRequestId", ownerRequestId), Map.entry("replayed", true),
+                    Map.entry("projectId", projectId), Map.entry("timelineId", timelineId),
+                    Map.entry("clipId", clipId),
+                    Map.entry("previousRevisionId", command.expectedHeadRevisionId()),
+                    Map.entry("applyRevisionId", recorded.revisionId()),
+                    Map.entry("originalArtifactVersionRef", qualityVersionRef(inputs.original())),
+                    Map.entry("candidateArtifactVersionRef", qualityVersionRef(inputs.candidate())),
+                    Map.entry("reportArtifactVersionRef", qualityVersionRef(inputs.report())),
+                    Map.entry("choiceDigest", inputs.localChoice().get("receiptDigest")));
+        }
+        // This is the single fresh PROCESSING admission point, immediately before the project-owner CAS/replay.
+        inputs = devQualityRuntime.validateProjectApplyChoice(tenantId, principalId, inputs.localChoice());
+        Revision beforeCommit = devProjectTimeline.currentRevision(tenantId, principalId, projectId);
+        if (!beforeCommit.revisionId().equals(current.revisionId())) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_APPLY_HEAD_MOVED",
+                    "The project head changed during apply admission");
+        }
+        requireCurrentTimelineSources(exchange, tenantId, principalId, project,
+                beforeCommit.revisionId(), sourceRevision, timeline, java.util.stream.Stream.of(existing, replacement));
+        try {
+            Revision committed = devProjectTimeline.editTimeline(tenantId, principalId, projectId, timelineId,
+                    command.expectedHeadRevisionId(), List.of(new PutClip(replacement)), ownerRequestId,
+                    qualityProjectOwnerFingerprintBinding(inputs.localChoice()));
+            boolean replayed = !current.revisionId().equals(command.expectedHeadRevisionId())
+                    && current.revisionId().equals(committed.revisionId());
+            return Map.ofEntries(Map.entry("schema", "media.dev.quality-project-apply.v1"),
+                    Map.entry("scope", "DEV_ONLY"), Map.entry("requestId", command.requestId()),
+                    Map.entry("ownerRequestId", ownerRequestId), Map.entry("replayed", replayed),
+                    Map.entry("projectId", projectId), Map.entry("timelineId", timelineId),
+                    Map.entry("clipId", clipId),
+                    Map.entry("previousRevisionId", command.expectedHeadRevisionId()),
+                    Map.entry("applyRevisionId", committed.revisionId()),
+                    Map.entry("originalArtifactVersionRef", qualityVersionRef(inputs.original())),
+                    Map.entry("candidateArtifactVersionRef", qualityVersionRef(inputs.candidate())),
+                    Map.entry("reportArtifactVersionRef", qualityVersionRef(inputs.report())),
+                    Map.entry("choiceDigest", inputs.localChoice().get("receiptDigest")));
+        } catch (RevisionConflictException stale) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_APPLY_HEAD_MOVED",
+                    "The project head changed before the selected candidate could be applied",
+                    Map.of("expectedHeadRevisionId", stale.expectedRevisionId(),
+                            "currentHeadRevisionId", stale.currentHeadRevisionId()));
+        } catch (IdempotencyConflictException conflict) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_APPLY_REQUEST_ID_REUSED",
+                    "The requestId is already bound to a different project edit");
+        }
+    }
+
+    private Map<String, Object> undoQualitySuccessor(HttpExchange exchange, String tenantId, String principalId,
+            String projectId, String timelineId, String clipId, MediaDevQualityRoutes.ProjectUndoCommand command) {
+        if (devProjectTimeline == null || devQualityRuntime == null) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId, projectId,
+                MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+        var inputs = command.inputs();
+        if (!command.expectedHeadRevisionId().equals(command.applyRevisionId())) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_UNDO_APPLY_REVISION_MISMATCH", "Undo must name its exact applied head revision");
+        }
+        Revision prior = devProjectTimeline.revision(tenantId, principalId, projectId, command.previousRevisionId());
+        Revision applied = devProjectTimeline.revision(tenantId, principalId, projectId, command.applyRevisionId());
+        if (!command.previousRevisionId().equals(applied.parentRevisionId())) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_UNDO_REVISION_MISMATCH", "The applied revision is not the direct successor of the named prior revision");
+        }
+        TimelineSnapshot priorTimeline = requireTimelineSnapshot(prior, timelineId);
+        TimelineSnapshot appliedTimeline = requireTimelineSnapshot(applied, timelineId);
+        Clip priorClip = priorTimeline.graph().clips().stream().filter(clip -> clip.clipId().equals(clipId)).findFirst()
+                .orElseThrow(() -> new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_UNDO_TARGET_MISMATCH", "The prior revision does not contain the exact clip occurrence"));
+        Clip appliedClip = appliedTimeline.graph().clips().stream().filter(clip -> clip.clipId().equals(clipId)).findFirst()
+                .orElseThrow(() -> new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_UNDO_TARGET_MISMATCH", "The applied revision does not contain the exact clip occurrence"));
+        if (!priorClip.source().artifactId().equals(inputs.original().artifactId())
+                || !priorClip.source().artifactVersionId().equals(inputs.original().versionId())
+                || !appliedClip.source().artifactId().equals(inputs.candidate().artifactId())
+                || !appliedClip.source().artifactVersionId().equals(inputs.candidate().versionId())
+                || !qualityClipWithSource(priorClip, inputs.candidate()).equals(appliedClip)) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_UNDO_TARGET_MISMATCH", "The apply revision does not contain the exact selected clip replacement");
+        }
+        if (!devProjectTimeline.editReceiptEnabled()) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(503,
+                    "QUALITY_APPLY_RECEIPT_UNAVAILABLE", "Exact apply replay readback is unavailable on this project owner");
+        }
+        String ownerApplyRequestId = qualityProjectOwnerRequestId("apply", command.applyRequestId(), inputs.localChoice());
+        Revision applyReceipt;
+        try {
+            applyReceipt = devProjectTimeline.readEditReceipt(tenantId, principalId, projectId, timelineId,
+                    command.previousRevisionId(), List.of(new PutClip(appliedClip)), ownerApplyRequestId,
+                    qualityProjectOwnerFingerprintBinding(inputs.localChoice()));
+        } catch (IdempotencyConflictException conflict) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_APPLY_RECEIPT_MISMATCH", "The apply requestId is bound to a different project edit");
+        }
+        if (applyReceipt == null || !applyReceipt.revisionId().equals(command.applyRevisionId())) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_APPLY_RECEIPT_MISMATCH", "The exact apply request receipt does not match the named revision");
+        }
+        Revision current = devProjectTimeline.currentRevision(tenantId, principalId, projectId);
+        if (!current.revisionId().equals(command.applyRevisionId())) {
+            boolean exactUndoReplay = command.applyRevisionId().equals(current.parentRevisionId())
+                    && current.timelines().stream().map(TimelineSnapshot::graph).toList()
+                    .equals(prior.timelines().stream().map(TimelineSnapshot::graph).toList());
+            if (!exactUndoReplay) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                        "QUALITY_UNDO_HEAD_MOVED", "The project head moved beyond the exact apply or its restore");
+            }
+            // The project owner must confirm the same restore request receipt below. Reconciliation is a read/replay
+            // with no new source use, so later source or PROCESSING revocations do not change the completed result.
+        } else {
+            // Undo needs current authority for the restored original, while allowing a revoked candidate to be removed.
+            inputs = devQualityRuntime.validateProjectUndoChoice(tenantId, principalId, inputs.localChoice());
+            Revision beforeCommit = devProjectTimeline.currentRevision(tenantId, principalId, projectId);
+            if (!beforeCommit.revisionId().equals(current.revisionId())) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_UNDO_HEAD_MOVED",
+                        "The project head changed during undo admission");
+            }
+        }
+        String ownerUndoRequestId = qualityProjectOwnerRequestId("undo", command.requestId(), inputs.localChoice());
+        try {
+            Revision restored = devProjectTimeline.restoreRevision(tenantId, principalId, projectId,
+                    command.expectedHeadRevisionId(), command.previousRevisionId(), ownerUndoRequestId,
+                    qualityProjectOwnerFingerprintBinding(inputs.localChoice()),
+                    target -> target.timelines().forEach(targetTimeline -> requireCurrentTimelineSources(
+                            exchange, tenantId, principalId, project, command.expectedHeadRevisionId(), target,
+                            targetTimeline, targetTimeline.graph().clips().stream())));
+            boolean replayed = !current.revisionId().equals(command.expectedHeadRevisionId())
+                    && current.revisionId().equals(restored.revisionId());
+            return Map.ofEntries(Map.entry("schema", "media.dev.quality-project-undo.v1"),
+                    Map.entry("scope", "DEV_ONLY"), Map.entry("requestId", command.requestId()),
+                    Map.entry("ownerRequestId", ownerUndoRequestId), Map.entry("replayed", replayed),
+                    Map.entry("projectId", projectId), Map.entry("timelineId", timelineId),
+                    Map.entry("clipId", clipId), Map.entry("applyRevisionId", command.applyRevisionId()),
+                    Map.entry("restoredRevisionId", restored.revisionId()),
+                    Map.entry("previousRevisionId", command.previousRevisionId()),
+                    Map.entry("applyOwnerRequestId", ownerApplyRequestId),
+                    Map.entry("originalArtifactVersionRef", qualityVersionRef(inputs.original())),
+                    Map.entry("candidateArtifactVersionRef", qualityVersionRef(inputs.candidate())),
+                    Map.entry("reportArtifactVersionRef", qualityVersionRef(inputs.report())));
+        } catch (RevisionConflictException stale) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_UNDO_HEAD_MOVED",
+                    "The project head changed after apply; exact undo was not performed",
+                    Map.of("expectedHeadRevisionId", stale.expectedRevisionId(),
+                            "currentHeadRevisionId", stale.currentHeadRevisionId()));
+        } catch (IdempotencyConflictException conflict) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409, "QUALITY_UNDO_REQUEST_ID_REUSED",
+                    "The undo requestId is already bound to a different project restore");
+        }
+    }
+
+    private static Clip qualityClipWithSource(Clip clip, MediaArtifact candidate) {
+        return new Clip(clip.clipId(), clip.sceneId(), clip.trackId(),
+                new SourceVersion(candidate.artifactId(), candidate.versionId()), clip.sourceIn(), clip.sourceOut(),
+                clip.storyStart(), clip.storyDuration(), clip.videoSourceProvenance(),
+                clip.registeredCreditSource(), clip.fileNarrationSource());
+    }
+
+    private static Map<String, Object> qualityVersionRef(MediaArtifact artifact) {
+        return Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                "sha256", artifact.sha256());
+    }
+
+    /** Stable timeline-owner request identity; the exact choice digest is bound separately in its receipt fingerprint. */
+    private static String qualityProjectOwnerRequestId(String operation, String callerRequestId,
+                                                       Map<String, Object> localChoice) {
+        Object rawDigest = localChoice.get("receiptDigest");
+        if (callerRequestId == null || !callerRequestId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(422,
+                    "QUALITY_PARAMETER_OUT_OF_RANGE", "requestId must be a bounded opaque identifier");
+        }
+        if (!(rawDigest instanceof String digest) || !digest.matches("[0-9a-f]{64}")) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_CHOICE_RECEIPT_MISMATCH", "The local choice digest is missing");
+        }
+        String binding = operation + "\u0000" + callerRequestId;
+        return "quality-" + operation + "-" + MediaDevProjectRenderRuntime.sha256Hex(
+                binding.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String qualityProjectOwnerFingerprintBinding(Map<String, Object> localChoice) {
+        Object rawDigest = localChoice.get("receiptDigest");
+        if (!(rawDigest instanceof String digest) || !digest.matches("[0-9a-f]{64}")) {
+            throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(409,
+                    "QUALITY_CHOICE_RECEIPT_MISMATCH", "The local choice digest is missing");
+        }
+        return digest;
     }
 
     /** Installs the optional DEV_ONLY rights-checked reference-conditioned scene routes (J-10). */
@@ -808,6 +1074,9 @@ public final class MediaHttpHandler implements HttpHandler {
                     "Current job reconciliation authority could not be verified");
         } catch (FeedException failure) {
             nativeLifecycleFailure(exchange, failure);
+        } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure failure) {
+            error(exchange, 422, failure.errorCode(),
+                    "Exact J18 render plan is unavailable for this project revision");
         } catch (SecurityException failure) {
             runtime.recordDeniedRequest();
             error(exchange, 403, "TENANT_FORBIDDEN", "Request tenant is not permitted");
@@ -1396,7 +1665,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 String requestId = requiredString(body.get("requestId"), "requestId");
                 String projectId = decodePathSegment(editReceipt.group(1));
                 String timelineId = decodePathSegment(editReceipt.group(2));
-                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                Project editProject = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
                         projectId,
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
                 List<Edit> edits = toTimelineEdits(body.get("edits"));
@@ -1413,7 +1682,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     Revision sourceRevision = devProjectTimeline.revision(
                             tenantId, principalId, projectId, expectedHead);
                     TimelineSnapshot sourceTimeline = requireTimelineSnapshot(sourceRevision, timelineId);
-                    requireCurrentTimelineSources(exchange, tenantId, principalId, project, expectedHead,
+                    requireCurrentTimelineSources(exchange, tenantId, principalId, editProject, expectedHead,
                             sourceRevision, sourceTimeline, putClips.stream());
                 }
                 Map<String, Object> observation = new LinkedHashMap<>(Map.of("scope", "DEV_ONLY", "requestId", requestId));
@@ -1446,7 +1715,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 List<Edit> edits = toTimelineEdits(body.get("edits"));
                 String projectId = decodePathSegment(timelineEdits.group(1));
                 String timelineId = decodePathSegment(timelineEdits.group(2));
-                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                Project revisionProject = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
                         projectId,
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 List<Clip> putClips = edits.stream().filter(PutClip.class::isInstance)
@@ -1461,7 +1730,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     Revision sourceRevision = devProjectTimeline.revision(
                             tenantId, principalId, projectId, expectedHead);
                     TimelineSnapshot sourceTimeline = requireTimelineSnapshot(sourceRevision, timelineId);
-                    requireCurrentTimelineSources(exchange, tenantId, principalId, project, expectedHead,
+                    requireCurrentTimelineSources(exchange, tenantId, principalId, revisionProject, expectedHead,
                             sourceRevision, sourceTimeline, putClips.stream());
                 }
                 Revision revision = devProjectTimeline.editTimeline(tenantId, principalId,
@@ -1575,11 +1844,22 @@ public final class MediaHttpHandler implements HttpHandler {
             Matcher revision = Pattern.compile("^/dev/v1/projects/([^/]+)/revisions/([^/]+)$").matcher(path);
             if (revision.matches()) {
                 if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
-                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
-                        decodePathSegment(revision.group(1)),
+                String projectId = decodePathSegment(revision.group(1));
+                Project revisionProject = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId,
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
-                json(exchange, 200, Map.of("revision", devRevisionView(devProjectTimeline.revision(tenantId, principalId,
-                        decodePathSegment(revision.group(1)), decodePathSegment(revision.group(2)))),
+                String revisionId = decodePathSegment(revision.group(2));
+                J18RenderPreparationQuery preparationQuery = j18RenderPreparationQuery(exchange);
+                if (preparationQuery != null) {
+                    privateNoStore(exchange);
+                    Map<String, Object> preparation = j18RenderPreparation(
+                            authenticated, revisionProject, revisionId, preparationQuery);
+                    json(exchange, 200, Map.of("scope", "DEV_ONLY", "renderPreparation", preparation));
+                    return;
+                }
+                rejectQuery(exchange);
+                json(exchange, 200, Map.of("revision", devRevisionView(
+                        devProjectTimeline.revision(tenantId, principalId, projectId, revisionId)),
                         "scope", "DEV_ONLY"));
                 return;
             }
@@ -3101,6 +3381,146 @@ public final class MediaHttpHandler implements HttpHandler {
             }
         }
     }
+
+    /** Strict opt-in selector for a read-only J18 owner-resolved render preparation. */
+    private static J18RenderPreparationQuery j18RenderPreparationQuery(HttpExchange exchange) {
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query == null || query.isEmpty()) return null;
+        if (query.length() > 2_048) throw new IllegalArgumentException("render preparation query is too long");
+        Map<String, String> values = new java.util.HashMap<>();
+        for (String part : query.split("&", -1)) {
+            if (part.isEmpty()) throw new IllegalArgumentException("render preparation query contains an empty parameter");
+            int separator = part.indexOf('=');
+            if (separator <= 0 || separator == part.length() - 1) {
+                throw new IllegalArgumentException("render preparation query parameters must have values");
+            }
+            String name = decodeOpaqueQueryValue(part.substring(0, separator));
+            String value = decodeOpaqueQueryValue(part.substring(separator + 1));
+            if (!Set.of("prepareRender", "requestId", "purposeRef").contains(name)
+                    || values.putIfAbsent(name, value) != null) {
+                throw new IllegalArgumentException("render preparation query contains an unsupported or repeated parameter");
+            }
+        }
+        if (!"j18".equals(values.get("prepareRender"))
+                || values.size() != 3
+                || !values.get("requestId").matches("^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$")) {
+            throw new IllegalArgumentException("J18 render preparation requires prepareRender=j18 and one valid requestId");
+        }
+        String purposeRef = values.get("purposeRef");
+        if (purposeRef == null || purposeRef.isBlank() || purposeRef.length() > 256
+                || !purposeRef.equals(purposeRef.strip()) || purposeRef.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("purposeRef must be canonical and at most 256 characters");
+        }
+        return new J18RenderPreparationQuery(values.get("requestId"), purposeRef);
+    }
+
+    /**
+     * Prepares only exact owner-backed fields. The returned effect digest requires a later explicit user
+     * confirmation and is re-derived by the canonical submit owner before admission.
+     */
+    private Map<String, Object> j18RenderPreparation(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            Project authorizedProject,
+            String revisionId,
+            J18RenderPreparationQuery query) {
+        var requestedRevision = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(
+                authenticated.tenantId(), authorizedProject.projectId(), revisionId);
+        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                requestedRevision, authenticated, devProjectTimeline,
+                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+        if (!authorizedProject.workspaceId().equals(owner.workspaceId())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+
+        Map<String, Object> direct = new LinkedHashMap<>();
+        direct.put("exactTargetRefs", List.of(owner.expectedExactTargetRef()));
+        direct.put("admittedOperationRef", "media.operation.action.submit-render");
+        direct.put("explicitConfirmation", Map.of(
+                "confirmed", true,
+                "targetRef", Map.of(
+                        "objectType", "media.domain.resolved-plan",
+                        "identity", owner.expectedExactTargetRef().get("identity")),
+                "effectDigest", "sha256:" + "0".repeat(64)));
+        direct.put("sourceSnapshot", owner.expectedSourceSnapshotValue());
+        direct.put("renderProfileRef", owner.profile().version().profileRef());
+        direct.put("destinationOptions", List.of());
+
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("operationRef", "media.operation.job.submit.v1");
+        request.put("operationVersion", 1);
+        request.put("capabilityRef", "media.job.submit");
+        request.put("targetOperationRef", "media.operation.action.submit-render");
+        request.put("targetOperationVersion", 1);
+        request.put("directRequestFields", direct);
+        request.put("parameters", Map.of());
+        request.put("requestId", query.requestId());
+        request.put("typedInputs", List.of());
+        request.put("profile", owner.expectedProfileValue());
+        request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
+        request.put("deadline", Map.of("maximumDurationMs", 60_000));
+        Map<String, Object> resourceBudget = Map.of(
+                "maximumInputBytes", 268_435_456L,
+                "maximumOutputBytes", 1_073_741_824L,
+                "maximumAttempts", 1,
+                "maximumCostUnits", 0);
+        request.put("resourceBudget", resourceBudget);
+        request.put("purpose", "media.recording.render");
+        request.put("purposeRef", query.purposeRef());
+
+        List<Map<String, Object>> companions = owner.requiredCompanionArtifacts().stream()
+                .map(com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact::toJsonValue)
+                .toList();
+        String immutableInputFingerprint = MediaRuntime.canonicalRenderImmutableInputFingerprint(
+                request, direct, authenticated, companions);
+        String effectDigest = MediaRuntime.canonicalRenderEffectDigest(
+                authenticated, query.requestId(), owner.planVersion(), immutableInputFingerprint);
+        direct.put("explicitConfirmation", Map.of(
+                "confirmed", true,
+                "targetRef", Map.of(
+                        "objectType", "media.domain.resolved-plan",
+                        "identity", owner.expectedExactTargetRef().get("identity")),
+                "effectDigest", effectDigest));
+
+        var timeline = owner.plan().timelineSnapshot();
+        Map<String, Object> timelineRef = Map.of(
+                "tenantId", authenticated.tenantId(),
+                "projectId", authorizedProject.projectId(),
+                "timelineId", timeline.graph().timelineId(),
+                "semanticVersionId", timeline.semanticVersionId());
+        Map<String, Object> summary = Map.of(
+                "timelineRef", timelineRef,
+                "sourceSnapshotDigest", owner.sourceSnapshot().snapshotDigest(),
+                "sourceCount", owner.sourceSnapshot().artifactVersionRefs().size(),
+                "durationFrames", owner.plan().finalDurationFrames(),
+                "frameRateNumerator", 25,
+                "frameRateDenominator", 1,
+                "captionCompanionRequired", !companions.isEmpty());
+        Map<String, Object> prepared = new LinkedHashMap<>();
+        prepared.put("schemaVersion", "media.canonical-render-preparation.j18.v1");
+        prepared.put("authenticatedContext", Map.of(
+                "tenantId", authenticated.tenantId(), "principalId", authenticated.principalId()));
+        prepared.put("projectRevisionRef", Map.of(
+                "tenantId", authorizedProject.tenantId(),
+                "projectId", authorizedProject.projectId(),
+                "revisionId", revisionId));
+        prepared.put("requestId", query.requestId());
+        prepared.put("resolvedPlan", Map.of(
+                "planId", owner.planVersion().planId(),
+                "fingerprint", owner.planVersion().fingerprint()));
+        prepared.put("sourceSnapshot", owner.expectedSourceSnapshotValue());
+        prepared.put("profile", owner.expectedProfileValue());
+        prepared.put("deadline", request.get("deadline"));
+        prepared.put("resourceBudget", resourceBudget);
+        prepared.put("purpose", request.get("purpose"));
+        prepared.put("purposeRef", query.purposeRef());
+        prepared.put("requiredCompanionArtifacts", companions);
+        prepared.put("immutableInputFingerprint", immutableInputFingerprint);
+        prepared.put("effectDigest", effectDigest);
+        prepared.put("summary", summary);
+        return Map.copyOf(prepared);
+    }
+
+    private record J18RenderPreparationQuery(String requestId, String purposeRef) { }
 
     /** Parses only the two PDP-1 list parameters; duplicate, malformed, and trusted-context overrides fail closed. */
     private static ProjectListQueryParameters projectListQuery(HttpExchange exchange) {

@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
 import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.security.identity.PrincipalIdentity;
@@ -389,7 +390,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                                            String sourceVersion, boolean lock) throws SQLException {
         String sql = """
                 SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,human_consent_disposition,
-                       consent_decision_id,allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
+                       consent_decision_id,allowed_operations_csv,allowed_purposes_csv,
+                       allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at
                   FROM media_source_records
@@ -417,6 +419,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 && record.sourceSha256().equals(request.sourceSha256())
                 && record.allowedOperations().contains(request.operation().toLowerCase(java.util.Locale.ROOT))
                 && record.allowedPurposes().contains(request.purpose().toLowerCase(java.util.Locale.ROOT))
+                && record.allowedOperationPurposePairs().contains(
+                        new OperationPurposePair(request.operation(), request.purpose()))
                 && (record.allowedRegions().contains("*")
                         || record.allowedRegions().contains(
                                 request.processingRegion().toLowerCase(java.util.Locale.ROOT)))

@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,7 +70,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 request.tenantId(), request.artifactId(), request.sourceVersion(), request.sourceSha256(),
                 authenticated.principalId(), request.sourceOwnerId(), request.sourceKind(),
                 request.humanConsentDisposition(), request.consentDecisionId(),
-                request.allowedOperations(), request.allowedPurposes(), request.allowedRegions(),
+                request.allowedOperations(), request.allowedPurposes(), request.allowedOperationPurposePairs(),
+                request.allowedRegions(),
                 request.allowedProviderRetentions(), request.sourceClockEvidenceRef(),
                 request.provenanceRef(), authenticated.principalId(), registeredAt,
                 request.expiresAt(), 0L, null, request.sourceWorkspaceId());
@@ -77,10 +79,11 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 INSERT INTO media_source_records
                     (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,source_workspace_id,
                      source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
-                     allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
+                     allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
+                     allowed_provider_retentions_csv,
                      source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
                      revocation_epoch,revoked_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
                 """;
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -101,7 +104,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         ensureOpen();
         String sql = """
                 SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,human_consent_disposition,
-                       consent_decision_id,allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
+                       consent_decision_id,allowed_operations_csv,allowed_purposes_csv,
+                       allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at
                   FROM media_source_records
@@ -127,7 +131,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         String sql = """
                 SELECT source_version,source_sha256,principal_id,source_owner_id,source_kind,
                        source_workspace_id,human_consent_disposition,consent_decision_id,allowed_operations_csv,
-                       allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
+                       allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
+                       allowed_provider_retentions_csv,
                        source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
                        expires_at,revocation_epoch,revoked_at
                   FROM media_source_records
@@ -172,7 +177,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 try (PreparedStatement select = connection.prepareStatement("""
                         SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,
                                human_consent_disposition,consent_decision_id,allowed_operations_csv,
-                               allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
+                               allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
+                               allowed_provider_retentions_csv,
                                source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
                                expires_at,revocation_epoch,revoked_at
                           FROM media_source_records
@@ -223,7 +229,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                         current.tenantId(), current.artifactId(), current.sourceVersion(),
                         current.sourceSha256(), current.principalId(), current.sourceOwnerId(),
                         current.sourceKind(), current.humanConsentDisposition(), current.consentDecisionId(),
-                        current.allowedOperations(), current.allowedPurposes(), current.allowedRegions(),
+                        current.allowedOperations(), current.allowedPurposes(),
+                        current.allowedOperationPurposePairs(), current.allowedRegions(),
                         current.allowedProviderRetentions(), current.sourceClockEvidenceRef(),
                         current.provenanceRef(), current.registeredBy(), current.registeredAt(),
                         current.expiresAt(), current.revocationEpoch() + 1, Instant.ofEpochMilli(now),
@@ -286,20 +293,23 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         statement.setString(10, record.consentDecisionId());
         statement.setString(11, csv(record.allowedOperations()));
         statement.setString(12, csv(record.allowedPurposes()));
-        statement.setString(13, csv(record.allowedRegions()));
-        statement.setString(14, retentions(record.allowedProviderRetentions()));
-        statement.setString(15, record.sourceClockEvidenceRef());
-        statement.setString(16, record.provenanceRef());
-        statement.setString(17, record.registeredBy());
-        statement.setLong(18, record.registeredAt().toEpochMilli());
-        statement.setLong(19, record.expiresAt().toEpochMilli());
-        statement.setLong(20, record.revocationEpoch());
+        statement.setString(13, pairCsv(record.allowedOperationPurposePairs()));
+        statement.setString(14, csv(record.allowedRegions()));
+        statement.setString(15, retentions(record.allowedProviderRetentions()));
+        statement.setString(16, record.sourceClockEvidenceRef());
+        statement.setString(17, record.provenanceRef());
+        statement.setString(18, record.registeredBy());
+        statement.setLong(19, record.registeredAt().toEpochMilli());
+        statement.setLong(20, record.expiresAt().toEpochMilli());
+        statement.setLong(21, record.revocationEpoch());
     }
 
     static SourceRecord readRecord(ResultSet row, String tenantId, String artifactId, String sourceVersion)
             throws SQLException {
         long revoked = row.getLong("revoked_at");
         Instant revokedAt = row.wasNull() ? null : Instant.ofEpochMilli(revoked);
+        Set<String> operations = csvSet(row.getString("allowed_operations_csv"));
+        Set<String> purposes = csvSet(row.getString("allowed_purposes_csv"));
         return new SourceRecord(
                 tenantId, artifactId, sourceVersion,
                 row.getString("source_sha256"),
@@ -308,8 +318,9 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 SourceKind.valueOf(row.getString("source_kind")),
                 HumanConsentDisposition.valueOf(row.getString("human_consent_disposition")),
                 row.getString("consent_decision_id"),
-                csvSet(row.getString("allowed_operations_csv")),
-                csvSet(row.getString("allowed_purposes_csv")),
+                operations,
+                purposes,
+                pairSet(row.getString("allowed_operation_purpose_pairs_csv"), operations, purposes),
                 csvSet(row.getString("allowed_regions_csv")),
                 retentionSet(row.getString("allowed_provider_retentions_csv")),
                 row.getString("source_clock_evidence_ref"),
@@ -324,6 +335,37 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
 
     private static String csv(Set<String> values) {
         return String.join(",", values);
+    }
+
+    private static String pairCsv(Set<OperationPurposePair> pairs) {
+        return "PAIR_V1:" + pairs.stream()
+                .sorted(java.util.Comparator.comparing(OperationPurposePair::operation)
+                        .thenComparing(OperationPurposePair::purpose))
+                .map(pair -> pair.operation() + "=" + pair.purpose())
+                .collect(java.util.stream.Collectors.joining(","));
+    }
+
+    private static Set<OperationPurposePair> pairSet(
+            String value, Set<String> operations, Set<String> purposes) {
+        if ("LEGACY_CARTESIAN_V1".equals(value)) {
+            LinkedHashSet<OperationPurposePair> legacy = new LinkedHashSet<>();
+            for (String operation : operations) {
+                for (String purpose : purposes) legacy.add(new OperationPurposePair(operation, purpose));
+            }
+            return Set.copyOf(legacy);
+        }
+        if (value == null || !value.startsWith("PAIR_V1:") || value.length() == "PAIR_V1:".length()) {
+            throw new IllegalStateException("Stored source operation-purpose scope has an unsupported version");
+        }
+        LinkedHashSet<OperationPurposePair> pairs = new LinkedHashSet<>();
+        for (String entry : value.substring("PAIR_V1:".length()).split(",", -1)) {
+            int separator = entry.indexOf('=');
+            if (separator < 1 || separator != entry.lastIndexOf('=')) {
+                throw new IllegalStateException("Stored source operation-purpose scope is malformed");
+            }
+            pairs.add(new OperationPurposePair(entry.substring(0, separator), entry.substring(separator + 1)));
+        }
+        return Set.copyOf(pairs);
     }
 
     private static String retentions(Set<ProviderDataRetention> values) {

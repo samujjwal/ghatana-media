@@ -3,6 +3,10 @@ import { DevQualityHostError, type DevQualityHostResponse, type DevQualityPort }
 
 type Json = Record<string, unknown>;
 type Phase = "idle" | "running" | "failed";
+type ProjectApplyState = Json & {
+  projectId: string; timelineId: string; clipId: string; requestId: string;
+  applyRevisionId: string; previousRevisionId: string;
+};
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -46,11 +50,16 @@ export function readQualityUndo(
 
 export function readOptimization(value: unknown, request: {
   requestId: string; artifactId: string; artifactVersionId: string;
+  reference: { artifactId: string; artifactVersionId: string; provenanceRef: string };
   target: { type: string; metric: string; minQuality?: number; maxBytes?: number };
 }): Json {
   const body = asRecord(value);
   const report = asRecord(body.report);
   const source = asRecord(report.source);
+  const reference = asRecord(report.reference);
+  const objective = asRecord(report.objective);
+  const objectiveSource = asRecord(objective.source);
+  const objectiveReference = asRecord(objective.reference);
   const targetMatches = (value: unknown): boolean => {
     const target = asRecord(value);
     return target.type === request.target.type && target.metric === request.target.metric &&
@@ -62,12 +71,26 @@ export function readOptimization(value: unknown, request: {
   };
   if (body.scope !== "DEV_ONLY" || report.outcome !== body.outcome || !targetMatches(report.target)
       || source.artifactId !== request.artifactId || source.artifactVersionId !== request.artifactVersionId
-      || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)) return refuse();
+      || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)
+      || reference.artifactId !== request.reference.artifactId
+      || reference.artifactVersionId !== request.reference.artifactVersionId
+      || reference.provenanceRef !== request.reference.provenanceRef
+      || objectiveSource.artifactId !== request.artifactId
+      || objectiveSource.artifactVersionId !== request.artifactVersionId
+      || objectiveReference.artifactId !== request.reference.artifactId
+      || objectiveReference.artifactVersionId !== request.reference.artifactVersionId
+      || typeof report.objectiveSha256 !== "string" || !SHA256.test(report.objectiveSha256)
+      || typeof asRecord(report.presentationClock).exactPresentationInstantsSha256 !== "string"
+      || !Array.isArray(asRecord(report.presentationClock).exactPresentationInstants)
+      || asRecord(report.originalMeasurement).metric !== request.target.metric
+      || asRecord(report.originalMeasurement).status !== "OBSERVED"
+      || asRecord(report.originalMeasurement).currentness !== "CURRENT") return refuse();
   if (body.outcome === "ABSTAINED") {
     if (report.chosenAttempt !== null || body.chosen !== null) return refuse();
     return body;
   }
   const chosen = asRecord(body.chosen);
+  const candidate = asRecord(report.candidateArtifactVersionRef);
   const lineage = asRecord(chosen.lineage);
   const chosenSource = asRecord(lineage.source);
   const optimization = asRecord(lineage.optimization);
@@ -85,6 +108,8 @@ export function readOptimization(value: unknown, request: {
   if (body.outcome !== "SELECTED" || typeof report.chosenAttempt !== "number"
       || lineage.requestId !== request.requestId || chosenSource.artifactId !== request.artifactId
       || chosenSource.artifactVersionId !== request.artifactVersionId || chosenSource.sha256 !== source.sha256
+      || candidate.artifactId !== chosen.artifactId || candidate.artifactVersionId !== chosen.artifactVersionId
+      || candidate.sha256 !== chosen.sha256
       || optimization.attempt !== report.chosenAttempt || !targetMatches(optimization.target)
       || attempts.length !== 1 || attempt?.feasible !== true || bytes !== chosen.sizeBytes || !withinTarget
       || typeof chosen.sha256 !== "string" || !SHA256.test(chosen.sha256) || lineage.resultSha256 !== chosen.sha256) {
@@ -93,7 +118,101 @@ export function readOptimization(value: unknown, request: {
   return body;
 }
 
+/** Exact observed paired row for the submitted source and optimizer-produced candidate against one reference. */
+export function readPairedQualityMetricResults(reportValue: unknown, chosenValue: unknown): Json[] {
+  const report = asRecord(reportValue);
+  const chosen = asRecord(chosenValue);
+  const source = asRecord(report.source);
+  const reference = asRecord(report.reference);
+  const clock = asRecord(report.presentationClock);
+  const originalMeasurement = asRecord(report.originalMeasurement);
+  const chosenAttempt = report.chosenAttempt;
+  const attempt = asList(report.attempts).find((row) => row.attempt === chosenAttempt);
+  const metric = typeof originalMeasurement.metric === "string" ? originalMeasurement.metric : "";
+  const originalRawValue = metric === "ssim" ? originalMeasurement.meanSsimY
+    : metric === "psnr" ? originalMeasurement.globalPsnrY : undefined;
+  if (!metric || !attempt || attempt.qualityMetric !== metric || typeof attempt.qualityValue !== "number"
+    || typeof originalRawValue !== "number" || typeof chosen.artifactId !== "string"
+    || typeof chosen.artifactVersionId !== "string" || typeof chosen.sha256 !== "string") {
+    throw new DevQualityHostError("INVALID_RESPONSE", 0, "The exact paired source and candidate measurements are unavailable.");
+  }
+  const metricRef = `media.quality.metric.${metric}.luma.v1`;
+  return [{
+    metricRef,
+    metric,
+    scope: "LUMA_FRAME_SEQUENCE",
+    comparability: "SAME_DECLARED_SCOPE",
+    status: "OBSERVED",
+    currentness: "CURRENT",
+    methodRef: "media.dev.quality-measurement.luma.v1",
+    methodVersion: "1",
+    referenceArtifactVersionRef: {
+      artifactId: reference.artifactId, artifactVersionId: reference.artifactVersionId, sha256: reference.sha256,
+    },
+    objectiveSha256: report.objectiveSha256,
+    presentationClock: clock,
+    originalArtifactVersionRef: {
+      artifactId: source.artifactId, artifactVersionId: source.artifactVersionId, sha256: source.sha256,
+    },
+    candidateArtifactVersionRef: {
+      artifactId: chosen.artifactId, artifactVersionId: chosen.artifactVersionId, sha256: chosen.sha256,
+    },
+    original: { rawValue: originalRawValue, status: "OBSERVED", currentness: "CURRENT" },
+    candidate: { rawValue: attempt.qualityValue, status: "OBSERVED", currentness: "CURRENT" },
+  }];
+}
+
 const newRequestId = (): string => `opt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+export type FrozenProjectCommand<T> = {
+  readonly key: string;
+  readonly request: T;
+  /** True once any response failed to prove whether this owner command took effect. */
+  readonly outcomeUnknown: boolean;
+};
+export type ProjectCommandOperation = "apply" | "undo";
+
+export function canRecordLocalChoice(
+  choiceLocked: boolean, choiceInFlight: boolean, pendingProjectCommand: ProjectCommandOperation | null,
+): boolean {
+  return !choiceLocked && !choiceInFlight && pendingProjectCommand === null;
+}
+
+export function canRetryProjectCommand(
+  pendingProjectCommand: ProjectCommandOperation | null, requestedOperation: ProjectCommandOperation,
+): boolean {
+  return pendingProjectCommand === null || pendingProjectCommand === requestedOperation;
+}
+
+/** A typed 4xx can prove no effect for a first request; it cannot resolve an earlier unknown attempt. */
+export function isDefinitiveProjectNoEffectRejection(error: unknown): boolean {
+  return error instanceof DevQualityHostError && error.code !== "OUTCOME_UNKNOWN"
+    && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status);
+}
+
+/** Preserve the exact owner request whenever a previous response left its effect uncertain. */
+export function transitionProjectCommandFailure<T>(
+  current: FrozenProjectCommand<T>, error: unknown,
+): { readonly attempt: FrozenProjectCommand<T> | null; readonly definitiveNoEffect: boolean } {
+  if (current.outcomeUnknown) return { attempt: current, definitiveNoEffect: false };
+  if (isDefinitiveProjectNoEffectRejection(error)) {
+    return { attempt: null, definitiveNoEffect: true };
+  }
+  return { attempt: { ...current, outcomeUnknown: true }, definitiveNoEffect: false };
+}
+
+/** Keep the exact owner request across an unknown acknowledgment; changed command identity gets a new request. */
+export function freezeProjectCommand<T>(
+  current: FrozenProjectCommand<T> | null,
+  key: string,
+  prefix: "quality-apply-" | "quality-undo-",
+  build: (requestId: string) => T,
+  requestIdFactory: () => string = newRequestId,
+): FrozenProjectCommand<T> {
+  if (current?.key === key) return current;
+  const requestId = `${prefix}${requestIdFactory()}`;
+  return { key, request: build(requestId), outcomeUnknown: false };
+}
 
 /**
  * The DEV_ONLY bounded quality optimization panel. It shows exactly what the host measured: every attempt (including the
@@ -105,6 +224,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const [lineageId, setLineageId] = React.useState("");
   const [artifactId, setArtifactId] = React.useState("");
   const [versionId, setVersionId] = React.useState("");
+  const [referenceArtifactId, setReferenceArtifactId] = React.useState("");
+  const [referenceVersionId, setReferenceVersionId] = React.useState("");
+  const [referenceProvenanceRef, setReferenceProvenanceRef] = React.useState("");
   const [goal, setGoal] = React.useState("MIN_BYTES_AT_QUALITY");
   const [metric, setMetric] = React.useState("ssim");
   const [threshold, setThreshold] = React.useState("0.90");
@@ -118,11 +240,35 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const [result, setResult] = React.useState<Json | null>(null);
   const [lineage, setLineage] = React.useState<Json | null>(null);
   const [undoNote, setUndoNote] = React.useState("");
+  const [choiceReceipt, setChoiceReceipt] = React.useState<Json | null>(null);
+  const [choiceBusy, setChoiceBusy] = React.useState(false);
+  const [choiceLockedForSession, setChoiceLockedForSession] = React.useState(false);
+  const [projectBusy, setProjectBusy] = React.useState(false);
+  const [pendingProjectCommand, setPendingProjectCommand] = React.useState<ProjectCommandOperation | null>(null);
+  const [projectId, setProjectId] = React.useState("");
+  const [timelineId, setTimelineId] = React.useState("");
+  const [clipId, setClipId] = React.useState("");
+  const [expectedProjectHead, setExpectedProjectHead] = React.useState("");
+  const [projectApply, setProjectApply] = React.useState<ProjectApplyState | null>(null);
+  const [projectNote, setProjectNote] = React.useState("");
   const [bounds, setBounds] = React.useState<Json | null>(null);
   const resultTitle = React.useRef<HTMLHeadingElement>(null);
   const lineageTitle = React.useRef<HTMLHeadingElement>(null);
 
   const undoAttempt = React.useRef<{ key: string; requestId: string } | null>(null);
+  const projectApplyAttempt = React.useRef<FrozenProjectCommand<{
+    projectId: string; timelineId: string; clipId: string;
+    body: { requestId: string; expectedHeadRevisionId: string; choiceReceipt: Json };
+  }> | null>(null);
+  const projectUndoAttempt = React.useRef<FrozenProjectCommand<{
+    projectId: string; timelineId: string; clipId: string;
+    body: { requestId: string; expectedHeadRevisionId: string; applyRevisionId: string; previousRevisionId: string;
+      applyRequestId: string; choiceReceipt: Json };
+  }> | null>(null);
+  const choiceReceiptRef = React.useRef<Json | null>(null);
+  const choiceLockedRef = React.useRef(false);
+  const choiceInFlightRef = React.useRef(false);
+  const pendingProjectCommandRef = React.useRef<ProjectCommandOperation | null>(null);
   const focusResult = React.useRef(false);
   const focusLineage = React.useRef(false);
   // Focus moves to a heading only after React has rendered it (a microtask would run before the commit).
@@ -151,11 +297,17 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
 
   const run = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (busy || lineageBusy) return;
+    if (choiceLockedRef.current || pendingProjectCommandRef.current !== null) return;
+    if (busy || lineageBusy || choiceBusy || projectBusy) return;
     setFailure(null);
     setResult(null);
-    if (!OPAQUE_ID.test(requestId) || !OPAQUE_ID.test(lineageId)) {
-      fail(new DevQualityHostError("INVALID_INPUT", 0, "Request id and lineage id are 1-100 letters, digits, dot, colon, dash or underscore."));
+    setChoiceReceipt(null);
+    setProjectApply(null);
+    setProjectNote("");
+    if (!OPAQUE_ID.test(requestId) || !OPAQUE_ID.test(lineageId) || !OPAQUE_ID.test(artifactId)
+      || !OPAQUE_ID.test(versionId) || !OPAQUE_ID.test(referenceArtifactId)
+      || !OPAQUE_ID.test(referenceVersionId) || !OPAQUE_ID.test(referenceProvenanceRef)) {
+      fail(new DevQualityHostError("INVALID_INPUT", 0, "Request, lineage, and exact lossless reference identifiers are required."));
       return;
     }
     const numeric = (value: string): number => Number(value);
@@ -166,7 +318,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     setAnnounce("Running the bounded search. Each attempt is a real encode followed by a measurement.");
     try {
       const request = {
-        requestId, lineageId, artifactId, artifactVersionId: versionId, target,
+        requestId, lineageId, artifactId, artifactVersionId: versionId,
+        reference: { artifactId: referenceArtifactId, artifactVersionId: referenceVersionId,
+          provenanceRef: referenceProvenanceRef }, target,
         search: { crfMin: numeric(crfMin), crfMax: numeric(crfMax), maxAttempts: numeric(maxAttempts) },
       };
       const response = await quality.optimize(request);
@@ -183,6 +337,191 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       focusResult.current = true;
     } catch (error) {
       fail(error);
+    }
+  };
+
+  const recordChoice = async (choice: "SELECT_SUCCESSOR" | "DECLINE_SUCCESSOR"): Promise<void> => {
+    const reportArtifact = asRecord(result && asRecord(result.reportArtifact));
+    if (!result || result.outcome !== "SELECTED" || typeof reportArtifact.artifactId !== "string"
+      || typeof reportArtifact.artifactVersionId !== "string"
+      || !canRecordLocalChoice(choiceLockedRef.current, choiceInFlightRef.current, pendingProjectCommandRef.current)
+      || choiceBusy || projectBusy || choiceReceiptRef.current !== null) return;
+    choiceInFlightRef.current = true;
+    setFailure(null);
+    setChoiceBusy(true);
+    try {
+      const response = await quality.localChoice(reportArtifact.artifactId, {
+        reportArtifactVersionId: reportArtifact.artifactVersionId, choice,
+      });
+      const receipt = asRecord(response.body);
+      const reportRef = asRecord(receipt.reportArtifactVersionRef);
+      const originalRef = asRecord(receipt.originalArtifactVersionRef);
+      const candidateRef = asRecord(receipt.candidateArtifactVersionRef);
+      const selectedRef = asRecord(receipt.selectedArtifactVersionRef);
+      const expectedMetricResults = readPairedQualityMetricResults(asRecord(result.report), asRecord(result.chosen));
+      if (receipt.schema !== "media.dev.quality-successor-choice.local.v1" || receipt.scope !== "DEV_ONLY"
+        || receipt.choice !== choice || receipt.effect !== "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION"
+        || reportRef.artifactId !== reportArtifact.artifactId
+        || reportRef.artifactVersionId !== reportArtifact.artifactVersionId
+        || !Array.isArray(receipt.metricRefs) || !Array.isArray(receipt.metricResults)
+        || JSON.stringify(receipt.metricRefs) !== JSON.stringify(expectedMetricResults.map((row) => row.metricRef))
+        || JSON.stringify(receipt.metricResults) !== JSON.stringify(expectedMetricResults)
+        || originalRef.artifactId !== artifactId || originalRef.artifactVersionId !== versionId
+        || candidateRef.artifactId !== asRecord(result.chosen).artifactId
+        || candidateRef.artifactVersionId !== asRecord(result.chosen).artifactVersionId
+        || (choice === "SELECT_SUCCESSOR" && selectedRef.artifactVersionId !== candidateRef.artifactVersionId)
+        || (choice === "DECLINE_SUCCESSOR" && receipt.selectedArtifactVersionRef !== null)) {
+        throw new DevQualityHostError("INVALID_RESPONSE", 0, "The host returned a choice for a different measured report.");
+      }
+      choiceReceiptRef.current = receipt;
+      choiceLockedRef.current = true;
+      setChoiceLockedForSession(true);
+      setChoiceReceipt(receipt);
+      setProjectApply(null);
+      projectApplyAttempt.current = null;
+      projectUndoAttempt.current = null;
+      setProjectNote(choice === "SELECT_SUCCESSOR"
+        ? "Local choice recorded. No project changed. Apply is a separate project command."
+        : "Local decline recorded. No project changed.");
+      setAnnounce(choice === "SELECT_SUCCESSOR" ? "Local selection recorded. No project changed." : "Local decline recorded. No project changed.");
+    } catch (error) {
+      fail(error);
+    } finally {
+      choiceInFlightRef.current = false;
+      setChoiceBusy(false);
+    }
+  };
+
+  const setPendingProjectOperation = (operation: ProjectCommandOperation | null): void => {
+    pendingProjectCommandRef.current = operation;
+    setPendingProjectCommand(operation);
+  };
+
+  const handleProjectCommandFailure = (operation: ProjectCommandOperation, error: unknown): void => {
+    let hadUnknownOutcome = false;
+    let definitiveNoEffect = false;
+    if (operation === "apply") {
+      const current = projectApplyAttempt.current;
+      if (current !== null) {
+        hadUnknownOutcome = current.outcomeUnknown;
+        const transition = transitionProjectCommandFailure(current, error);
+        projectApplyAttempt.current = transition.attempt;
+        definitiveNoEffect = transition.definitiveNoEffect;
+      }
+    } else {
+      const current = projectUndoAttempt.current;
+      if (current !== null) {
+        hadUnknownOutcome = current.outcomeUnknown;
+        const transition = transitionProjectCommandFailure(current, error);
+        projectUndoAttempt.current = transition.attempt;
+        definitiveNoEffect = transition.definitiveNoEffect;
+      }
+    }
+    const hasAttempt = operation === "apply" ? projectApplyAttempt.current !== null : projectUndoAttempt.current !== null;
+    if (!hasAttempt) {
+      if (!definitiveNoEffect) setPendingProjectOperation(operation);
+      else setPendingProjectOperation(null);
+      if (definitiveNoEffect) {
+        setProjectNote("The host explicitly rejected this command without an effect. Correct the project details before trying again.");
+      } else {
+        setProjectNote(`Outcome is unresolved. Retry the exact ${operation} request to reconcile it; project identity is locked until then.`);
+      }
+    } else if (definitiveNoEffect) {
+      setPendingProjectOperation(null);
+      setProjectNote("The host explicitly rejected this command without an effect. Correct the project details before trying again.");
+    } else {
+      setPendingProjectOperation(operation);
+      setProjectNote(hadUnknownOutcome && isDefinitiveProjectNoEffectRejection(error)
+        ? `The retry was rejected, but an earlier ${operation} attempt may have committed. Retry the exact request to reconcile it; project identity remains locked.`
+        : `Outcome is unresolved. Retry the exact ${operation} request to reconcile it; project identity is locked until then.`);
+    }
+    fail(error);
+  };
+
+  const applyProjectChoice = async (): Promise<void> => {
+    if (!choiceReceipt || choiceReceipt.choice !== "SELECT_SUCCESSOR" || projectBusy
+      || !canRetryProjectCommand(pendingProjectCommandRef.current, "apply")) return;
+    if (![projectId, timelineId, clipId, expectedProjectHead].every((value) => OPAQUE_ID.test(value))) {
+      fail(new DevQualityHostError("INVALID_INPUT", 0, "Enter the exact project, timeline, clip, and current project head."));
+      return;
+    }
+    const key = JSON.stringify([projectId, timelineId, clipId, expectedProjectHead, choiceReceipt.receiptDigest]);
+    const projectAttempt = pendingProjectCommandRef.current === "apply" && projectApplyAttempt.current
+      ? projectApplyAttempt.current
+      : freezeProjectCommand(projectApplyAttempt.current, key, "quality-apply-", (requestId) => ({
+        projectId, timelineId, clipId,
+        body: { requestId, expectedHeadRevisionId: expectedProjectHead, choiceReceipt },
+      }));
+    projectApplyAttempt.current = projectAttempt;
+    const { projectId: targetProjectId, timelineId: targetTimelineId, clipId: targetClipId, body: request } = projectAttempt.request;
+    setPendingProjectOperation("apply");
+    setFailure(null);
+    setProjectBusy(true);
+    try {
+      const response = await quality.applyProject(targetProjectId, targetTimelineId, targetClipId, request);
+      const applied = asRecord(response.body);
+      if (applied.schema !== "media.dev.quality-project-apply.v1" || applied.scope !== "DEV_ONLY"
+        || typeof applied.requestId !== "string" || applied.requestId !== request.requestId
+        || applied.choiceDigest !== choiceReceipt.receiptDigest
+        || typeof applied.applyRevisionId !== "string" || typeof applied.previousRevisionId !== "string") {
+        throw new DevQualityHostError("OUTCOME_UNKNOWN", 0, "The exact project apply receipt could not be reconciled.");
+      }
+      setProjectApply({ ...applied, projectId: targetProjectId, timelineId: targetTimelineId, clipId: targetClipId,
+        requestId: applied.requestId, applyRevisionId: applied.applyRevisionId,
+        previousRevisionId: applied.previousRevisionId });
+      projectApplyAttempt.current = null;
+      setPendingProjectOperation(null);
+      setProjectNote(`Applied in project revision ${applied.applyRevisionId}. The J-19 local choice remains unchanged.`);
+      setAnnounce("The selected candidate was applied to the exact project clip.");
+    } catch (error) {
+      handleProjectCommandFailure("apply", error);
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const undoProjectChoice = async (): Promise<void> => {
+    if (!choiceReceipt || !projectApply || projectBusy
+      || !canRetryProjectCommand(pendingProjectCommandRef.current, "undo")) return;
+    const applyProjectId = typeof projectApply.projectId === "string" ? projectApply.projectId : projectId;
+    const applyTimelineId = typeof projectApply.timelineId === "string" ? projectApply.timelineId : timelineId;
+    const applyClipId = typeof projectApply.clipId === "string" ? projectApply.clipId : clipId;
+    const key = JSON.stringify([applyProjectId, applyTimelineId, applyClipId, projectApply.applyRevisionId,
+      projectApply.previousRevisionId, projectApply.requestId, choiceReceipt.receiptDigest]);
+    const projectAttempt = pendingProjectCommandRef.current === "undo" && projectUndoAttempt.current
+      ? projectUndoAttempt.current
+      : freezeProjectCommand(projectUndoAttempt.current, key, "quality-undo-", (requestId) => ({
+        projectId: applyProjectId, timelineId: applyTimelineId, clipId: applyClipId,
+        body: {
+          requestId, expectedHeadRevisionId: projectApply.applyRevisionId,
+          applyRevisionId: projectApply.applyRevisionId, previousRevisionId: projectApply.previousRevisionId,
+          applyRequestId: projectApply.requestId, choiceReceipt,
+        },
+      }));
+    projectUndoAttempt.current = projectAttempt;
+    const { projectId: targetProjectId, timelineId: targetTimelineId, clipId: targetClipId, body: request } = projectAttempt.request;
+    setPendingProjectOperation("undo");
+    setFailure(null);
+    setProjectBusy(true);
+    try {
+      const response = await quality.undoProject(targetProjectId, targetTimelineId, targetClipId, request);
+      const undone = asRecord(response.body);
+      if (undone.schema !== "media.dev.quality-project-undo.v1" || undone.scope !== "DEV_ONLY"
+        || undone.requestId !== request.requestId || undone.applyRevisionId !== projectApply.applyRevisionId
+        || undone.previousRevisionId !== projectApply.previousRevisionId
+        || typeof undone.restoredRevisionId !== "string") {
+        throw new DevQualityHostError("OUTCOME_UNKNOWN", 0, "The exact project undo receipt could not be reconciled.");
+      }
+      setProjectNote(`Restored through project revision ${undone.restoredRevisionId}.`);
+      setProjectApply(null);
+      projectUndoAttempt.current = null;
+      setPendingProjectOperation(null);
+      setExpectedProjectHead(undone.restoredRevisionId);
+      setAnnounce("The exact project apply was undone through the project owner.");
+    } catch (error) {
+      handleProjectCommandFailure("undo", error);
+    } finally {
+      setProjectBusy(false);
     }
   };
 
@@ -245,6 +584,8 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const attempts = asList(report.attempts);
   const chosenIndex = typeof report.chosenAttempt === "number" ? report.chosenAttempt : null;
   const chosen = asRecord(result?.chosen);
+  const pairedMetricResults = result?.outcome === "SELECTED"
+    ? readPairedQualityMetricResults(report, chosen) : [];
   const head = asRecord(lineage?.head);
   const events = asList(lineage?.events);
   const minQualityGoal = goal === "MIN_BYTES_AT_QUALITY";
@@ -256,14 +597,20 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       <p aria-live="polite" role="status" data-quality-status>{announce}</p>
       {bounds ? <p className="quality-hint" data-quality-bounds>Host bounds: at most {text(bounds.maxAttempts)} attempts, CRF {text(bounds.crfFloor)} to {text(bounds.crfCeiling)}, {text(bounds.maxFrames)} frames.</p> : null}
       <form onSubmit={(event) => { void run(event); }} aria-describedby="quality-help">
-        <p id="quality-help" className="quality-hint">Name one stored video version you own and a target. The host searches a CRF range with real encodes and measures each result against the source.</p>
-        <fieldset>
+        <p id="quality-help" className="quality-hint">Name the exact source and an independent lossless reference. The host pins both versions and a measurement objective before searching a bounded CRF range.</p>
+        <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Source</legend>
           <div className="quality-field"><label htmlFor="quality-lineage">Lineage id</label><input id="quality-lineage" value={lineageId} onChange={(e) => setLineageId(e.target.value)} required autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-artifact">Video artifact id</label><input id="quality-artifact" value={artifactId} onChange={(e) => setArtifactId(e.target.value)} required autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-version">Video artifact version id</label><input id="quality-version" value={versionId} onChange={(e) => setVersionId(e.target.value)} required autoComplete="off" /></div>
         </fieldset>
-        <fieldset>
+        <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
+          <legend>Independent lossless reference</legend>
+          <div className="quality-field"><label htmlFor="quality-reference-artifact">Reference artifact id</label><input id="quality-reference-artifact" value={referenceArtifactId} onChange={(e) => setReferenceArtifactId(e.target.value)} required autoComplete="off" /></div>
+          <div className="quality-field"><label htmlFor="quality-reference-version">Reference artifact version id</label><input id="quality-reference-version" value={referenceVersionId} onChange={(e) => setReferenceVersionId(e.target.value)} required autoComplete="off" /></div>
+          <div className="quality-field"><label htmlFor="quality-reference-provenance">Reference provenance reference</label><input id="quality-reference-provenance" value={referenceProvenanceRef} onChange={(e) => setReferenceProvenanceRef(e.target.value)} required autoComplete="off" /></div>
+        </fieldset>
+        <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Target</legend>
           <div className="quality-field"><label htmlFor="quality-goal">Goal</label>
             <select id="quality-goal" value={goal} onChange={(e) => { setGoal(e.target.value); setThreshold(e.target.value === "MIN_BYTES_AT_QUALITY" ? (metric === "ssim" ? "0.90" : "35") : "200000"); }}>
@@ -278,14 +625,14 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           <div className="quality-field"><label htmlFor="quality-threshold">{minQualityGoal ? "Minimum quality" : "Maximum bytes"}</label>
             <input id="quality-threshold" value={threshold} onChange={(e) => setThreshold(e.target.value)} required inputMode="decimal" autoComplete="off" /></div>
         </fieldset>
-        <fieldset>
+        <fieldset disabled={pendingProjectCommand !== null || choiceBusy}>
           <legend>Search bounds</legend>
           <div className="quality-field"><label htmlFor="quality-crf-min">Lowest CRF to try</label><input id="quality-crf-min" value={crfMin} onChange={(e) => setCrfMin(e.target.value)} required inputMode="numeric" autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-crf-max">Highest CRF to try</label><input id="quality-crf-max" value={crfMax} onChange={(e) => setCrfMax(e.target.value)} required inputMode="numeric" autoComplete="off" /></div>
           <div className="quality-field"><label htmlFor="quality-attempts">Maximum attempts</label><input id="quality-attempts" value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} required inputMode="numeric" autoComplete="off" /></div>
         </fieldset>
         <div>
-          <button type="submit" disabled={busy || lineageBusy}>Run search</button>{" "}
+          <button type="submit" disabled={busy || lineageBusy || choiceLockedForSession || pendingProjectCommand !== null}>Run search</button>{" "}
           <button type="button" onClick={() => { void cancel(); }} disabled={!busy}>Cancel search</button>{" "}
           <button type="button" onClick={() => { void openLineage(); }} disabled={busy || lineageBusy || lineageId.length === 0}>Open lineage</button>
         </div>
@@ -323,7 +670,62 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
               <dt>Report artifact</dt><dd data-report-artifact>{text(asRecord(result.reportArtifact).artifactId)}</dd>
             </dl>
           ) : <p>Report artifact <code data-report-artifact>{text(asRecord(result.reportArtifact).artifactId)}</code></p>}
+          {result.outcome === "SELECTED" ? (
+            <section aria-label="Local successor choice" data-local-choice>
+              <h4>Choose the measured candidate</h4>
+              <p>The explicit choice is local-only and does not change a project or stored version. Review these exact paired observations first; no difference or winner is inferred.</p>
+              <dl data-quality-pair-refs>
+                <dt>Original source</dt><dd>{text(asRecord(report.source).artifactId)} · {text(asRecord(report.source).artifactVersionId)}</dd>
+                <dt>Independent reference</dt><dd>{text(asRecord(report.reference).artifactId)} · {text(asRecord(report.reference).artifactVersionId)}</dd>
+                <dt>Measured candidate</dt><dd>{text(chosen.artifactId)} · {text(chosen.artifactVersionId)}</dd>
+                <dt>Objective digest</dt><dd><code>{text(report.objectiveSha256)}</code></dd>
+                <dt>Presentation clock digest</dt><dd><code>{text(asRecord(report.presentationClock).exactPresentationInstantsSha256)}</code></dd>
+              </dl>
+              <div className="quality-scroll" role="region" aria-label="Exact paired metric observations" tabIndex={0}>
+                <table data-quality-metric-results>
+                  <caption>Observed original and candidate values against the same exact reference</caption>
+                  <thead><tr><th scope="col">Metric / scope</th><th scope="col">Method</th><th scope="col">Reference version</th><th scope="col">Original version / observed value</th><th scope="col">Candidate version / observed value</th><th scope="col">PTS clock</th></tr></thead>
+                  <tbody>{pairedMetricResults.map((row) => (
+                    <tr key={text(row.metricRef)} data-metric-ref={text(row.metricRef)}>
+                      <td>{text(row.metric)} · {text(row.scope)}</td><td>{text(row.methodRef)} v{text(row.methodVersion)}</td>
+                      <td><code>{text(asRecord(row.referenceArtifactVersionRef).artifactVersionId)}</code></td>
+                      <td><code>{text(asRecord(row.originalArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(row.original).rawValue)}</td>
+                      <td><code>{text(asRecord(row.candidateArtifactVersionRef).artifactVersionId)}</code> · {text(asRecord(row.candidate).rawValue)}</td>
+                      <td><code>{text(asRecord(row.presentationClock).exactPresentationInstantsSha256)}</code></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <button type="button" onClick={() => { void recordChoice("SELECT_SUCCESSOR"); }} disabled={choiceBusy || projectBusy || choiceLockedForSession || pendingProjectCommand !== null}>Select this measured candidate</button>{" "}
+              <button type="button" onClick={() => { void recordChoice("DECLINE_SUCCESSOR"); }} disabled={choiceBusy || projectBusy || choiceLockedForSession || pendingProjectCommand !== null}>Decline this candidate</button>
+              {choiceReceipt ? <p data-local-choice-result role="status">{text(choiceReceipt.choice)} · LOCAL_ONLY · no project changed. This choice is fixed for this page session.</p> : null}
+            </section>
+          ) : null}
         </div>
+      ) : null}
+      {choiceReceipt?.choice === "SELECT_SUCCESSOR" ? (
+        <section className="quality-project-followup" aria-label="Separate project apply command" data-project-followup>
+          <h3>Optional project follow-up</h3>
+          <p>This authenticated command is a separate confirmation after the local choice. It replaces only the exact clip source and checks current project membership, source-use policy, and PROCESSING rights.</p>
+          <fieldset disabled={projectBusy || pendingProjectCommand !== null || projectApply !== null}
+            data-project-identity={pendingProjectCommand || projectApply ? "locked" : "editable"}>
+            <legend>Exact project target</legend>
+            <div className="quality-field"><label htmlFor="quality-project-id">Project id</label><input id="quality-project-id" value={projectId} onChange={(e) => setProjectId(e.target.value)} autoComplete="off" /></div>
+            <div className="quality-field"><label htmlFor="quality-timeline-id">Timeline id</label><input id="quality-timeline-id" value={timelineId} onChange={(e) => setTimelineId(e.target.value)} autoComplete="off" /></div>
+            <div className="quality-field"><label htmlFor="quality-clip-id">Stable clip occurrence id</label><input id="quality-clip-id" value={clipId} onChange={(e) => setClipId(e.target.value)} autoComplete="off" /></div>
+            <div className="quality-field"><label htmlFor="quality-project-head">Expected current project head revision</label><input id="quality-project-head" value={expectedProjectHead} onChange={(e) => setExpectedProjectHead(e.target.value)} autoComplete="off" /></div>
+          </fieldset>
+          {!projectApply ? <button type="button" onClick={() => { void applyProjectChoice(); }} disabled={projectBusy || !canRetryProjectCommand(pendingProjectCommand, "apply")}>
+            {pendingProjectCommand === "apply" ? "Retry exact apply to reconcile" : "Apply selected candidate to this exact clip"}</button>
+            : <button type="button" onClick={() => { void undoProjectChoice(); }} disabled={projectBusy || !canRetryProjectCommand(pendingProjectCommand, "undo")}>
+              {pendingProjectCommand === "undo" ? "Retry exact undo to reconcile" : "Undo this exact project apply"}</button>}
+          <p data-project-followup-result role="status" aria-live="polite">{projectNote}</p>
+          {projectApply ? <dl data-project-apply-receipt>
+            <dt>Previous project revision</dt><dd>{text(projectApply.previousRevisionId)}</dd>
+            <dt>Applied project revision</dt><dd>{text(projectApply.applyRevisionId)}</dd>
+            <dt>Project owner request id</dt><dd><code>{text(projectApply.ownerRequestId)}</code></dd>
+          </dl> : null}
+        </section>
       ) : null}
       {lineage ? (
         <div className="quality-lineage" data-quality-lineage>

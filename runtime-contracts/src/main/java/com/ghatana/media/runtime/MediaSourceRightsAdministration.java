@@ -64,6 +64,19 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
     @Override
     default void close() { }
 
+    /** One exact operation/purpose authorization; pairs must never be inferred as a cross product for new records. */
+    record OperationPurposePair(String operation, String purpose) {
+        public OperationPurposePair {
+            operation = required(operation, "operation").toLowerCase(Locale.ROOT);
+            purpose = required(purpose, "purpose").toLowerCase(Locale.ROOT);
+            if (!operation.matches("[a-z][a-z0-9._:-]{0,254}")
+                    || !purpose.matches("[a-z][a-z0-9._:-]{0,254}")
+                    || operation.contains("*") || purpose.contains("*")) {
+                throw new IllegalArgumentException("operation/purpose pair is malformed or wildcarded");
+            }
+        }
+    }
+
     record RegisterRequest(
             String tenantId,
             String principalId,
@@ -76,6 +89,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             String consentDecisionId,
             Set<String> allowedOperations,
             Set<String> allowedPurposes,
+            Set<OperationPurposePair> allowedOperationPurposePairs,
             Set<String> allowedRegions,
             Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
             String sourceClockEvidenceRef,
@@ -111,6 +125,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             }
             allowedOperations = normalizedRequired(allowedOperations, "allowedOperations");
             allowedPurposes = normalizedRequired(allowedPurposes, "allowedPurposes");
+            allowedOperationPurposePairs = normalizedPairs(allowedOperationPurposePairs,
+                    allowedOperations, allowedPurposes);
             allowedRegions = normalizedRequired(allowedRegions, "allowedRegions");
             allowedProviderRetentions = Set.copyOf(
                     Objects.requireNonNull(allowedProviderRetentions, "allowedProviderRetentions"));
@@ -124,6 +140,21 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             if (!expiresAt.isAfter(Instant.now())) {
                 throw new IllegalArgumentException("expiresAt must be in the future");
             }
+        }
+
+        /** Source-compatible constructor. Existing independent-set semantics are preserved for legacy callers. */
+        public RegisterRequest(
+                String tenantId, String principalId, String artifactId, String sourceVersion, String sourceSha256,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<String> allowedRegions, Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, Instant expiresAt, String correlationId,
+                String sourceWorkspaceId) {
+            this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
+                    sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, sourceWorkspaceId);
         }
 
         /** Existing registrations remain source-compatible; an absent workspace cannot authorize project rendering. */
@@ -152,6 +183,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             String consentDecisionId,
             Set<String> allowedOperations,
             Set<String> allowedPurposes,
+            Set<OperationPurposePair> allowedOperationPurposePairs,
             Set<String> allowedRegions,
             Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
             String sourceClockEvidenceRef,
@@ -182,6 +214,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             consentDecisionId = optional(consentDecisionId, "consentDecisionId");
             allowedOperations = normalizedRequired(allowedOperations, "allowedOperations");
             allowedPurposes = normalizedRequired(allowedPurposes, "allowedPurposes");
+            allowedOperationPurposePairs = normalizedPairs(allowedOperationPurposePairs,
+                    allowedOperations, allowedPurposes);
             allowedRegions = normalizedRequired(allowedRegions, "allowedRegions");
             allowedProviderRetentions = Set.copyOf(
                     Objects.requireNonNull(allowedProviderRetentions, "allowedProviderRetentions"));
@@ -193,6 +227,22 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             if (revocationEpoch < 0) {
                 throw new IllegalArgumentException("revocationEpoch cannot be negative");
             }
+        }
+
+        /** Source-compatible constructor preserving the former set membership semantics. */
+        public SourceRecord(
+                String tenantId, String artifactId, String sourceVersion, String sourceSha256, String principalId,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<String> allowedRegions, Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, String registeredBy, Instant registeredAt,
+                Instant expiresAt, long revocationEpoch, Instant revokedAt, String sourceWorkspaceId) {
+            this(tenantId, artifactId, sourceVersion, sourceSha256, principalId, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
+                    sourceClockEvidenceRef, provenanceRef, registeredBy, registeredAt, expiresAt, revocationEpoch,
+                    revokedAt, sourceWorkspaceId);
         }
 
         /** Existing persisted records without workspace attribution remain valid for non-project processing. */
@@ -218,6 +268,34 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
         public boolean expiredAt(Instant instant) {
             return !expiresAt.isAfter(Objects.requireNonNull(instant, "instant"));
         }
+    }
+
+    private static Set<OperationPurposePair> normalizedPairs(
+            Set<OperationPurposePair> values, Set<String> operations, Set<String> purposes) {
+        if (values == null || values.isEmpty()) {
+            throw new IllegalArgumentException("allowedOperationPurposePairs must not be empty");
+        }
+        Set<OperationPurposePair> result = Set.copyOf(values);
+        Set<String> pairOperations = result.stream().map(OperationPurposePair::operation)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Set<String> pairPurposes = result.stream().map(OperationPurposePair::purpose)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (!pairOperations.equals(operations) || !pairPurposes.equals(purposes)) {
+            throw new IllegalArgumentException("allowed operation-purpose pairs must exactly project to their scopes");
+        }
+        return result;
+    }
+
+    /** Old records checked operation and purpose membership independently; preserve that exact legacy meaning. */
+    private static Set<OperationPurposePair> legacyPairs(Set<String> operations, Set<String> purposes) {
+        if (operations == null || purposes == null || operations.isEmpty() || purposes.isEmpty()) {
+            throw new IllegalArgumentException("legacy operation and purpose scopes must be nonempty");
+        }
+        java.util.LinkedHashSet<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
+        for (String operation : operations) {
+            for (String purpose : purposes) pairs.add(new OperationPurposePair(operation, purpose));
+        }
+        return Set.copyOf(pairs);
     }
 
     private static Set<String> normalizedRequired(Set<String> values, String field) {

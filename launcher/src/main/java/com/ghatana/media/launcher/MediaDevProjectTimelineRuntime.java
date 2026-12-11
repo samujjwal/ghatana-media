@@ -185,6 +185,16 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         return engine.edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
     }
 
+    Revision editTimeline(String tenantId, String principalId, String projectId, String timelineId,
+                          String expectedHeadRevisionId, List<Edit> edits, String requestId,
+                          String requestFingerprintBinding) {
+        ensureOpen();
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId,
+                requestFingerprintBinding);
+    }
+
     Revision attachRegisteredCredit(String tenantId, String principalId, String projectId, String timelineId,
                                     String expectedHeadRevisionId, Clip credit, String requestId,
                                     CurrentRegisteredCreditAuthority authority) {
@@ -201,6 +211,16 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         Actor actor = actor(tenantId, principalId);
         requireDevWorkspaceOwner(actor, projectId);
         return engine.readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
+    }
+
+    Revision readEditReceipt(String tenantId, String principalId, String projectId, String timelineId,
+                             String expectedHeadRevisionId, List<Edit> edits, String requestId,
+                             String requestFingerprintBinding) {
+        ensureOpen();
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId,
+                requestFingerprintBinding);
     }
 
     private void requireDevWorkspaceOwner(Actor actor, String projectId) {
@@ -229,13 +249,24 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         ensureOpen();
         Actor actor = actor(tenantId, principalId);
         requireDevWorkspaceOwner(actor, projectId);
-        // The engine intentionally resolves an exact command replay before reading its target or invoking this
-        // validator. A restore replay must still prove that its immutable source references remain current in the
-        // caller's workspace; otherwise an old receipt would bypass the route's current workspace correspondence
-        // check. Validate the owner-scoped immutable target before entering either the replay or commit path.
+        // Generic route restores validate the owner-scoped immutable target before receipt replay so an old receipt
+        // cannot bypass their current workspace correspondence check. The fingerprint-bound J-19 overload below lets
+        // the timeline owner reconcile an exact receipt before invoking its new-effect validator.
         Revision target = engine.revision(actor, projectId, targetRevisionId);
         validateTarget.accept(target);
         return engine.restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId);
+    }
+
+    Revision restoreRevision(String tenantId, String principalId, String projectId, String expectedHeadRevisionId,
+                             String targetRevisionId, String requestId, String requestFingerprintBinding,
+                             java.util.function.Consumer<Revision> validateTarget) {
+        ensureOpen();
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        // Let the owner resolve the durable command receipt first. The validator runs only for a new restore effect;
+        // an exact replay must remain readable after the restored source's use rights later expire.
+        return engine.restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId,
+                validateTarget, requestFingerprintBinding);
     }
 
     public static String developmentWorkspaceId(String tenantId, String principalId) {

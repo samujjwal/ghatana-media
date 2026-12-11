@@ -1060,6 +1060,21 @@ class MediaDevProjectRenderHttpTest {
     }
 
     static MediaRuntime runtimeWithMetadataReferenceAuthority(Path root, int renderGlobal, int renderPerTenant) {
+        return runtimeWithMetadataReferenceAuthority(root, renderGlobal, renderPerTenant,
+                MediaRuntimeConfig.DEFAULT_RENDER_MAX_STAGING_BYTES);
+    }
+
+    /** Test-only budget seam for exercising the renderer's server-side staging ceiling. */
+    static MediaRuntime runtimeWithMetadataReferenceAuthority(
+            Path root, int renderGlobal, int renderPerTenant, long renderMaxStagingBytes) {
+        return runtimeWithMetadataReferenceAuthority(root, renderGlobal, renderPerTenant, renderMaxStagingBytes,
+                1_048_576);
+    }
+
+    /** Test-only artifact-size seam; ordinary fixture calls retain the one MiB default. */
+    static MediaRuntime runtimeWithMetadataReferenceAuthority(
+            Path root, int renderGlobal, int renderPerTenant, long renderMaxStagingBytes,
+            long maximumArtifactBytes) {
         MediaSourceAuthorizationContracts.Authority metadataReferencesOnly =
                 new MediaSourceAuthorizationContracts.Authority() {
                     private final AtomicInteger decisions = new AtomicInteger();
@@ -1124,8 +1139,10 @@ class MediaDevProjectRenderHttpTest {
                     }
                 };
         return new MediaRuntime(
-                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
-                        Duration.ofSeconds(2), 2, "", "", true, false, root, 0, renderGlobal, renderPerTenant),
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, maximumArtifactBytes,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root, 0, renderGlobal, renderPerTenant,
+                        false, false, MediaRuntimeConfig.DEFAULT_CREATIVE_OPERATION_LEASE_DURATION,
+                        renderMaxStagingBytes),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,

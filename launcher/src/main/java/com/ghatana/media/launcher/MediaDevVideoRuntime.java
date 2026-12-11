@@ -1024,6 +1024,7 @@ public final class MediaDevVideoRuntime {
         long timeBaseNum;
         long timeBaseDen;
         long durationMicros;
+        String videoCodec;
         VideoTimeline timeline;
         List<Map<String, Object>> audio = new ArrayList<>();
     }
@@ -1060,6 +1061,7 @@ public final class MediaDevVideoRuntime {
                 String type = stream.path("codec_type").asString("");
                 if ("video".equals(type)) {
                     videoStreams++;
+                    if (videoStreams == 1) probe.videoCodec = stream.path("codec_name").asString("");
                     for (JsonNode side : stream.path("side_data_list")) {
                         if (side.has("rotation") && Math.round(side.path("rotation").asDouble(0)) != 0) {
                             throw new VideoRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",

@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
@@ -36,6 +37,12 @@ import java.util.Set;
 
 /** DEV source-rights registration for generated masters and exact owner-provided artifact versions. */
 final class MediaDevSourceRightsProvisioning {
+    static final String SINGLE_OPERATION_BUNDLE_ID = "single-operation-v1";
+    static final String J18_COMPOSITION_BUNDLE_ID = "j18-composition-v1";
+    private static final Set<OperationPurposePair> J18_COMPOSITION_PAIRS = Set.of(
+            new OperationPurposePair("media.operation-slice.attach-source-asset",
+                    "media.project.source-asset.attach"),
+            new OperationPurposePair("media.operation.action.submit-render", "media.recording.render"));
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
     private static final String REPORT_SCHEMA = MediaDevMasterRuntime.SCHEMA_REPORT;
@@ -75,8 +82,29 @@ final class MediaDevSourceRightsProvisioning {
             MediaSourceAuthorizationContracts.SourceKind sourceKind,
             MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
             String consentDecisionId, String sourceClockEvidenceRef, String provenanceRef,
-            String operation, String purpose, String region, ProviderDataRetention providerRetention,
-            Instant expiresAt, String correlationId) {
+            Set<OperationPurposePair> allowedOperationPurposePairs, String authorizationBundleId,
+            String region, ProviderDataRetention providerRetention, Instant expiresAt, String correlationId) {
+        SourceInputs(String sourceArtifactId, String sourceVersionId,
+                MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, String sourceClockEvidenceRef, String provenanceRef,
+                String operation, String purpose, String region, ProviderDataRetention providerRetention,
+                Instant expiresAt, String correlationId) {
+            this(sourceArtifactId, sourceVersionId, sourceKind, humanConsentDisposition, consentDecisionId,
+                    sourceClockEvidenceRef, provenanceRef, Set.of(new OperationPurposePair(operation, purpose)),
+                    SINGLE_OPERATION_BUNDLE_ID, region, providerRetention, expiresAt, correlationId);
+        }
+
+        static SourceInputs j18Composition(String sourceArtifactId, String sourceVersionId,
+                MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, String sourceClockEvidenceRef, String provenanceRef,
+                String region, ProviderDataRetention providerRetention, Instant expiresAt, String correlationId) {
+            return new SourceInputs(sourceArtifactId, sourceVersionId, sourceKind, humanConsentDisposition,
+                    consentDecisionId, sourceClockEvidenceRef, provenanceRef, J18_COMPOSITION_PAIRS,
+                    J18_COMPOSITION_BUNDLE_ID, region, providerRetention, expiresAt, correlationId);
+        }
+
         SourceInputs {
             MediaArtifactVersionReference reference = new MediaArtifactVersionReference(sourceArtifactId, sourceVersionId);
             sourceArtifactId = reference.artifactId();
@@ -103,10 +131,23 @@ final class MediaDevSourceRightsProvisioning {
             sourceClockEvidenceRef = narrow(sourceClockEvidenceRef, "sourceClockEvidenceRef",
                     "[A-Za-z0-9][A-Za-z0-9._:-]{0,511}");
             provenanceRef = narrow(provenanceRef, "provenanceRef", "[A-Za-z0-9][A-Za-z0-9._:-]{0,511}");
-            operation = narrow(operation, "operation", "[a-z][a-z0-9._:-]{0,63}");
-            purpose = narrow(purpose, "purpose", "[a-z][a-z0-9._:-]{0,254}");
+            allowedOperationPurposePairs = Set.copyOf(
+                    Objects.requireNonNull(allowedOperationPurposePairs, "allowedOperationPurposePairs"));
+            authorizationBundleId = narrow(authorizationBundleId, "authorizationBundleId",
+                    "[a-z][a-z0-9-]{0,63}");
+            if (SINGLE_OPERATION_BUNDLE_ID.equals(authorizationBundleId)) {
+                if (allowedOperationPurposePairs.size() != 1) {
+                    throw new IllegalArgumentException("single-operation source rights require exactly one pair");
+                }
+            } else if (J18_COMPOSITION_BUNDLE_ID.equals(authorizationBundleId)) {
+                if (!J18_COMPOSITION_PAIRS.equals(allowedOperationPurposePairs)) {
+                    throw new IllegalArgumentException("J-18 composition rights bundle must match its exact pairs");
+                }
+            } else {
+                throw new IllegalArgumentException("unsupported source authorization bundle");
+            }
             region = narrow(region, "region", "[a-z][a-z0-9._-]{0,63}");
-            if (operation.contains("*") || purpose.contains("*") || region.contains("*")) {
+            if (region.contains("*")) {
                 throw new IllegalArgumentException("wildcard source scope is not allowed");
             }
             Objects.requireNonNull(providerRetention, "providerRetention");
@@ -123,7 +164,8 @@ final class MediaDevSourceRightsProvisioning {
                   String sourceClockEvidenceRef, SourceRecord record) { }
 
     record SourceResult(boolean applied, boolean replayed, MediaArtifact source,
-            String sourceClockEvidenceRef, String provenanceRef, SourceRecord record) { }
+            String sourceClockEvidenceRef, String provenanceRef, String sourceWorkspaceId,
+            Set<OperationPurposePair> allowedOperationPurposePairs, SourceRecord record) { }
 
     private record Persistence(boolean applied, boolean replayed, SourceRecord record) { }
 
@@ -173,15 +215,21 @@ final class MediaDevSourceRightsProvisioning {
         String workspaceId = exactSourceWorkspace(tenantId, principalId, source);
         verifySourceBytes(source, tenantId, principalId);
 
+        Set<String> operations = inputs.allowedOperationPurposePairs().stream()
+                .map(OperationPurposePair::operation).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Set<String> purposes = inputs.allowedOperationPurposePairs().stream()
+                .map(OperationPurposePair::purpose).collect(java.util.stream.Collectors.toUnmodifiableSet());
+
         RegisterRequest request = new RegisterRequest(
                 tenantId, principalId, source.artifactId(), source.versionId(), source.sha256(), principalId,
                 inputs.sourceKind(), inputs.humanConsentDisposition(), inputs.consentDecisionId(),
-                Set.of(inputs.operation()), Set.of(inputs.purpose()), Set.of(inputs.region()),
+                operations, purposes, inputs.allowedOperationPurposePairs(), Set.of(inputs.region()),
                 Set.of(inputs.providerRetention()), inputs.sourceClockEvidenceRef(), inputs.provenanceRef(),
                 inputs.expiresAt(), inputs.correlationId(), workspaceId);
         Persistence persistence = persist(mode, request, identity);
         return new SourceResult(persistence.applied(), persistence.replayed(), source,
-                inputs.sourceClockEvidenceRef(), inputs.provenanceRef(), persistence.record());
+                inputs.sourceClockEvidenceRef(), inputs.provenanceRef(), workspaceId,
+                inputs.allowedOperationPurposePairs(), persistence.record());
     }
 
     Result execute(Mode mode, Inputs inputs, VerifiedIdentity identity) {
@@ -623,6 +671,7 @@ final class MediaDevSourceRightsProvisioning {
                 && request.consentDecisionId().equals(record.consentDecisionId())
                 && request.allowedOperations().equals(record.allowedOperations())
                 && request.allowedPurposes().equals(record.allowedPurposes())
+                && request.allowedOperationPurposePairs().equals(record.allowedOperationPurposePairs())
                 && request.allowedRegions().equals(record.allowedRegions())
                 && request.allowedProviderRetentions().equals(record.allowedProviderRetentions())
                 && request.sourceClockEvidenceRef().equals(record.sourceClockEvidenceRef())
