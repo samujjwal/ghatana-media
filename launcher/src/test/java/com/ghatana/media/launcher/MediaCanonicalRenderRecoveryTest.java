@@ -258,6 +258,8 @@ class MediaCanonicalRenderRecoveryTest {
                     scenario.request, scenario.authenticated, scenario.projects, scenario.composite);
             assertThat(first).containsEntry("outcome", "REQUEST_ACKNOWLEDGED");
             assertThat(scenario.store.awaitAttemptStart()).isTrue();
+            assertThat(scenario.runtime.jobByRequestId(scenario.request.requestId(), scenario.authenticated))
+                    .hasValueSatisfying(job -> assertThat(job.jobId()).isEqualTo(scenario.store.job().jobId()));
 
             Map<String, Object> replay = scenario.runtime.submitCanonicalRenderJob(
                     scenario.request, scenario.authenticated, scenario.projects, scenario.composite);
@@ -520,6 +522,13 @@ class MediaCanonicalRenderRecoveryTest {
                     findByRequestCalls.incrementAndGet();
                     yield Optional.of(job);
                 }
+                case "findCanonicalRenderByRequest" ->
+                        job.tenantId().equals(args[0])
+                                && job.principalId().equals(args[1])
+                                && job.requestId().equals(args[2])
+                                && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                                && Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
+                                ? Optional.of(job) : Optional.empty();
                 case "find" -> Optional.of(job);
                 case "findRenderSubmissionSnapshot" -> Optional.of(snapshot);
                 case "findProcessingAttempt" -> Optional.ofNullable(persistedAttempt);

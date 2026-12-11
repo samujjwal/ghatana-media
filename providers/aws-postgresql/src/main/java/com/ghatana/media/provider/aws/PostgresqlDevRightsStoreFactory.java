@@ -17,10 +17,11 @@ public final class PostgresqlDevRightsStoreFactory implements AttestationStoreFa
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
         if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))
+                || !PostgresqlDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)
                 || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_RIGHTS_DEV_ENABLED", "false"))) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY rights storage requires profile=dev, MEDIA_DEV_IDENTITY_ENABLED=true, and MEDIA_RIGHTS_DEV_ENABLED=true");
+                    "DEV_ONLY rights storage requires profile=dev, exactly one development auth mode, "
+                            + "and MEDIA_RIGHTS_DEV_ENABLED=true");
         }
         return new PostgresqlMediaRightsAttestationStore();
     }

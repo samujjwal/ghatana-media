@@ -53,6 +53,7 @@ public final class MediaSecurityFilter implements HttpHandler {
     private final OidcAccessTokenVerifier oidc;
     private final boolean devIdentityEnabled;
     private final boolean productionLike;
+    private final boolean developmentProfile;
     private final boolean oidcRequired;
     private final boolean bootstrapApiKeyEnabled;
     private final String bootstrapApiKeyTenant;
@@ -84,6 +85,7 @@ public final class MediaSecurityFilter implements HttpHandler {
         Map<String, String> immutable = Map.copyOf(environment);
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
         this.productionLike = MediaDeploymentProfiles.productionLike(deploymentProfile);
+        this.developmentProfile = "dev".equals(MediaDeploymentProfiles.canonical(deploymentProfile));
         this.devIdentityEnabled = parseDevIdentityEnabled(immutable);
         if (devIdentityEnabled && !"dev".equals(MediaDeploymentProfiles.canonical(deploymentProfile))) {
             throw new IllegalArgumentException("MEDIA_DEV_IDENTITY_ENABLED is supported only for the dev profile");
@@ -155,7 +157,7 @@ public final class MediaSecurityFilter implements HttpHandler {
                     return;
                 }
                 if (authorization != null) {
-                    admitOidc(exchange, authorization.substring(7).trim(), false);
+                    admitOidc(exchange, authorization.substring(7).trim(), isDevOnlyRoute(exchange));
                     return;
                 }
             }
@@ -172,7 +174,7 @@ public final class MediaSecurityFilter implements HttpHandler {
                     if (oidc != null) {
                         // DEV mode accepts both: a token that is not an operator-signed DEV token may be an
                         // identity-provider token. The identity record carries which one it was.
-                        admitOidc(exchange, authorization.substring(7).trim(), true);
+                        admitOidc(exchange, authorization.substring(7).trim(), isDevOnlyRoute(exchange));
                         return;
                     }
                     SecurityFilterSupport.sendError(exchange, 401, "UNAUTHENTICATED", "Invalid DEV_ONLY bearer token");
@@ -321,6 +323,16 @@ public final class MediaSecurityFilter implements HttpHandler {
             case BOOTSTRAP_SERVICE_KEY -> "urn:ghatana:media:bootstrap-service-key";
             case LOCAL_UNVERIFIED, UNSPECIFIED, OIDC_VERIFIED -> "urn:ghatana:media:local-development";
         };
+    }
+
+    private boolean isDevOnlyRoute(HttpExchange exchange) {
+        if (!developmentProfile) return false;
+        String method = exchange.getRequestMethod();
+        String path = exchange.getRequestURI().getPath();
+        // Canonical routes retain their canonical permission even when a dev-only compatibility
+        // mapping happens to name the same path. Only unmapped canonical paths use the DEV route scope.
+        return MediaRouteManifest.requiredPermission(method, path) == null
+                && MediaDevOnlyRoutePermissions.requiredPermission(method, path) != null;
     }
 
     /**

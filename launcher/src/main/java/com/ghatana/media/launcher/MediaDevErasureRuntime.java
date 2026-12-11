@@ -71,9 +71,9 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         if (!"true".equalsIgnoreCase(environment.getOrDefault(ENV_ENABLED, "false"))) return null;
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
-        if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
-            throw new IllegalArgumentException(ENV_ENABLED + " requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+        if (!"dev".equals(profile) || !MediaDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
+            throw new IllegalArgumentException(ENV_ENABLED + " requires profile=dev and exactly one development auth "
+                    + "mode (MEDIA_DEV_IDENTITY_ENABLED or MEDIA_OIDC_REQUIRED)");
         }
         List<ErasureAuthorityFactory> factories = ServiceLoader.load(ErasureAuthorityFactory.class).stream()
                 .map(ServiceLoader.Provider::get)

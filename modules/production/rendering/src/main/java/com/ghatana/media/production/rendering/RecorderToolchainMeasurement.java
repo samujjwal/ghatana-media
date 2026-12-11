@@ -57,15 +57,15 @@ public final class RecorderToolchainMeasurement {
             throw new IllegalArgumentException("recorder profile configuration digest required");
         }
         var ffmpeg = observeRecorderTool(ffmpegPath, "ffmpeg", profileConfigurationSha256, audioRequired,
-                captionsRequired, "-encoders", "-muxers", "libx264", "(?:\\S+,)?mp4", "E");
+                captionsRequired, "-encoders", "-muxers", "libx264", "(?:\\S+,)?mp4", "E", "zscale");
         var ffprobe = observeRecorderTool(ffprobePath, "ffprobe", profileConfigurationSha256, audioRequired,
-                captionsRequired, "-decoders", "-demuxers", "h264", "mov,mp4(?:,[^\\s]+)?", "D");
+                captionsRequired, "-decoders", "-demuxers", "h264", "mov,mp4(?:,[^\\s]+)?", "D", null);
         return new RecorderToolchainObservation(ffmpeg, ffprobe);
     }
 
     private RecorderToolObservation observeRecorderTool(Path executable, String name, String profileDigest,
             boolean audioRequired, boolean captionsRequired, String codecArgument, String formatArgument,
-            String videoCodec, String container, String formatFlag) throws IOException {
+            String videoCodec, String container, String formatFlag, String requiredVideoFilter) throws IOException {
         Path measured = executable.toRealPath();
         if (!Files.isRegularFile(measured) || !Files.isExecutable(measured)) {
             throw new IOException(name + " is not a regular executable");
@@ -81,6 +81,10 @@ public final class RecorderToolchainMeasurement {
         if (audioRequired) capabilities.add(requiredCapability(name, codecs, "A[.A-Z]{5}", "aac"));
         if (captionsRequired) capabilities.add(requiredCapability(name, codecs, "S[.A-Z]{5}", "mov_text"));
         capabilities.add(requiredCapability(name, formats, "[DE]*" + formatFlag + "[DE]*", container));
+        if (requiredVideoFilter != null) {
+            String filters = capture(measured, "-hide_banner", "-filters");
+            capabilities.add(requireVideoFilter(name, filters, requiredVideoFilter));
+        }
         if (!measured.equals(executable.toRealPath()) || !executableSha256.equals(sha256File(measured))) {
             throw new IOException(name + " changed during measurement");
         }
@@ -136,6 +140,13 @@ public final class RecorderToolchainMeasurement {
                 .matcher(listing);
         if (!row.find()) throw new IOException(tool + " is missing a required recorder capability");
         return row.group(1) + " " + row.group(2);
+    }
+
+    private static String requireVideoFilter(String tool, String listing, String filter) throws IOException {
+        var row = Pattern.compile("(?m)^[ \\t]*[TSC.]{2,3}[ \\t]+(" + Pattern.quote(filter)
+                + ")[ \\t]+V->V(?:[ \\t].*)?$").matcher(listing);
+        if (!row.find()) throw new IOException(tool + " is missing a required recorder capability");
+        return row.group(1);
     }
 
     private static String jsonArray(List<String> values) {

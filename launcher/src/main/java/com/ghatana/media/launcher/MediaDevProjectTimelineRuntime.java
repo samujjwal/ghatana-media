@@ -55,11 +55,10 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         if (!enabled) return null;
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(java.util.Locale.ROOT);
-        if (!"dev".equals(profile)
-                || !parseBoolean(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"),
-                        "MEDIA_DEV_IDENTITY_ENABLED")) {
+        if (!"dev".equals(profile) || !MediaDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY project timeline runtime requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+                    "DEV_ONLY project timeline runtime requires profile=dev and exactly one development auth mode "
+                            + "(MEDIA_DEV_IDENTITY_ENABLED or MEDIA_OIDC_REQUIRED)");
         }
         List<MediaDevProjectTimelineStoreFactory> factories = ServiceLoader
                 .load(MediaDevProjectTimelineStoreFactory.class).stream()

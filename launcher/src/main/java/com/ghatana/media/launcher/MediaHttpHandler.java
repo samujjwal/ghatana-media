@@ -13,6 +13,7 @@ import com.ghatana.media.runtime.MediaJobView;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
+import com.ghatana.media.runtime.MediaJ18RenderContracts.J18MultitrackRenderResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -2264,10 +2265,17 @@ public final class MediaHttpHandler implements HttpHandler {
         }
 
         Optional<RecorderRenderResult> publishedRenderResult = Optional.empty();
+        Optional<J18MultitrackRenderResult> publishedJ18RenderResult = Optional.empty();
         Optional<Map<String, Object>> devJ13RigResult = Optional.empty();
+        boolean j18RenderJob = false;
         Instant observedAt = Instant.now();
         boolean completedRender = job.jobType() == JobType.RENDER
                 && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED;
+        if (completedRender && job.result().containsKey("recorderRenderResult")
+                && job.result().containsKey("j18MultitrackRenderResult")) {
+            json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+            return;
+        }
         if (completedRender && com.ghatana.media.runtime.MediaRuntimeContracts.CreativeOperationSubmissionSnapshot
                 .SPATIAL_EXPORT_OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
             devJ13RigResult = runtime.verifiedDevJ13RigOperationResult(job);
@@ -2276,30 +2284,55 @@ public final class MediaHttpHandler implements HttpHandler {
                 return;
             }
         } else if (completedRender) {
-            MediaRuntime.RecorderRenderReadback readback = runtime.readRecorderRenderResult(jobId, authenticated);
-            observedAt = readback.observedAt();
-            if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.UNKNOWN) {
+            MediaRuntime.J18MultitrackRenderReadback j18Readback =
+                    runtime.readJ18MultitrackRenderResult(jobId, authenticated);
+            observedAt = j18Readback.observedAt();
+            if (j18Readback.disposition() == MediaRuntime.J18MultitrackRenderReadbackDisposition.UNKNOWN) {
                 json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
                 return;
             }
-            if (!recorderReadbackMatchesProjectedJob(job, readback.currentJob())) {
-                json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
-                return;
-            }
-            if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.PUBLISHED) {
-                publishedRenderResult = readback.result();
-                if (publishedRenderResult.isEmpty()
-                        || !publishedResultMatchesProjectedJob(job, publishedRenderResult.get())) {
-                    json(exchange, 200, inspectJobUnavailable(authenticated, readback.observedAt()));
+            if (j18Readback.disposition() == MediaRuntime.J18MultitrackRenderReadbackDisposition.NOT_APPLICABLE) {
+                MediaRuntime.RecorderRenderReadback readback = runtime.readRecorderRenderResult(jobId, authenticated);
+                observedAt = readback.observedAt();
+                if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.UNKNOWN) {
+                    json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
                     return;
+                }
+                if (!recorderReadbackMatchesProjectedJob(job, readback.currentJob())) {
+                    json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+                    return;
+                }
+                if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.PUBLISHED) {
+                    publishedRenderResult = readback.result();
+                    if (publishedRenderResult.isEmpty()
+                            || !publishedResultMatchesProjectedJob(job, publishedRenderResult.get())) {
+                        json(exchange, 200, inspectJobUnavailable(authenticated, readback.observedAt()));
+                        return;
+                    }
+                }
+            } else {
+                j18RenderJob = true;
+                if (!renderReadbackMatchesProjectedJob(job, j18Readback.currentJob())) {
+                    json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+                    return;
+                }
+                if (j18Readback.disposition() == MediaRuntime.J18MultitrackRenderReadbackDisposition.PUBLISHED) {
+                    publishedJ18RenderResult = j18Readback.result();
+                    if (publishedJ18RenderResult.isEmpty()
+                            || !publishedJ18ResultMatchesProjectedJob(job, publishedJ18RenderResult.get())) {
+                        json(exchange, 200, inspectJobUnavailable(authenticated, j18Readback.observedAt()));
+                        return;
+                    }
                 }
             }
         }
 
         final Map<String, Object> response;
         try {
-            Map<String, Object> jobProjection = inspectJobProjection(job, publishedRenderResult, devJ13RigResult);
-            Map<String, Object> statusMapping = inspectJobStatusMapping(job, publishedRenderResult.isPresent(),
+            Map<String, Object> jobProjection = inspectJobProjection(
+                    job, publishedRenderResult, publishedJ18RenderResult, j18RenderJob, devJ13RigResult);
+            Map<String, Object> statusMapping = inspectJobStatusMapping(
+                    job, publishedRenderResult.isPresent(), publishedJ18RenderResult.isPresent(),
                     devJ13RigResult.isPresent());
             response = inspectJobObserved(authenticated, job, jobProjection, statusMapping, observedAt);
         } catch (RuntimeException invalidOrUnavailableProjection) {
@@ -2311,6 +2344,8 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private Map<String, Object> inspectJobProjection(
             ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult,
+            java.util.Optional<J18MultitrackRenderResult> publishedJ18RenderResult,
+            boolean j18RenderJob,
             java.util.Optional<Map<String, Object>> devJ13RigResult) throws IOException {
         Map<String, Object> projection = new java.util.LinkedHashMap<>();
         projection.put("jobId", job.jobId());
@@ -2324,7 +2359,8 @@ public final class MediaHttpHandler implements HttpHandler {
         projection.put("createdAt", canonicalReadDateTime(job.createdAt()));
         projection.put("startedAt", job.startedAt() == null ? null : canonicalReadDateTime(job.startedAt()));
         projection.put("completedAt", job.completedAt() == null ? null : canonicalReadDateTime(job.completedAt()));
-        projection.put("result", inspectJobResult(job, publishedRenderResult, devJ13RigResult));
+        projection.put("result", inspectJobResult(job, publishedRenderResult, publishedJ18RenderResult,
+                j18RenderJob, devJ13RigResult));
         projection.put("failureCode", job.failureCode().isBlank() ? null : job.failureCode());
         projection.put("version", job.version());
         projection.put("requestFingerprint", canonicalRequestFingerprint(job.requestFingerprint()));
@@ -2333,6 +2369,8 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private Map<String, Object> inspectJobResult(
             ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult,
+            java.util.Optional<J18MultitrackRenderResult> publishedJ18RenderResult,
+            boolean j18RenderJob,
             java.util.Optional<Map<String, Object>> devJ13RigResult) throws IOException {
         if (job.jobType() == JobType.RENDER) {
             if (devJ13RigResult.isPresent()) {
@@ -2340,8 +2378,15 @@ public final class MediaHttpHandler implements HttpHandler {
                         "outputVersionRefs", job.result().get("outputVersionRefs"),
                         "j13RigRenderResult", devJ13RigResult.get());
             }
+            if (publishedJ18RenderResult.isPresent()) {
+                J18MultitrackRenderResult result = publishedJ18RenderResult.get();
+                String outputRef = new MediaArtifactVersionReference(
+                        result.artifactVersionRef().artifactId(), result.artifactVersionRef().versionId()).canonicalRef();
+                return Map.of("outputVersionRefs", List.of(outputRef),
+                        "j18MultitrackRenderResult", result.toJsonValue());
+            }
             if (publishedRenderResult.isEmpty()) {
-                if (job.result().isEmpty()) return Map.of("disposition", "RESULT_NOT_PRESENT");
+                if (job.result().isEmpty() && !j18RenderJob) return Map.of("disposition", "RESULT_NOT_PRESENT");
                 return Map.of(
                         "disposition", "RENDER_RESULT_WITHHELD",
                         "reason", "PUBLISHED_FINALITY_NOT_ESTABLISHED");
@@ -2397,7 +2442,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 "result", Map.of("kind", "DELIVERY_PACKAGE", "artifactVersionRef", outputRef)));
     }
 
-    private Map<String, Object> inspectJobStatusMapping(ProcessingJob job, boolean published, boolean devJ13Observed) {
+    private Map<String, Object> inspectJobStatusMapping(
+            ProcessingJob job, boolean publishedRecorder, boolean publishedJ18, boolean devJ13Observed) {
         String status = job.status().name();
         String finality;
         String disposition;
@@ -2425,11 +2471,13 @@ public final class MediaHttpHandler implements HttpHandler {
                     finality = "DEV_ONLY_RESULT_OBSERVED";
                     disposition = "NOT_MAPPED_RUNTIME_ONLY";
                     reason = "The exact J13 rig output identities and stored bytes were verified for a DEV_ONLY job; this does not establish owner admission, P1 completion, or qualification.";
-                } else if (published) {
+                } else if (publishedRecorder || publishedJ18) {
                     finality = "PUBLISHED";
                     disposition = "EXACT_CANONICAL_STATE";
                     canonicalStateRef = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED";
-                    reason = "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.";
+                    reason = publishedJ18
+                            ? "RENDER completion is canonical only when the typed J18 result is joined to the exact request, job revision, successful attempt fence, immutable project revision, timeline, source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority."
+                            : "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.";
                 } else {
                     finality = "OUTPUT_REGISTRATION_UNVERIFIED";
                     disposition = "NOT_MAPPED_RUNTIME_ONLY";
@@ -2536,6 +2584,44 @@ public final class MediaHttpHandler implements HttpHandler {
                     && job.version() == result.jobRevisionRef().revision()
                     && job.requestId().equals(result.requestId())
                     && fingerprint.equals("sha256:" + result.requestFingerprint());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean publishedJ18ResultMatchesProjectedJob(ProcessingJob job, J18MultitrackRenderResult result) {
+        try {
+            String fingerprint = canonicalRequestFingerprint(job.requestFingerprint());
+            return job.jobType() == JobType.RENDER
+                    && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && job.tenantId().equals(result.jobRevisionRef().tenantId())
+                    && job.jobId().equals(result.jobRevisionRef().jobId())
+                    && job.jobId().equals(result.logicalJobId())
+                    && job.version() == result.jobRevisionRef().revision()
+                    && job.requestId().equals(result.requestId())
+                    && fingerprint.equals("sha256:" + result.requestFingerprint());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean renderReadbackMatchesProjectedJob(
+            ProcessingJob projectedJob, Optional<ProcessingJob> currentJob) {
+        if (currentJob == null || currentJob.isEmpty()) return false;
+        ProcessingJob current = currentJob.get();
+        try {
+            return projectedJob.jobType() == JobType.RENDER
+                    && projectedJob.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && current.jobType() == JobType.RENDER
+                    && current.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && current.completedAt() != null
+                    && projectedJob.tenantId().equals(current.tenantId())
+                    && projectedJob.principalId().equals(current.principalId())
+                    && projectedJob.jobId().equals(current.jobId())
+                    && projectedJob.version() == current.version()
+                    && projectedJob.requestId().equals(current.requestId())
+                    && canonicalRequestFingerprint(projectedJob.requestFingerprint())
+                            .equals(canonicalRequestFingerprint(current.requestFingerprint()));
         } catch (RuntimeException invalid) {
             return false;
         }

@@ -19,9 +19,9 @@ public final class PostgresqlDevRequestLedgerFactory implements RequestLedgerFac
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
         if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
+                || !PostgresqlDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY request ledger storage requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+                    "DEV_ONLY request ledger storage requires profile=dev and exactly one development auth mode");
         }
         return new PostgresqlMediaRequestLedger();
     }

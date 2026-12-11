@@ -132,6 +132,23 @@ final class MediaDevCompositePlan {
         return plan(timeline, spec, limits, true);
     }
 
+    static Planned planCanonicalJ18(TimelineSnapshot timeline, Spec spec, Limits limits) {
+        if (timeline.graph().tracks().stream().anyMatch(track -> track.semanticRole() == TrackSemanticRole.CREDIT)) {
+            throw bad("timeline.tracks", "J18_CREDIT_TRACK_NOT_ADMITTED",
+                    "the J18 profile has no dedicated CREDIT track");
+        }
+        Planned planned = plan(timeline, spec, limits, false);
+        Map<String, Integer> layerOrder = new LinkedHashMap<>();
+        for (int index = 0; index < spec.overlays().size(); index++) {
+            layerOrder.put(spec.overlays().get(index).clipId(), index);
+        }
+        List<Timed> orderedOverlays = planned.overlays().stream()
+                .sorted(Comparator.comparingInt(timed -> layerOrder.get(timed.clip().clipId())))
+                .toList();
+        return new Planned(planned.video(), orderedOverlays, planned.audio(), planned.captions(),
+                planned.totalFrames(), planned.creditSlate());
+    }
+
     private static Planned plan(TimelineSnapshot timeline, Spec spec, Limits limits, boolean requireCreditSlate) {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);

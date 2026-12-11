@@ -1,8 +1,16 @@
 package com.ghatana.media.launcher;
 
 import java.util.ArrayDeque;
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntToDoubleFunction;
 
 /**
@@ -336,10 +344,16 @@ final class MediaDevMasterDsp {
 
     /** Largest absolute value of the oversampled signal over both channels; optionally per frame (the interval n..n+1). */
     static double scanPeak(double[] left, double[] right, int up, int half, float[] perFrame) {
+        return scanPeakRange(left, right, up, half, 0, left.length, perFrame, null);
+    }
+
+    private static double scanPeakRange(double[] left, double[] right, int up, int half,
+                                        int fromFrame, int toFrame, float[] perFrame,
+                                        double[] exactFramePeaks) {
         double[][] table = phaseTable(up, half);
         int frames = left.length;
         double peak = 0;
-        for (int n = 0; n < frames; n++) {
+        for (int n = fromFrame; n < toFrame; n++) {
             double local = Math.max(Math.abs(left[n]), Math.abs(right[n]));
             for (double[] taps : table) {
                 double yl = 0;
@@ -354,6 +368,7 @@ final class MediaDevMasterDsp {
                 local = Math.max(local, Math.max(Math.abs(yl), Math.abs(yr)));
             }
             if (perFrame != null) perFrame[n] = (float) local;
+            if (exactFramePeaks != null) exactFramePeaks[n - fromFrame] = local;
             peak = Math.max(peak, local);
         }
         return peak;
@@ -426,6 +441,140 @@ final class MediaDevMasterDsp {
             margin += (post - ceilingDbtp) + 0.03;
         }
         return new PeakGuarded(left, right, pre, post, 0.0, 0, ceilingDbtp - margin, false);
+    }
+
+    /** File-backed result of the same true-peak limiter policy, using bounded blocks instead of duration-sized arrays. */
+    record FilePeakGuarded(Path outputFile, double preTruePeakDbtp, double postTruePeakDbtp,
+                           double maxGainReductionDb, long limitedFrames, double internalCeilingDbtp,
+                           boolean honoured) { }
+
+    private static final int STREAM_BLOCK_FRAMES = 65_536;
+    private static final int TRUE_PEAK_HALF_WINDOW = 16;
+
+    /** Measures intersample peak from interleaved little-endian stereo f32 without loading the full file. */
+    static double truePeakDbtp(Path file, long frames, Runnable checkCancelled) throws IOException {
+        return db(scanFilePeak(file, frames, checkCancelled));
+    }
+
+    /**
+     * Applies the J-17 guard to an interleaved little-endian stereo f32 file. Two-pass peak measurement plus a local
+     * 96-frame limiter window keeps heap usage independent of program duration. It uses the same 8x oversampled FIR,
+     * envelope, ceiling tightening and file-edge policy as {@link #truePeakGuard(double[], double[], double, double)};
+     * block-local prefix sums can produce tiny floating-point differences from the in-memory implementation.
+     */
+    static FilePeakGuarded truePeakGuard(Path inputFile, Path outputFile, long frames, double preTruePeakDbtp,
+                                         double ceilingDbtp, double marginDb, Runnable checkCancelled)
+            throws IOException {
+        Objects.requireNonNull(inputFile, "inputFile");
+        Objects.requireNonNull(outputFile, "outputFile");
+        Objects.requireNonNull(checkCancelled, "checkCancelled");
+        if (frames < 1) throw new IllegalArgumentException("frames must be positive");
+        long expectedBytes = Math.multiplyExact(frames, 8L);
+        if (java.nio.file.Files.size(inputFile) != expectedBytes) {
+            throw new IOException("stereo f32 input length does not match frame count");
+        }
+        double margin = marginDb;
+        double post = preTruePeakDbtp;
+        for (int outer = 0; outer < 6; outer++) {
+            checkCancelled.run();
+            double ceilingLinear = StrictMath.pow(10.0, (ceilingDbtp - margin) / 20.0);
+            LimiterPass pass = applyLimiterPass(inputFile, outputFile, frames, ceilingLinear, checkCancelled);
+            post = truePeakDbtp(outputFile, frames, checkCancelled);
+            if (post <= ceilingDbtp) {
+                return new FilePeakGuarded(outputFile, preTruePeakDbtp, post,
+                        pass.minGain() >= 1.0 ? 0.0 : -db(pass.minGain()), pass.limitedFrames(),
+                        ceilingDbtp - margin, true);
+            }
+            margin += (post - ceilingDbtp) + 0.03;
+        }
+        return new FilePeakGuarded(outputFile, preTruePeakDbtp, post, 0.0, 0,
+                ceilingDbtp - margin, false);
+    }
+
+    private record LimiterPass(double minGain, long limitedFrames) { }
+
+    private static LimiterPass applyLimiterPass(Path inputFile, Path outputFile, long frames, double ceilingLinear,
+                                                Runnable checkCancelled) throws IOException {
+        int context = 2 * LIMITER_HALF_WINDOW + TRUE_PEAK_HALF_WINDOW;
+        double minGain = 1.0;
+        long limitedFrames = 0;
+        try (FileChannel input = FileChannel.open(inputFile, StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(outputFile, StandardOpenOption.CREATE,
+                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+            for (long coreStart = 0; coreStart < frames; coreStart += STREAM_BLOCK_FRAMES) {
+                checkCancelled.run();
+                int coreCount = (int) Math.min(STREAM_BLOCK_FRAMES, frames - coreStart);
+                long coreEnd = coreStart + coreCount;
+                long windowStart = Math.max(0, coreStart - context);
+                long windowEnd = Math.min(frames, coreEnd + context);
+                StereoBlock block = readStereo(input, windowStart, windowEnd - windowStart);
+                float[] peaks = new float[block.left().length];
+                scanPeak(block.left(), block.right(), 8, TRUE_PEAK_HALF_WINDOW, peaks);
+                float[] envelope = gainEnvelope(peaks, 1.0, ceilingLinear);
+                int localStart = Math.toIntExact(coreStart - windowStart);
+                ByteBuffer encoded = ByteBuffer.allocate(Math.multiplyExact(coreCount, 8))
+                        .order(ByteOrder.LITTLE_ENDIAN);
+                for (int offset = 0; offset < coreCount; offset++) {
+                    int local = localStart + offset;
+                    float gain = envelope[local];
+                    float left = (float) (block.left()[local] * gain);
+                    float right = (float) (block.right()[local] * gain);
+                    encoded.putFloat(left).putFloat(right);
+                    minGain = Math.min(minGain, gain);
+                    if (gain < 0.999f) limitedFrames++;
+                }
+                encoded.flip();
+                while (encoded.hasRemaining()) output.write(encoded);
+            }
+        }
+        return new LimiterPass(minGain, limitedFrames);
+    }
+
+    private record StereoBlock(double[] left, double[] right) { }
+
+    private static double scanFilePeak(Path file, long frames, Runnable checkCancelled) throws IOException {
+        if (frames < 1 || java.nio.file.Files.size(file) != Math.multiplyExact(frames, 8L)) {
+            throw new IOException("stereo f32 file length does not match frame count");
+        }
+        double peak = 0.0;
+        try (FileChannel input = FileChannel.open(file, StandardOpenOption.READ)) {
+            for (long coreStart = 0; coreStart < frames; coreStart += STREAM_BLOCK_FRAMES) {
+                checkCancelled.run();
+                int coreCount = (int) Math.min(STREAM_BLOCK_FRAMES, frames - coreStart);
+                long coreEnd = coreStart + coreCount;
+                long windowStart = Math.max(0, coreStart - TRUE_PEAK_HALF_WINDOW);
+                long windowEnd = Math.min(frames, coreEnd + TRUE_PEAK_HALF_WINDOW);
+                StereoBlock block = readStereo(input, windowStart, windowEnd - windowStart);
+                double[] framePeaks = new double[coreCount];
+                scanPeakRange(block.left(), block.right(), 8, TRUE_PEAK_HALF_WINDOW,
+                        Math.toIntExact(coreStart - windowStart),
+                        Math.toIntExact(coreStart - windowStart) + coreCount, null, framePeaks);
+                for (int offset = 0; offset < coreCount; offset++) {
+                    peak = Math.max(peak, framePeaks[offset]);
+                }
+            }
+        }
+        return peak;
+    }
+
+    private static StereoBlock readStereo(FileChannel input, long firstFrame, long frameCount) throws IOException {
+        int byteCount = Math.toIntExact(Math.multiplyExact(frameCount, 8L));
+        ByteBuffer bytes = ByteBuffer.allocate(byteCount).order(ByteOrder.LITTLE_ENDIAN);
+        long byteOffset = Math.multiplyExact(firstFrame, 8L);
+        while (bytes.hasRemaining()) {
+            int read = input.read(bytes, Math.addExact(byteOffset, bytes.position()));
+            if (read < 0) throw new EOFException("stereo f32 file ended before the requested frame range");
+            if (read == 0) Thread.onSpinWait();
+        }
+        bytes.flip();
+        int frames = Math.toIntExact(frameCount);
+        double[] left = new double[frames];
+        double[] right = new double[frames];
+        for (int frame = 0; frame < frames; frame++) {
+            left[frame] = bytes.getFloat();
+            right[frame] = bytes.getFloat();
+        }
+        return new StereoBlock(left, right);
     }
 
     static double db(double linear) {

@@ -11,6 +11,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class BoundedProcessRunner {
     private static final long POLL_MILLIS = 20;
+    private static final long TERMINATION_CONFIRMATION_MILLIS = 5_000;
 
     private BoundedProcessRunner() { }
 
@@ -85,6 +87,8 @@ public final class BoundedProcessRunner {
         builder.environment().putAll(environment == null ? Map.of() : environment);
         builder.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
         Process process = starter.start(builder);
+        ProcessHandle processHandle = process.toHandle();
+        Map<Long, ProcessHandle> observedDescendants = new LinkedHashMap<>();
         Capture out = new Capture(process.getInputStream(), maxStdoutBytes, "bounded-process-stdout");
         Capture err = new Capture(process.getErrorStream(), maxStderrBytes, "bounded-process-stderr");
         CancellationToken token = cancellation == null ? CancellationToken.NEVER : cancellation;
@@ -93,7 +97,12 @@ public final class BoundedProcessRunner {
         End end = End.EXITED;
         try {
             while (true) {
-                if (process.waitFor(POLL_MILLIS, TimeUnit.MILLISECONDS)) break;
+                collectDescendants(processHandle, observedDescendants);
+                if (process.waitFor(POLL_MILLIS, TimeUnit.MILLISECONDS)) {
+                    // Capture children that were spawned immediately before the direct process exited.
+                    collectDescendants(processHandle, observedDescendants);
+                    break;
+                }
                 if (token.isCancelled()) { end = End.CANCELLED; break; }
                 // Compare elapsed time instead of adding a potentially saturated timeout to the
                 // monotonic clock; that addition can overflow for large positive Durations.
@@ -108,9 +117,17 @@ public final class BoundedProcessRunner {
             Thread.currentThread().interrupt();
             end = End.CANCELLED;
         } finally {
-            if (end != End.EXITED || process.isAlive()) killTree(process);
+            IOException terminationFailure = null;
+            try {
+                // Confirm the whole tree before returning any terminal result, including EXITED. A direct
+                // process can exit while a descendant still owns the output file or continues the effect.
+                killTree(process, processHandle, observedDescendants);
+            } catch (IOException failure) {
+                terminationFailure = failure;
+            }
             out.join();
             err.join();
+            if (terminationFailure != null) throw terminationFailure;
         }
         if (end == End.EXITED && out.total.get() > maxStdoutBytes) end = End.STDOUT_OVERFLOW;
         if (end == End.EXITED && watchedFile != null && size(watchedFile) > watchedMaxBytes) {
@@ -141,17 +158,73 @@ public final class BoundedProcessRunner {
         }
     }
 
-    private static void killTree(Process process) {
-        ProcessHandle handle = process.toHandle();
-        handle.descendants().forEach(ProcessHandle::destroyForcibly);
-        process.destroyForcibly();
+    private static void killTree(Process process, ProcessHandle root, Map<Long, ProcessHandle> observed)
+            throws IOException {
+        boolean interrupted = Thread.interrupted();
+        long startedNanos = System.nanoTime();
+        IOException inspectionFailure = null;
         try {
-            process.waitFor(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            while (true) {
+                try {
+                    collectDescendants(root, observed);
+                } catch (IOException failure) {
+                    if (inspectionFailure == null) inspectionFailure = failure;
+                }
+
+                for (ProcessHandle descendant : observed.values()) {
+                    try {
+                        if (descendant.isAlive()) descendant.destroyForcibly();
+                    } catch (RuntimeException ignored) {
+                        // Keep polling. If this process remains alive at the deadline, finality is ambiguous.
+                    }
+                }
+                try {
+                    if (root.isAlive()) root.destroyForcibly();
+                    if (process.isAlive()) process.destroyForcibly();
+                } catch (RuntimeException ignored) {
+                    // The process state below decides whether termination was confirmed.
+                }
+
+                try {
+                    process.waitFor(POLL_MILLIS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException cancellationInterrupted) {
+                    interrupted = true;
+                }
+
+                boolean treeStopped;
+                try {
+                    treeStopped = !process.isAlive() && !root.isAlive()
+                            && observed.values().stream().noneMatch(ProcessHandle::isAlive);
+                } catch (RuntimeException unavailable) {
+                    treeStopped = false;
+                    if (inspectionFailure == null) {
+                        inspectionFailure = new IOException("process tree termination could not be inspected", unavailable);
+                    }
+                }
+                if (treeStopped && inspectionFailure == null) return;
+                if (System.nanoTime() - startedNanos
+                        >= TimeUnit.MILLISECONDS.toNanos(TERMINATION_CONFIRMATION_MILLIS)) {
+                    throw new IOException("process tree termination could not be confirmed within "
+                            + TERMINATION_CONFIRMATION_MILLIS + " ms", inspectionFailure);
+                }
+                try {
+                    Thread.sleep(POLL_MILLIS);
+                } catch (InterruptedException cancellationInterrupted) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        // Children spawned while the first snapshot was taken.
-        handle.descendants().forEach(ProcessHandle::destroyForcibly);
+    }
+
+    private static void collectDescendants(ProcessHandle root, Map<Long, ProcessHandle> observed)
+            throws IOException {
+        try (var descendants = root.descendants()) {
+            descendants.forEach(handle -> observed.put(handle.pid(), handle));
+        } catch (RuntimeException unavailable) {
+            throw new IOException("process descendants could not be inspected", unavailable);
+        }
     }
 
     private static final class Capture implements Runnable {

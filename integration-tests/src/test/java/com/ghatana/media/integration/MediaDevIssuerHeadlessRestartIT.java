@@ -3,6 +3,7 @@ package com.ghatana.media.integration;
 import com.ghatana.media.provider.aws.PostgresqlMediaSourceRightsAdministration;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import org.junit.jupiter.api.Tag;
@@ -24,8 +25,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -61,6 +65,12 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevIssuerHeadlessRestartIT {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String DEV_SECRET = "media-dev-issuer-headless-restart-secret";
+    private static final String CANONICAL_RENDER_PROVIDER = "ffmpeg/filter_complex+libx264+aac";
+    private static final String CANONICAL_RENDER_PURPOSE = "media.recording.render";
+    /** The lavfi color source is BT.601 limited-range YUV; convert its known RGB-derived colors before tagging BT.709. */
+    private static final String SYNTHETIC_COLOR_TO_BT709_FILTER = "scale=in_color_matrix=bt601:out_color_matrix=bt709:"
+            + "in_range=tv:out_range=tv,format=yuv420p,"
+            + "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv";
     private static final int MAX_CONTAINER_CPUS = 4;
     private static final Pattern CPU_SET_ENTRY = Pattern.compile("^([0-9]+)(?:-([0-9]+))?$");
     private static final String CONTAINER_CPU_SET = configuredContainerCpuSet();
@@ -447,7 +457,7 @@ class MediaDevIssuerHeadlessRestartIT {
     }
 
     @Test
-    void ownerResolvedCanonicalRenderPublishesReplaysAndRevalidatesRightsAcrossLauncherRestart() throws Exception {
+    void canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart() throws Exception {
         String ffmpegValue = System.getenv("GHATANA_MEDIA_FFMPEG");
         String ffprobeValue = System.getenv("GHATANA_MEDIA_FFPROBE");
         Assumptions.assumeTrue(ffmpegValue != null && !ffmpegValue.isBlank()
@@ -458,7 +468,7 @@ class MediaDevIssuerHeadlessRestartIT {
         String run = UUID.randomUUID().toString().replace("-", "");
         String uploadAckGateRequestId = "render-vtt-ack-gate-" + run;
         String tenant = "tenant-dev-recorder-" + run;
-        String principal = "media-dev-recorder-owner-" + run;
+        String subject = "media-dev-recorder-owner-" + run;
         String bucket = "media-dev-recorder-" + run;
         String schema = "media_dev_recorder_" + run;
         int port;
@@ -470,7 +480,16 @@ class MediaDevIssuerHeadlessRestartIT {
         CanonicalRenderMuxGate muxGate = installCanonicalRenderMuxGate(work, ffmpeg);
         CanonicalRenderProbeGate probeGate = installCanonicalRenderProbeGate(work, ffprobe);
         Process launcher = null;
-        try {
+        try (MediaDevIssuerHeadlessAuthFixture auth = new MediaDevIssuerHeadlessAuthFixture(
+                POSTGRES, services.resolve("shared-auth"), run, tenant, subject, Set.of(
+                        "media.operation-slice.create-project.v1",
+                        "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1"))) {
+            String principal = auth.principal();
+            String token = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:create",
+                    "media:project:dev:read", "media:project:dev:write"));
+            try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
             }
@@ -479,7 +498,9 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port);
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_DEV_ERASURE_ENABLED", "true");
+            environment.put("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
             environment.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
@@ -490,29 +511,62 @@ class MediaDevIssuerHeadlessRestartIT {
             environment.put("MEDIA_DEV_RENDER_FFMPEG", muxGate.ffmpeg().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", probeGate.ffprobe().toString());
             environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
+            environment.put("MEDIA_DEV_COMPOSITE_TEMP_ROOT", services.resolve("composite-render-temp").toString());
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
             environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID",
                     "postgresql-media-source-authorization");
-            String token = issueRecorderRenderDevToken(tenant, principal);
+            auth.configure(environment);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
+            HttpResponse<String> ownerContext = send(port, tenant, token, "GET", "/dev/v1/context",
+                    "", "application/json", null);
+            assertThat(ownerContext.statusCode()).as(ownerContext.body()).isEqualTo(200);
+            String ownerWorkspaceId = JSON.readTree(ownerContext.body())
+                    .path("selectedAuthorizedWorkspaceId").asString();
+            assertThat(ownerWorkspaceId).isEqualTo(auth.workspace());
 
             Path captureFile = work.resolve("capture.mp4");
             runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
                     "-f", "lavfi", "-i", "color=c=0x365b74:s=640x360:r=30:d=6",
+                    "-vf", SYNTHETIC_COLOR_TO_BT709_FILTER,
                     "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                     "-movflags", "+faststart", captureFile.toString());
+            assertSyntheticBt709ColorSource(ffprobe, captureFile, "30/1", 180, 6.0, 0x365b74);
             Path narrationFile = work.resolve("narration.wav");
             runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
                     "-ac", "1", "-c:a", "pcm_s16le", narrationFile.toString());
+            Path musicFile = work.resolve("music.wav");
+            // TEST-only 5 ms transient begins at 48 kHz source sample 120000 (2.5 s) on fixed aud-mus.
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i",
+                    "aevalsrc=0.08*sin(2*PI*660*t)+if(between(n\\,120000\\,120239)\\,0.8\\,0):s=48000:d=6",
+                    "-ac", "1", "-c:a", "pcm_s16le", musicFile.toString());
+            Path j18VideoAFile = work.resolve("j18-video-a-test-fixture.mp4");
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=0x365b74:s=640x360:r=25:d=4",
+                    "-vf", SYNTHETIC_COLOR_TO_BT709_FILTER,
+                    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                    "-movflags", "+faststart", j18VideoAFile.toString());
+            assertSyntheticBt709ColorSource(ffprobe, j18VideoAFile, "25/1", 100, 4.0, 0x365b74);
+            Path j18VideoBFile = work.resolve("j18-video-b-test-fixture.mp4");
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=0xa84a2c:s=640x360:r=25:d=4",
+                    "-vf", SYNTHETIC_COLOR_TO_BT709_FILTER,
+                    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                    "-movflags", "+faststart", j18VideoBFile.toString());
+            assertSyntheticBt709ColorSource(ffprobe, j18VideoBFile, "25/1", 100, 4.0, 0xa84a2c);
             Path deniedNarrationFile = work.resolve("unattested-narration.wav");
             runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=6",
+                    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=6",
                     "-ac", "1", "-c:a", "pcm_s16le", deniedNarrationFile.toString());
             byte[] creditBytes = opaqueCreditPng();
-            byte[] captionBytes = ("WEBVTT\n\n00:00:00.500 --> 00:00:01.500\n"
+            byte[] captionBytes = ("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n"
                     + "Synthetic opening caption\n\n00:00:03.000 --> 00:00:04.000\nSynthetic closing caption\n")
                     .getBytes(StandardCharsets.UTF_8);
 
@@ -527,13 +581,36 @@ class MediaDevIssuerHeadlessRestartIT {
                     "credit.png", "image/png", creditBytes, 5_000));
             RecorderSource deniedNarration = uploadRecorderSource(port, tenant, principal, token, run,
                     "unattested-narration.wav", "audio/wav", Files.readAllBytes(deniedNarrationFile), 6_000);
+            RecorderSource music = uploadRecorderSource(port, tenant, principal, token, run,
+                    "music.wav", "audio/wav", Files.readAllBytes(musicFile), 6_000);
+            RecorderSource j18Overlay = uploadRecorderSource(port, tenant, principal, token, run,
+                    "j18-attribution-test-fixture.png", "image/png", j18AttributionPng(), 2_000);
+            RecorderSource j18VideoA = uploadRecorderSource(port, tenant, principal, token, run,
+                    "j18-video-a-test-fixture.mp4", "video/mp4", Files.readAllBytes(j18VideoAFile), 4_000);
+            RecorderSource j18VideoB = uploadRecorderSource(port, tenant, principal, token, run,
+                    "j18-video-b-test-fixture.mp4", "video/mp4", Files.readAllBytes(j18VideoBFile), 4_000);
+            Map<String, RecorderSource> authorizedSources = new java.util.LinkedHashMap<>(sources);
+            authorizedSources.put("music", music);
+            authorizedSources.put("j18Overlay", j18Overlay);
+            authorizedSources.put("j18VideoA", j18VideoA);
+            authorizedSources.put("j18VideoB", j18VideoB);
+            Map<String, RecorderSource> attachableSources = new java.util.LinkedHashMap<>(authorizedSources);
+            attachableSources.put("deniedNarration", deniedNarration);
+            Map<String, RecorderSource> j18Sources = new java.util.LinkedHashMap<>();
+            j18Sources.put("videoA", j18VideoA);
+            j18Sources.put("videoB", j18VideoB);
+            j18Sources.put("narration", sources.get("narration"));
+            j18Sources.put("music", music);
+            j18Sources.put("caption", sources.get("caption"));
+            j18Sources.put("overlay", j18Overlay);
 
-            String validProject = createRecorderProject(port, tenant, token, run, "approved", sources);
-            String deniedProject = createRecorderProject(port, tenant, token, run, "unattested",
-                    withNarration(sources, deniedNarration));
+            RecorderProject validProject = stageRecorderProject(port, tenant, token, run, "approved");
+            RecorderProject j18Project = stageJ18Project(port, tenant, principal, token, run,
+                    ownerWorkspaceId, work);
+            RecorderProject deniedProject = stageRecorderProject(port, tenant, token, run, "unattested");
             Map<String, RecorderSource> wrongRoleSources = withNarration(sources, sources.get("caption"));
             wrongRoleSources.put("caption", sources.get("narration"));
-            String wrongRoleProject = createRecorderProject(port, tenant, token, run, "wrong-role", wrongRoleSources);
+            RecorderProject wrongRoleProject = stageRecorderProject(port, tenant, token, run, "wrong-role");
             for (RecorderSource source : sources.values()) {
                 HttpResponse<String> attested = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
                         JSON.writeValueAsString(Map.of(
@@ -548,6 +625,27 @@ class MediaDevIssuerHeadlessRestartIT {
                 assertThat(JSON.readTree(attested.body()).path("contentSha256").asString())
                         .isEqualTo(source.sha256());
             }
+            for (RecorderSource source : List.of(deniedNarration, music, j18Overlay, j18VideoA, j18VideoB)) {
+                HttpResponse<String> attested = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
+                        JSON.writeValueAsString(Map.of(
+                                "artifactId", source.artifactId(),
+                                "artifactVersionId", source.versionId(),
+                                "statementKind", "MEDIA_RIGHTS",
+                                "scopes", List.of("PROCESSING"),
+                                "basis", "TEST: exact repository-generated synthetic render source fixture; "
+                                        + "no recording, identifiable person, or third-party source")),
+                        "application/json", null);
+                assertThat(attested.statusCode()).as(attested.body()).isEqualTo(201);
+                assertThat(JSON.readTree(attested.body()).path("contentSha256").asString())
+                        .isEqualTo(source.sha256());
+            }
+            HttpResponse<String> selectedContext = send(port, tenant, token, "GET", "/dev/v1/context",
+                    "", "application/json", null);
+            assertThat(selectedContext.statusCode()).as(selectedContext.body()).isEqualTo(200);
+            String workspaceId = JSON.readTree(selectedContext.body())
+                    .path("selectedAuthorizedWorkspaceId").asString();
+            assertThat(workspaceId).isNotBlank();
+            assertThat(workspaceId).isEqualTo(ownerWorkspaceId);
 
             stopLauncher(launcher);
             launcher = null;
@@ -555,27 +653,46 @@ class MediaDevIssuerHeadlessRestartIT {
                  PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
                 var authenticatedOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
                         tenant, principal, Instant.now());
-                for (Map.Entry<String, RecorderSource> entry : sources.entrySet()) {
+                for (Map.Entry<String, RecorderSource> entry : attachableSources.entrySet()) {
                     RecorderSource source = entry.getValue();
+                    boolean renderAllowed = !"deniedNarration".equals(entry.getKey());
+                    Set<String> allowedOperations = renderAllowed
+                            ? Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                                    RenderSubmissionSnapshot.OPERATION_REF)
+                            : Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+                    Set<String> allowedPurposes = renderAllowed
+                            ? Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                                    CANONICAL_RENDER_PURPOSE)
+                            : Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
                     rights.register(new MediaSourceRightsAdministration.RegisterRequest(
                             tenant, principal, source.artifactId(), source.versionId(), source.sha256(), principal,
                             MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                             MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                            "", Set.of("media.operation.action.submit-render"), Set.of("media.recording.render"),
+                            "", allowedOperations, allowedPurposes,
                             Set.of("local"), Set.of(ProviderDataRetention.NONE),
                             "fixture-clock-evidence-" + run, "fixture:canonical-render-r8",
-                            Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run), authenticatedOwner);
+                            Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run, workspaceId),
+                            authenticatedOwner);
                 }
             }
+            List<ProjectSourcePlan> attachPlans = List.of(
+                    new ProjectSourcePlan(validProject, sources),
+                    new ProjectSourcePlan(j18Project, j18Sources),
+                    new ProjectSourcePlan(deniedProject, withNarration(sources, deniedNarration)),
+                    new ProjectSourcePlan(wrongRoleProject, wrongRoleSources));
+            String rendererProviderVersion = boundedFfmpegVersion(muxGate.ffmpeg());
+            writeExactSourceUsePolicy(work.resolve("media-j18-exact-source-attach-policy.json"), environment,
+                    run, tenant, principal, workspaceId, attachPlans,
+                    List.copyOf(authorizedSources.values()), rendererProviderVersion);
             Map<String, Object> policyBinding = Map.of(
                     "schemaId", "media.test.canonical-render-policy-binding.v1",
                     "tenantId", tenant,
                     "principalId", principal,
-                    "operation", "media.operation.action.submit-render",
-                    "purpose", "media.recording.render",
+                    "operation", RenderSubmissionSnapshot.OPERATION_REF,
+                    "purpose", CANONICAL_RENDER_PURPOSE,
                     "provenanceRef", "fixture:canonical-render-r8",
                     "consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT",
-                    "sourceVersions", sources.values().stream().map(source -> Map.of(
+                    "sourceVersions", authorizedSources.values().stream().map(source -> Map.of(
                             "artifactId", source.artifactId(),
                             "versionId", source.versionId(),
                             "sha256", source.sha256())).toList());
@@ -588,8 +705,16 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
 
+            validProject = attachRecorderProject(port, tenant, token, run, "approved", validProject, sources);
+            j18Project = attachJ18Project(port, tenant, principal, token, run, j18Project, j18Sources, work);
+            deniedProject = attachRecorderProject(port, tenant, token, run, "unattested", deniedProject,
+                    withNarration(sources, deniedNarration));
+            wrongRoleProject = attachRecorderProject(port, tenant, token, run, "wrong-role",
+                    wrongRoleProject, wrongRoleSources);
+
             Map<String, Object> deniedRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                    environment, tenant, principal, deniedProject, projectRevision(port, tenant, token, deniedProject),
+                    environment, tenant, principal, deniedProject.projectId(), projectRevision(port, tenant, token,
+                            deniedProject.projectId()),
                     "render-denied-" + run);
             HttpResponse<String> denied = send(port, tenant, token, "POST", "/api/v2/jobs",
                     JSON.writeValueAsString(deniedRequest), "application/json", null);
@@ -603,8 +728,8 @@ class MediaDevIssuerHeadlessRestartIT {
 
             String wrongRoleRequestId = "render-wrong-role-" + run;
             Map<String, Object> wrongRoleRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                    environment, tenant, principal, wrongRoleProject,
-                    projectRevision(port, tenant, token, wrongRoleProject), wrongRoleRequestId);
+                    environment, tenant, principal, wrongRoleProject.projectId(),
+                    projectRevision(port, tenant, token, wrongRoleProject.projectId()), wrongRoleRequestId);
             HttpResponse<String> wrongRole = send(port, tenant, token, "POST", "/api/v2/jobs",
                     JSON.writeValueAsString(wrongRoleRequest), "application/json", null);
             assertThat(wrongRole.statusCode()).as(wrongRole.body()).isEqualTo(422);
@@ -614,10 +739,10 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, wrongRoleRequestId)).isZero();
 
-            String revisionId = projectRevision(port, tenant, token, validProject);
+            String revisionId = projectRevision(port, tenant, token, validProject.projectId());
             String renderRequestId = "render-approved-" + run;
             Map<String, Object> requestBody = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                    environment, tenant, principal, validProject, revisionId, renderRequestId);
+                    environment, tenant, principal, validProject.projectId(), revisionId, renderRequestId);
             String requestJson = JSON.writeValueAsString(requestBody);
             HttpClient client = HttpClient.newHttpClient();
             HttpRequest concurrentRequest = HttpRequest.newBuilder(URI.create(
@@ -665,6 +790,185 @@ class MediaDevIssuerHeadlessRestartIT {
             assertCanonicalRenderOutput(bucket, port, tenant, principal, token, ffprobe, work,
                     publishedBeforeRestart, sources);
 
+            String j18RevisionId = projectRevision(port, tenant, token, j18Project.projectId());
+            String j18BudgetRequestId = "render-j18-budget-denied-" + run;
+            Map<String, Object> j18BudgetRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
+                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
+                            j18BudgetRequestId, 1L, 1_073_741_824L);
+            HttpResponse<String> j18BudgetDenied = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(j18BudgetRequest), "application/json", null);
+            assertThat(j18BudgetDenied.statusCode()).as(j18BudgetDenied.body()).isEqualTo(422);
+            assertThat(JSON.readTree(j18BudgetDenied.body()).path("error").path("code").asString())
+                    .isEqualTo("UNSUPPORTED");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, j18BudgetRequestId)).isZero();
+
+            String j18RequestId = "render-j18-canonical-" + run;
+            Map<String, Object> j18Request = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolveJ18(
+                    environment, tenant, principal, j18Project.projectId(), j18RevisionId, j18RequestId);
+            String j18RequestJson = JSON.writeValueAsString(j18Request);
+            int j18MuxCountBeforeLostAck = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            // The first J18 submit commits, but its caller drops the response. Recover with the built client and
+            // the same request identity; this must observe the original job without dispatching another render.
+            postCanonicalRenderAndDropAcknowledgment(port, tenant, token, j18RequestId, j18RequestJson);
+            JsonNode j18Acknowledgment = runJ18ClientAction(port, tenant, principal, token, run, work,
+                    "submit", Map.of("projectId", j18Project.projectId(),
+                            "expectedHeadRevisionId", j18RevisionId,
+                            "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
+                            "request", j18Request));
+            assertThat(j18Acknowledgment.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+            assertThat(j18Acknowledgment.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            String j18JobId = j18Acknowledgment.path("logicalJobId").asString();
+            assertThat(j18JobId).isNotBlank();
+            JsonNode publishedJ18BeforeRestart;
+            try {
+                publishedJ18BeforeRestart = awaitCanonicalPublished(port, tenant, token, j18JobId);
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage() + "\n"
+                        + canonicalRenderFailureDiagnostic(log), failure);
+            }
+            JsonNode j18Job = publishedJ18BeforeRestart.path("job");
+            assertThat(publishedJ18BeforeRestart.path("readObservation").path("effectFinality").asString())
+                    .isEqualTo("PUBLISHED");
+            assertThat(j18Job.path("jobType").asString()).isEqualTo("RENDER");
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18MuxCountBeforeLostAck + 1);
+            assertThat(j18Job.path("status").asString()).isEqualTo("COMPLETED");
+            JsonNode j18Result = j18Job.path("result").path("j18MultitrackRenderResult");
+            assertThat(j18Result.path("schemaVersion").asString())
+                    .isEqualTo("media.render-result-contract.j18-multitrack-master.v1");
+            assertThat(j18Result.path("requestId").asString()).isEqualTo(j18RequestId);
+            assertThat(j18Result.path("logicalJobId").asString()).isEqualTo(j18JobId);
+            assertThat(j18Result.path("renderProfileRef").asString())
+                    .isEqualTo("media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25");
+            assertThat(j18Result.path("renderProfileVersionRef").path("profileVersion").asString()).isEqualTo("1");
+            assertThat(j18Result.path("projectRevisionRef").path("projectId").asString())
+                    .isEqualTo(j18Project.projectId());
+            assertThat(j18Result.path("projectRevisionRef").path("revisionId").asString())
+                    .isEqualTo(j18RevisionId);
+            assertThat(j18Result.path("exactSourceVersionRefs").size()).isEqualTo(j18Sources.size());
+            assertThat(j18Result.path("sourceRightsDecisionRefs").size()).isEqualTo(j18Sources.size());
+            List<String> j18SourceIds = new ArrayList<>();
+            j18Result.path("exactSourceVersionRefs").forEach(source ->
+                    j18SourceIds.add(source.path("artifactId").asString()));
+            assertThat(j18SourceIds).containsExactlyInAnyOrderElementsOf(j18Sources.values().stream()
+                    .map(RecorderSource::artifactId).toList());
+            assertThat(j18Result.path("companionArtifacts").size()).isEqualTo(1);
+            JsonNode j18CaptionCompanion = j18Result.path("companionArtifacts").get(0);
+            assertThat(j18CaptionCompanion.path("kind").asString()).isEqualTo("CAPTION_WEBVTT_SIDECAR");
+            assertThat(j18CaptionCompanion.path("exactCaptionSourceVersionRefs").get(0)
+                    .path("artifactId").asString()).isEqualTo(j18Sources.get("caption").artifactId());
+
+            String j18OutputId = j18Result.path("artifactVersionRef").path("artifactId").asString();
+            RecorderSource j18Output = readRecorderArtifact(tenant, principal, j18OutputId, -1, "");
+            assertThat(j18Output.versionId())
+                    .isEqualTo(j18Result.path("artifactVersionRef").path("versionId").asString());
+            assertThat(j18Output.sha256()).isEqualTo(j18Result.path("contentDigest").asString());
+            byte[] j18OutputBytes = readS3Object(bucket, j18Output.objectReference());
+            assertThat(sha256(j18OutputBytes)).isEqualTo(j18Result.path("contentDigest").asString());
+            Path j18OutputFile = work.resolve("canonical-j18-published.mp4");
+            Files.write(j18OutputFile, j18OutputBytes);
+            JsonNode j18Probe = JSON.readTree(runCommand(ffprobe.toString(), "-v", "error", "-count_frames",
+                    "-show_entries", "format=duration:stream=codec_name,codec_type,width,height,r_frame_rate,nb_read_frames",
+                    "-of", "json", j18OutputFile.toString()));
+            runCommand(ffmpeg.toString(), "-v", "error", "-xerror", "-i", j18OutputFile.toString(),
+                    "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-");
+            JsonNode j18Video = null;
+            List<String> j18Codecs = new ArrayList<>();
+            for (JsonNode stream : j18Probe.path("streams")) {
+                j18Codecs.add(stream.path("codec_name").asString());
+                if ("video".equals(stream.path("codec_type").asString())) j18Video = stream;
+            }
+            assertThat(j18Codecs).contains("h264", "aac", "mov_text");
+            assertThat(j18Video).isNotNull();
+            assertThat(j18Video.path("width").asInt()).isEqualTo(640);
+            assertThat(j18Video.path("height").asInt()).isEqualTo(360);
+            assertThat(j18Video.path("r_frame_rate").asString()).isEqualTo("25/1");
+            assertThat(j18Video.path("nb_read_frames").asString()).isEqualTo("200");
+            assertThat(Double.parseDouble(j18Probe.path("format").path("duration").asString()))
+                    .isBetween(7.9, 8.1);
+            BufferedImage sourceAFrame = MediaDevCompositeSupport.frame(j18VideoAFile, 50);
+            BufferedImage sourceBFrame = MediaDevCompositeSupport.frame(j18VideoBFile, 50);
+            BufferedImage renderedAFrame = MediaDevCompositeSupport.frame(j18OutputFile, 50);
+            BufferedImage renderedBeforeVideoCut = MediaDevCompositeSupport.frame(j18OutputFile, 99);
+            BufferedImage renderedAtVideoCut = MediaDevCompositeSupport.frame(j18OutputFile, 100);
+            BufferedImage renderedBFrame = MediaDevCompositeSupport.frame(j18OutputFile, 150);
+            int sourceAColor = sourceAFrame.getRGB(500, 300);
+            int sourceBColor = sourceBFrame.getRGB(500, 300);
+            int renderedAColor = renderedAFrame.getRGB(500, 300);
+            int renderedBeforeVideoCutColor = renderedBeforeVideoCut.getRGB(500, 300);
+            int renderedAtVideoCutColor = renderedAtVideoCut.getRGB(500, 300);
+            int renderedBColor = renderedBFrame.getRGB(500, 300);
+            assertThat(rgbLuma(renderedAColor)).as("J18 brightness adjustment on video A")
+                    .isGreaterThan(rgbLuma(sourceAColor) + 5.0);
+            assertThat(rgbLuma(renderedBColor)).as("J18 brightness adjustment on video B")
+                    .isGreaterThan(rgbLuma(sourceBColor) + 5.0);
+            assertRgbNear(renderedBeforeVideoCutColor, renderedAColor, 16,
+                    "video A occupies the final frame before its exact four-second cut");
+            assertRgbNear(renderedAtVideoCutColor, renderedBColor, 16,
+                    "video B starts at the exact four-second cut");
+            assertThat((renderedAColor >>> 16) & 0xff).as("video A keeps its blue input color behavior")
+                    .isLessThan((renderedBColor >>> 16) & 0xff);
+            assertThat(renderedAColor & 0xff).as("video A remains bluer than video B after profile color")
+                    .isGreaterThan(renderedBColor & 0xff);
+            assertThat((renderedAColor >>> 16) & 0xff).isLessThan((renderedAColor >>> 8) & 0xff);
+            assertThat((renderedAColor >>> 8) & 0xff).isLessThan(renderedAColor & 0xff);
+            assertThat((renderedBColor >>> 16) & 0xff).isGreaterThan((renderedBColor >>> 8) & 0xff);
+            assertThat((renderedBColor >>> 8) & 0xff).isGreaterThan(renderedBColor & 0xff);
+
+            BufferedImage overlayDuring = MediaDevCompositeSupport.frame(j18OutputFile, 75);
+            int overlayInside = overlayDuring.getRGB(320, 130);
+            int sourceOutside = overlayDuring.getRGB(10, 130);
+            int overlayRightInside = overlayDuring.getRGB(370, 130);
+            int overlayRightOutside = overlayDuring.getRGB(390, 130);
+            int overlayBottomInside = overlayDuring.getRGB(200, 170);
+            int overlayBottomOutside = overlayDuring.getRGB(200, 190);
+            int expectedAlphaComposite = alphaCompositeRgb(sourceOutside, new Color(22, 36, 54, 128).getRGB());
+            assertRgbNear(overlayInside, expectedAlphaComposite, 24,
+                    "PNG intrinsic alpha blends the placed J18 overlay over video A");
+            assertThat(rgbLuma(overlayInside)).as("overlay is translucent, not opaque")
+                    .isGreaterThan(rgbLuma(new Color(22, 36, 54).getRGB()) + 8.0)
+                    .isLessThan(rgbLuma(sourceOutside) - 8.0);
+            assertRgbNear(overlayRightInside, overlayInside, 24,
+                    "overlay remains visible inside its authored right bound");
+            assertRgbNear(overlayRightOutside, sourceOutside, 18,
+                    "overlay does not extend beyond its authored right bound");
+            assertRgbNear(overlayBottomInside, overlayInside, 24,
+                    "overlay remains visible inside its authored bottom bound");
+            assertRgbNear(overlayBottomOutside, sourceOutside, 18,
+                    "overlay does not extend beyond its authored bottom bound");
+            int overlayAtHalfOpenEnd = renderedAtVideoCut.getRGB(320, 130);
+            int videoBOutsideOverlay = renderedAtVideoCut.getRGB(500, 300);
+            assertRgbNear(overlayAtHalfOpenEnd, videoBOutsideOverlay, 18,
+                    "the overlay's [2s,4s) interval is absent at its exact four-second end");
+            assertThat(MediaDevCompositeSupport.subtitleCues(j18OutputFile)).containsExactly(
+                    "00:00:01,000 --> 00:00:02,000 Synthetic opening caption",
+                    "00:00:03,000 --> 00:00:04,000 Synthetic closing caption");
+            short[] j18Audio = MediaDevCompositeSupport.leftChannel(j18OutputFile);
+            double narrationTone = MediaDevCompositeSupport.toneAmplitude(j18Audio, 1.0, 0.5, 440);
+            double musicTone = MediaDevCompositeSupport.toneAmplitude(j18Audio, 1.0, 0.5, 660);
+            assertThat(narrationTone).as("the explicit narration track reaches program audio")
+                    .isGreaterThan(0.02);
+            assertThat(musicTone).as("the explicit music track reaches program audio with -12 dB gain")
+                    .isBetween(narrationTone * 0.12, narrationTone * 0.42);
+            double musicImpulseWindow = MediaDevCompositeSupport.rmsAmplitude(j18Audio, 2.49, 0.03);
+            double beforeMusicImpulse = MediaDevCompositeSupport.rmsAmplitude(j18Audio, 2.42, 0.03);
+            double afterMusicImpulse = MediaDevCompositeSupport.rmsAmplitude(j18Audio, 2.55, 0.03);
+            assertThat(musicImpulseWindow).as("the test-only aud-mus impulse lands at input sample 120000")
+                    .isGreaterThan(Math.max(beforeMusicImpulse, afterMusicImpulse) * 1.10);
+            JsonNode j18CompanionRef = j18CaptionCompanion.path("artifactVersionRef");
+            RecorderSource j18Caption = readRecorderArtifact(tenant, principal,
+                    j18CompanionRef.path("artifactId").asString(), -1, "");
+            byte[] j18CaptionBytes = readS3Object(bucket, j18Caption.objectReference());
+            assertThat(j18Caption.sha256()).isEqualTo(j18CaptionCompanion.path("contentDigest").asString());
+            assertThat(sha256(j18CaptionBytes)).isEqualTo(j18CaptionCompanion.path("contentDigest").asString());
+            assertThat(new String(j18CaptionBytes, StandardCharsets.UTF_8)).startsWith("WEBVTT")
+                    .contains("Synthetic opening caption", "Synthetic closing caption");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, j18JobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, j18JobId)).isEqualTo(2L);
+
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
@@ -672,7 +976,182 @@ class MediaDevIssuerHeadlessRestartIT {
             JsonNode publishedAfterRestart = awaitCanonicalPublished(port, tenant, token, jobId);
             assertThat(publishedAfterRestart.path("job").path("result"))
                     .isEqualTo(publishedBeforeRestart.path("job").path("result"));
-            assertRecorderSdkDownload(port, tenant, principal, acknowledgmentA, ffmpeg, work);
+            JsonNode publishedJ18AfterRestart = awaitCanonicalPublished(port, tenant, token, j18JobId);
+            assertThat(publishedJ18AfterRestart.path("job").path("result"))
+                    .isEqualTo(publishedJ18BeforeRestart.path("job").path("result"));
+            String j18ReadbackToken = auth.token(List.of("media:artifact:create", "media:artifact:write",
+                    "media:artifact:read", "media:job:create", "media:job:read", "media:job:cancel",
+                    "media:project:dev:create", "media:project:dev:read", "media:project:dev:write"));
+            JsonNode j18ReplayBody = runJ18ClientAction(port, tenant, principal, j18ReadbackToken, run, work,
+                    "submit", Map.of("projectId", j18Project.projectId(),
+                            "expectedHeadRevisionId", j18RevisionId,
+                            "timelineId", "timeline-main", "expectedClipCount", j18Sources.size(),
+                            "request", j18Request));
+            assertThat(j18ReplayBody.path("logicalJobId").asString()).isEqualTo(j18JobId);
+            assertThat(j18ReplayBody.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            assertCanonicalSdkDownload(port, tenant, principal, token, acknowledgmentA,
+                    "recorder", ffmpeg, work);
+            assertCanonicalSdkDownload(port, tenant, principal, j18ReadbackToken, j18Acknowledgment,
+                    "j18", ffmpeg, work);
+
+            // A valid J18 request with a very small output ceiling must enter the render path, fail closed before
+            // output publication, and remove its private workspace after the encoder exceeds that ceiling.
+            String j18OutputBudgetRequestId = "render-j18-output-budget-" + run;
+            Map<String, Object> j18OutputBudgetRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
+                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
+                            j18OutputBudgetRequestId, 268_435_456L, 1_024L);
+            Path renderSpool = services.resolve("composite-render-temp");
+            long j18SpoolEntriesBeforeBudget = countCanonicalRenderWorkspaces(renderSpool);
+            int j18MuxCountBeforeOutputBudget = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            HttpResponse<String> j18OutputBudgetSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(j18OutputBudgetRequest), "application/json", null);
+            assertThat(j18OutputBudgetSubmit.statusCode()).as(j18OutputBudgetSubmit.body()).isEqualTo(202);
+            JsonNode j18OutputBudgetReceipt = JSON.readTree(j18OutputBudgetSubmit.body()).path("durableAdmissionReceipt");
+            String j18OutputBudgetJobId = j18OutputBudgetReceipt.path("jobId").asString();
+            assertThat(j18OutputBudgetJobId).isNotBlank();
+            JsonNode j18OutputBudgetObservation = awaitCanonicalTerminalJob(
+                    port, tenant, token, j18OutputBudgetJobId);
+            JsonNode j18OutputBudgetJob = j18OutputBudgetObservation.path("job");
+            // The mux crossed the durable dispatch boundary before the bounded runner stopped it, so the job
+            // remains UNKNOWN while the local private workspace is removed and no output can be disclosed.
+            assertThat(j18OutputBudgetJob.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(j18OutputBudgetJob.path("failureCode").asString()).isEqualTo("RENDER_OUTCOME_UNKNOWN");
+            assertThat(j18OutputBudgetJob.path("result").has("j18MultitrackRenderResult")).isFalse();
+            assertThat(j18OutputBudgetJob.path("result").path("outputVersionRefs").size()).isZero();
+            assertThat(canonicalRenderFailureDiagnostic(log)).contains("encoded output exceeded the 1024 byte budget");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, j18OutputBudgetJobId)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND state='OUTCOME_UNKNOWN'", tenant, j18OutputBudgetJobId))
+                    .isEqualTo(1L);
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18MuxCountBeforeOutputBudget + 1);
+            assertThat(countCanonicalRenderWorkspaces(renderSpool)).isEqualTo(j18SpoolEntriesBeforeBudget);
+
+            // The J18 profile carries a 1 GiB minimum free-space reserve. Raise the DEV host reserve above the
+            // actual filesystem capacity for one request and verify the durable job fails before staging or mux.
+            stopLauncher(launcher);
+            launcher = null;
+            environment.put("MEDIA_DEV_COMPOSITE_SPACE_RESERVE_BYTES", Long.toString(1L << 50));
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            String j18SpaceBudgetRequestId = "render-j18-space-budget-" + run;
+            Map<String, Object> j18SpaceBudgetRequest =
+                    com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolveJ18(
+                            environment, tenant, principal, j18Project.projectId(), j18RevisionId,
+                            j18SpaceBudgetRequestId);
+            long j18SpoolEntriesBeforeSpaceBudget = countCanonicalRenderWorkspaces(renderSpool);
+            int j18MuxCountBeforeSpaceBudget = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            HttpResponse<String> j18SpaceBudgetSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(j18SpaceBudgetRequest), "application/json", null);
+            assertThat(j18SpaceBudgetSubmit.statusCode()).as(j18SpaceBudgetSubmit.body()).isEqualTo(202);
+            String j18SpaceBudgetJobId = JSON.readTree(j18SpaceBudgetSubmit.body())
+                    .path("durableAdmissionReceipt").path("jobId").asString();
+            JsonNode j18SpaceBudgetObservation = awaitCanonicalTerminalJob(port, tenant, token, j18SpaceBudgetJobId);
+            JsonNode j18SpaceBudgetJob = j18SpaceBudgetObservation.path("job");
+            assertThat(j18SpaceBudgetJob.path("status").asString()).isEqualTo("FAILED");
+            assertThat(j18SpaceBudgetJob.path("failureCode").asString()).isEqualTo("RENDER_SPACE_BUDGET");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND state='NO_EFFECT_PROVEN'", tenant, j18SpaceBudgetJobId))
+                    .isEqualTo(1L);
+            assertThat(j18SpaceBudgetJob.path("result").has("j18MultitrackRenderResult")).isFalse();
+            assertThat(j18SpaceBudgetJob.path("result").path("outputVersionRefs").size()).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, j18SpaceBudgetJobId)).isZero();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18MuxCountBeforeSpaceBudget);
+            assertThat(countCanonicalRenderWorkspaces(renderSpool)).isEqualTo(j18SpoolEntriesBeforeSpaceBudget);
+            stopLauncher(launcher);
+            launcher = null;
+            environment.remove("MEDIA_DEV_COMPOSITE_SPACE_RESERVE_BYTES");
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+
+            // TEST-only boundary: cancellation after the J18 mux has produced private bytes but before readback,
+            // decode verification, or artifact registration must never project PUBLISHED or output versions.
+            String j18CancelRequestId = "render-j18-cancel-boundary-" + run;
+            Map<String, Object> j18CancelRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
+                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
+                            j18CancelRequestId);
+            int j18CancelMuxCountBefore = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            Files.deleteIfExists(muxGate.afterMuxMarker());
+            Files.writeString(muxGate.armed(), "hold", StandardCharsets.UTF_8);
+            HttpResponse<String> j18CancelSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(j18CancelRequest), "application/json", null);
+            assertThat(j18CancelSubmit.statusCode()).as(j18CancelSubmit.body()).isEqualTo(202);
+            JsonNode j18CancelAcknowledgment = JSON.readTree(j18CancelSubmit.body());
+            String j18CancelJobId = j18CancelAcknowledgment.path("durableAdmissionReceipt").path("jobId").asString();
+            assertThat(j18CancelJobId).isNotBlank();
+            awaitFileExists(muxGate.afterMuxMarker(), launcher, "J18 private mux output", 60);
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18CancelMuxCountBefore + 1);
+            HttpResponse<String> j18CancelRunningRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + j18CancelJobId, "", "application/json", null);
+            assertThat(j18CancelRunningRead.statusCode()).as(j18CancelRunningRead.body()).isEqualTo(200);
+            JsonNode j18CancelRunningJob = JSON.readTree(j18CancelRunningRead.body()).path("job");
+            assertThat(j18CancelRunningJob.path("status").asString()).isEqualTo("RUNNING");
+            assertThat(j18CancelRunningJob.path("result").has("j18MultitrackRenderResult")).isFalse();
+            assertThat(j18CancelRunningJob.path("result").path("outputVersionRefs").size()).isZero();
+            String j18CancelRequestIdentity = "cancel-j18-boundary-" + run;
+            HttpResponse<String> j18Cancellation = send(port, tenant, token, "POST",
+                    "/api/v1/jobs/" + j18CancelJobId + "/cancel",
+                    JSON.writeValueAsString(Map.of("requestId", j18CancelRequestIdentity,
+                            "expectedJobVersion", j18CancelRunningJob.path("version").asLong(),
+                            "reason", "USER_REQUEST")), "application/json", j18CancelRequestIdentity);
+            assertThat(j18Cancellation.statusCode()).as(j18Cancellation.body()).isEqualTo(202);
+            JsonNode j18CancellationReceipt = JSON.readTree(j18Cancellation.body());
+            assertThat(j18CancellationReceipt.path("state").asString()).isEqualTo("CANCEL_REQUESTED");
+            assertThat(j18CancellationReceipt.path("currentJobState").asString()).isEqualTo("RUNNING");
+            Files.deleteIfExists(muxGate.armed());
+            JsonNode j18CancelledObservation = awaitCanonicalTerminalJob(port, tenant, token, j18CancelJobId);
+            JsonNode j18CancelledJob = j18CancelledObservation.path("job");
+            String j18CancelStatus = j18CancelledJob.path("status").asString();
+            if (!"CANCELLED".equals(j18CancelStatus)) {
+                throw new AssertionError("J18 cancellation status=" + j18CancelStatus + " failureCode="
+                        + j18CancelledJob.path("failureCode").asString() + "; "
+                        + canonicalRenderFailureDiagnostic(log));
+            }
+            assertThat(j18CancelledJob.path("result").has("j18MultitrackRenderResult")).isFalse();
+            assertThat(j18CancelledJob.path("result").path("outputVersionRefs").size()).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, j18CancelJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, j18CancelJobId)).isZero();
+            int j18CancelAttemptNumber;
+            long j18CancelAttemptFence;
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var query = connection.prepareStatement(
+                         "SELECT attempt_number,fencing_token FROM media_processing_attempts "
+                                 + "WHERE tenant_id=? AND job_id=?")) {
+                query.setString(1, tenant);
+                query.setString(2, j18CancelJobId);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    j18CancelAttemptNumber = row.getInt("attempt_number");
+                    j18CancelAttemptFence = row.getLong("fencing_token");
+                    assertThat(row.next()).isFalse();
+                }
+            }
+            String j18CancelFingerprint = j18CancelAcknowledgment.path("requestFingerprint").asString();
+            String j18CancelFingerprintHex = j18CancelFingerprint.substring("sha256:".length());
+            String j18CancelPlayableUploadKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderOutputUploadIdempotencyKey(tenant, j18CancelJobId, j18CancelRequestId,
+                            j18CancelFingerprintHex, j18CancelAttemptNumber, j18CancelAttemptFence,
+                            "final-playable-recording");
+            String j18CancelCaptionUploadKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderCompanionUploadIdempotencyKey(tenant, j18CancelJobId, j18CancelRequestId,
+                            j18CancelFingerprintHex, j18CancelAttemptNumber, j18CancelAttemptFence,
+                            "final-playable-recording",
+                            com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind
+                                    .CAPTION_WEBVTT_SIDECAR);
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, j18CancelPlayableUploadKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, j18CancelCaptionUploadKey)).isZero();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18CancelMuxCountBefore + 1);
+
             HttpResponse<String> replay = send(port, tenant, token, "POST", "/api/v2/jobs",
                     requestJson, "application/json", null);
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(202);
@@ -684,7 +1163,7 @@ class MediaDevIssuerHeadlessRestartIT {
             // Lose a successful submit response after the durable row is visible, then recover by exact replay.
             String lostAckRequestId = "render-lost-ack-" + run;
             Map<String, Object> lostAckRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                    environment, tenant, principal, validProject, revisionId, lostAckRequestId);
+                    environment, tenant, principal, validProject.projectId(), revisionId, lostAckRequestId);
             String lostAckRequestJson = JSON.writeValueAsString(lostAckRequest);
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, lostAckRequestId)).isZero();
@@ -805,7 +1284,8 @@ class MediaDevIssuerHeadlessRestartIT {
             // reconcile the exact durable MP4/VTT receipts under the same attempt fence without invoking FFmpeg.
             Map<String, Object> uploadAckGateRequest =
                     com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                            environment, tenant, principal, validProject, revisionId, uploadAckGateRequestId);
+                            environment, tenant, principal, validProject.projectId(), revisionId,
+                            uploadAckGateRequestId);
             String uploadAckGateRequestJson = JSON.writeValueAsString(uploadAckGateRequest);
             int muxCountBeforeUploadAckGate = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
             HttpResponse<String> uploadAckGateSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
@@ -922,7 +1402,8 @@ class MediaDevIssuerHeadlessRestartIT {
             String encoderOutageRequestId = "render-encoder-outage-" + run;
             Map<String, Object> encoderOutageRequest =
                     com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                            environment, tenant, principal, validProject, revisionId, encoderOutageRequestId);
+                            environment, tenant, principal, validProject.projectId(), revisionId,
+                            encoderOutageRequestId);
             String encoderOutageJson = JSON.writeValueAsString(encoderOutageRequest);
             int muxCountBeforeEncoderOutage = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
             Files.writeString(muxGate.armed(), "kill-encoder", StandardCharsets.UTF_8);
@@ -970,10 +1451,11 @@ class MediaDevIssuerHeadlessRestartIT {
             // Crash after the final local mux returns successfully but before the launcher can inspect/upload it.
             String crashRequestId = "render-crash-after-mux-" + run;
             Map<String, Object> crashRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                    environment, tenant, principal, validProject, revisionId, crashRequestId);
+                    environment, tenant, principal, validProject.projectId(), revisionId, crashRequestId);
             String crashRequestJson = JSON.writeValueAsString(crashRequest);
             int priorMuxInvocationCount = Files.exists(muxGate.dispatchLog())
                     ? Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size() : 0;
+            Files.deleteIfExists(muxGate.afterMuxMarker());
             Files.writeString(muxGate.armed(), "hold", StandardCharsets.UTF_8);
             HttpResponse<String> crashSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
                     crashRequestJson, "application/json", null);
@@ -1101,7 +1583,8 @@ class MediaDevIssuerHeadlessRestartIT {
             String preDispatchRequestId = "render-crash-before-dispatch-" + run;
             Map<String, Object> preDispatchRequest =
                     com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
-                            environment, tenant, principal, validProject, revisionId, preDispatchRequestId);
+                            environment, tenant, principal, validProject.projectId(), revisionId,
+                            preDispatchRequestId);
             assertThat(JSON.valueToTree(preDispatchRequest).path("resourceBudget").path("maximumAttempts").asInt())
                     .isEqualTo(1);
             String preDispatchRequestJson = JSON.writeValueAsString(preDispatchRequest);
@@ -1275,6 +1758,46 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, lostAckJobId)).isEqualTo(1L);
             assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), priorMuxInvocationCount + 1, 3);
+
+            // TEST-only current-rights denial: revoke one exact J18 source version before a new effect is admitted.
+            RecorderSource revokedJ18Video = j18Sources.get("videoB");
+            try (AutoCloseable installed = TestAwsStateInstall.install(environment);
+                 PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+                assertThat(rights.revoke(tenant, revokedJ18Video.artifactId(), revokedJ18Video.versionId(),
+                        new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                                tenant, principal, Instant.now()),
+                        "TEST: synthetic J18 video B rights revoked before canonical render effect"))
+                        .isPresent();
+            }
+            HttpResponse<String> j18PublishedAfterRevocation = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + j18JobId, "", "application/json", null);
+            assertThat(j18PublishedAfterRevocation.statusCode()).as(j18PublishedAfterRevocation.body()).isEqualTo(200);
+            JsonNode j18Withheld = JSON.readTree(j18PublishedAfterRevocation.body()).path("job").path("result");
+            assertThat(j18Withheld.path("disposition").asString()).isEqualTo("RENDER_RESULT_WITHHELD");
+            assertThat(j18Withheld.has("j18MultitrackRenderResult")).isFalse();
+            assertThat(j18Withheld.path("outputVersionRefs").size()).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, j18JobId)).isEqualTo(2L);
+            JsonNode j18Playback = assertJ18BrowserPlayback(work.resolve("j18-sdk-download.mp4"),
+                    j18Result.path("contentDigest").asString(), work);
+            assertThat(j18Playback.path("outcome").asString()).isEqualTo("PLAYED");
+            assertThat(j18Playback.path("frames").size()).isGreaterThanOrEqualTo(3);
+            assertThat(j18Playback.path("advancedTimeSeconds").asDouble())
+                    .isGreaterThan(j18Playback.path("initialTimeSeconds").asDouble());
+            String revokedJ18RequestId = "render-j18-rights-revoked-" + run;
+            Map<String, Object> revokedJ18Request = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture
+                    .resolveJ18(environment, tenant, principal, j18Project.projectId(), j18RevisionId,
+                            revokedJ18RequestId);
+            int j18MuxCountBeforeRightsDenial = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            HttpResponse<String> revokedJ18Submit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(revokedJ18Request), "application/json", null);
+            assertThat(revokedJ18Submit.statusCode()).as(revokedJ18Submit.body()).isEqualTo(422);
+            assertThat(JSON.readTree(revokedJ18Submit.body()).path("error").path("code").asString())
+                    .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, revokedJ18RequestId)).isZero();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18MuxCountBeforeRightsDenial);
         } finally {
             try {
                 try {
@@ -1302,6 +1825,7 @@ class MediaDevIssuerHeadlessRestartIT {
                     }
                 }
             }
+        }
         }
     }
 
@@ -1639,9 +2163,8 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
-    private static String createRecorderProject(
-            int port, String tenant, String token, String run, String suffix,
-            Map<String, RecorderSource> sources) throws Exception {
+    private static RecorderProject stageRecorderProject(
+            int port, String tenant, String token, String run, String suffix) throws Exception {
         HttpResponse<String> context = send(port, tenant, token, "GET", "/dev/v1/context",
                 "", "application/json", null);
         assertThat(context.statusCode()).as(context.body()).isEqualTo(200);
@@ -1673,15 +2196,57 @@ class MediaDevIssuerHeadlessRestartIT {
                         "trackKind", "OVERLAY", "order", 3, "semanticRole", "CREDIT"));
         head = editRecorderTimeline(port, tenant, token, projectId, head,
                 "recorder-structure-" + suffix + "-" + run, structure);
+        return projectUseContext(port, tenant, token, projectId);
+    }
+
+    private static RecorderProject attachRecorderProject(
+            int port, String tenant, String token, String run, String suffix,
+            RecorderProject project, Map<String, RecorderSource> sources) throws Exception {
         List<Map<String, Object>> clips = List.of(
                 recorderClip("capture-main", "video-main", sources.get("capture"), 0, 6_000, 0, 6_000),
                 recorderClip("narration-main-clip", "narration-main", sources.get("narration"), 0, 6_000, 0, 6_000),
                 recorderClip("caption-main-clip", "caption-main", sources.get("caption"), 0, 6_000, 0, 6_000),
                 recorderClip("credit-slate", "credit-main", sources.get("credit"), 0, 5_000, 1_000, 5_000));
-        head = editRecorderTimeline(port, tenant, token, projectId, head,
+        editRecorderTimeline(port, tenant, token, project.projectId(), project.revisionId(),
                 "recorder-sources-" + suffix + "-" + run, clips);
-        assertThat(head).isNotBlank();
-        return projectId;
+        return projectUseContext(port, tenant, token, project.projectId());
+    }
+
+    private static RecorderProject stageJ18Project(
+            int port, String tenant, String principal, String token, String run,
+            String expectedWorkspaceId, Path work) throws Exception {
+        JsonNode created = runJ18ClientAction(port, tenant, principal, token, run, work, "create",
+                Map.of("expectedWorkspaceId", expectedWorkspaceId,
+                        "projectTitle", "TEST ONLY: Canonical J18 synthetic media fixture",
+                        "projectRequestId", "j18-project-" + run,
+                        "timelineId", "timeline-main",
+                        "timelineRequestId", "j18-timeline-" + run,
+                        "structureRequestId", "j18-structure-" + run));
+        assertThat(created.path("outcome").asString()).isEqualTo("CREATED");
+        assertThat(created.path("workspaceId").asString()).isEqualTo(expectedWorkspaceId);
+        return new RecorderProject(created.path("projectId").asString(),
+                created.path("revisionId").asString(), created.path("semanticVersionId").asString());
+    }
+
+    private static RecorderProject attachJ18Project(
+            int port, String tenant, String principal, String token, String run, RecorderProject project,
+            Map<String, RecorderSource> sources, Path work) throws Exception {
+        List<Map<String, Object>> clips = List.of(
+                recorderClipPayload("video-a", "video-main", sources.get("videoA"), 0, 4_000, 0, 4_000),
+                recorderClipPayload("video-b", "video-main", sources.get("videoB"), 0, 4_000, 4_000, 4_000),
+                recorderClipPayload("aud-nar", "narration-main", sources.get("narration"), 0, 6_000, 0, 6_000),
+                recorderClipPayload("aud-mus", "music-main", sources.get("music"), 0, 6_000, 0, 6_000),
+                recorderClipPayload("caption-1", "caption-main", sources.get("caption"), 0, 6_000, 0, 6_000),
+                recorderClipPayload("ov-1", "overlay-main", sources.get("overlay"), 0, 2_000, 2_000, 2_000));
+        JsonNode attached = runJ18ClientAction(port, tenant, principal, token, run, work, "attach",
+                Map.of("projectId", project.projectId(),
+                        "expectedHeadRevisionId", project.revisionId(),
+                        "timelineId", "timeline-main", "requestId", "j18-sources-" + run,
+                        "clips", clips));
+        assertThat(attached.path("outcome").asString()).isEqualTo("ATTACHED");
+        assertThat(attached.path("sourceVersionRefs").size()).isEqualTo(clips.size());
+        return new RecorderProject(attached.path("projectId").asString(),
+                attached.path("revisionId").asString(), attached.path("semanticVersionId").asString());
     }
 
     private static String editRecorderTimeline(int port, String tenant, String token, String projectId,
@@ -1701,7 +2266,13 @@ class MediaDevIssuerHeadlessRestartIT {
 
     private static Map<String, Object> recorderClip(String clipId, String trackId, RecorderSource source,
             long sourceInMs, long sourceOutMs, long storyStartMs, long storyDurationMs) {
-        return Map.of("type", "putClip", "clip", Map.of(
+        return Map.of("type", "putClip", "clip", recorderClipPayload(
+                clipId, trackId, source, sourceInMs, sourceOutMs, storyStartMs, storyDurationMs));
+    }
+
+    private static Map<String, Object> recorderClipPayload(String clipId, String trackId, RecorderSource source,
+            long sourceInMs, long sourceOutMs, long storyStartMs, long storyDurationMs) {
+        return Map.of(
                 "clipId", clipId,
                 "sceneId", "scene-main",
                 "trackId", trackId,
@@ -1709,7 +2280,7 @@ class MediaDevIssuerHeadlessRestartIT {
                 "sourceIn", recorderTime(sourceInMs, "SOURCE_PRESENTATION"),
                 "sourceOut", recorderTime(sourceOutMs, "SOURCE_PRESENTATION"),
                 "storyStart", recorderTime(storyStartMs, "STORY"),
-                "storyDuration", recorderTime(storyDurationMs, "STORY")));
+                "storyDuration", recorderTime(storyDurationMs, "STORY"));
     }
 
     private static Map<String, Object> recorderTime(long ticks, String clock) {
@@ -1733,6 +2304,121 @@ class MediaDevIssuerHeadlessRestartIT {
         return revisionId;
     }
 
+    private static RecorderProject projectUseContext(int port, String tenant, String token, String projectId)
+            throws Exception {
+        String revisionId = projectRevision(port, tenant, token, projectId);
+        HttpResponse<String> response = send(port, tenant, token, "GET",
+                "/dev/v1/projects/" + projectId + "/revisions/" + revisionId, "", "application/json", null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode timelines = JSON.readTree(response.body()).path("revision").path("timelines");
+        assertThat(timelines.size()).isEqualTo(1);
+        JsonNode timeline = timelines.get(0);
+        assertThat(timeline.path("graph").path("timelineId").asString()).isEqualTo("timeline-main");
+        String semanticVersionId = timeline.path("semanticVersionId").asString();
+        assertThat(semanticVersionId).isNotBlank();
+        return new RecorderProject(projectId, revisionId, semanticVersionId);
+    }
+
+    private static String boundedFfmpegVersion(Path ffmpeg) throws Exception {
+        String firstLine = runCommand(ffmpeg.toString(), "-version").lines().findFirst().orElse("unknown");
+        assertThat(firstLine).startsWith("ffmpeg version ");
+        return firstLine.length() > 120 ? firstLine.substring(0, 120) : firstLine;
+    }
+
+    private static void writeExactSourceUsePolicy(
+            Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
+            String workspace, List<ProjectSourcePlan> attachPlans, List<RecorderSource> renderSources,
+            String rendererProviderVersion) throws Exception {
+        List<Map<String, Object>> rules = new ArrayList<>();
+        int ruleIndex = 0;
+        for (ProjectSourcePlan plan : attachPlans) {
+            RecorderProject project = plan.project();
+            for (RecorderSource source : plan.sources().values()) {
+                Map<String, Object> sourceConditions = attachSourceUseConditions(
+                        "MEDIA_SOURCE_ARTIFACT", source.artifactId(), principal, workspace,
+                        source, project);
+                Map<String, Object> projectConditions = attachSourceUseConditions(
+                        "MEDIA_PROJECT", project.projectId(), principal, workspace,
+                        source, project);
+                rules.add(exactSourceUseRule("j18-attach-source-" + run + "-" + ++ruleIndex,
+                        "READ", tenant, sourceConditions));
+                rules.add(exactSourceUseRule("j18-attach-project-" + run + "-" + ++ruleIndex,
+                        "WRITE_REVERSIBLE", tenant, projectConditions));
+            }
+        }
+        for (RecorderSource source : renderSources) {
+            Map<String, Object> conditions = new LinkedHashMap<>();
+            conditions.put("actorPrincipalId", principal);
+            conditions.put("operation", RenderSubmissionSnapshot.OPERATION_REF);
+            conditions.put("policyTargetType", "MEDIA_SOURCE_ARTIFACT");
+            conditions.put("policyTargetId", source.artifactId());
+            conditions.put("sourceVersion", source.versionId());
+            conditions.put("sourceSha256", source.sha256());
+            conditions.put("purpose", CANONICAL_RENDER_PURPOSE);
+            conditions.put("processingRegion", "local");
+            conditions.put("providerRetention", ProviderDataRetention.NONE.name());
+            conditions.put("processingBoundary", "LOCAL");
+            conditions.put("providerId", CANONICAL_RENDER_PROVIDER);
+            conditions.put("providerVersion", rendererProviderVersion);
+            conditions.put("provenanceRef", "fixture:canonical-render-r8");
+            conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+            conditions.put("revocationEpoch", "0");
+            rules.add(exactSourceUseRule("j18-render-source-" + run + "-" + ++ruleIndex,
+                    "CALL_EXTERNAL", tenant, conditions));
+        }
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:j18-exact-source-use",
+                "version", "j18-exact-source-use-" + run,
+                "rules", rules));
+        Files.write(snapshotPath, snapshot);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
+    }
+
+    private static Map<String, Object> attachSourceUseConditions(
+            String targetType, String targetId, String principal, String workspace,
+            RecorderSource source, RecorderProject project) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("sourceVersion", source.versionId());
+        conditions.put("sourceSha256", source.sha256());
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", ProviderDataRetention.NONE.name());
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("provenanceRef", "fixture:canonical-render-r8");
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("workspaceId", workspace);
+        conditions.put("sourceWorkspaceId", workspace);
+        conditions.put("projectWorkspaceId", workspace);
+        conditions.put("projectId", project.projectId());
+        conditions.put("expectedHeadRevisionId", project.revisionId());
+        conditions.put("projectRevisionId", project.revisionId());
+        conditions.put("timelineId", "timeline-main");
+        conditions.put("timelineSemanticVersionId", project.timelineSemanticVersionId());
+        conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+        conditions.put("revocationEpoch", "0");
+        return conditions;
+    }
+
+    private static Map<String, Object> exactSourceUseRule(
+            String id, String actionClass, String tenant, Map<String, Object> conditions) {
+        return Map.of(
+                "id", id,
+                "name", "J18 synthetic exact source-use " + actionClass,
+                "priority", 1,
+                "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenant),
+                "decision", "ALLOW",
+                "conditions", conditions,
+                "enabled", true);
+    }
+
     private static JsonNode awaitCanonicalPublished(int port, String tenant, String token, String jobId)
             throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
@@ -1751,22 +2437,166 @@ class MediaDevIssuerHeadlessRestartIT {
                 + (latest == null ? "no inspect response" : latest.toString()));
     }
 
-    private static void assertRecorderSdkDownload(int port, String tenant, String principal,
-            JsonNode acknowledgment, Path ffmpeg, Path work) throws Exception {
+    private static String canonicalRenderFailureDiagnostic(Path log) {
+        try {
+            List<String> entries = Files.readAllLines(log, StandardCharsets.UTF_8);
+            for (int index = entries.size() - 1; index >= 0; index--) {
+                String entry = entries.get(index);
+                if (entry.contains("MEDIA_CANONICAL_RENDER_CANCELLATION_FINALITY_UNAVAILABLE")) {
+                    java.util.regex.Matcher cancellation = java.util.regex.Pattern.compile(
+                            "failureType=([^ ]+) failureReason=([^ ,]+)").matcher(entry);
+                    return cancellation.find()
+                            ? "cancellation finality failureType=" + cancellation.group(1)
+                                    + ", reason=" + cancellation.group(2)
+                            : "canonical render cancellation finality was unavailable";
+                }
+                if (!entry.contains("MEDIA_CANONICAL_RENDER_OUTCOME_UNKNOWN")) continue;
+                java.util.regex.Matcher cause = java.util.regex.Pattern.compile(
+                        "failureType=([^ ]+) rootCauseType=([^ ]+) rootCauseMessage=(.*)$").matcher(entry);
+                if (!cause.find()) return "canonical render unknown audit entry was recorded";
+                String message = cause.group(3).replaceAll("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+", "$1[redacted]")
+                        .replaceAll("(?i)((?:token|password|secret)(?:[=: ]+))[^\\s,}]+", "$1[redacted]");
+                return "render failureType=" + cause.group(1) + ", rootCauseType=" + cause.group(2)
+                        + ", rootCauseMessage=" + (message.length() > 240 ? message.substring(0, 240) : message);
+            }
+        } catch (Exception unavailable) {
+            return "canonical render failure details were unavailable";
+        }
+        return "canonical render unknown audit entry was not present in the launcher log";
+    }
+
+    private static JsonNode awaitCanonicalTerminalJob(int port, String tenant, String token, String jobId)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        JsonNode latest = null;
+        while (System.nanoTime() < deadline) {
+            HttpResponse<String> response = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + jobId, "", "application/json", null);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            latest = JSON.readTree(response.body());
+            String status = latest.path("job").path("status").asString();
+            if (!Set.of("ACCEPTED", "RUNNING").contains(status)) return latest;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Timed out waiting for canonical terminal job state: "
+                + (latest == null ? "no inspect response" : latest.toString()));
+    }
+
+    private static long countCanonicalRenderWorkspaces(Path spool) throws IOException {
+        if (!Files.isDirectory(spool)) return 0;
+        try (var entries = Files.list(spool)) {
+            return entries.filter(Files::isDirectory)
+                    .filter(path -> path.getFileName().toString().startsWith("media-dev-composite-"))
+                    .count();
+        }
+    }
+
+    private static JsonNode assertJ18BrowserPlayback(Path downloaded, String expectedDigest, Path work)
+            throws Exception {
+        Path repoRoot = mediaRepoRoot();
+        Path script = repoRoot.resolve("integration-tests/src/test/resources/media-dev-j18-playback-browser.mjs");
+        Path log = work.resolve("j18-browser-playback.log");
+        assertThat(Files.isRegularFile(script)).as("J18 HTML video playback check").isTrue();
+        ProcessBuilder builder = new ProcessBuilder("node", script.toString(), downloaded.toString(), expectedDigest);
+        builder.directory(repoRoot.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put("MEDIA_DEV_PLAYWRIGHT_MODULE", findJ18PlaywrightModule(repoRoot).toString());
+        Process browser = builder.start();
+        if (!browser.waitFor(45, TimeUnit.SECONDS)) {
+            browser.destroyForcibly();
+            assertThat(browser.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            throw new AssertionError("J18 browser playback exceeded 45 seconds");
+        }
+        String output = Files.readString(log, StandardCharsets.UTF_8);
+        assertThat(browser.exitValue()).as("J18 browser playback: " + output).isZero();
+        String resultLine = output.lines().filter(line -> line.startsWith("{\"outcome\":\"PLAYED\""))
+                .reduce((first, next) -> next).orElseThrow(
+                        () -> new AssertionError("J18 browser playback evidence was missing"));
+        return JSON.readTree(resultLine);
+    }
+
+    private static Path findJ18PlaywrightModule(Path repoRoot) throws Exception {
+        for (String candidate : List.of("node_modules/playwright/index.mjs",
+                "apps/media-experience-explorer/node_modules/playwright/index.mjs")) {
+            Path path = repoRoot.resolve(candidate);
+            if (Files.isRegularFile(path)) return path;
+        }
+        Path pnpmStore = repoRoot.resolve("node_modules/.pnpm");
+        if (Files.isDirectory(pnpmStore)) {
+            try (var entries = Files.list(pnpmStore)) {
+                Path pnpm = entries.filter(path -> path.getFileName().toString().startsWith("playwright@1.63.0"))
+                        .map(path -> path.resolve("node_modules/playwright/index.mjs"))
+                        .filter(Files::isRegularFile).findFirst().orElse(null);
+                if (pnpm != null) return pnpm;
+            }
+        }
+        Process npm = new ProcessBuilder("npm", "root", "-g").redirectErrorStream(true).start();
+        byte[] output = npm.getInputStream().readAllBytes();
+        if (!npm.waitFor(10, TimeUnit.SECONDS) || npm.exitValue() != 0) {
+            throw new AssertionError("could not locate installed Playwright 1.63.0");
+        }
+        Path global = Path.of(new String(output, StandardCharsets.UTF_8).trim())
+                .resolve("@playwright/test/index.mjs");
+        assertThat(Files.isRegularFile(global)).as("Playwright 1.63.0 is required for J18 browser playback").isTrue();
+        return global;
+    }
+
+    private static JsonNode runJ18ClientAction(int port, String tenant, String principal, String bearerToken,
+            String run, Path work, String action, Map<String, Object> parameters) throws Exception {
+        Path repoRoot = mediaRepoRoot();
+        Path script = repoRoot.resolve("integration-tests/src/test/resources/media-dev-j18-client.mjs");
+        Path inputFile = work.resolve("j18-client-" + action + "-" + run + ".json");
+        Path outputFile = work.resolve("j18-client-" + action + "-" + run + ".out.json");
+        Path logFile = work.resolve("j18-client-" + action + "-" + run + ".log");
+        Map<String, Object> input = new LinkedHashMap<>(parameters);
+        input.put("action", action);
+        input.put("baseUrl", "http://127.0.0.1:" + port);
+        input.put("tenantId", tenant);
+        input.put("principalId", principal);
+        Files.writeString(inputFile, JSON.writeValueAsString(input), StandardCharsets.UTF_8);
+        try {
+            assertThat(Files.isRegularFile(script)).as("installed J18 SDK action helper").isTrue();
+            assertThat(Files.isRegularFile(repoRoot.resolve("libs/audio-video-client/dist/canonical-operations.js")))
+                    .as("build @audio-video/client before running the J18 SDK journey").isTrue();
+            assertThat(Files.isRegularFile(repoRoot.resolve("libs/audio-video-client/dist/dev-project-timeline.js")))
+                    .as("build @audio-video/client project timeline SDK").isTrue();
+            ProcessBuilder builder = new ProcessBuilder("node", script.toString(), inputFile.toString(),
+                    outputFile.toString());
+            builder.directory(repoRoot.toFile()).redirectErrorStream(true).redirectOutput(logFile.toFile());
+            builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", bearerToken);
+            Process client = builder.start();
+            if (!client.waitFor(30, TimeUnit.SECONDS)) {
+                client.destroyForcibly();
+                assertThat(client.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                throw new AssertionError("J18 SDK " + action + " exceeded 30 seconds");
+            }
+            String log = Files.exists(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "";
+            if (log.contains(bearerToken)) throw new AssertionError("J18 SDK emitted credential material");
+            assertThat(client.exitValue()).as("J18 SDK " + action + ": " + log).isZero();
+            assertThat(Files.isRegularFile(outputFile)).as("bounded J18 SDK result").isTrue();
+            byte[] resultBytes = Files.readAllBytes(outputFile);
+            assertThat(resultBytes.length).as("bounded J18 SDK result bytes").isLessThanOrEqualTo(16 * 1024);
+            return JSON.readTree(resultBytes);
+        } finally {
+            Files.deleteIfExists(inputFile);
+            Files.deleteIfExists(outputFile);
+            Files.deleteIfExists(logFile);
+        }
+    }
+
+    private static void assertCanonicalSdkDownload(int port, String tenant, String principal, String bearerToken,
+            JsonNode acknowledgment, String outputPrefix, Path ffmpeg, Path work) throws Exception {
         Path repoRoot = mediaRepoRoot();
         Path script = repoRoot.resolve("integration-tests/src/test/resources/media-dev-recorder-download.mjs");
-        Path acknowledgmentFile = work.resolve("recorder-acknowledgment.json");
-        Path downloaded = work.resolve("recorder-sdk-download.mp4");
-        Path log = work.resolve("recorder-sdk-download.log");
+        Path acknowledgmentFile = work.resolve(outputPrefix + "-acknowledgment.json");
+        Path downloaded = work.resolve(outputPrefix + "-sdk-download.mp4");
+        Path log = work.resolve(outputPrefix + "-sdk-download.log");
         Files.writeString(acknowledgmentFile, acknowledgment.toString(), StandardCharsets.UTF_8);
         assertThat(Files.isRegularFile(repoRoot.resolve("libs/audio-video-client/dist/recorder-orchestrator.js")))
                 .as("build @audio-video/client before running the recorder integration test").isTrue();
-        String token = mintDevToken(repoRoot, tenant, principal,
-                List.of("media:job:read", "media:project:dev:read", "media:artifact:read"), 300);
         ProcessBuilder builder = new ProcessBuilder("node", script.toString(), Integer.toString(port), tenant,
                 principal, acknowledgmentFile.toString(), downloaded.toString());
         builder.directory(repoRoot.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
-        builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", token);
+        builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", bearerToken);
         Process consumer = builder.start();
         if (!consumer.waitFor(30, TimeUnit.SECONDS)) {
             consumer.destroyForcibly();
@@ -1774,7 +2604,7 @@ class MediaDevIssuerHeadlessRestartIT {
             throw new AssertionError("Recorder SDK readback and download exceeded 30 seconds");
         }
         String output = Files.readString(log, StandardCharsets.UTF_8);
-        if (output.contains(token)) {
+        if (output.contains(bearerToken)) {
             throw new AssertionError("Recorder SDK emitted credential material");
         }
         assertThat(consumer.exitValue()).as("Recorder SDK download: " + output).isZero();
@@ -1896,6 +2726,67 @@ class MediaDevIssuerHeadlessRestartIT {
         return bytes.toByteArray();
     }
 
+    private static byte[] j18AttributionPng() throws Exception {
+        BufferedImage image = new BufferedImage(360, 80, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(new Color(22, 36, 54, 128));
+            graphics.fillRoundRect(0, 0, image.getWidth(), image.getHeight(), 16, 16);
+            graphics.setColor(Color.WHITE);
+            graphics.drawString("SYNTHETIC ATTRIBUTION", 14, 32);
+            graphics.drawString("TEST FIXTURE | NOT OWNER EVIDENCE", 14, 58);
+        } finally {
+            graphics.dispose();
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertThat(ImageIO.write(image, "png", bytes)).isTrue();
+        return bytes.toByteArray();
+    }
+
+    private static void assertSyntheticBt709ColorSource(Path ffprobe, Path source, String frameRate,
+            int expectedFrames, double expectedDurationSeconds, int expectedRgb) throws Exception {
+        JsonNode probe = JSON.readTree(runCommand(ffprobe.toString(), "-v", "error", "-count_frames",
+                "-select_streams", "v:0", "-show_entries",
+                "stream=codec_type,color_range,color_space,color_primaries,color_transfer,r_frame_rate,nb_read_frames,duration",
+                "-of", "json", source.toString()));
+        JsonNode video = probe.path("streams").path(0);
+        assertThat(video.path("codec_type").asString()).isEqualTo("video");
+        assertThat(video.path("color_range").asString()).isEqualTo("tv");
+        assertThat(video.path("color_space").asString()).isEqualTo("bt709");
+        assertThat(video.path("color_primaries").asString()).isEqualTo("bt709");
+        assertThat(video.path("color_transfer").asString()).isEqualTo("bt709");
+        assertThat(video.path("r_frame_rate").asString()).isEqualTo(frameRate);
+        assertThat(video.path("nb_read_frames").asString()).isEqualTo(Integer.toString(expectedFrames));
+        double duration = Double.parseDouble(video.path("duration").asString());
+        assertThat(duration).isBetween(expectedDurationSeconds - 0.01, expectedDurationSeconds + 0.01);
+        BufferedImage decoded = MediaDevCompositeSupport.frame(source, 0);
+        assertRgbNear(decoded.getRGB(500, 300), new Color(expectedRgb).getRGB(), 8,
+                "converted synthetic RGB color matches its BT.709 video label");
+    }
+
+    private static double rgbLuma(int rgb) {
+        return 0.2126 * ((rgb >>> 16) & 0xff)
+                + 0.7152 * ((rgb >>> 8) & 0xff)
+                + 0.0722 * (rgb & 0xff);
+    }
+
+    private static int alphaCompositeRgb(int background, int foreground) {
+        double alpha = ((foreground >>> 24) & 0xff) / 255.0;
+        int red = (int) Math.round(((foreground >>> 16) & 0xff) * alpha + ((background >>> 16) & 0xff) * (1.0 - alpha));
+        int green = (int) Math.round(((foreground >>> 8) & 0xff) * alpha + ((background >>> 8) & 0xff) * (1.0 - alpha));
+        int blue = (int) Math.round((foreground & 0xff) * alpha + (background & 0xff) * (1.0 - alpha));
+        return (red << 16) | (green << 8) | blue;
+    }
+
+    private static void assertRgbNear(int actual, int expected, int tolerance, String description) {
+        assertThat(Math.abs(((actual >>> 16) & 0xff) - ((expected >>> 16) & 0xff)))
+                .as(description + " red channel").isLessThanOrEqualTo(tolerance);
+        assertThat(Math.abs(((actual >>> 8) & 0xff) - ((expected >>> 8) & 0xff)))
+                .as(description + " green channel").isLessThanOrEqualTo(tolerance);
+        assertThat(Math.abs((actual & 0xff) - (expected & 0xff)))
+                .as(description + " blue channel").isLessThanOrEqualTo(tolerance);
+    }
+
     private static String runCommand(String... command) throws Exception {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
@@ -1935,6 +2826,10 @@ class MediaDevIssuerHeadlessRestartIT {
             }
         }
     }
+
+    private record RecorderProject(String projectId, String revisionId, String timelineSemanticVersionId) { }
+
+    private record ProjectSourcePlan(RecorderProject project, Map<String, RecorderSource> sources) { }
 
     private record RecorderSource(String artifactId, String versionId, String sha256, String contentType,
             String clockEvidence, String objectReference, long durationTicks) {

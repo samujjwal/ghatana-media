@@ -124,8 +124,6 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
      * left the decoded true peak at -0.9 dBTP against a -1.0 ceiling, so the composite keeps 0.5 dB.
      */
     static final double ENCODE_OVERSHOOT_MARGIN_DB = 0.5;
-    /** The summed audio is measured and limited in memory (about 16 bytes per stereo sample frame); bounded accordingly. */
-    static final double MAX_PEAK_GUARDED_SECONDS = 600.0;
     private static final Pattern WORK_DIR = Pattern.compile("^" + WORK_PREFIX + "(\\d+)-.*$");
     private static final Pattern READBACK_WEBVTT_TIMING = Pattern.compile(
             "^(?:(\\d{2,}):)?([0-5]\\d):([0-5]\\d)\\.(\\d{3})[ \\t]+-->[ \\t]+"
@@ -214,6 +212,12 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
     private record StagedReadbackFile(Path path, String sha256, long sizeBytes) { }
 
+    static final class RenderCancellationCleanupUnconfirmedException extends IllegalStateException {
+        RenderCancellationCleanupUnconfirmedException() {
+            super("cancelled render temporary workspace cleanup could not be confirmed");
+        }
+    }
+
     /**
      * Bridges durable job-lease/deadline loss into process cancellation while retaining user-cancel identity.
      * The store-backed fence is sampled immediately before each child starts and at most every 100 ms while it runs.
@@ -262,7 +266,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
     private record Probe(double durationSeconds, int width, int height, int channels, int sampleRate,
                          boolean hasVideo, boolean hasAudio, RationalTime audioDuration, String videoCodec,
-                         MediaTimebase videoClock) { }
+                         MediaTimebase videoClock, String pixelFormat, String colorSpace, String colorPrimaries,
+                         String colorTransfer, String colorRange) { }
 
     private record CaptionSidecarCandidate(
             Path file,
@@ -373,7 +378,10 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         @Override public void close() {
             if (!closed.compareAndSet(false, true)) return;
             try {
-                deleteTree(workDirectory);
+                if (cancellation.isCancelled() && !deleteTreeAndConfirm(workDirectory)) {
+                    throw new RenderCancellationCleanupUnconfirmedException();
+                }
+                if (!cancellation.isCancelled()) deleteTree(workDirectory);
             } finally {
                 inFlight.remove(requestKey, cancellation);
             }
@@ -855,16 +863,27 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest, BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback, Runnable beforeFirstMutatingEncoderDispatch,
             AuthenticatedPrincipal authenticated) {
+        return renderVerifiedOutput(claim, snapshot, ownerRequest, currentClaimFence, currentRightsReadback,
+                beforeFirstMutatingEncoderDispatch, authenticated, null);
+    }
+
+    VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim, RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest, BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback, Runnable beforeFirstMutatingEncoderDispatch,
+            AuthenticatedPrincipal authenticated, BoundedProcessRunner.CancellationSource cancellation) {
         Objects.requireNonNull(ownerRequest, "ownerRequest");
         Objects.requireNonNull(beforeFirstMutatingEncoderDispatch, "beforeFirstMutatingEncoderDispatch");
         long effectiveOutputBudget = effectiveCanonicalOutputBudget(
                 snapshot, ownerRequest.maxOutputBytes(), config.maxOutputBytes());
-        Spec seedSpec = new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
-                Color.NEUTRAL, List.of(), List.of());
+        Spec seedSpec = ownerRequest.compositionSpec() == null
+                ? new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
+                        Color.NEUTRAL, List.of(), List.of())
+                : ownerRequest.compositionSpec();
         Request request = new Request(ownerRequest.requestId(), ownerRequest.projectId(), ownerRequest.revisionId(),
                 ownerRequest.timelineId(), seedSpec, effectiveOutputBudget);
         return renderVerifiedOutput(claim, snapshot, request, ownerRequest, currentClaimFence,
-                currentRightsReadback, beforeFirstMutatingEncoderDispatch, authenticated);
+                currentRightsReadback, beforeFirstMutatingEncoderDispatch, authenticated, cancellation);
     }
 
     VerifiedRenderOutput renderVerifiedOutput(
@@ -885,6 +904,19 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback,
             Runnable beforeFirstMutatingEncoderDispatch, AuthenticatedPrincipal authenticated) {
+        return renderVerifiedOutput(claim, snapshot, request, ownerRequest, currentClaimFence,
+                currentRightsReadback, beforeFirstMutatingEncoderDispatch, authenticated, null);
+    }
+
+    private VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
+            Request request,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback,
+            Runnable beforeFirstMutatingEncoderDispatch, AuthenticatedPrincipal authenticated,
+            BoundedProcessRunner.CancellationSource cancellation) {
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(request, "request");
@@ -913,8 +945,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 || !attempt.outputSlotId().equals(snapshot.outputSlotId())) {
             throw new IllegalArgumentException("verified render output requires the matching durable LOCAL_RENDER attempt");
         }
-        if (ownerRequest == null && MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID
-                .equals(snapshot.renderProfile().profileRef())) {
+        if (ownerRequest == null && Set.of(MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID,
+                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID).contains(snapshot.renderProfile().profileRef())) {
             throw new IllegalArgumentException(
                     "the canonical final-playable profile requires its owner-derived renderer request");
         }
@@ -927,7 +959,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
-            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest != null);
+            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest);
             if (ownerRequest != null) {
                 requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
                         ownerRequest, snapshot);
@@ -959,7 +991,14 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
                 @Override public Process start(ProcessBuilder builder) throws IOException {
                     com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader.ProcessStarter launch = () -> {
-                        if (dispatchMarkerCommitted.compareAndSet(false, true)) beforeFirstMutatingEncoderDispatch.run();
+                        if (dispatchMarkerCommitted.compareAndSet(false, true)) {
+                            try {
+                                beforeFirstMutatingEncoderDispatch.run();
+                            } catch (RuntimeException dispatchDenied) {
+                                if (cancellation != null && cancellation.isCancelled()) throw renderCancelled();
+                                throw dispatchDenied;
+                            }
+                        }
                         return builder.start();
                     };
                     if (ownerRequest == null) return launch.start();
@@ -981,7 +1020,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     attempt.tenantId(), attempt.jobId(), attempt.attemptNumber());
             return produceVerifiedOutput(running.tenantId(), running.principalId(), request, prepared,
                     currentClaimFence, beforeEncoderDispatch, captionCompanionRequirement, ownerRequest,
-                    outputIdentity);
+                    outputIdentity, cancellation);
         } finally {
             runtime.stopWorkflowStage(renderSample,
                     com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
@@ -1012,7 +1051,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         Objects.requireNonNull(registeredMp4, "registeredMp4");
         Objects.requireNonNull(registeredCaptionVtt, "registeredCaptionVtt");
         Objects.requireNonNull(currentLeaseFence, "currentLeaseFence");
-        if (!MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID.equals(snapshot.renderProfile().profileRef())
+        boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(snapshot.renderProfile().profileRef());
+        if (!(MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID.equals(snapshot.renderProfile().profileRef()) || j18)
                 || !snapshot.sourceSnapshot().projectBacked()
                 || !snapshot.sourceSnapshot().projectRevisionRef().equals(canonicalProjectRevisionRef(
                         snapshot.resolvedPlan().tenantId(), ownerRequest.projectId(), ownerRequest.revisionId()))
@@ -1021,8 +1061,10 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         }
         long effectiveMaximumBytes = effectiveCanonicalOutputBudget(
                 snapshot, ownerRequest.maxOutputBytes(), config.maxOutputBytes());
-        Spec seedSpec = new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
-                Color.NEUTRAL, List.of(), List.of());
+        Spec seedSpec = ownerRequest.compositionSpec() == null
+                ? new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
+                        Color.NEUTRAL, List.of(), List.of())
+                : ownerRequest.compositionSpec();
         Request verificationRequest = new Request(ownerRequest.requestId(), ownerRequest.projectId(),
                 ownerRequest.revisionId(), ownerRequest.timelineId(), seedSpec, effectiveMaximumBytes);
         requireCurrentVerificationLease(currentLeaseFence);
@@ -1034,8 +1076,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 .filter(candidate -> candidate.timelineId().equals(verificationRequest.timelineId()))
                 .findFirst().orElseThrow(() -> MediaDevCompositePlan.bad("timelineId", "TIMELINE_NOT_FOUND",
                         "timeline is not part of the accepted project revision"));
-        Planned seedPlan = MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, seedSpec,
-                new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+        Planned seedPlan = j18
+                ? MediaDevCompositePlan.planCanonicalJ18(timeline, seedSpec,
+                        new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()))
+                : MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, seedSpec,
+                        new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
         Map<String, Track> sourceTracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) sourceTracks.put(track.trackId(), track);
         List<Resolved> exactSources = resolve(tenantId, principalId, timeline, sourceTracks);
@@ -1092,13 +1137,19 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 requireCurrentVerificationLease(currentLeaseFence);
             }
             Spec exactSpec = exactOwnerGeometry(ownerRequest, prepared.sources(), sourceProbes);
-            Planned exactPlan = MediaDevCompositePlan.planCanonicalFinalPlayable(
-                    prepared.timeline(), exactSpec,
-                    new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+            Planned exactPlan = j18
+                    ? MediaDevCompositePlan.planCanonicalJ18(prepared.timeline(), exactSpec,
+                            new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()))
+                    : MediaDevCompositePlan.planCanonicalFinalPlayable(prepared.timeline(), exactSpec,
+                            new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
             if (exactPlan.totalFrames() != ownerRequest.durationFrames()) {
                 throw new IllegalArgumentException("accepted render duration does not match the current exact timeline plan");
             }
-            validateCanonicalProbeSources(exactPlan, prepared.sources(), sourceProbes, exactSpec, sourceFiles);
+            if (j18) {
+                validateCanonicalJ18ProbeSources(prepared.sources(), sourceProbes, exactSpec);
+            } else {
+                validateCanonicalProbeSources(exactPlan, prepared.sources(), sourceProbes, exactSpec, sourceFiles);
+            }
             List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId,
                     exactPlan, prepared.sources(), exactSpec, true).stream()
                     .sorted(Comparator.comparingLong(MediaDevWebVtt.Cue::startMillis)
@@ -1200,6 +1251,31 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                             "the exact CREDIT source must match the accepted output frame dimensions");
                 }
                 requireOpaqueFullFrameCredit(files.get(ref(source)), source.clip(), credit);
+            }
+        }
+    }
+
+    private static void validateCanonicalJ18ProbeSources(
+            List<Resolved> sources, Map<String, Probe> probes, Spec spec) {
+        for (Resolved source : sources) {
+            if (source.kind() == TrackKind.VIDEO) {
+                Probe video = probes.get(ref(source));
+                if (video == null || !video.hasVideo()) {
+                    throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(source.clip(), "source"),
+                            "SOURCE_NOT_VIDEO", "the exact VIDEO source no longer probes as video");
+                }
+                trimRange(source.clip(), video);
+            } else if (source.kind() == TrackKind.OVERLAY) {
+                Probe graphic = probes.get(ref(source));
+                int index = overlayIndex(spec, source.clip().clipId());
+                var placement = spec.overlays().get(index);
+                if (graphic == null || !"png".equals(graphic.videoCodec())
+                        || graphic.width() < 1 || graphic.height() < 1
+                        || placement.x() + graphic.width() > spec.width()
+                        || placement.y() + graphic.height() > spec.height()) {
+                    throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(source.clip(), "source"),
+                            "OVERLAY_SOURCE_NOT_PNG", "the exact J18 graphic must remain a positioned PNG within the output frame");
+                }
             }
         }
     }
@@ -1372,6 +1448,9 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
             RenderSubmissionSnapshot snapshot,
             PreparedRender prepared) {
+        boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
+                .equals(ownerRequest.profile().version().profileRef());
+        int expectedFps = j18 ? MediaCanonicalRecorderRenderPlanResolver.J18_FPS : 30;
         if (!ownerRequest.requestId().equals(snapshot.requestId())
                 || !ownerRequest.projectId().equals(prepared.revision().projectId())
                 || !ownerRequest.revisionId().equals(prepared.revision().revisionId())
@@ -1379,7 +1458,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 || !ownerRequest.timelineSemanticVersionId().equals(prepared.timeline().semanticVersionId())
                 || !ownerRequest.exactTimelineSnapshot().equals(prepared.timeline())
                 || !ownerRequest.profile().version().equals(snapshot.renderProfile())
-                || ownerRequest.frameRateNumerator() != 30 || ownerRequest.frameRateDenominator() != 1
+                || ownerRequest.frameRateNumerator() != expectedFps || ownerRequest.frameRateDenominator() != 1
                 || ownerRequest.durationFrames() != prepared.planned().totalFrames()
                 || ownerRequest.maxOutputBytes() < 1
                 || !ownerRequest.outputSlotId().equals(snapshot.outputSlotId())
@@ -1389,7 +1468,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             throw new IllegalArgumentException("owner-derived renderer request does not match the exact accepted plan and profile");
         }
         List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> expectedSources = roleBoundSources(
-                snapshot.resolvedPlan().tenantId(), prepared.timeline());
+                snapshot.resolvedPlan().tenantId(), prepared.timeline(), j18);
         if (!expectedSources.equals(ownerRequest.orderedSourceClips())) {
             throw new IllegalArgumentException("owner-derived source roles do not match the exact timeline snapshot");
         }
@@ -1401,6 +1480,17 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         if (!expectedCaptionClips.equals(ownerRequest.exactOrderedCaptionClipRefs())
                 || ownerRequest.captionSidecarRequired() != !expectedCaptionSources.isEmpty()) {
             throw new IllegalArgumentException("owner-derived caption sidecar requirement does not match exact caption clips");
+        }
+        Spec expectedComposition = MediaCanonicalRecorderRenderPlanResolver.compositionSpec(
+                ownerRequest.profile(), expectedSources);
+        if (!Objects.equals(expectedComposition, ownerRequest.compositionSpec())) {
+            throw new IllegalArgumentException("owner-derived composition controls do not match the immutable profile");
+        }
+        if (j18) {
+            if (prepared.planned().creditSlate() != null || ownerRequest.creditSlate() != null) {
+                throw new IllegalArgumentException("J18 profile does not admit a synthetic or dedicated CREDIT slate");
+            }
+            return;
         }
         var plannedCredit = prepared.planned().creditSlate();
         var ownerCredit = ownerRequest.creditSlate();
@@ -1417,7 +1507,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private static List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> roleBoundSources(
-            String tenantId, TimelineSnapshot timeline) {
+            String tenantId, TimelineSnapshot timeline, boolean j18) {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> sources = new ArrayList<>();
@@ -1428,6 +1518,13 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 case AUDIO -> MediaCanonicalRecorderRenderPlanResolver.SourceRole.NARRATION;
                 case CAPTION -> MediaCanonicalRecorderRenderPlanResolver.SourceRole.CAPTION;
                 case OVERLAY -> {
+                    if (j18) {
+                        if (track.semanticRole() != null) {
+                            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "trackId"),
+                                    "TRACK_ROLE_NOT_ADMITTED", "J18 does not admit a dedicated CREDIT track");
+                        }
+                        yield MediaCanonicalRecorderRenderPlanResolver.SourceRole.GRAPHIC;
+                    }
                     if (track.semanticRole() != com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole.CREDIT) {
                         throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "trackId"),
                                 "TRACK_ROLE_NOT_ADMITTED", "the canonical final-playable profile admits only CREDIT OVERLAY clips");
@@ -1452,6 +1549,17 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         if (videoProbes.isEmpty()) {
             throw MediaDevCompositePlan.bad("timeline.clips", "TIMELINE_NO_VIDEO",
                     "the canonical final-playable profile requires VIDEO source versions");
+        }
+        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
+                .equals(ownerRequest.profile().version().profileRef())) {
+            for (Probe probe : videoProbes) {
+                if (!probe.hasVideo() || probe.width() < 2 || probe.height() < 2
+                        || probe.width() > 8192 || probe.height() > 8192) {
+                    throw MediaDevCompositePlan.bad("timeline.videoSources", "VIDEO_GEOMETRY_NOT_ADMITTED",
+                            "J18 VIDEO sources must have decodable dimensions within 2..8192 pixels");
+                }
+            }
+            return Objects.requireNonNull(ownerRequest.compositionSpec(), "J18 compositionSpec");
         }
         Probe first = videoProbes.getFirst();
         int width = first.width();
@@ -1648,6 +1756,22 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private PreparedRender prepare(String tenantId, String principalId, Request request,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest) {
+        if (ownerRequest == null) return prepare(tenantId, principalId, request, false);
+        String profileRef = ownerRequest.profile().version().profileRef();
+        Planned planned = preparePlan(request, ownerRequest.exactTimelineSnapshot(), true, profileRef);
+        Revision revision = projects.revision(tenantId, principalId, request.projectId(), request.revisionId());
+        TimelineSnapshot timeline = revision.timelines().stream()
+                .filter(snapshot -> snapshot.timelineId().equals(request.timelineId())).findFirst()
+                .orElseThrow(() -> MediaDevCompositePlan.bad("timelineId", "TIMELINE_NOT_FOUND",
+                        "timeline is not part of the requested revision"));
+        if (!timeline.equals(ownerRequest.exactTimelineSnapshot())) {
+            throw new IllegalArgumentException("owner-derived renderer timeline no longer matches the exact project revision");
+        }
+        return prepareResolved(tenantId, principalId, request, revision, timeline, planned);
+    }
+
+    private PreparedRender prepare(String tenantId, String principalId, Request request,
                                    boolean canonicalFinalPlayableProfile) {
         Revision revision = projects.revision(tenantId, principalId, request.projectId(), request.revisionId());
         TimelineSnapshot timeline = revision.timelines().stream()
@@ -1658,10 +1782,27 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             throw MediaDevCompositePlan.bad("limits.maxOutputBytes", "RENDER_OUTPUT_BUDGET_EXCEEDED",
                     "maxOutputBytes must be within [1, " + config.maxOutputBytes() + "]");
         }
+        Planned planned = preparePlan(request, timeline, canonicalFinalPlayableProfile,
+                canonicalFinalPlayableProfile ? MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID : null);
+        return prepareResolved(tenantId, principalId, request, revision, timeline, planned);
+    }
+
+    private Planned preparePlan(Request request, TimelineSnapshot timeline,
+            boolean canonicalProfile, String profileRef) {
         MediaDevCompositePlan.Limits limits = new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds());
-        Planned planned = canonicalFinalPlayableProfile
-                ? MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, request.spec(), limits)
-                : MediaDevCompositePlan.plan(timeline, request.spec(), limits);
+        if (!canonicalProfile) return MediaDevCompositePlan.plan(timeline, request.spec(), limits);
+        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(profileRef)) {
+            return MediaDevCompositePlan.planCanonicalJ18(timeline, request.spec(), limits);
+        }
+        return MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, request.spec(), limits);
+    }
+
+    private PreparedRender prepareResolved(String tenantId, String principalId, Request request,
+            Revision revision, TimelineSnapshot timeline, Planned planned) {
+        if (request.maxOutputBytes() < 1 || request.maxOutputBytes() > config.maxOutputBytes()) {
+            throw MediaDevCompositePlan.bad("limits.maxOutputBytes", "RENDER_OUTPUT_BUDGET_EXCEEDED",
+                    "maxOutputBytes must be within [1, " + config.maxOutputBytes() + "]");
+        }
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<Resolved> sources = resolve(tenantId, principalId, timeline, tracks);
@@ -1805,11 +1946,22 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             RequiredCompanionArtifact captionCompanionRequirement,
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
             String outputIdentity) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, currentClaimFence,
+                beforeEncoderDispatch, captionCompanionRequirement, ownerRequest, outputIdentity, null);
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch,
+            RequiredCompanionArtifact captionCompanionRequirement,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            String outputIdentity, BoundedProcessRunner.CancellationSource requestedCancellation) {
         Spec spec = request.spec();
         Planned planned = prepared.planned();
         List<Resolved> sources = prepared.sources();
         String key = tenantId + "\u0000" + principalId + "\u0000" + request.requestId();
-        BoundedProcessRunner.CancellationSource cancellation = new BoundedProcessRunner.CancellationSource();
+        BoundedProcessRunner.CancellationSource cancellation = requestedCancellation == null
+                ? new BoundedProcessRunner.CancellationSource() : requestedCancellation;
         ClaimFencedCancellationToken processCancellation = new ClaimFencedCancellationToken(cancellation, currentClaimFence);
         if (inFlight.putIfAbsent(key, cancellation) != null) {
             throw new SpeechRefusedException(409, "REQUEST_IN_PROGRESS",
@@ -1818,14 +1970,25 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         Path work = null;
         boolean outputOwnsWorkspace = false;
         try {
-            long staged = 0;
-            for (Resolved source : sources) staged += source.artifact().sizeBytes();
-            long audioScratch = planned.audio().isEmpty() ? 0
-                    : 2L * (planned.totalFrames() * MediaDevCompositePlan.AUDIO_RATE * 8L / spec.fps() + 1);
-            long companionScratch = captionCompanionRequirement == null ? 0
-                    : Math.addExact(request.maxOutputBytes(), 1L << 20);
-            long required = Math.addExact(Math.addExact(Math.addExact(staged, audioScratch),
-                    Math.addExact(request.maxOutputBytes(), companionScratch)), config.spaceReserveBytes());
+            cancelled(processCancellation);
+            Map<String, Object> profileConfiguration = ownerRequest == null
+                    ? Map.of() : ownerRequest.profile().configuration();
+            long staged = stagedSourceBytes(sources);
+            long audioRawScratch = planned.audio().isEmpty() ? 0
+                    : Math.multiplyExact(audioTimelineSamples(planned.totalFrames(), spec.fps()), 8L);
+            long captionSourceBytes = captionCompanionRequirement == null ? 0 : captionSourceBytes(sources);
+            long companionScratch = captionCompanionScratchBytes(
+                    request.maxOutputBytes(), captionSourceBytes, captionCompanionRequirement != null);
+            long staging = audioStagingBytes(staged, audioRawScratch, companionScratch, false);
+            long stagingLimit = effectiveStagingBudgetBytes(runtime.config().renderMaxStagingBytes(), profileConfiguration);
+            if (staging > stagingLimit) {
+                throw MediaDevCompositePlan.bad("limits.staging", "STAGING_BUDGET_EXCEEDED",
+                        "the exact sources and bounded audio/companion scratch exceed the configured staging budget"
+                                + " (" + staging + " bytes required, " + stagingLimit + " allowed); nothing was staged");
+            }
+            long spaceReserve = effectiveMinimumFreeSpaceReserveBytes(config.spaceReserveBytes(), profileConfiguration);
+            long required = Math.addExact(Math.addExact(Math.addExact(staged, audioRawScratch),
+                    Math.addExact(request.maxOutputBytes(), companionScratch)), spaceReserve);
             long free = freeSpace.getAsLong();
             if (free < required) {
                 throw MediaDevCompositePlan.bad("limits.space", "RENDER_SPACE_BUDGET",
@@ -1850,13 +2013,18 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 spec = exactOwnerGeometry(ownerRequest, sources, probes);
                 request = new Request(request.requestId(), request.projectId(), request.revisionId(), request.timelineId(),
                         spec, request.maxOutputBytes(), request.annotations());
-                planned = MediaDevCompositePlan.planCanonicalFinalPlayable(prepared.timeline(), spec,
-                        new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+                boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
+                        .equals(ownerRequest.profile().version().profileRef());
+                planned = j18
+                        ? MediaDevCompositePlan.planCanonicalJ18(prepared.timeline(), spec,
+                                new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()))
+                        : MediaDevCompositePlan.planCanonicalFinalPlayable(prepared.timeline(), spec,
+                                new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
                 if (planned.totalFrames() != ownerRequest.durationFrames()) {
                     throw new IllegalArgumentException("owner duration frames do not match the exact VIDEO sequence");
                 }
             }
-            validateSources(planned, sources, probes, spec, files);
+            validateSources(planned, sources, probes, spec, files, ownerRequest != null);
             List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId, planned, sources, spec);
             if (ownerRequest != null) {
                 cues = cues.stream().sorted(Comparator.comparingLong(MediaDevWebVtt.Cue::startMillis)
@@ -1867,7 +2035,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     : prepareCaptionSidecar(work, cues, captionCompanionRequirement, request.maxOutputBytes(),
                             outputIdentity);
             AudioMix mix = mixAudio(
-                    request, planned, sources, files, probes, work, processCancellation, beforeEncoderDispatch);
+                    request, planned, sources, files, probes, work, processCancellation, beforeEncoderDispatch,
+                    staged, companionScratch, stagingLimit, spaceReserve);
             Built built = build(request, planned, sources, files, probes, cues, work, mix,
                     ownerRequest != null, outputIdentity);
             Path output = work.resolve("out.mp4");
@@ -1895,7 +2064,10 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         } finally {
             if (!outputOwnsWorkspace) {
                 inFlight.remove(key, cancellation);
-                deleteTree(work);
+                if (cancellation.isCancelled() && !deleteTreeAndConfirm(work)) {
+                    throw new RenderCancellationCleanupUnconfirmedException();
+                }
+                if (!cancellation.isCancelled()) deleteTree(work);
             }
         }
     }
@@ -2035,7 +2207,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     private Probe probe(Path file, BoundedProcessRunner.CancellationToken cancellation) throws IOException {
         checkBeforeProcess(cancellation);
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffprobe().toString(), "-v", "error",
-                "-show_entries", "stream=codec_type,codec_name,width,height,channels,sample_rate,duration,duration_ts,time_base:format=duration",
+                "-show_entries", "stream=codec_type,codec_name,width,height,channels,sample_rate,duration,duration_ts,time_base,pix_fmt,color_space,color_primaries,color_transfer,color_range:format=duration",
                 "-of", "json", file.toString()), file.getParent(), Map.of(), Duration.ofSeconds(30), 1 << 20, 1 << 16,
                 cancellation, null, 0);
         cancelled(cancellation);
@@ -2055,6 +2227,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         int width = 0, height = 0, channels = 0, rate = 0;
         boolean video = false, audio = false;
         String videoCodec = "";
+        String pixelFormat = "";
+        String colorSpace = "";
+        String colorPrimaries = "";
+        String colorTransfer = "";
+        String colorRange = "";
         RationalTime audioDuration = null;
         MediaTimebase videoClock = null;
         for (JsonNode stream : root.path("streams")) {
@@ -2065,6 +2242,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 videoClock = streamClock(stream);
                 width = stream.path("width").asInt(0);
                 height = stream.path("height").asInt(0);
+                pixelFormat = stream.path("pix_fmt").asString("");
+                colorSpace = stream.path("color_space").asString("");
+                colorPrimaries = stream.path("color_primaries").asString("");
+                colorTransfer = stream.path("color_transfer").asString("");
+                colorRange = stream.path("color_range").asString("");
                 double streamDuration = number(stream.path("duration"));
                 if (streamDuration > 0) duration = streamDuration;
             } else if (type.equals("audio") && !audio) {
@@ -2076,7 +2258,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 audioDuration = exactAudioDuration(stream);
             }
         }
-        return new Probe(duration, width, height, channels, rate, video, audio, audioDuration, videoCodec, videoClock);
+        return new Probe(duration, width, height, channels, rate, video, audio, audioDuration, videoCodec,
+                videoClock, pixelFormat, colorSpace, colorPrimaries, colorTransfer, colorRange);
     }
 
     private static RationalTime exactAudioDuration(JsonNode stream) {
@@ -2106,7 +2289,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private void validateSources(Planned planned, List<Resolved> sources, Map<String, Probe> probes, Spec spec,
-                                 Map<String, Path> files) {
+                                 Map<String, Path> files, boolean requireCanonicalColorProfile) {
         for (Resolved source : sources) {
             Probe probe = probes.get(source.artifact().artifactId() + "@" + source.artifact().versionId());
             Clip clip = source.clip();
@@ -2115,6 +2298,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     if (!probe.hasVideo()) throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
                             "SOURCE_NOT_VIDEO", "the source has no video stream");
                     trimRange(clip, probe);
+                    if (requireCanonicalColorProfile) requireSupportedSdrColor(clip, probe);
                 }
                 case AUDIO -> {
                     if (!probe.hasAudio()) throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
@@ -2135,9 +2319,15 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                                     "the CREDIT source must exactly match the full output frame dimensions");
                         }
                         requireOpaqueFullFrameCredit(files.get(ref(source)), clip, probe);
+                        if (requireCanonicalColorProfile) requireSrgbGraphic(files.get(ref(source)), clip);
                     } else {
                         int i = overlayIndex(spec, clip.clipId());
                         var placement = spec.overlays().get(i);
+                        if (requireCanonicalColorProfile && !"png".equals(probe.videoCodec())) {
+                            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                                    "OVERLAY_SOURCE_NOT_PNG", "canonical positioned graphics must decode from PNG source versions");
+                        }
+                        if (requireCanonicalColorProfile) requireSrgbGraphic(files.get(ref(source)), clip);
                         if (probe.width() < 1 || probe.height() < 1) {
                             throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "SOURCE_NOT_DECODABLE",
                                     "the overlay image could not be decoded");
@@ -2152,6 +2342,93 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 case CAPTION -> { }
             }
         }
+    }
+
+    private static void requireSupportedSdrColor(Clip clip, Probe probe) {
+        if (!supportsCanonicalSdrColor(probe.pixelFormat(), probe.colorSpace(), probe.colorPrimaries(),
+                probe.colorTransfer(), probe.colorRange())) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "SOURCE_COLOR_PROFILE_UNSUPPORTED",
+                    "canonical profiles require recognized SDR source matrix, primaries, transfer and range; unknown and HDR inputs are refused");
+        }
+    }
+
+    static boolean supportsCanonicalSdrColor(String pixelFormat, String colorSpace, String colorPrimaries,
+                                             String colorTransfer, String colorRange) {
+        return pixelFormat != null && !pixelFormat.isBlank()
+                && Set.of("bt709", "bt470bg", "smpte170m", "smpte240m").contains(colorSpace)
+                && Set.of("bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m").contains(colorPrimaries)
+                && Set.of("bt709", "smpte170m", "bt470m", "bt470bg", "gamma22", "gamma28",
+                        "smpte240m", "iec61966-2-1").contains(colorTransfer)
+                && Set.of("tv", "pc").contains(colorRange);
+    }
+
+    private static void requireSrgbGraphic(Path file, Clip clip) {
+        final BufferedImage image;
+        try {
+            image = ImageIO.read(file.toFile());
+        } catch (IOException | RuntimeException unreadable) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "OVERLAY_SOURCE_NOT_SRGB", "canonical PNG graphics must have a readable sRGB color profile");
+        }
+        if (image == null || !image.getColorModel().getColorSpace().isCS_sRGB()) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "OVERLAY_SOURCE_NOT_SRGB", "canonical PNG graphics must use sRGB source values");
+        }
+    }
+
+    static long effectiveStagingBudgetBytes(long hostBudget, Map<String, ?> profileConfiguration) {
+        if (hostBudget < 1) throw new IllegalArgumentException("host staging budget must be positive");
+        Long profileLimit = profileBudgetValue(profileConfiguration, "maxStagingBytes");
+        return profileLimit == null ? hostBudget : Math.min(hostBudget, profileLimit);
+    }
+
+    static long effectiveMinimumFreeSpaceReserveBytes(long hostReserve, Map<String, ?> profileConfiguration) {
+        if (hostReserve < 0) throw new IllegalArgumentException("host free-space reserve must not be negative");
+        Long profileReserve = profileBudgetValue(profileConfiguration, "minimumFreeSpaceBytes");
+        return profileReserve == null ? hostReserve : Math.max(hostReserve, profileReserve);
+    }
+
+    private static Long profileBudgetValue(Map<String, ?> profileConfiguration, String field) {
+        Object rawBudget = profileConfiguration == null ? null : profileConfiguration.get("resourceBudget");
+        if (!(rawBudget instanceof Map<?, ?> resourceBudget)) return null;
+        Object rawValue = resourceBudget.get(field);
+        if (rawValue == null) return null;
+        if (!(rawValue instanceof Number value) || value.longValue() < 1) {
+            throw new IllegalArgumentException("profile resourceBudget." + field + " must be a positive integer");
+        }
+        return value.longValue();
+    }
+
+    private static long stagedSourceBytes(List<Resolved> sources) {
+        Set<String> stagedRefs = new LinkedHashSet<>();
+        long bytes = 0;
+        for (Resolved source : sources) {
+            if (source.kind() == TrackKind.CAPTION || !stagedRefs.add(ref(source))) continue;
+            bytes = Math.addExact(bytes, source.artifact().sizeBytes());
+        }
+        return bytes;
+    }
+
+    private static long captionSourceBytes(List<Resolved> sources) {
+        long bytes = 0;
+        for (Resolved source : sources) {
+            if (source.kind() == TrackKind.CAPTION) bytes = Math.addExact(bytes, source.artifact().sizeBytes());
+        }
+        return bytes;
+    }
+
+    static long captionCompanionScratchBytes(long maximumOutputBytes, long captionSourceBytes, boolean required) {
+        if (!required) return 0;
+        long sidecarBound = Math.min(maximumOutputBytes, Math.addExact(captionSourceBytes, 1L << 20));
+        long readbackBound = Math.min(maximumOutputBytes, Math.addExact(sidecarBound, 1L << 20));
+        return Math.addExact(sidecarBound, readbackBound);
+    }
+
+    static long audioStagingBytes(long stagedSourceBytes, long audioFileBytes, long companionScratchBytes,
+                                  boolean limiterOutputRequired) {
+        long audioFiles = limiterOutputRequired ? Math.multiplyExact(audioFileBytes, 2L) : audioFileBytes;
+        return Math.addExact(Math.addExact(stagedSourceBytes, companionScratchBytes), audioFiles);
     }
 
     private static void requireOpaqueFullFrameCredit(Path file, Clip clip, Probe probe) {
@@ -2299,18 +2576,23 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         for (var segment : planned.video()) {
             String label = "[v" + segmentIndex++ + "]";
             if (segment.black()) {
+                String blackColorTags = canonicalFinalPlayableProfile
+                        ? ",setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited" : "";
                 graph.add("color=c=black:s=" + w + "x" + h + ":r=" + fps + ":d=" + seconds(segment.frames() + 1, fps)
-                        + ",format=yuv420p,setsar=1,trim=end_frame=" + segment.frames() + ",setpts=PTS-STARTPTS" + label);
+                        + ",format=yuv420p" + blackColorTags + ",setsar=1,trim=end_frame=" + segment.frames()
+                        + ",setpts=PTS-STARTPTS" + label);
             } else {
                 Clip clip = segment.clip();
                 Resolved source = byClip.get(clip.clipId());
                 inputs.addAll(List.of("-i", files.get(ref(source)).toString()));
+                String colorConversion = canonicalFinalPlayableProfile ? "colorspace=all=bt709:range=tv," : "";
                 String trim = canonicalFinalPlayableProfile
                         ? canonicalVideoTrim(clip, probes.get(ref(source)).videoClock())
                         : "trim=start=" + MediaDevCompositePlan.decimalSeconds(clip.sourceIn())
                                 + ":end=" + MediaDevCompositePlan.decimalSeconds(clip.sourceOut());
-                graph.add("[" + input++ + ":v]" + trim + ",setpts=PTS-STARTPTS,fps=" + fps
-                        + ",scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=" + w + ":"
+                graph.add("[" + input++ + ":v]" + trim + ",setpts=PTS-STARTPTS," + colorConversion + "fps=" + fps
+                        + ":round=near:eof_action=round,scale=" + w + ":" + h
+                        + ":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=" + w + ":"
                         + h + ":(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=2,trim=end_frame="
                         + segment.frames() + ",setpts=PTS-STARTPTS" + label);
             }
@@ -2333,7 +2615,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     files.get(ref(source)).toString()));
             String graphic = "[g" + overlayIndex + "]";
             String next = "[o" + overlayIndex + "]";
-            graph.add("[" + input++ + ":v]format=rgba,colorchannelmixer=aa=" + num(placement.opacity()) + graphic);
+            String graphicColor = canonicalFinalPlayableProfile
+                    ? "zscale=matrixin=gbr:primariesin=709:transferin=iec61966-2-1:rangein=full:"
+                            + "matrix=709:primaries=709:transfer=709:range=limited,format=yuva420p,colorchannelmixer=aa="
+                    : "format=rgba,colorchannelmixer=aa=";
+            graph.add("[" + input++ + ":v]" + graphicColor + num(placement.opacity()) + graphic);
             graph.add(current + graphic + "overlay=x=" + placement.x() + ":y=" + placement.y() + ":enable='gte(t,"
                     + halfFrame(overlay.startFrame(), fps) + ")*lt(t," + halfFrame(overlay.endFrame(), fps)
                     + ")':eof_action=pass" + next);
@@ -2356,13 +2642,20 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             String next = "[vcredit]";
             // The canonical CREDIT source is already checked as exact-size and opaque. It replaces the entire
             // frame window; it does not consume a caller-supplied OVERLAY placement or opacity.
-            graph.add("[" + input++ + ":v]format=rgb24" + fullFrame);
+            String creditColor = canonicalFinalPlayableProfile
+                    ? "zscale=matrixin=gbr:primariesin=709:transferin=iec61966-2-1:rangein=full:"
+                            + "matrix=709:primaries=709:transfer=709:range=limited,format=yuv420p"
+                    : "format=rgb24";
+            graph.add("[" + input++ + ":v]" + creditColor + fullFrame);
             graph.add(current + fullFrame + "overlay=x=0:y=0:format=auto:enable='gte(t,"
                     + halfFrame(credit.startFrame(), fps) + ")*lt(t," + halfFrame(credit.endFrame(), fps)
                     + ")':eof_action=pass" + next);
             current = next;
         }
-        graph.add(current + "null[vfinal]");
+        String outputColor = canonicalFinalPlayableProfile
+                ? "format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited"
+                : "null";
+        graph.add(current + outputColor + "[vfinal]");
         // ---- audio: the peak-guarded float mix of the AUDIO tracks, read as one raw input (see mixAudio) ----
         boolean audio = !planned.audio().isEmpty();
         int audioInput = -1;
@@ -2391,6 +2684,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         command.addAll(List.of("-c:v", "libx264", "-preset", config.preset(), "-crf", "18", "-pix_fmt", "yuv420p",
                 "-r", Integer.toString(fps), "-fps_mode", "cfr", "-frames:v", Long.toString(planned.totalFrames()),
                 "-threads", "2"));
+        if (canonicalFinalPlayableProfile) {
+            command.addAll(List.of("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-color_range", "tv", "-x264-params",
+                    "colorprim=bt709:transfer=bt709:colormatrix=bt709"));
+        }
         int audioBitRateBps = audio ? (canonicalFinalPlayableProfile
                 ? CANONICAL_AAC_BITRATE_BPS : GENERIC_AAC_BITRATE_BPS) : 0;
         if (audio) command.addAll(List.of("-c:a", "aac", "-b:a", (audioBitRateBps / 1000) + "k",
@@ -2418,38 +2716,24 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
      */
     private AudioMix mixAudio(Request request, Planned planned, List<Resolved> sources, Map<String, Path> files,
                               Map<String, Probe> probes, Path work, BoundedProcessRunner.CancellationToken cancellation,
-                              Runnable beforeEncoderDispatch) throws IOException {
+                              Runnable beforeEncoderDispatch, long stagedSourceBytes, long companionScratchBytes,
+                              long stagingLimitBytes, long minimumFreeSpaceReserveBytes) throws IOException {
         if (planned.audio().isEmpty()) return null;
         Spec spec = request.spec();
-        if ((double) planned.totalFrames() / spec.fps() > MAX_PEAK_GUARDED_SECONDS) {
-            throw MediaDevCompositePlan.bad("timeline", "RENDER_LIMIT_EXCEEDED",
-                    "audio peak protection is limited to " + (long) MAX_PEAK_GUARDED_SECONDS + " s of timeline");
-        }
         Map<String, Resolved> byClip = new LinkedHashMap<>();
         for (Resolved source : sources) byClip.put(source.clip().clipId(), source);
         Path raw = work.resolve("audio-mix.f32");
         long expectedFrames = audioTimelineSamples(planned.totalFrames(), spec.fps());
         long expectedBytes = Math.multiplyExact(expectedFrames, 8L);
-        long bound = expectedBytes + (1L << 20);
+        long bound = Math.addExact(expectedBytes, 1L << 20);
         run(audioMixCommand(planned, spec, byClip, files, probes, work, raw), work, raw, bound, cancellation,
                 beforeEncoderDispatch);
         cancelled(cancellation);
-        int frames;
-        double[] left;
-        double[] right;
         if (Files.size(raw) != expectedBytes) {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("AUDIO_MIX_LENGTH_MISMATCH");
         }
-        frames = Math.toIntExact(expectedFrames);
-        left = new double[frames];
-        right = new double[frames];
-        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(Files.readAllBytes(raw)).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        for (int n = 0; n < frames; n++) {
-            left[n] = buffer.getFloat();
-            right[n] = buffer.getFloat();
-        }
         double ceiling = spec.truePeakCeilingDbtp();
-        double pre = MediaDevMasterDsp.truePeakDbtp(left, right);
+        double pre = MediaDevMasterDsp.truePeakDbtp(raw, expectedFrames, () -> cancelled(cancellation));
         if (spec.audioPeakPolicy() == MediaDevCompositePlan.AudioPeakPolicy.REFUSE && pre > ceiling) {
             throw new SpeechRefusedException(422, "COMPOSITE_AUDIO_CLIPS",
                     "the summed AUDIO clips reach " + finiteDb(pre) + " dBTP, above the " + ceiling + " dBTP ceiling; "
@@ -2457,25 +2741,35 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     Map.of("path", "composition.audio", "measuredTruePeakDbtp", finiteDb(pre),
                             "truePeakCeilingDbtp", ceiling));
         }
-        MediaDevMasterDsp.PeakGuarded guarded = MediaDevMasterDsp.truePeakGuard(left, right, ceiling, ENCODE_OVERSHOOT_MARGIN_DB);
+        if (pre <= ceiling) {
+            return new AudioMix(raw, finiteDb(pre), finiteDb(pre), 0.0, 0, false, ceiling);
+        }
+        long additionalStaging = audioStagingBytes(stagedSourceBytes, expectedBytes, companionScratchBytes, true);
+        if (additionalStaging > stagingLimitBytes) {
+            throw MediaDevCompositePlan.bad("limits.staging", "STAGING_BUDGET_EXCEEDED",
+                    "the measured peak requires a limiter output that exceeds the configured staging budget"
+                            + " (" + additionalStaging + " bytes required, " + stagingLimitBytes
+                            + " allowed); encoder dispatch has not occurred");
+        }
+        long futureDiskNeed = Math.addExact(Math.addExact(expectedBytes, request.maxOutputBytes()),
+                Math.addExact(companionScratchBytes, minimumFreeSpaceReserveBytes));
+        long availableForLimiter = freeSpace.getAsLong();
+        if (availableForLimiter < futureDiskNeed) {
+            throw MediaDevCompositePlan.bad("limits.space", "RENDER_SPACE_BUDGET",
+                    "not enough free space for limiter scratch, output and reserve (" + futureDiskNeed
+                            + " bytes needed, " + availableForLimiter + " available); encoder dispatch has not occurred");
+        }
+        Path limited = work.resolve("audio-mix-limited.f32");
+        MediaDevMasterDsp.FilePeakGuarded guarded = MediaDevMasterDsp.truePeakGuard(
+                raw, limited, expectedFrames, pre, ceiling, ENCODE_OVERSHOOT_MARGIN_DB,
+                () -> cancelled(cancellation));
         if (!guarded.honoured()) {
             throw new SpeechRefusedException(422, "AUDIO_PEAK_CEILING_UNREACHABLE",
                     "the summed AUDIO clips could not be limited under the " + ceiling + " dBTP ceiling",
                     Map.of("path", "composition.audio", "measuredTruePeakDbtp", finiteDb(pre),
                             "truePeakCeilingDbtp", ceiling));
         }
-        Path file = raw;
-        if (guarded.maxGainReductionDb() > 0.0) {
-            // Re-serialize the limited samples exactly as the verified values; the raw mix is kept until the render ends.
-            file = work.resolve("audio-mix-limited.f32");
-            java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(frames * 8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            for (int n = 0; n < frames; n++) {
-                out.putFloat((float) guarded.left()[n]);
-                out.putFloat((float) guarded.right()[n]);
-            }
-            Files.write(file, out.array());
-        }
-        return new AudioMix(file, finiteDb(guarded.preTruePeakDbtp()), finiteDb(guarded.postTruePeakDbtp()),
+        return new AudioMix(guarded.outputFile(), finiteDb(guarded.preTruePeakDbtp()), finiteDb(guarded.postTruePeakDbtp()),
                 guarded.maxGainReductionDb(), guarded.limitedFrames(), guarded.maxGainReductionDb() > 0.0,
                 guarded.internalCeilingDbtp());
     }
@@ -2526,7 +2820,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         return BigDecimal.valueOf(value).setScale(6, RoundingMode.HALF_EVEN).stripTrailingZeros().toPlainString();
     }
 
-    private static long audioTimelineSamples(long videoFrames, int fps) {
+    static long audioTimelineSamples(long videoFrames, int fps) {
         return Math.multiplyExact(videoFrames, MediaDevCompositePlan.AUDIO_RATE) / fps;
     }
 
@@ -2622,7 +2916,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffprobe().toString(), "-v", "error",
                 "-count_frames", "-show_entries",
                 "stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,nb_read_frames,duration,channels,"
-                        + "sample_rate,bit_rate:format=duration,format_name", "-of", "json", output.toString()), output.getParent(),
+                        + "sample_rate,bit_rate,color_space,color_primaries,color_transfer,color_range:"
+                        + "format=duration,format_name", "-of", "json", output.toString()), output.getParent(),
                 Map.of(), Duration.ofSeconds(60), 1 << 20, 1 << 16, cancellation, null, 0);
         cancelled(cancellation);
         if (!result.succeeded()) {
@@ -2645,6 +2940,12 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 && Long.toString(frames).equals(video.path("nb_read_frames").asString(""))
                 && (audio != null) == built.audio() && (subtitle != null) == built.subtitles()
                 && Math.abs(formatDuration - expected) <= 0.05;
+        if (ok && built.canonicalFinalPlayableProfile()) {
+            ok = "bt709".equals(video.path("color_space").asString(""))
+                    && "bt709".equals(video.path("color_primaries").asString(""))
+                    && "bt709".equals(video.path("color_transfer").asString(""))
+                    && "tv".equals(video.path("color_range").asString(""));
+        }
         double audioDuration = 0;
         if (ok && built.audio()) {
             audioDuration = number(audio.path("duration"));
@@ -2664,6 +2965,12 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         measured.put("formatName", formatName);
         measured.put("videoCodec", "h264");
         measured.put("audioCodec", built.audio() ? "aac" : "none");
+        if (built.canonicalFinalPlayableProfile()) {
+            measured.put("videoColorSpace", video.path("color_space").asString(""));
+            measured.put("videoColorPrimaries", video.path("color_primaries").asString(""));
+            measured.put("videoColorTransfer", video.path("color_transfer").asString(""));
+            measured.put("videoColorRange", video.path("color_range").asString(""));
+        }
         if (built.audio() && built.canonicalFinalPlayableProfile()) {
             measured.put("audioEncoderTargetBitRateBps", built.audioBitRateBps());
             measured.put("audioBitRateTargetEvidence", "ffmpeg-command:-b:a");
@@ -2967,6 +3274,32 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         } catch (IOException ignored) {
             // already removed
         }
+    }
+
+    private static boolean deleteTreeAndConfirm(Path directory) {
+        if (directory == null) return true;
+        for (int attempt = 0; attempt < 8; attempt++) {
+            deleteTree(directory);
+            if (Files.notExists(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true;
+            if (attempt == 7) break;
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return Files.notExists(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    }
+
+    static boolean hasUnconfirmedCancellationCleanup(Throwable failure) {
+        if (failure == null) return false;
+        if (failure instanceof RenderCancellationCleanupUnconfirmedException) return true;
+        if (hasUnconfirmedCancellationCleanup(failure.getCause())) return true;
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (hasUnconfirmedCancellationCleanup(suppressed)) return true;
+        }
+        return false;
     }
 
     private static MessageDigest digest() {

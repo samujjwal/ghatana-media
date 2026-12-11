@@ -28,6 +28,54 @@ pdp1ResultEvidence:
     - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.inspect-output-preview-and-version
     - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationProfiles/profiles/@id=media.operation-profile.async-job-command.v1
     - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationProfiles/profiles/@id=media.operation-profile.scoped-query.v1
+    - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/j18MultitrackMasterBinding
+    - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/j18MultitrackOutputResultSpecialization
+    - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1
+    - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+    - .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1
+  j18TerminalResultBinding:
+    status: SOURCE_BOUND_DEFINITION_ONLY; OWNER_ACCEPTANCE_AND_INDEPENDENT_REVIEW_OPEN; RUNTIME_NOT_ADMITTED
+    journeyTerminalRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/terminalSuccess
+    sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/j18MultitrackOutputResultSpecialization
+    committedTarget:
+      planRef: media.domain.resolved-plan
+      projectRevisionRef: exact-committed-media.domain.project-revision
+      timelineRef: exact-versioned-media.domain.timeline-bound-to-that-project-revision
+      sourceSnapshot: exact-ordered-media.domain.artifact-version-identities-and-digest-must-match-the-committed-plan
+      renderProfileRef: media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25
+      renderProfileOwnerRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1
+      localDraftBoundary: media.compose.multitrack-timeline-produces-only-a-local-reviewable-draft; explicit project commit and exact revision/timeline readback are required before this render binding applies
+    submission:
+      journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/4
+      existingOperationResultBindingRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/pdp1ResultEvidence/operationResultBindings/1
+      outerOperationRef: media.operation.job.submit.v1
+      targetOperationRef: media.operation.action.submit-render@1
+      p2AdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=submitMediaJob
+      transport: {method: POST, path: /api/v2/jobs}
+      immediateFinality: Durable job admission only; it does not mean render completion, attempt completion, output registration, delivery, or publication.
+      replayAndUnknown: Reuse the same requestId, canonical fingerprint, exact project revision/timeline, source snapshot, and profile; replay/restart reconciles only the original job and receipts. OUTCOME_UNKNOWN and RECONCILING are non-final.
+    terminalReadback:
+      jobReadbackOperationRef: media.operation-slice.inspect-job@1
+      jobReadbackPath: {method: GET, path: "/api/v2/jobs/{jobId}"}
+      jobResultPath: job.result.j18MultitrackRenderResult
+      resultProjectionRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
+      jobOwnerRef: media.domain.processing-job
+      attemptOwnerRef: media.domain.job-attempt
+      artifactVersionOwnerRef: media.domain.artifact-version
+      attemptOutputManifestRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.job-attempt/outputManifest
+      requireSameRequestJobAttemptFenceRightsSourceRevisionTimelinePlanProfileAndOutputSlot: true
+      outputReadbackOperationRef: media.operation.action.inspect-output-preview-and-version
+      outputReadbackStepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/5
+      outputReadbackMeaning: Exact-target scoped observation only; it cannot independently establish render completion, artifact registration finality, or delivery.
+      playableOutput: Exactly one independently decoded/probed, registered MP4 artifact-version with matching digest.
+      captionCompanion: Exactly one WebVTT companion iff the exact accepted plan contains one or more CAPTION source clip occurrences; otherwise none. Derive the requirement from the exact ordered plan and source snapshot, not cue count.
+      delivery: excluded
+    terminalSuccessCriteria:
+      output: One playable MP4 only, plus exactly one WebVTT companion iff the exact accepted plan contains one or more CAPTION source clip occurrences; no partial success.
+      joins: Exact original requestId/fingerprint, logical job and revision, completed attempt number/fencing token, current purpose-bound rights decisions, ordered source snapshot, committed project revision/timeline, plan/profile versions, expected output slot, artifact version and digest, registration receipts, independent probe, and authoritative result readback.
+      reject: [stale-or-mismatched-plan-profile-project-revision-timeline-or-source, unsupported-graph-or-profile, expired-revoked-or-mismatched-rights, missing-duplicate-extra-or-digest-mismatched-output, missing-or-unexpected-caption-companion, stale-or-mismatched-attempt-fence, ambiguous-or-conflicting-result]
+      unknownRecovery: Preserve exact identities and reconcile the same request/job/attempt/fence after restart; no blind replay and no inferred success/failure.
+    ownerSchemaGap: The inspect-job owner schema and OpenAPI contract now declare a J18 sibling typed result projection while preserving the recorder projection and admission-only submit response. Runtime remains NOT_ADMITTED until the canonical job/result owner emits and verifies the exact J18 projection.
   operationResultBindings:
     - journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/3
       journeyPurposeBindingRef: .product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j18-step-04.v1

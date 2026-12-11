@@ -348,6 +348,37 @@ final class MediaDevCompositeSupport {
         return -1;
     }
 
+    static double toneAmplitude(short[] pcm, double startSeconds, double durationSeconds, int frequencyHz) {
+        int start = (int) Math.round(startSeconds * 48_000);
+        int sampleCount = (int) Math.round(durationSeconds * 48_000);
+        if (start < 0 || sampleCount < 1 || start + sampleCount > pcm.length || frequencyHz < 1) {
+            throw new IllegalArgumentException("tone measurement window must fit the 48 kHz PCM stream");
+        }
+        double real = 0;
+        double imaginary = 0;
+        for (int index = 0; index < sampleCount; index++) {
+            double angle = 2 * Math.PI * frequencyHz * index / 48_000;
+            double sample = pcm[start + index] / 32768.0;
+            real += sample * Math.cos(angle);
+            imaginary -= sample * Math.sin(angle);
+        }
+        return 2 * Math.hypot(real, imaginary) / sampleCount;
+    }
+
+    static double rmsAmplitude(short[] pcm, double startSeconds, double durationSeconds) {
+        int start = (int) Math.round(startSeconds * 48_000);
+        int sampleCount = (int) Math.round(durationSeconds * 48_000);
+        if (start < 0 || sampleCount < 1 || start + sampleCount > pcm.length) {
+            throw new IllegalArgumentException("RMS measurement window must fit the 48 kHz PCM stream");
+        }
+        double squaredSum = 0;
+        for (int index = start; index < start + sampleCount; index++) {
+            double sample = pcm[index] / 32768.0;
+            squaredSum += sample * sample;
+        }
+        return Math.sqrt(squaredSum / sampleCount);
+    }
+
     static List<String> subtitleCues(Path mp4) throws Exception {
         String srt = new String(runBytes(ffmpeg(), "-hide_banner", "-loglevel", "error", "-i", mp4.toString(), "-map", "0:s:0", "-f",
                 "srt", "-"), StandardCharsets.UTF_8);

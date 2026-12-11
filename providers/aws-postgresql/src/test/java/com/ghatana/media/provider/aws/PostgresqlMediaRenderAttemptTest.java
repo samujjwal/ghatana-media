@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
@@ -21,6 +23,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -34,6 +39,7 @@ class PostgresqlMediaRenderAttemptTest {
     private static final String FINGERPRINT = "a".repeat(64);
     private static final String DIGEST = "sha256:" + "b".repeat(64);
     private static final String SLOT = "final-playable-recording-v1";
+    private static final String TEST_WORKSPACE_ID = "workspace-render-attempt-test";
 
     @Test
     void persistsOneAcceptedRenderSnapshotAndFencesPreMuxAttemptAndUnknownOutcome() throws Exception {
@@ -49,18 +55,20 @@ class PostgresqlMediaRenderAttemptTest {
             String requestId = "request-render-" + UUID.randomUUID();
             ProcessingJob accepted = renderJob(requestId);
             RenderSubmissionSnapshot snapshot = snapshot(requestId, SLOT);
-            assertThat(store.createRenderJob(accepted, FINGERPRINT, snapshot).jobId()).isEqualTo(accepted.jobId());
+            assertThat(createRenderJobWithSources(store, accepted, snapshot).jobId()).isEqualTo(accepted.jobId());
             assertThat(store.findRenderSubmissionSnapshot(accepted.tenantId(), accepted.jobId()))
                     .contains(snapshot);
-            assertThat(store.createRenderJob(accepted, FINGERPRINT, snapshot).jobId()).isEqualTo(accepted.jobId());
-            assertThatThrownBy(() -> store.createRenderJob(accepted, FINGERPRINT, snapshot(requestId, "other-slot")))
+            assertThat(store.createRenderJob(accepted, FINGERPRINT, snapshot,
+                    acceptedRenderEvent(accepted), TEST_WORKSPACE_ID).jobId()).isEqualTo(accepted.jobId());
+            assertThatThrownBy(() -> store.createRenderJob(accepted, FINGERPRINT,
+                    snapshot(requestId, "other-slot"), acceptedRenderEvent(accepted), TEST_WORKSPACE_ID))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("different render submission snapshot");
 
             JobLease lease = store.claim(accepted, "local-render-worker", Instant.now().plusSeconds(90));
             ProcessingJob running = withStatus(accepted, JobStatus.RUNNING, accepted.version() + 1, Instant.now());
-            JobLease staleLease = new JobLease(lease.tenantId(), lease.jobId(), lease.ownerId(),
-                    lease.fencingToken() + 1, lease.expiresAt());
+            JobLease staleLease = new JobLease(lease.tenantId(), lease.jobId(), "stale-render-worker",
+                    lease.fencingToken(), lease.expiresAt());
             assertThatThrownBy(() -> store.startRenderAttempt(
                     accepted, running, staleLease, 1, FINGERPRINT, SLOT))
                     .isInstanceOf(IllegalStateException.class)
@@ -135,7 +143,7 @@ class PostgresqlMediaRenderAttemptTest {
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
             String requestId = "request-render-no-effect-" + UUID.randomUUID();
             ProcessingJob accepted = renderJob(requestId);
-            store.createRenderJob(accepted, FINGERPRINT, snapshot(requestId, SLOT));
+            createRenderJobWithSources(store, accepted, snapshot(requestId, SLOT));
             JobLease lease = store.claim(accepted, "local-render-worker", Instant.now().plusSeconds(90));
             ProcessingJob running = withStatus(accepted, JobStatus.RUNNING, accepted.version() + 1, Instant.now());
             var started = store.startRenderAttempt(accepted, running, lease, 1, FINGERPRINT, SLOT);
@@ -179,6 +187,174 @@ class PostgresqlMediaRenderAttemptTest {
     }
 
     @Test
+    void explicitCancellationAfterRenderDispatchFinalizesNoEffectUnderTheSameLease() throws Exception {
+        HttpServer s3 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s3.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String requestId = "request-render-cancelled-" + UUID.randomUUID();
+            String cancellationId = "cancel-render-" + UUID.randomUUID();
+            ProcessingJob accepted = renderJob(requestId);
+            createRenderJobWithSources(store, accepted, snapshot(requestId, SLOT));
+            JobLease lease = store.claim(accepted, "local-render-worker", Instant.now().plusSeconds(90));
+            ProcessingJob running = withStatus(accepted, JobStatus.RUNNING, accepted.version() + 1, Instant.now());
+            var started = store.startRenderAttempt(accepted, running, lease, 1, FINGERPRINT, SLOT);
+            store.markRenderDispatched(started.running(), started.attempt(), lease);
+
+            Map<String, Object> cancellationRequest = cancellationRequest(
+                    started.running(), cancellationId, "REQUESTED_UNCONFIRMED");
+            ProcessingJob cancellationRequested = new ProcessingJob(
+                    started.running().jobId(), started.running().requestId(), started.running().tenantId(),
+                    started.running().principalId(), "", JobType.RENDER, "", JobStatus.RUNNING,
+                    started.running().createdAt(), started.running().startedAt(), null,
+                    Map.of("cancellationRequest", cancellationRequest), "", started.running().version() + 1,
+                    "", FINGERPRINT, RenderSubmissionSnapshot.OPERATION_REF, 1L);
+            cancellationRequested = persistCancellationRequest(store, started.running(), cancellationRequested);
+            cancellationRequested = store.find(accepted.tenantId(), accepted.jobId()).orElseThrow();
+            Map<String, Object> confirmedRequest = Map.of(
+                    "operationRef", "media.operation-slice.cancel-job",
+                    "requestId", cancellationId,
+                    "requestFingerprint", "f".repeat(64),
+                    "state", "CANCELLED",
+                    "providerOutcome", "NO_EFFECT_PROVEN");
+            ProcessingJob cancelled = new ProcessingJob(
+                    cancellationRequested.jobId(), cancellationRequested.requestId(),
+                    cancellationRequested.tenantId(), cancellationRequested.principalId(), "", JobType.RENDER, "",
+                    JobStatus.CANCELLED, cancellationRequested.createdAt(), cancellationRequested.startedAt(),
+                    Instant.now(), Map.of("cancellationRequest", confirmedRequest), "CANCELLED",
+                    cancellationRequested.version() + 1, "", FINGERPRINT,
+                    RenderSubmissionSnapshot.OPERATION_REF, 1L);
+            MediaLifecycleEvent cancelledEvent = new MediaLifecycleEvent(
+                    "media:media.job.cancelled:" + cancelled.jobId() + ":" + cancelled.version(),
+                    "media.job.cancelled", cancelled.tenantId(), cancelled.principalId(), cancellationId,
+                    cancellationId, "job", cancelled.jobId(), cancelled.version(), "INTERNAL", Instant.now(),
+                    Map.of("cancellationRequestId", cancellationId, "cancellationDisposition", "NO_EFFECT_PROVEN"));
+            JobLease staleLease = new JobLease(lease.tenantId(), lease.jobId(), lease.ownerId(),
+                    lease.fencingToken() + 1, lease.expiresAt());
+            ProcessingJob expectedRequest = cancellationRequested;
+            assertThatThrownBy(() -> store.markLocalRenderCancelledNoEffect(
+                    expectedRequest, started.attempt(), staleLease, cancelled, cancelledEvent))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("identity is invalid");
+            assertThat(store.find(accepted.tenantId(), accepted.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.RUNNING);
+
+            ProcessingJob terminal = store.markLocalRenderCancelledNoEffect(
+                    cancellationRequested, started.attempt(), lease, cancelled, cancelledEvent);
+            assertThat(terminal.status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(terminal.result().get("cancellationRequest")).isEqualTo(confirmedRequest);
+            assertThat(store.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1))
+                    .hasValueSatisfying(attempt -> {
+                        assertThat(attempt.finality()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+                        assertThat(attempt.executionKind()).isEqualTo(AttemptExecutionKind.LOCAL_RENDER);
+                        assertThat(attempt.outputSlotId()).isEqualTo(SLOT);
+                    });
+        } finally {
+            s3.stop(0);
+        }
+    }
+
+    @Test
+    void genericJ18JobReadRetainsCancellationRequestButWithholdsOutputProjection() throws Exception {
+        HttpServer s3 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s3.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String requestId = "request-j18-cancel-read-" + UUID.randomUUID();
+            String cancellationId = "cancel-j18-read-" + UUID.randomUUID();
+            ProcessingJob accepted = renderJob(requestId);
+            createRenderJobWithSources(store, accepted,
+                    snapshot(requestId, SLOT, MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF));
+            JobLease lease = store.claim(accepted, "local-render-worker", Instant.now().plusSeconds(90));
+            ProcessingJob running = withStatus(accepted, JobStatus.RUNNING, accepted.version() + 1, Instant.now());
+            var started = store.startRenderAttempt(accepted, running, lease, 1, FINGERPRINT, SLOT);
+            Map<String, Object> cancellationRequest = cancellationRequest(
+                    started.running(), cancellationId, "DISPATCH_STARTED");
+            ProcessingJob requested = new ProcessingJob(
+                    started.running().jobId(), started.running().requestId(), started.running().tenantId(),
+                    started.running().principalId(), "", JobType.RENDER, "", JobStatus.RUNNING,
+                    started.running().createdAt(), started.running().startedAt(), null,
+                    Map.of("cancellationRequest", cancellationRequest), "", started.running().version() + 1,
+                    "", FINGERPRINT, RenderSubmissionSnapshot.OPERATION_REF, 1L);
+            persistCancellationRequest(store, started.running(), requested);
+
+            ProcessingJob observed = store.find(accepted.tenantId(), accepted.jobId()).orElseThrow();
+            assertThat(observed.result()).containsOnlyKeys("cancellationRequest");
+            Map<?, ?> observedCancellation = (Map<?, ?>) observed.result().get("cancellationRequest");
+            assertThat(observedCancellation.get("requestId")).isEqualTo(cancellationId);
+            assertThat(observedCancellation.get("state")).isEqualTo("CANCEL_REQUESTED");
+            assertThat(observedCancellation.get("providerOutcome")).isEqualTo("DISPATCH_STARTED");
+        } finally {
+            s3.stop(0);
+        }
+    }
+
+    @Test
+    void cancellationBeforeAttemptFinalizesBothUnclaimedAndClaimedAcceptedRender() throws Exception {
+        HttpServer s3 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s3.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            for (boolean acquireLease : List.of(false, true)) {
+                String requestId = "request-render-pre-attempt-cancel-" + UUID.randomUUID();
+                String cancellationId = "cancel-render-pre-attempt-" + UUID.randomUUID();
+                ProcessingJob accepted = renderJob(requestId);
+                createRenderJobWithSources(store, accepted, snapshot(requestId, SLOT));
+                JobLease lease = acquireLease
+                        ? store.claim(accepted, "local-render-worker", Instant.now().plusSeconds(90)) : null;
+                Map<String, Object> request = cancellationRequest(
+                        accepted, cancellationId, acquireLease ? "DISPATCH_STARTED" : "NO_DISPATCH");
+                ProcessingJob cancellationRequested = new ProcessingJob(
+                        accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(), "",
+                        JobType.RENDER, "", JobStatus.ACCEPTED, accepted.createdAt(), null, null,
+                        Map.of("cancellationRequest", request), "", accepted.version() + 1, "", FINGERPRINT,
+                        RenderSubmissionSnapshot.OPERATION_REF, 1L);
+                cancellationRequested = persistCancellationRequest(store, accepted, cancellationRequested);
+                cancellationRequested = store.find(accepted.tenantId(), accepted.jobId()).orElseThrow();
+                Map<String, Object> confirmedRequest = Map.of(
+                        "operationRef", "media.operation-slice.cancel-job",
+                        "requestId", cancellationId,
+                        "requestFingerprint", "f".repeat(64),
+                        "state", "CANCELLED",
+                        "providerOutcome", "NO_EFFECT_PROVEN");
+                ProcessingJob cancelled = new ProcessingJob(
+                        cancellationRequested.jobId(), cancellationRequested.requestId(),
+                        cancellationRequested.tenantId(), cancellationRequested.principalId(), "", JobType.RENDER, "",
+                        JobStatus.CANCELLED, cancellationRequested.createdAt(), null, Instant.now(),
+                        Map.of("cancellationRequest", confirmedRequest), "CANCELLED",
+                        cancellationRequested.version() + 1, "", FINGERPRINT,
+                        RenderSubmissionSnapshot.OPERATION_REF, 1L);
+                MediaLifecycleEvent event = new MediaLifecycleEvent(
+                        "media:media.job.cancelled:" + cancelled.jobId() + ":" + cancelled.version(),
+                        "media.job.cancelled", cancelled.tenantId(), cancelled.principalId(), cancellationId,
+                        cancellationId, "job", cancelled.jobId(), cancelled.version(), "INTERNAL", Instant.now(),
+                        Map.of("cancellationRequestId", cancellationId, "cancellationDisposition", "NO_EFFECT_PROVEN"));
+
+                assertThat(store.markCanonicalRenderCancelledBeforeAttemptNoEffect(
+                        cancellationRequested, lease, cancelled, event).status()).isEqualTo(JobStatus.CANCELLED);
+                assertThat(store.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1)).isEmpty();
+            }
+        } finally {
+            s3.stop(0);
+        }
+    }
+
+    @Test
     void markedRenderDispatchReconcilesUnknownWithoutRetry() throws Exception {
         HttpServer s3 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         s3.createContext("/", exchange -> {
@@ -192,7 +368,7 @@ class PostgresqlMediaRenderAttemptTest {
              PostgresqlMediaJobStore workerB = new PostgresqlMediaJobStore()) {
             String requestId = "request-render-exclusive-" + UUID.randomUUID();
             ProcessingJob accepted = renderJob(requestId);
-            workerA.createRenderJob(accepted, FINGERPRINT, snapshot(requestId, SLOT));
+            createRenderJobWithSources(workerA, accepted, snapshot(requestId, SLOT));
 
             JobLease leaseA = workerA.claim(accepted, "render-worker-a", Instant.now().plusSeconds(90));
             assertThatThrownBy(() -> workerB.claim(
@@ -305,8 +481,7 @@ class PostgresqlMediaRenderAttemptTest {
              PostgresqlMediaJobStore workerB = new PostgresqlMediaJobStore()) {
             String requestId = "request-render-predispatch-" + UUID.randomUUID();
             ProcessingJob accepted = renderJob(requestId);
-            workerA.createRenderJob(accepted, FINGERPRINT, snapshot(requestId, SLOT));
-            insertAcceptedEvent(accepted);
+            createRenderJobWithSources(workerA, accepted, snapshot(requestId, SLOT));
             JobLease lease = workerA.claim(accepted, "render-predispatch-worker", Instant.now().plusSeconds(90));
             ProcessingJob running = withStatus(accepted, JobStatus.RUNNING, accepted.version() + 1, Instant.now());
             var started = workerA.startRenderAttempt(accepted, running, lease, 1, FINGERPRINT, SLOT);
@@ -368,7 +543,7 @@ class PostgresqlMediaRenderAttemptTest {
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
             String legacyRequestId = "request-render-legacy-" + UUID.randomUUID();
             ProcessingJob legacy = renderJob(legacyRequestId);
-            store.createRenderJob(legacy, FINGERPRINT, snapshot(legacyRequestId, SLOT));
+            createRenderJobWithSources(store, legacy, snapshot(legacyRequestId, SLOT));
             JobLease legacyLease = store.claim(legacy, "legacy-worker", Instant.now().plusSeconds(90));
             ProcessingJob legacyRunning = withStatus(legacy, JobStatus.RUNNING, legacy.version() + 1, Instant.now());
             store.startRenderAttempt(legacy, legacyRunning, legacyLease, 1, FINGERPRINT, SLOT);
@@ -390,7 +565,7 @@ class PostgresqlMediaRenderAttemptTest {
 
             String receiptRequestId = "request-render-receipt-" + UUID.randomUUID();
             ProcessingJob receiptJob = renderJob(receiptRequestId);
-            store.createRenderJob(receiptJob, FINGERPRINT, snapshot(receiptRequestId, SLOT));
+            createRenderJobWithSources(store, receiptJob, snapshot(receiptRequestId, SLOT));
             JobLease receiptLease = store.claim(receiptJob, "receipt-worker", Instant.now().plusSeconds(90));
             ProcessingJob receiptRunning = withStatus(
                     receiptJob, JobStatus.RUNNING, receiptJob.version() + 1, Instant.now());
@@ -517,44 +692,138 @@ class PostgresqlMediaRenderAttemptTest {
                 job.version(), "INTERNAL", Instant.now(), Map.of());
     }
 
-    private static void insertAcceptedEvent(ProcessingJob job) throws Exception {
+    private static RenderSubmissionSnapshot snapshot(String requestId, String outputSlotId) {
+        return snapshot(requestId, outputSlotId, "profile-render");
+    }
+
+    private static RenderSubmissionSnapshot snapshot(
+            String requestId, String outputSlotId, String profileRef) {
+        String sourceSuffix = requestId.replaceAll("[^A-Za-z0-9-]", "-");
+        String sourceArtifactId = "artifact-source-" + sourceSuffix;
+        String sourceVersionId = "version-source-" + sourceSuffix;
+        return new RenderSubmissionSnapshot(
+                RenderSubmissionSnapshot.VERSION, requestId, FINGERPRINT,
+                RenderSubmissionSnapshot.OPERATION_REF, 1,
+                new RenderPlanVersionRef("tenant-render", "plan-render", DIGEST),
+                new RenderSourceSnapshot("snapshot-render",
+                        List.of(new RenderSourceArtifactVersionRef(
+                                "tenant-render", sourceArtifactId, sourceVersionId)),
+                        DIGEST, false, ""),
+                Map.of("confirmationReceiptRef", "confirmation-render"),
+                new RenderProfileVersionRef(profileRef, "1", "profile-version-render", DIGEST),
+                List.of(Map.of("objectType", "media.domain.artifact-version",
+                        "identity", Map.of("tenantId", "tenant-render", "artifactId", sourceArtifactId,
+                                "versionId", sourceVersionId))),
+                List.of(), Map.of("purpose", "media.recording.render", "purposeRef", "purpose-render",
+                        "rightsDecisionRef", "rights-render"),
+                outputSlotId);
+    }
+
+    private static ProcessingJob createRenderJobWithSources(
+            PostgresqlMediaJobStore store, ProcessingJob job, RenderSubmissionSnapshot snapshot) throws Exception {
+        insertSnapshotSources(snapshot);
+        return store.createRenderJob(job, FINGERPRINT, snapshot, acceptedRenderEvent(job), TEST_WORKSPACE_ID);
+    }
+
+    private static MediaLifecycleEvent acceptedRenderEvent(ProcessingJob job) {
+        return new MediaLifecycleEvent(
+                "media:media.job.accepted:" + job.jobId() + ":" + job.version(),
+                "media.job.accepted", job.tenantId(), job.principalId(), job.requestId(), job.requestId(),
+                "processing-job", job.jobId(), job.version(), "RESTRICTED", job.createdAt(),
+                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
+    }
+
+    private static Map<String, Object> cancellationRequest(
+            ProcessingJob expected, String requestId, String providerOutcome) {
+        Instant requestedAt = Instant.now();
+        return Map.of(
+                "operationRef", "media.operation-slice.cancel-job",
+                "requestId", requestId,
+                "requestFingerprint", "f".repeat(64),
+                "originCorrelationId", "cancel-origin-" + UUID.randomUUID(),
+                "expectedJobVersion", expected.version(),
+                "reason", "USER_REQUEST",
+                "state", "CANCEL_REQUESTED",
+                "providerOutcome", providerOutcome,
+                "requestedAt", requestedAt.toString());
+    }
+
+    private static ProcessingJob persistCancellationRequest(
+            PostgresqlMediaJobStore store, ProcessingJob expected, ProcessingJob updated) {
+        Map<?, ?> cancellation = (Map<?, ?>) updated.result().get("cancellationRequest");
+        String requestId = (String) cancellation.get("requestId");
+        String originCorrelationId = (String) cancellation.get("originCorrelationId");
+        Instant occurredAt = Instant.parse((String) cancellation.get("requestedAt"));
+        String eventId = "media:media.job.cancel_requested:" + UUID.nameUUIDFromBytes((
+                "media.job.cancel_requested:" + updated.tenantId() + ":" + updated.jobId() + ":" + requestId)
+                .getBytes(StandardCharsets.UTF_8));
+        MediaLifecycleEventIntent event = new MediaLifecycleEventIntent(
+                eventId, "media.job.cancel_requested", MediaLifecycleEventIntent.EVENT_VERSION,
+                updated.tenantId(), updated.principalId(), originCorrelationId, "", "processing-job",
+                updated.jobId(), updated.version(), occurredAt, "RESTRICTED",
+                Map.of("jobId", updated.jobId(), "cancellationRequestId", requestId,
+                        "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+        return store.updateWithCancellationRequestIntent(expected, updated, event);
+    }
+
+    private static void insertSnapshotSources(RenderSubmissionSnapshot snapshot) throws Exception {
+        long createdAt = System.currentTimeMillis();
+        long expiresAt = createdAt + java.time.Duration.ofDays(2).toMillis();
         MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
         try (var connection = state.connection()) {
-            connection.setAutoCommit(false);
-            try {
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(),
-                        new MediaLifecycleEvent("media:media.job.accepted:" + job.jobId() + ":1",
-                                "media.job.accepted", job.tenantId(), job.principalId(),
-                                "correlation-accepted", job.requestId(), "processing-job", job.jobId(), 1,
-                                "INTERNAL", job.createdAt(), Map.of("jobId", job.jobId(),
-                                        "operationRef", "media.operation-slice.submit-job",
-                                        "admissionState", "ACCEPTED")));
-                connection.commit();
-            } catch (Exception failure) {
-                connection.rollback();
-                throw failure;
+            for (var source : snapshot.sourceSnapshot().artifactVersionRefs().stream().distinct().toList()) {
+                try (var query = connection.prepareStatement(
+                        "SELECT scan_status FROM media_artifacts "
+                                + "WHERE tenant_id=? AND artifact_id=? AND version_id=?")) {
+                    query.setString(1, source.tenantId());
+                    query.setString(2, source.artifactId());
+                    query.setString(3, source.versionId());
+                    try (var row = query.executeQuery()) {
+                        if (row.next()) {
+                            assertThat(row.getString("scan_status")).isEqualTo("CLEAN");
+                            continue;
+                        }
+                    }
+                }
+                try (var insert = connection.prepareStatement(
+                        "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
+                                + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status,workspace_id) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                    insert.setString(1, source.tenantId());
+                    insert.setString(2, source.artifactId());
+                    insert.setString(3, "source-principal");
+                    insert.setString(4, "source-" + source.artifactId() + ".bin");
+                    insert.setString(5, "application/octet-stream");
+                    insert.setLong(6, sourceFixtureSizeBytes(source));
+                    insert.setString(7, source.versionId());
+                    insert.setString(8, DIGEST.startsWith("sha256:") ? DIGEST.substring("sha256:".length()) : DIGEST);
+                    insert.setString(9, "s3://media-render-attempt-test/source-" + source.artifactId());
+                    insert.setString(10, "INTERNAL");
+                    insert.setLong(11, createdAt);
+                    insert.setLong(12, expiresAt);
+                    insert.setString(13, "{}");
+                    insert.setString(14, "CLEAN");
+                    insert.setString(15, TEST_WORKSPACE_ID);
+                    assertThat(insert.executeUpdate()).isEqualTo(1);
+                }
             }
         } finally {
             state.release();
         }
     }
 
-    private static RenderSubmissionSnapshot snapshot(String requestId, String outputSlotId) {
-        return new RenderSubmissionSnapshot(
-                RenderSubmissionSnapshot.VERSION, requestId, FINGERPRINT,
-                RenderSubmissionSnapshot.OPERATION_REF, 1,
-                new RenderPlanVersionRef("tenant-render", "plan-render", DIGEST),
-                new RenderSourceSnapshot("snapshot-render",
-                        List.of(new RenderSourceArtifactVersionRef("tenant-render", "artifact-source", "version-source")),
-                        DIGEST, false, ""),
-                Map.of("confirmationReceiptRef", "confirmation-render"),
-                new RenderProfileVersionRef("profile-render", "1", "profile-version-render", DIGEST),
-                List.of(Map.of("objectType", "media.domain.artifact-version",
-                        "identity", Map.of("tenantId", "tenant-render", "artifactId", "artifact-source",
-                                "versionId", "version-source"))),
-                List.of(), Map.of("purpose", "media.recording.render", "purposeRef", "purpose-render",
-                        "rightsDecisionRef", "rights-render"),
-                outputSlotId);
+    private static long sourceFixtureSizeBytes(
+            com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef source) {
+        String identity = source.tenantId() + "\n" + source.artifactId() + "\n" + source.versionId();
+        try {
+            String digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(StandardCharsets.UTF_8)));
+            long hashPrefix = Long.parseLong(digest.substring(0, 12), 16);
+            return 64L + hashPrefix % (256L * 1024 * 1024 - 64L);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable in the test runtime", impossible);
+        }
     }
 
     private static Map<String, String> environment(int s3Port) {

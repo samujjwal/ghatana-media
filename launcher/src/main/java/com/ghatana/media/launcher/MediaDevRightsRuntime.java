@@ -64,7 +64,7 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         this.authority = new MediaRightsConsentAuthority(store, clock);
     }
 
-    /** Null unless the explicit DEV_ONLY flag is set; requires profile=dev and the DEV identity. */
+    /** Null unless the explicit DEV_ONLY flag is set; requires a single authenticated development mode. */
     static MediaDevRightsRuntime compose(Map<String, String> environment, MediaRuntime runtime) {
         String flag = environment.getOrDefault(ENABLED, "false");
         if (!"true".equalsIgnoreCase(flag) && !"false".equalsIgnoreCase(flag)) {
@@ -73,9 +73,10 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         if (!"true".equalsIgnoreCase(flag)) return null;
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
-        if (!"dev".equals(profile) || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
+        if (!"dev".equals(profile) || !MediaDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY rights runtime requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+                    "DEV_ONLY rights runtime requires profile=dev and exactly one development auth mode "
+                            + "(MEDIA_DEV_IDENTITY_ENABLED or MEDIA_OIDC_REQUIRED)");
         }
         List<AttestationStoreFactory> factories = ServiceLoader.load(AttestationStoreFactory.class).stream()
                 .map(ServiceLoader.Provider::get)

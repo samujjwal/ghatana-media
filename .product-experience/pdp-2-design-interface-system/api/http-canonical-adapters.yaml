@@ -345,6 +345,7 @@ records:
         authenticatedIdentity: same-trusted-tenant-and-principal-as-original-submit
         exactness: require-readback.requestId-and-requestFingerprint-equal-original-ownerRequest-before-terminal-interpretation
         recorderTerminalReadbackRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=getMediaJob/recorderFinalRenderReadbackBinding
+        j18TerminalReadbackRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=getMediaJob/j18MultitrackFinalRenderReadbackBinding
         unknown: preserve-OUTCOME_UNKNOWN-if-same-request-replay-or-exact-job-readback-is-unavailable-or-mismatched
       legacyRouteDisposition: POST /api/v1/jobs-remains-the-unresolved-legacy-projection; not-selected-for-PXD-288
       runtimeAdmission: NOT_ADMITTED
@@ -435,14 +436,25 @@ records:
       rule: Status and version remain exact runtime observations; no canonical state or effect-finality conversion.
     recorderFinalRenderReadbackBinding:
       decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
-      appliesWhen: ownerResult.job.jobType=RENDER
+      appliesWhen: ownerResult.job.jobType=RENDER-and-ownerResult.job.result.recorderRenderResult.schemaVersion=media.recorder.render-result.v2-and-renderProfileRef=media.recorder.profile.dev-final-mp4-h264-aac-cfr30
       resultPath: ownerResult.job.result.recorderRenderResult
       resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
       specializationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
       publishedPredicate: Require job.status=COMPLETED, readObservation.effectFinality=PUBLISHED, exact COMPLETED canonicalStateMapping, and every recorderOutputResultSpecialization.exactResultBindings and terminalFinality.publishedRequires predicate. Bind the result to the original tenant, principal, requestId, requestFingerprint, logicalJobId, job revision, completed attempt/fencing token, accepted source snapshot and ordered source versions, plan/profile versions, one required output slot, registered artifact version/digest, registration receipt, successful independent decode/probe, current per-source rights at observedAt, and resultAuthorityRef.
       nonPublishedPredicate: Missing or invalid typed result, expired or revoked source rights, any identity/version/fence mismatch, incomplete output registration or unavailable authority remains OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN; never infer PUBLISHED from status, artifactId, or legacy result projection.
-      otherJobTypes: Preserve the existing generic inspect-job status and finality semantics; recorderRenderResult is forbidden outside RENDER jobs.
+      otherJobTypes: Preserve the existing generic inspect-job status and finality semantics; recorderRenderResult is forbidden outside the exact recorder profile binding.
       unknownAndReconciliation: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither is mapped to PUBLISHED.
+    j18MultitrackFinalRenderReadbackBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-299--bind-j-18-to-the-existing-canonical-render-job
+      appliesWhen: ownerResult.job.jobType=RENDER-and-ownerResult.job.status=COMPLETED-and-ownerResult.job.result.j18MultitrackRenderResult.schemaVersion=media.render-result-contract.j18-multitrack-master.v1-and-ownerResult.job.result.j18MultitrackRenderResult.renderProfileRef=media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25
+      resultPath: ownerResult.job.result.j18MultitrackRenderResult
+      resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+      resultProjectionRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
+      specializationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/j18MultitrackOutputResultSpecialization
+      publishedPredicate: Require COMPLETED, PUBLISHED, exact COMPLETED canonicalStateMapping, and all J18 result joins; verify ordered source/project/timeline/plan/profile/request/job/attempt/fence/output/registration/probe/current-rights identities before exposing outputVersionRefs or the J18 result.
+      nonPublishedPredicate: Missing or invalid typed result, expired or revoked source rights, any identity/version/fence mismatch, incomplete output registration, or unavailable canonical authority remains OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN; never infer PUBLISHED from status or renderer success.
+      otherJobTypes: Preserve existing generic inspect-job status and finality semantics; j18MultitrackRenderResult is allowed only for the exact J18 profile and result schema.
+      unknownAndReconciliation: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; only read-only reconciliation of the same exact attempt/fence can change the observation.
     routeDisposition: V1_CANONICAL_PARITY_NOT_ADMITTED
 
   - identity: cancelMediaJob

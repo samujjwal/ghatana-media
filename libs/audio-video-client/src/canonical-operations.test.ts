@@ -351,11 +351,13 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
   const expectedRequestId = "render-intent:client-test-v1";
   const expectedFingerprint = renderDigest("e");
   const sourceRef = { tenantId: "tenant-1", artifactId: "source-1", versionId: "source-version-1" };
-  const mappingFor = (status: string, finality: string) => {
+  const mappingFor = (status: string, finality: string, isJ18 = false) => {
     if (status === "COMPLETED" && finality === "PUBLISHED") return {
       disposition: "EXACT_CANONICAL_STATE",
       canonicalStateRef: ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED",
-      reason: "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
+      reason: isJ18
+        ? "RENDER completion is canonical only when the typed J18 result is joined to the exact request, job revision, successful attempt fence, immutable project revision, timeline, source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority."
+        : "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
     };
     if (status === "COMPLETED") return {
       disposition: "NOT_MAPPED_RUNTIME_ONLY",
@@ -423,6 +425,44 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
       },
     };
   };
+  const j18CaptionCompanion = () => ({
+    ...captionCompanion(),
+    expectedOutputSlotRef: "j18-output-slot:1",
+  });
+  const j18Result = (overrides: Record<string, unknown> = {}) => {
+    const base = recorderResult();
+    const artifactVersionRef = { tenantId: "tenant-1", artifactId: "j18-out-1", versionId: "j18-outv-1" };
+    return {
+      ...base,
+      schemaVersion: "media.render-result-contract.j18-multitrack-master.v1",
+      projectRevisionRef: { tenantId: "tenant-1", projectId: "project-j18", revisionId: "revision-j18" },
+      timelineRef: {
+        tenantId: "tenant-1", projectId: "project-j18", timelineId: "timeline-j18",
+        semanticVersionId: "timeline-semantic-j18",
+      },
+      renderProfileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+      renderProfileVersionRef: {
+        profileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+        profileVersion: "1", profileVersionRef: "media.profile-version.j18:1", configurationDigest: renderDigest("d"),
+      },
+      purposeBinding: { purpose: "media.recording.render", purposeRef: "purpose-render" },
+      sourceRightsDecisionRefs: base.sourceRightsDecisionRefs.map((right) => ({
+        ...right, purpose: "media.recording.render",
+      })),
+      expectedOutputSlotRef: "j18-output-slot:1",
+      artifactVersionRef,
+      registrationReceiptRef: {
+        owner: "media_processing_attempt_outputs", tenantId: "tenant-1", jobId: "job-render-1",
+        attemptNumber: 2, artifactVersionRef,
+      },
+      companionArtifacts: [j18CaptionCompanion()],
+      ...overrides,
+    };
+  };
+  const j18InspectResult = (resultOverrides: Record<string, unknown> = {}) => ({
+      outputVersionRefs: ["media-artifact-version:v1:ajE4LW91dC0x:ajE4LW91dHYtMQ"],
+      j18MultitrackRenderResult: j18Result(resultOverrides),
+    });
   const observed = (options: {
     finality?: string;
     status?: string;
@@ -438,7 +478,8 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
       outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
       recorderRenderResult: recorderResult(),
     };
-    const mapping = mappingFor(status, finality);
+    const mapping = mappingFor(status, finality,
+      Object.hasOwn(result, "j18MultitrackRenderResult"));
     return {
       outcome: "OBSERVED",
       operationRef: "media.operation-slice.inspect-job",
@@ -486,6 +527,152 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
     expect(calls[0]?.url).toBe("https://media.example.test/api/v2/jobs/job-render-1");
   });
 
+  it("accepts only the exact completed PUBLISHED J-18 profile and joins its project, timeline, output, and rights", async () => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      result: j18InspectResult(),
+    })), 200));
+    const readback = await clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    );
+    expect(readback).toMatchObject({
+      outcome: "OBSERVED",
+      readObservation: { effectFinality: "PUBLISHED" },
+      j18MultitrackRenderResult: {
+        schemaVersion: "media.render-result-contract.j18-multitrack-master.v1",
+        renderProfileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+        projectRevisionRef: { tenantId: "tenant-1", projectId: "project-j18", revisionId: "revision-j18" },
+        timelineRef: { projectId: "project-j18", timelineId: "timeline-j18" },
+        artifactVersionRef: { tenantId: "tenant-1", artifactId: "j18-out-1", versionId: "j18-outv-1" },
+      },
+    });
+    if (readback.outcome !== "OBSERVED" || readback.readObservation.effectFinality !== "PUBLISHED"
+      || !("j18MultitrackRenderResult" in readback)) {
+      throw new Error("Expected a PUBLISHED J-18 readback.");
+    }
+    expect(readback.j18MultitrackRenderResult.companionArtifacts).toHaveLength(1);
+    expect("recorderRenderResult" in readback).toBe(false);
+  });
+
+  it.each([
+    ["wrong result schema", { schemaVersion: "media.recorder.render-result.v2" }, /schemaVersion is unsupported/u],
+    ["wrong J-18 profile", { renderProfileRef: "media.render-profile.final.v1" }, /J-18 render profile does not match/u],
+    ["wrong processing purpose", {
+      purposeBinding: { purpose: "recording production", purposeRef: "purpose:other" },
+      sourceRightsDecisionRefs: recorderResult().sourceRightsDecisionRefs,
+    }, /J-18 processing purpose does not match/u],
+    ["wrong processing purpose reference", {
+      purposeBinding: { purpose: "media.recording.render", purposeRef: "purpose:other" },
+    }, /J-18 processing purpose reference does not match/u],
+    ["wrong project tenant", { projectRevisionRef: { tenantId: "tenant-other", projectId: "project-j18", revisionId: "revision-j18" } }, /J-18 project tenant join does not match/u],
+    ["wrong timeline project", { timelineRef: { tenantId: "tenant-1", projectId: "project-other", timelineId: "timeline-j18", semanticVersionId: "timeline-semantic-j18" } }, /J-18 timeline project join does not match/u],
+    ["wrong attempt fence", { resultAuthorityRef: { owner: "media_processing_jobs", tenantId: "tenant-1", jobId: "job-render-1", revision: 7, attemptNumber: 3, fencingToken: 9 } }, /attempt fence join does not match/u],
+  ])("rejects a PUBLISHED J-18 result with %s", async (_label, override, message) => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      result: j18InspectResult(override as Record<string, unknown>),
+    })), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(message);
+  });
+
+  it("does not expose a typed J-18 result without PUBLISHED finality", async () => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      status: "RUNNING", finality: "EFFECT_MAY_BE_ACTIVE", result: j18InspectResult(),
+    })), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/cannot be exposed without PUBLISHED finality/u);
+  });
+
+  it.each(["exact", "bad MP4 digest", "bad WebVTT digest"])(
+    "reads the J-18 MP4 and required caption companion through the authenticated client (%s)", async (mode) => {
+      const video = Uint8Array.of(5, 6, 7, 8);
+      const captions = new TextEncoder().encode("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFixture caption\n");
+      const videoDigest = createHash("sha256").update(video).digest("hex");
+      const captionDigest = createHash("sha256").update(captions).digest("hex");
+      const selectedVideoDigest = mode === "bad MP4 digest" ? "0".repeat(64) : videoDigest;
+      const selectedCaptionDigest = mode === "bad WebVTT digest" ? "0".repeat(64) : captionDigest;
+      const j18 = j18Result({
+        contentDigest: selectedVideoDigest,
+        companionArtifacts: [{ ...j18CaptionCompanion(), contentDigest: selectedCaptionDigest }],
+      });
+      const config = {
+        baseUrl: "http://127.0.0.1:8080", tenantId: "tenant-1",
+        defaultHeaders: { "X-Principal-Id": "principal-1" }, getAccessToken: () => "bearer-secret",
+        fetchImpl: undefined as unknown as typeof fetch,
+      };
+      const calls: { url: string; init: RequestInit }[] = [];
+      config.fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const request = init ?? {};
+        calls.push({ url, init: request });
+        if (url.endsWith("/api/v2/jobs/job-render-1")) {
+          return jsonResponse(await withInspectResultDigest(observed({
+            result: j18InspectResult(j18 as Record<string, unknown>),
+          })));
+        }
+        const captionMetadata = url.endsWith("/dev/v1/artifacts/caption-output/metadata?versionId=caption-v1");
+        const videoMetadata = url.endsWith("/dev/v1/artifacts/j18-out-1/metadata?versionId=j18-outv-1");
+        if (captionMetadata || videoMetadata) return jsonResponse({
+          operationRef: "media.operation-slice.inspect-artifact-version", outcome: "SUCCEEDED", observedAt: timestamp,
+          outputs: [
+            { artifactType: "authorized-artifact-version-summary", payload: {
+              artifactId: videoMetadata ? "j18-out-1" : "caption-output",
+              versionId: videoMetadata ? "j18-outv-1" : "caption-v1",
+              declaredMediaType: videoMetadata ? "video/mp4" : "text/vtt",
+              declaredByteLength: videoMetadata ? video.length : captions.length,
+            } },
+            { artifactType: "integrity-and-lifecycle-disposition", payload: { value: {
+              integrityDisposition: "UNKNOWN", lifecycleDisposition: "UNKNOWN",
+            } } },
+          ],
+        });
+        const videoContent = url.endsWith("/dev/v1/artifacts/j18-out-1/content?versionId=j18-outv-1");
+        const expectedDigest = videoContent ? selectedVideoDigest : selectedCaptionDigest;
+        expect(new Headers(request.headers).get("If-Match")).toBe(`sha256:${expectedDigest}`);
+        return new Response(videoContent ? video : captions, {
+          headers: { "Content-Type": videoContent ? "video/mp4" : "text/vtt" },
+        });
+      }) as typeof fetch;
+      const canonical = createMediaCanonicalClient(config);
+      const readback = await canonical.getFinalRenderJobReadback(
+        "job-render-1", expectedRequestId, expectedFingerprint,
+      );
+      const playback = new MediaDevOnlyProjectRenderClient(config).readJ18MultitrackPlaybackBundle(readback);
+      if (mode === "exact") await expect(playback).resolves.toEqual({ video, captions });
+      else await expect(playback).rejects.toThrow(/digest does not match/u);
+      const paths = calls.map(({ url }) => url.slice(config.baseUrl.length));
+      expect(paths).toHaveLength(5);
+      expect(paths).toEqual(expect.arrayContaining([
+        "/api/v2/jobs/job-render-1",
+        "/dev/v1/artifacts/j18-out-1/metadata?versionId=j18-outv-1",
+        "/dev/v1/artifacts/caption-output/metadata?versionId=caption-v1",
+        "/dev/v1/artifacts/j18-out-1/content?versionId=j18-outv-1",
+        "/dev/v1/artifacts/caption-output/content?versionId=caption-v1",
+      ]));
+    },
+  );
+
+  it.each(["missing companion", "recorder result instead of J-18"])(
+    "refuses J-18 playback when the %s", async (mode) => {
+      const { fetchImpl, calls } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+        result: mode === "missing companion"
+          ? j18InspectResult({ companionArtifacts: [] })
+          : undefined,
+      }))));
+      const config = {
+        baseUrl: "http://127.0.0.1:8080", tenantId: "tenant-1",
+        defaultHeaders: { "X-Principal-Id": "principal-1" }, getAccessToken: () => "bearer-secret", fetchImpl,
+      };
+      const readback = await createMediaCanonicalClient(config).getFinalRenderJobReadback(
+        "job-render-1", expectedRequestId, expectedFingerprint,
+      );
+      await expect(new MediaDevOnlyProjectRenderClient(config).readJ18MultitrackPlaybackBundle(readback))
+        .rejects.toThrow(/J-18 playback requires a PUBLISHED canonical result/u);
+      expect(calls).toHaveLength(1);
+    },
+  );
+
   it.each([
     ["exact", { companionArtifacts: [captionCompanion()] }, true],
     ["different source snapshot", { sourceSnapshotDigest: renderDigest("9") }, false],
@@ -527,6 +714,52 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
       ["POST", "https://media.example.test/api/v2/jobs"],
       ["GET", "https://media.example.test/api/v2/jobs/job-render-1"],
     ]);
+  });
+
+  it.each([
+    ["exact source snapshot and profile", {}, true],
+    ["different source snapshot", { sourceSnapshotDigest: renderDigest("9") }, false],
+    ["different profile version reference", {
+      renderProfileVersionRef: {
+        profileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+        profileVersion: "1", profileVersionRef: "media.profile-version.other:1", configurationDigest: renderDigest("d"),
+      },
+    }, false],
+  ])("joins J-18 readback to the acknowledged %s", async (_label, j18Overrides, exact) => {
+    const input = {
+      ...finalRenderInput(),
+      sourceSnapshot: {
+        ...finalRenderInput().sourceSnapshot,
+        projectBacked: true,
+        projectRevisionRef: {
+          objectType: "media.domain.project-revision" as const,
+          identity: { tenantId: "tenant-1", projectId: "project-j18", revisionId: "revision-j18" },
+        },
+      },
+      profile: {
+        profileRef: "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25",
+        profileVersion: "1", profileVersionRef: "media.profile-version.j18:1", configurationDigest: renderDigest("d"),
+      },
+    };
+    const submission = createFinalRenderJobSubmission(input);
+    const { fetchImpl } = recordedFetch(async (_url, init) => {
+      if (init.method === "POST") return jsonResponse(acknowledgedRenderSubmission(submission), 202);
+      return jsonResponse(await withInspectResultDigest(observed({
+        result: j18InspectResult(j18Overrides as Record<string, unknown>),
+      })));
+    });
+    const client = clientWith(fetchImpl);
+    const admission = await client.submitFinalRenderJob(input);
+    if (admission.outcome !== "REQUEST_ACKNOWLEDGED") throw new Error("Expected durable J-18 admission.");
+    const result = readFinalRenderJobOutcome(admission, client);
+    if (exact) {
+      await expect(result).resolves.toMatchObject({
+        outcome: "OBSERVED", readObservation: { effectFinality: "PUBLISHED" },
+        j18MultitrackRenderResult: { renderProfileRef: input.profile.profileRef },
+      });
+    } else {
+      await expect(result).rejects.toThrow(/acknowledged source snapshot and profile/u);
+    }
   });
 
   it.each(["exact", "wrong bytes", "wrong metadata version"])(

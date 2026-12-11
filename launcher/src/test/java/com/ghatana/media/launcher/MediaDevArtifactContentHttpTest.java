@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
@@ -10,7 +11,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
-import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -43,7 +46,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** DEV_ONLY exact-byte artifact content read (full, ranged, version-pinned, bounded) through the real HTTP host. */
@@ -146,6 +154,8 @@ class MediaDevArtifactContentHttpTest {
         when(jobStore.supportsWorkloadDelegationReferences()).thenReturn(true);
         when(jobStore.workloadDelegationReference(TENANT, "job-content-output", 1))
                 .thenReturn(Optional.of("shared-content-delegation-reference"));
+        when(jobStore.lifecycleWorkspaceId(TENANT, "job-content-output"))
+                .thenReturn(Optional.of("workspace-content-output"));
         when(jobStore.find(TENANT, "job-content-output"))
                 .thenAnswer(ignored -> Optional.ofNullable(completed.get()));
         AtomicBoolean current = new AtomicBoolean(true);
@@ -161,7 +171,8 @@ class MediaDevArtifactContentHttpTest {
                     "source-content-output", JobType.TRANSCODE, "local-transcode", JobStatus.COMPLETED,
                     now.minusSeconds(30), now.minusSeconds(29), now,
                     Map.of("outputVersionRefs", List.of(exactRef)), "", 3, "sha256:" + "b".repeat(64),
-                    "a".repeat(64)));
+                    "a".repeat(64), MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                    MediaTranscodeSubmissionSnapshot.OPERATION_VERSION));
 
             HttpResponse<byte[]> allowed = get(server, pinnedPath(output), PRINCIPAL, ALL, Map.of());
             assertThat(allowed.statusCode()).isEqualTo(200);
@@ -420,6 +431,52 @@ class MediaDevArtifactContentHttpTest {
     }
 
     @Test
+    void j18MetadataRequiresCurrentReadabilityWhileLegacyMetadataBehaviorIsPreserved() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-j18-version-metadata-");
+        MediaRuntime runtime = org.mockito.Mockito.spy(runtime(root));
+        HttpServer server = server(runtime, 1024);
+        try {
+            MediaArtifact j18 = recorderMetadataArtifact(
+                    "j18-render-output", "j18-output-v1", MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF);
+            MediaArtifact legacy = recorderMetadataArtifact(
+                    "legacy-render-output", "legacy-output-v1", "media.studio.profile.legacy-recorder-render");
+            doReturn(Optional.of(j18)).when(runtime).artifact(TENANT, PRINCIPAL,
+                    new MediaArtifactVersionReference(j18.artifactId(), j18.versionId()));
+            doReturn(Optional.of(legacy)).when(runtime).artifact(TENANT, PRINCIPAL,
+                    new MediaArtifactVersionReference(legacy.artifactId(), legacy.versionId()));
+
+            AtomicBoolean j18RightsCurrent = new AtomicBoolean(true);
+            doAnswer(invocation -> {
+                AuthenticatedPrincipal reader = invocation.getArgument(1);
+                return j18RightsCurrent.get() && reader != null
+                        && TENANT.equals(reader.tenantId()) && PRINCIPAL.equals(reader.principalId());
+            }).when(runtime).recorderOutputReadable(eq(j18), any());
+            doReturn(false).when(runtime).recorderOutputReadable(eq(legacy), any());
+
+            String j18Path = metadataPath(j18);
+            HttpResponse<byte[]> readable = get(server, j18Path, PRINCIPAL, ALL, Map.of());
+            assertThat(readable.statusCode()).isEqualTo(200);
+            verify(runtime).recorderOutputReadable(eq(j18), any());
+
+            j18RightsCurrent.set(false);
+            HttpResponse<byte[]> revoked = get(server, j18Path, PRINCIPAL, ALL, Map.of());
+            assertThat(revoked.statusCode()).isEqualTo(404);
+            assertThat(code(revoked)).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+            assertThat(new String(revoked.body(), StandardCharsets.UTF_8))
+                    .doesNotContain(j18.artifactId(), j18.versionId());
+            verify(runtime, org.mockito.Mockito.times(2)).recorderOutputReadable(eq(j18), any());
+
+            // The current-rights recheck is deliberately scoped to the canonical J18 profile.
+            HttpResponse<byte[]> legacyMetadata = get(server, metadataPath(legacy), PRINCIPAL, ALL, Map.of());
+            assertThat(legacyMetadata.statusCode()).isEqualTo(200);
+            verify(runtime, never()).recorderOutputReadable(eq(legacy), any());
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void devOnlyUploadCompletionReturnsExactP1VersionReferenceAndReplaysSameTuple() throws Exception {
         Path root = Files.createTempDirectory("media-dev-upload-completion-");
         MediaRuntime runtime = runtime(root);
@@ -611,6 +668,19 @@ class MediaDevArtifactContentHttpTest {
     private static String pinnedPath(MediaArtifact artifact) {
         return "/dev/v1/artifacts/" + artifact.artifactId() + "/content?versionId=" + query(artifact.versionId())
                 + "&version=" + artifact.version().value();
+    }
+
+    private static String metadataPath(MediaArtifact artifact) {
+        return "/dev/v1/artifacts/" + artifact.artifactId() + "/metadata?versionId="
+                + query(artifact.versionId());
+    }
+
+    private static MediaArtifact recorderMetadataArtifact(String artifactId, String versionId, String profileRef) {
+        return new MediaArtifact(TENANT, PRINCIPAL, artifactId, versionId, "render.mp4", "video/mp4", 128,
+                "a".repeat(64), "test-only://canonical-render/" + artifactId, "INTERNAL",
+                Instant.parse("2026-11-13T19:59:00Z"), Instant.parse("2026-11-13T21:00:00Z"),
+                Map.of("renderSchema", "media.recorder.canonical-render-output.v1",
+                        "renderProfileRef", profileRef, "jobId", "test-only-job-" + artifactId));
     }
 
     private static String barePath(MediaArtifact artifact) {

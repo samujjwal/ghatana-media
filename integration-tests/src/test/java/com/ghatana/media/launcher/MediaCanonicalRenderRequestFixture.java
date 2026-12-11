@@ -35,6 +35,58 @@ public final class MediaCanonicalRenderRequestFixture {
             String projectId,
             String revisionId,
             String requestId) {
+        return resolve(environment, tenantId, principalId, projectId, revisionId, requestId, null);
+    }
+
+    /** Resolves the exact current project revision using the J-18 DEV profile. */
+    public static Map<String, Object> resolveJ18(
+            Map<String, String> environment,
+            String tenantId,
+            String principalId,
+            String projectId,
+            String revisionId,
+            String requestId) {
+        return resolve(environment, tenantId, principalId, projectId, revisionId, requestId,
+                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID, 268_435_456L, 1_073_741_824L);
+    }
+
+    /** Resolves J-18 with caller-selected positive byte bounds for budget refusal coverage. */
+    public static Map<String, Object> resolveJ18(
+            Map<String, String> environment,
+            String tenantId,
+            String principalId,
+            String projectId,
+            String revisionId,
+            String requestId,
+            long maximumInputBytes,
+            long maximumOutputBytes) {
+        return resolve(environment, tenantId, principalId, projectId, revisionId, requestId,
+                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID,
+                maximumInputBytes, maximumOutputBytes);
+    }
+
+    private static Map<String, Object> resolve(
+            Map<String, String> environment,
+            String tenantId,
+            String principalId,
+            String projectId,
+            String revisionId,
+            String requestId,
+            String profileRef) {
+        return resolve(environment, tenantId, principalId, projectId, revisionId, requestId, profileRef,
+                268_435_456L, 1_073_741_824L);
+    }
+
+    private static Map<String, Object> resolve(
+            Map<String, String> environment,
+            String tenantId,
+            String principalId,
+            String projectId,
+            String revisionId,
+            String requestId,
+            String profileRef,
+            long maximumInputBytes,
+            long maximumOutputBytes) {
         AuthenticatedPrincipal authenticated = new AuthenticatedPrincipal(
                 tenantId, principalId, Instant.now());
         MediaCanonicalJobSubmitRequest.ProjectRevisionRef revisionRef =
@@ -45,9 +97,11 @@ public final class MediaCanonicalRenderRequestFixture {
             if (projects == null) {
                 throw new IllegalStateException("DEV project timeline owner is not configured");
             }
-            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner =
-                    MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
-                            revisionRef, authenticated, projects);
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner = profileRef == null
+                    ? MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
+                            revisionRef, authenticated, projects)
+                    : MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                            revisionRef, authenticated, projects, profileRef);
 
             Map<String, Object> direct = new LinkedHashMap<>();
             direct.put("exactTargetRefs", List.of(owner.expectedExactTargetRef()));
@@ -71,14 +125,16 @@ public final class MediaCanonicalRenderRequestFixture {
             request.put("directRequestFields", direct);
             request.put("parameters", Map.of());
             request.put("requestId", requestId);
-            request.put("typedInputs", owner.typedInputs());
+            // The canonical submit-render HTTP adapter binds sources through its exact project revision and
+            // sourceSnapshot; typedInputs is reserved for other job operations and must remain empty here.
+            request.put("typedInputs", List.of());
             request.put("profile", owner.expectedProfileValue());
             request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
             request.put("deadline", Map.of("maximumDurationMs", 60_000));
             request.put("resourceBudget", Map.of(
-                    "maximumInputBytes", 268_435_456L,
+                    "maximumInputBytes", maximumInputBytes,
                     // The HTTP request schema caps caller budget at 1 GiB; the host further clamps it.
-                    "maximumOutputBytes", 1_073_741_824L,
+                    "maximumOutputBytes", maximumOutputBytes,
                     "maximumAttempts", 1,
                     "maximumCostUnits", 0));
             request.put("purpose", PURPOSE);

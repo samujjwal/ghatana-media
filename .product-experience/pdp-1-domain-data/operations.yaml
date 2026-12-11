@@ -5842,9 +5842,10 @@ individualOperationContracts:
         rightsImplication: none; metadata-read-does-not-authorize-bytes-processing-or-delivery
         readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
         readVersion: exact-stored-ProcessingJob.version-returned-by-the-owner-read
-        observedAt: canonical-UTC-millisecond-host-time-sampled-after-the-job-read-and-after-all-current-source-rights-revalidations-required-for-PUBLISHED-recorder-render-disclosure
+        observedAt: canonical-UTC-millisecond-host-time-sampled-after-the-job-read-and-after-all-current-source-rights-revalidations-required-for-PUBLISHED-recorder-or-J18-render-disclosure
         resultDigest: SHA-256-of-canonical-UTF8-JSON-for-the-complete-OBSERVED-response-envelope-excluding-only-readObservation.resultDigest; encoding-is-MediaJobRequestFingerprint.canonicalJson-with-recursively-sorted-object-keys-preserved-array-order-and-compact-JSON; checksum-is-not-a-signature-or-authority-proof
         recorderRenderDisclosure: PUBLISHED-only-when-the-exact-persisted-result-and-all-request-job-attempt-source-plan-profile-output-and-decoder-probe-joins-are-current-and-every-source-rights-decision-is-revalidated-for-the-same-tenant-principal-operation-purpose-source-version-and-revocation-epoch-at-readObservation.observedAt; otherwise-do-not-expose-recorderRenderResult-or-outputVersionRefs
+        j18MultitrackRenderDisclosure: PUBLISHED-only-when-the-exact-j18MultitrackRenderResult-and-all-J18-request-job-attempt-source-project-timeline-plan-profile-output-and-decoder-probe-joins-are-current-and-every-source-rights-decision-is-revalidated-for-the-same-tenant-principal-purpose-source-version-and-revocation-epoch-at-readObservation.observedAt; otherwise-do-not-expose-j18MultitrackRenderResult-or-outputVersionRefs
         noResultMeaning: absent-in-caller-scope; never-global-nonexistence-or-no-prior-effect
         unknownOutcome: unavailable-read-remains-unavailable;
           never-inferred-job-failure-or-safe-replay
@@ -5852,15 +5853,32 @@ individualOperationContracts:
       canonicalRecorderRenderReadbackBinding:
         decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
         specializationOf: media.operation-slice.inspect-job@1
+        appliesWhen: completed-RENDER-with-the-exact-media.recorder.profile.dev-final-mp4-h264-aac-cfr30-profile-version-and-recorder-result-schema
         method: GET
         path: /api/v2/jobs/{jobId}
         handlerRef: launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java#canonicalJob
+        resultPath: job.result.recorderRenderResult
         resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
         readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
         successResponses: [200-OBSERVED, 200-OBSERVATION_UNAVAILABLE]
         absentOrInaccessibleResponse: 404-NOT_FOUND_IN_CALLER_SCOPE; never-proves-no-prior-effect
         infrastructureFailure: transport-5xx-only-when-no-typed-observation-envelope-can-be-generated
         constraints: existing-route-and-operation-only; same-host-authenticated-tenant-and-principal; no-new-job-or-effect-on-read
+      canonicalJ18MultitrackRenderReadbackBinding:
+        decisionRef: .product-experience/decision-log.md#pxd-299--bind-j-18-to-the-existing-canonical-render-job
+        specializationOf: media.operation-slice.inspect-job@1
+        appliesWhen: completed-RENDER-with-the-exact-J18-profile-version-and-J18-result-schemaVersion
+        method: GET
+        path: /api/v2/jobs/{jobId}
+        handlerRef: launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java#canonicalJob
+        resultPath: job.result.j18MultitrackRenderResult
+        resultProjectionRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
+        resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+        readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
+        publishedPredicate: Require COMPLETED plus PUBLISHED, exact job/result/request/fingerprint/plan/profile/project/timeline/source/attempt/fence/output/receipt/probe/rights joins from j18MultitrackOutputResultSpecialization.
+        successResponses: [200-OBSERVED, 200-OBSERVATION_UNAVAILABLE]
+        absentOrInaccessibleResponse: 404-NOT_FOUND_IN_CALLER_SCOPE; never-proves-no-prior-effect
+        constraints: existing-route-and-operation-only; same-host-authenticated-tenant-and-principal; no-new-job-or-effect-on-read; submit-render-response-remains-admission-only
       evidenceRefs:
         - launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeActiveTest.java
         - tests/media-canonical-read-contracts.test.mjs
@@ -5912,6 +5930,154 @@ individualOperationContracts:
                 - type: object
                   additionalProperties:
                     $ref: "#/$defs/jsonValue"
+            j18MultitrackRenderResult:
+              type: object
+              additionalProperties: false
+              required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, projectRevisionRef, timelineRef, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef, companionArtifacts]
+              properties:
+                schemaVersion: { const: media.render-result-contract.j18-multitrack-master.v1 }
+                requestId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                requestFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                logicalJobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                jobRevisionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, jobId, revision]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    revision: { type: integer, minimum: 1 }
+                sourceSnapshotId: { type: string, minLength: 1, maxLength: 256 }
+                sourceSnapshotDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                exactSourceVersionRefs:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, artifactId, versionId]
+                    properties:
+                      tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                      artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                      versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                projectRevisionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, projectId, revisionId]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    projectId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    revisionId: { type: string, minLength: 1, maxLength: 128 }
+                timelineRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, projectId, timelineId, semanticVersionId]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    projectId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    timelineId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    semanticVersionId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                resolvedPlanRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, planId]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    planId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                resolvedPlanVersionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, planId, fingerprint]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    planId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    fingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                renderProfileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+                renderProfileVersionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [profileRef, profileVersion, profileVersionRef, configurationDigest]
+                  properties:
+                    profileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+                    profileVersion: { type: string, minLength: 1, maxLength: 128 }
+                    profileVersionRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 512 }
+                    configurationDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+                artifactVersionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, artifactId, versionId]
+                  properties:
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                registrationReceiptRef:
+                  type: object
+                  additionalProperties: false
+                  required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+                  properties:
+                    owner: { const: media_processing_attempt_outputs }
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    attemptNumber: { type: integer, minimum: 1 }
+                    artifactVersionRef: { $ref: '#/$defs/j18MultitrackRenderResult/properties/artifactVersionRef' }
+                decoderProbeEvidenceRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+                purposeBinding:
+                  type: object
+                  additionalProperties: false
+                  required: [purpose, purposeRef]
+                  properties:
+                    purpose: { type: string, minLength: 1, maxLength: 240 }
+                    purposeRef: { type: string, minLength: 1, maxLength: 256 }
+                sourceRightsDecisionRefs:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [authorityId, decisionId, exactSourceArtifactVersionRef, purpose, verifiedAt, expiresAt, revocationEpoch]
+                    properties:
+                      authorityId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                      decisionId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                      exactSourceArtifactVersionRef: { $ref: '#/$defs/j18MultitrackRenderResult/properties/exactSourceVersionRefs/items' }
+                      purpose: { type: string, minLength: 1, maxLength: 240 }
+                      verifiedAt: { type: string, format: date-time }
+                      expiresAt: { type: string, format: date-time }
+                      revocationEpoch: { type: integer, minimum: 0 }
+                resultAuthorityRef:
+                  type: object
+                  additionalProperties: false
+                  required: [owner, tenantId, jobId, revision, attemptNumber, fencingToken]
+                  properties:
+                    owner: { const: media_processing_jobs }
+                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    revision: { type: integer, minimum: 1 }
+                    attemptNumber: { type: integer, minimum: 1 }
+                    fencingToken: { type: integer, minimum: 1 }
+                companionArtifacts:
+                  type: array
+                  maxItems: 1
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [kind, expectedOutputSlotRef, tenantId, artifactVersionRef, contentDigest, exactCaptionSourceVersionRefs, captionCueTimingDigest, registrationReceiptRef]
+                    properties:
+                      kind: { const: CAPTION_WEBVTT_SIDECAR }
+                      expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+                      tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                      artifactVersionRef: { $ref: '#/$defs/j18MultitrackRenderResult/properties/artifactVersionRef' }
+                      contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      exactCaptionSourceVersionRefs:
+                        type: array
+                        minItems: 1
+                        maxItems: 256
+                        items: { $ref: '#/$defs/j18MultitrackRenderResult/properties/exactSourceVersionRefs/items' }
+                      captionCueTimingDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                      registrationReceiptRef: { $ref: '#/$defs/j18MultitrackRenderResult/properties/registrationReceiptRef' }
           oneOf:
             - type: object
               additionalProperties: false
@@ -6375,6 +6541,17 @@ individualOperationContracts:
                                       type: integer
                                       minimum: 1
                               invariant: The owner serializer preserves every declared field. Bind requestId and requestFingerprint to the stored job; logicalJobId and jobRevisionRef to job.jobId, tenantId and version; exactSourceVersionRefs in manifest order and sourceSnapshotDigest to the immutable accepted snapshot; resolvedPlanRef/resolvedPlanVersionRef and renderProfileRef/renderProfileVersionRef to the accepted versions; expectedOutputSlotRef to the single required recorder slot; outputVersionRefs to exactly the one canonical playable MP4 ref for artifactVersionRef; artifactVersionRef and contentDigest to the one registered immutable playable output; registrationReceiptRef.artifactVersionRef to artifactVersionRef; decoderProbeEvidenceRef to successful independent decode/profile-probe and caption-timing-parity evidence for that same attempt; purposeBinding to the accepted purpose and purposeRef; sourceRightsDecisionRefs one-to-one and in source order with exactSourceVersionRefs and the persisted purposeBinding. Bind each companionArtifacts entry to the immutable acceptedRequestSnapshot.requiredCompanionArtifacts entry, the same expectedOutputSlotRef, its exact same-tenant media.domain.artifact-version ref/contentDigest, and its attempt-scoped registrationReceiptRef; the sidecar receipt and resultAuthorityRef must identify the same successful attempt and completed fencingToken. Require exactly one CAPTION_WEBVTT_SIDECAR when the host-derived snapshot requirement has CAPTION source refs and none otherwise; its exactCaptionSourceVersionRefs preserve the required ordered occurrences and its captionCueTimingDigest matches the cue text and exact rational STORY timing in both the registered WebVTT bytes and MP4 mov_text track. A missing, extra, stale, wrong-tenant, wrong-slot, wrong-attempt, digest-mismatched, or timing-mismatched companion prevents COMPLETED and PUBLISHED; it is never a partial-success result. Bind registrationReceiptRef and resultAuthorityRef to the same attemptNumber; resultAuthorityRef tenantId/jobId/revision to the current job and jobRevisionRef; and resultAuthorityRef.fencingToken to that attempt's completed fence. Revalidate the source-rights authority at read time against the recorded purpose, validity interval and current revocation epoch at readObservation.observedAt; expired, revoked, missing or mismatched authority is not current and cannot yield PUBLISHED.
+                        - type: object
+                          additionalProperties: false
+                          required: [outputVersionRefs, j18MultitrackRenderResult]
+                          properties:
+                            outputVersionRefs:
+                              type: array
+                              minItems: 1
+                              maxItems: 1
+                              items: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+                            j18MultitrackRenderResult:
+                              $ref: '#/$defs/j18MultitrackRenderResult'
                     failureCode:
                       oneOf:
                         - type: string
@@ -6488,7 +6665,7 @@ individualOperationContracts:
                             disposition:
                               const: EXACT_CANONICAL_STATE
                             reason:
-                              const: RENDER completion is canonical only when the typed recorder result is
+                              const: RENDER completion is canonical only when its typed recorder or J18 result is
                                 joined to the exact request, job revision, successful attempt fence,
                                 immutable source and plan/profile versions, required output slot, registered
                                 artifact digest, decode/probe evidence, current per-source rights decisions,
@@ -6561,7 +6738,7 @@ individualOperationContracts:
                             disposition:
                               const: EXACT_CANONICAL_STATE
                             reason:
-                              const: RENDER completion is canonical only when the typed recorder result is
+                              const: RENDER completion is canonical only when its typed recorder or J18 result is
                                 joined to the exact request, job revision, successful attempt fence,
                                 immutable source and plan/profile versions, required output slot, registered
                                 artifact digest, decode/probe evidence, current per-source rights decisions,
@@ -6677,8 +6854,10 @@ individualOperationContracts:
                             not:
                               const: RENDER
                           result:
-                            required:
-                              - recorderRenderResult
+                            not:
+                              anyOf:
+                                - required: [recorderRenderResult]
+                                - required: [j18MultitrackRenderResult]
                         required:
                           - jobType
                           - result
@@ -6690,8 +6869,9 @@ individualOperationContracts:
                         properties:
                           result:
                             not:
-                              required:
-                                - recorderRenderResult
+                              anyOf:
+                                - required: [recorderRenderResult]
+                                - required: [j18MultitrackRenderResult]
                 - if:
                     properties:
                       job:
@@ -6763,9 +6943,38 @@ individualOperationContracts:
                           status:
                             const: COMPLETED
                           result:
+                            required:
+                              - j18MultitrackRenderResult
+                        required: [jobType, status, result]
+                    required: [job]
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          result:
+                            required: [j18MultitrackRenderResult]
+                      readObservation:
+                        properties:
+                          effectFinality: { const: PUBLISHED }
+                          canonicalStateMapping:
+                            properties:
+                              sourceStatus: { const: COMPLETED }
+                              disposition: { const: EXACT_CANONICAL_STATE }
+                              canonicalStateRef:
+                                const: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                          status:
+                            const: COMPLETED
+                          result:
                             not:
-                              required:
-                                - recorderRenderResult
+                              anyOf:
+                                - required: [recorderRenderResult]
+                                - required: [j18MultitrackRenderResult]
                         required:
                           - jobType
                           - status
@@ -6812,6 +7021,32 @@ individualOperationContracts:
                             not:
                               required:
                                 - recorderRenderResult
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                          status:
+                            not:
+                              const: COMPLETED
+                          result:
+                            required:
+                              - j18MultitrackRenderResult
+                        required:
+                          - jobType
+                          - status
+                          - result
+                    required:
+                      - job
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          result:
+                            not:
+                              required:
+                                - j18MultitrackRenderResult
                 - if:
                     properties:
                       job:
@@ -6877,6 +7112,9 @@ individualOperationContracts:
                               - required:
                                   - outputVersionRefs
                                   - recorderRenderResult
+                              - required:
+                                  - outputVersionRefs
+                                  - j18MultitrackRenderResult
                               - properties:
                                   disposition:
                                     const: RENDER_RESULT_WITHHELD
@@ -6976,7 +7214,8 @@ individualOperationContracts:
           Closed typed projection of the full stored ProcessingJob record. Tenant and principal values are host-attested
           read scope and must match the returned record owner; readVersion is the exact stored record version. The
           v2 RENDER job keeps artifactId as the empty string even after output registration; the immutable rendered
-          artifact is represented only by the typed recorder result's artifactVersionRef. Non-RENDER job artifactId
+          artifact is represented by the exact-profile typed recorder or J18 result's artifactVersionRef. Non-RENDER
+          job artifactId
           remains a nonempty opaque identity. A stored result that cannot be disclosed uses the closed
           RENDER_RESULT_WITHHELD object with reason PUBLISHED_FINALITY_NOT_ESTABLISHED; an empty/nonterminal result
           uses RESULT_NOT_PRESENT. Never wrap a hidden RENDER result in a legacy raw-result projection.
@@ -6986,11 +7225,11 @@ individualOperationContracts:
           SHA-256 over UTF-8 bytes of MediaJobRequestFingerprint.canonicalJson applied to the complete response envelope
           with only readObservation.resultDigest omitted; object keys sort recursively in lexicographic order, array
           order is preserved, and JSON is compact. This digest is an integrity checksum only, not a signature or proof
-          of host authority. For PUBLISHED recorder RENDER disclosure, observedAt is canonical UTC milliseconds sampled
+          of host authority. For PUBLISHED recorder or J18 RENDER disclosure, observedAt is canonical UTC milliseconds sampled
           after the job read and after revalidating every exact source-rights decision; the persisted decision identity,
           tenant, principal, operation, purpose, exact source version and revocation epoch must still match and be
           current at that timestamp. Any denied, stale, expired, missing or mismatched source decision prevents
-          recorderRenderResult and outputVersionRefs disclosure; an unavailable rights owner yields UNKNOWN. The raw
+          typed result and outputVersionRefs disclosure; an unavailable rights owner yields UNKNOWN. The raw
           runtime status is preserved and mapped only where the explicit mapping says EXACT_CANONICAL_STATE. A read,
           missing record, or unavailable read never proves no dispatch, safe replay, provider reconciliation, or
           external-effect finality. The authority scope does not reuse jobStatusRead.
@@ -19106,6 +19345,108 @@ ownerDefinedOperationContracts:
           admissionOnly: [durableAdmissionReceipt, http-response, codec-return, upload-session-acknowledgment, uncommitted-bytes]
           unknownBehavior: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither maps to PUBLISHED, and the original request and exact receipts are reconciled before any retry.
         authorityBoundary: This recorder specialization does not assert runtime admission, owner acceptance, independent review, legal source rights, delivery, or release qualification.
+      j18MultitrackMasterBinding:
+        id: media.render-binding.j18-multitrack-master.v1
+        sourceTruthRefs:
+          - .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.compose.multitrack-timeline
+          - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml
+        status: PDP1_DEFINITION_ONLY; J18_SOURCE_MAPPING; RUNTIME_NOT_ADMITTED; OWNER_ACCEPTANCE_AND_INDEPENDENT_REVIEW_OPEN
+        operationIdentity: media.operation.action.submit-render@1
+        scope: Submit one final local MP4 render for J-18 through the existing canonical job path. The multitrack-timeline capability remains a local reviewable draft; this binding requires a separately committed project revision and never commits, delivers, or publishes that draft.
+        canonicalOwners:
+          job: media.domain.processing-job
+          attempt: media.domain.job-attempt
+          artifactVersion: media.domain.artifact-version
+          attemptOutputManifestRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.job-attempt/outputManifest
+          attemptOutputRegistration: media_processing_attempt_outputs
+        canonicalSubmission:
+          outerOperationRef: media.operation.job.submit.v1
+          outerOperationVersion: 1
+          transportAdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=submitMediaJob
+          httpOperation: {method: POST, path: /api/v2/jobs}
+          targetOperationRef: media.operation.action.submit-render
+          targetOperationVersion: 1
+          targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+          exactReadbackOperationRef: media.operation-slice.inspect-job@1
+          exactReadbackHttpOperation: {method: GET, path: "/api/v2/jobs/{jobId}"}
+          idempotency: Same trusted tenant/principal, requestId, canonical fingerprint, exact plan, source snapshot, and profile replay only the original job and receipt; conflicting payload is IDEMPOTENCY_CONFLICT.
+          durableResultContext: Persist exact owner-resolved projectRevisionRef {tenantId, projectId, revisionId} and canonical timelineRef {tenantId, projectId, timelineId, semanticVersionId} under the existing accepted RenderSubmissionSnapshot resolvedPurposeAndRightsDecisionRefs; replay compares these values to the exact committed project/timeline owner readback. No caller-supplied result identity is trusted.
+        exactCommittedTarget:
+          exactTarget: exactly-one-media.domain.resolved-plan-identity-and-(planId,fingerprint)-version
+          projectRevisionRef: required-media.domain.project-revision-identity-from-the-committed-project-head-selected-for-this-render
+          timelineRef: exact-media.domain.timeline-identity-and-version-in-that-project-revision
+          planFingerprintCoverage: Bind the complete committed multitrack graph, ordered tracks and clip/source identities, exact reduced rational STORY in/out/transition/caption timings, transform/color/audio parameters, project revision, timeline identity/version, and profile-resolved output plan; reject unsupported or underspecified graph semantics without rounding or substitution.
+          sourceSnapshot: projectBacked-must-be-true; exact immutable ordered media.domain.artifact-version identities and snapshotDigest must equal the sources in the committed plan and accepted project revision; every identity is tenant scoped.
+          draftBoundary: A local-draft candidate from media.compose.multitrack-timeline cannot satisfy projectRevisionRef, timelineRef, or sourceSnapshot until explicitly committed and reread as the exact immutable revision.
+        exactProfile:
+          renderProfileRef: media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25
+          ownerValueRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1
+          candidateSelection: The owner resolves the distinct J18 profileId and exact immutable profileVersion for the selected tenant/project/revision; recompute profileVersionRef and configurationDigest from the owner candidate and bind both into the job fingerprint. Never resolve the PXD-288 recorder profile candidate for J18.
+          resourceAndTimingBinding: Enforce the exact profile resourceBudget and declared rational 25/1 CFR output mapping; any timeline boundary that cannot be represented by the declared profile is unsupported, with no implicit rounding or unbounded fallback.
+        requestConstraints:
+          projectBacked: true
+          destinationOptions: []
+          delivery: excluded
+          profileAndPlan: The exact plan/profile versions must agree on supported graph, expected output slots, format, rational timing, and bounded resources before admission.
+        requestNegativeCases:
+          - reject-stale-or-uncommitted-project-revision-or-timeline
+          - reject-target-plan-identity-version-or-fingerprint-mismatch
+          - reject-plan-derived-from-a-local-draft-without-exact-committed-revision-readback
+          - reject-profile-ref-version-or-configuration-digest-mismatch-or-recorder-profile-alias
+          - reject-source-snapshot-id-digest-order-or-artifact-version-mismatch
+          - reject-unsupported-or-underspecified-multitrack-graph-or-profile
+          - reject-expired-revoked-or-purpose-mismatched-source-rights
+          - reject-nonempty-destinationOptions-or-any-delivery-intent
+        recovery:
+          admissionReplay: Replay only the exact media.operation.job.submit.v1 request with its original requestId and canonical fingerprint; recover only that original job and receipt.
+          restart: Reconcile the same job, accepted request snapshot, and exact attempt/fence state through canonical owners before any retry.
+          unknown: OUTCOME_UNKNOWN and RECONCILING remain distinct non-final states; preserve request identity and exact plan/profile/source versions, and never infer failure, completion, or safe replay.
+        noNewOperationOrRoute: true
+      j18MultitrackOutputResultSpecialization:
+        id: media.render-result-contract.j18-multitrack-master.v1
+        sourceTruthRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18
+        bindingRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/j18MultitrackMasterBinding
+        status: PDP1_DEFINITION_ONLY; RUNTIME_NOT_ADMITTED; OWNER_ACCEPTANCE_INDEPENDENT_REVIEW_AND_PRODUCTION_QUALIFICATION_OPEN
+        appliesTo: Later terminal-result evidence for a J18 render admitted by this operation; the immediate submit result remains admission only.
+        expectedOutputSet:
+          authority: Exact immutable J18 plan and distinct dev-j18-multitrack-master-h264-aac-cfr25 profile versions bound to the accepted job.
+          playableOutput: Exactly one required playable MP4 artifact-version registered in the canonical successful attempt output manifest.
+          captionCompanion: Exactly one registered WebVTT companion iff the exact accepted plan contains one or more CAPTION source clip occurrences; otherwise none. Presence is derived from exact ordered CAPTION source occurrences, not inferred cue count. A companion never increases playable outputVersionRefs cardinality.
+          partialSuccessAllowed: false
+          deliveryIncluded: false
+          owners: [media.domain.processing-job, media.domain.job-attempt, media.domain.artifact-version, media_processing_attempt_outputs]
+        exactResultBindings:
+          required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, projectRevisionRef, timelineRef, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef, companionArtifacts]
+          identityRule: Every result and artifact registration joins the exact original request and fingerprint, canonical job and revision, committed project revision and exact timeline identity/version. timelineRef is the canonical media.domain.timeline identity (tenantId, projectId, timelineId, semanticVersionId), must belong to the exact projectRevisionRef (tenantId, projectId, revisionId), and must equal the owner-resolved timeline snapshot; also bind the source snapshot and ordered source versions, exact resolved-plan/profile versions, and expected output slot.
+          attemptFenceRule: The playable and any required companion registration receipts identify the same successful LOCAL_RENDER attempt; resultAuthorityRef.attemptNumber and fencingToken equal that completed attempt and current job revision. A stale or mismatched fence cannot finalize or return success.
+          rightsRule: purposeBinding equals the persisted submit-render purpose and purposeRef; sourceRightsDecisionRefs are one-to-one and ordered with exactSourceVersionRefs, bind that purpose, and are revalidated for expiry/revocation at readback.
+          independentProbe: decoderProbeEvidenceRef must identify an independent full decode and media probe of the registered MP4, validate the declared H.264/AAC MP4 profile and rational 25/1 CFR stream, and join to the same attempt and artifact digest; encoder or muxer return alone is insufficient.
+          companionRuleRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/j18MultitrackDevOnlyCandidate/output/companionArtifactPolicy
+          companionResultBinding: The returned companionArtifacts rows satisfy that exact profile policy, use the same single playable output slot, artifact/content digest and successful LOCAL_RENDER attempt/fence, and carry their attempt-scoped registration receipts. outputVersionRefs contains only the playable MP4; missing, extra, duplicate, stale, or mismatched companions prevent COMPLETED.
+        canonicalReadback:
+          jobOperationRef: media.operation-slice.inspect-job@1
+          jobOperationSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+          jobResultPath: job.result.j18MultitrackRenderResult
+          typedProjectionSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
+          requiredJobJoin: Read the exact authenticated logicalJobId; requestId and requestFingerprint must equal the original submission, jobType must be RENDER, and status must be COMPLETED before interpreting the J18 terminal result.
+          attemptAndArtifactReadback: Reconcile the exact completed attempt, fencing token, complete output manifest, artifact-version records and registration receipts through their canonical owners; never infer outputs from the job status or renderer handle.
+          typedProjectionStatus: The inspect-job owner wire schema and local canonical job-result implementation emit, validate, and read back the J18 sibling projection at job.result.j18MultitrackRenderResult. RUNTIME_NOT_ADMITTED remains in force until the focused canonical J18 render journey demonstrates the exact terminal result end to end and the separately required owner acceptance and independent review are complete.
+        terminalFinality:
+          completedRequires: [one-playable-MP4-only, exact-request-attempt-fence-rights-source-project-timeline-plan-profile-slot-joins, one-registered-immutable-playable-artifact-with-matching-digest, exact-caption-companion-only-if-required, independent-decode-and-probe, authoritative-result-readback, current-rights-at-observedAt]
+          incompleteOrAmbiguous: Missing, duplicate, extra, unregistered, or digest-mismatched outputs; missing required companion; mismatched request/attempt/fence/rights/source/revision/timeline/plan/profile joins; unsupported graph/profile; absent or conflicting authoritative result; or unknown expected slots prevents terminal success.
+          unknownAndRecovery: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final outcomes. After process restart, reconcile the same request, job, exact attempt and fence before any retry; never blind-replay or infer completion.
+          admissionOnly: [HTTP-response, durableAdmissionReceipt, encoder-or-muxer-return, upload-session-acknowledgment, uncommitted-bytes]
+        negativeCases:
+          - stale-or-mismatched-plan-profile-project-revision-timeline-or-source-snapshot
+          - unsupported-or-underspecified-graph-or-profile
+          - expired-revoked-or-purpose-mismatched-rights
+          - missing-duplicate-extra-unregistered-or-digest-mismatched-playable-output
+          - missing-duplicate-extra-or-mismatched-required-caption-companion
+          - attempt-number-or-fencing-token-mismatch-or-stale-fence
+          - absent-conflicting-or-ambiguous-terminal-result
+          - infer-delivery-or-publication-from-render-completion
+        authorityBoundary: This J18 specialization defines source meaning only; it does not establish implementation, runtime admission, owner acceptance, independent review, production qualification, delivery, or release.
       effectSemantics: Create one logical render job for the exact immutable source
         snapshot and selected render profile; no source revision mutation or
         delivery is implied.

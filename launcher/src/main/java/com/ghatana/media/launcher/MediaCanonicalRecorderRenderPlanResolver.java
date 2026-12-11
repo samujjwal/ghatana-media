@@ -54,6 +54,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     static final String PROFILE_OWNER = "media.recorder.value.render-profile.v1";
     static final String PROFILE_ID = "media.recorder.profile.dev-final-mp4-h264-aac-cfr30";
     static final String PROFILE_VERSION = "1";
+    static final String J18_PROFILE_ID = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+    static final String J18_PROFILE_VERSION = "1";
+    static final int J18_FPS = 25;
     static final String OUTPUT_SLOT = "final-playable-recording";
     static final int FPS = 30;
     static final long MAX_DURATION_SECONDS = 86_400L;
@@ -65,7 +68,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         CAPTURE(TrackKind.VIDEO),
         NARRATION(TrackKind.AUDIO),
         CAPTION(TrackKind.CAPTION),
-        CREDIT(TrackKind.OVERLAY);
+        CREDIT(TrackKind.OVERLAY),
+        GRAPHIC(TrackKind.OVERLAY);
 
         private final TrackKind trackKind;
 
@@ -200,7 +204,6 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             orderedRoleSources = List.copyOf(orderedRoleSources);
             orderedSourceVersionRefs = List.copyOf(orderedSourceVersionRefs);
             exactOrderedCaptionClipRefs = List.copyOf(exactOrderedCaptionClipRefs);
-            Objects.requireNonNull(creditSlate, "creditSlate");
             persistedMediaRunRefs = List.copyOf(persistedMediaRunRefs);
             Objects.requireNonNull(finalDuration, "finalDuration");
             outputSlots = List.copyOf(outputSlots);
@@ -223,6 +226,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             List<RoleBoundSource> orderedSourceClips,
             List<RoleBoundSource> exactOrderedCaptionClipRefs,
             CreditSlateBinding creditSlate,
+            MediaDevCompositePlan.Spec compositionSpec,
             int frameRateNumerator,
             int frameRateDenominator,
             long durationFrames,
@@ -234,11 +238,28 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             Objects.requireNonNull(profile, "profile");
             orderedSourceClips = List.copyOf(orderedSourceClips);
             exactOrderedCaptionClipRefs = List.copyOf(exactOrderedCaptionClipRefs);
-            Objects.requireNonNull(creditSlate, "creditSlate");
-            if (frameRateNumerator != FPS || frameRateDenominator != 1
+            boolean j18 = J18_PROFILE_ID.equals(profile.version().profileRef());
+            if ((j18 && (creditSlate != null || compositionSpec == null
+                            || compositionSpec.fps() != J18_FPS
+                            || compositionSpec.width() != 640 || compositionSpec.height() != 360
+                            || frameRateNumerator != J18_FPS))
+                    || (!j18 && (creditSlate == null || compositionSpec != null
+                            || frameRateNumerator != FPS))
+                    || frameRateDenominator != 1
                     || !OUTPUT_SLOT.equals(outputSlotId) || maxOutputBytes != MAX_OUTPUT_BYTES) {
                 throw new IllegalArgumentException("renderer request does not match the source-defined DEV profile");
             }
+        }
+
+        RendererRequest(String requestId, String projectId, String revisionId, String timelineId,
+                String timelineSemanticVersionId, TimelineSnapshot exactTimelineSnapshot, DevRenderProfile profile,
+                List<RoleBoundSource> orderedSourceClips, List<RoleBoundSource> exactOrderedCaptionClipRefs,
+                CreditSlateBinding creditSlate, int frameRateNumerator, int frameRateDenominator,
+                long durationFrames, long maxOutputBytes, String outputSlotId, boolean captionSidecarRequired) {
+            this(requestId, projectId, revisionId, timelineId, timelineSemanticVersionId, exactTimelineSnapshot,
+                    profile, orderedSourceClips, exactOrderedCaptionClipRefs, creditSlate, null,
+                    frameRateNumerator, frameRateDenominator, durationFrames, maxOutputBytes, outputSlotId,
+                    captionSidecarRequired);
         }
     }
 
@@ -356,9 +377,11 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         if (requestedRevision == null) {
             throw failure("SOURCE_UNAVAILABLE", "project-free final render is outside the admitted recorder binding");
         }
+        String profileSelector = text(object(request.canonicalRequest().get("profile"), "profile").get("profileRef"),
+                "profile.profileRef");
         OwnerResolved ownerResolved = resolveOwner(requestedRevision, authenticated, projectTimelineOwner,
                 text(request.canonicalRequest().get("purposeRef"), "purposeRef"), captureReader, creditAuthority,
-                narrationAuthority, true);
+                narrationAuthority, true, profileSelector);
         assertCallerSourceAndProfile(request, ownerResolved.expectedExactTargetRef(),
                 ownerResolved.expectedSourceSnapshotValue(), ownerResolved.profile());
         List<Map<String, Object>> companionValues = ownerResolved.requiredCompanionArtifacts().stream()
@@ -376,8 +399,10 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 request.requestId(), plan.projectRevision().projectId(), plan.projectRevision().revisionId(),
                 plan.timelineSnapshot().timelineId(), plan.timelineSnapshot().semanticVersionId(),
                 plan.timelineSnapshot(), ownerResolved.profile(), plan.orderedRoleSources(),
-                plan.exactOrderedCaptionClipRefs(), plan.creditSlate(), FPS, 1, plan.finalDurationFrames(),
-                MAX_OUTPUT_BYTES, OUTPUT_SLOT, plan.captionSidecarRequired());
+                plan.exactOrderedCaptionClipRefs(), plan.creditSlate(),
+                compositionSpec(ownerResolved.profile(), plan.orderedRoleSources()),
+                ownerResolved.profile().version().profileRef().equals(J18_PROFILE_ID) ? J18_FPS : FPS,
+                1, plan.finalDurationFrames(), MAX_OUTPUT_BYTES, OUTPUT_SLOT, plan.captionSidecarRequired());
         SourceRightsRequirements sourceRights = new SourceRightsRequirements(
                 text(request.canonicalRequest().get("purpose"), "purpose"),
                 text(request.canonicalRequest().get("purposeRef"), "purposeRef"),
@@ -404,6 +429,16 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner) {
         return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, null, null, null, null);
+    }
+
+    /** Resolves only the explicitly selected source-owned profile; this is a selector, never profile authority. */
+    static OwnerResolved resolveOwnerForProfile(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            String profileRef) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, null, null, null, null,
+                false, text(profileRef, "profileRef"));
     }
 
     /** Strict recorder provenance lane. Every VIDEO occurrence requires committed classification. */
@@ -547,6 +582,16 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             MediaDevProjectTimelineRuntime projectTimelineOwner, String renderPurposeRef,
             CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
             MediaRecorderFileNarrationAuthority narrationAuthority, boolean preserveLegacySources) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef,
+                captureReader, creditAuthority, narrationAuthority, preserveLegacySources, null);
+    }
+
+    private static OwnerResolved resolveOwner(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority, boolean preserveLegacySources,
+            String profileSelector) {
         Objects.requireNonNull(requestedRevision, "requestedRevision");
         Objects.requireNonNull(authenticated, "authenticated");
         MediaCanonicalRenderProjectSourceResolver.ProjectSourceSubset ownerSource;
@@ -560,6 +605,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         Revision revision = ownerSource.revision();
         TimelineSnapshot timeline = ownerSource.timelineSnapshot();
         final String workspaceId;
+        final String currentHeadRevisionId;
         try {
             var project = projectTimelineOwner.project(authenticated.tenantId(), authenticated.principalId(),
                     revision.projectId());
@@ -569,19 +615,28 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 throw failure("SOURCE_UNAVAILABLE", "the exact current project workspace is unavailable");
             }
             workspaceId = project.workspaceId();
+            currentHeadRevisionId = project.headRevisionId();
         } catch (RuntimeException unavailable) {
             throw new ResolutionFailure("SOURCE_UNAVAILABLE",
                     "the exact current project workspace could not be resolved", unavailable);
         }
-        DevRenderProfile profile = resolveProfile(revision, authenticated);
-        Projection projection = projectTimeline(revision, timeline, authenticated.tenantId());
+        boolean j18Profile = J18_PROFILE_ID.equals(profileSelector);
+        if (profileSelector != null && !j18Profile && !PROFILE_ID.equals(profileSelector)) {
+            throw failure("PROFILE_UNAVAILABLE", "the requested immutable render profile is not source-defined");
+        }
+        if (j18Profile && !revision.revisionId().equals(currentHeadRevisionId)) {
+            throw failure("PLAN_UNAVAILABLE", "J18 requires the exact current committed project revision");
+        }
+        DevRenderProfile profile = resolveProfile(revision, authenticated, j18Profile);
+        Projection projection = projectTimeline(revision, timeline, authenticated.tenantId(), j18Profile);
+        if (j18Profile) compositionSpec(profile, projection.orderedRoleSources());
         boolean hasRecorderCapture = timeline.graph().clips().stream().anyMatch(clip ->
                 clip.videoSourceProvenance() != null
                         && clip.videoSourceProvenance().provenanceClass() == VideoProvenanceClass.RECORDER_CAPTURE);
         var captureBindings = captureReceiptBindings(timeline, projection, authenticated, renderPurposeRef,
                 preserveLegacySources && !hasRecorderCapture ? null : captureReader);
-        var creditBinding = registeredCreditBinding(projectTimelineOwner, authenticated, revision, timeline,
-                projection.creditSlate().clipId(), creditAuthority);
+        var creditBinding = j18Profile ? null : registeredCreditBinding(projectTimelineOwner, authenticated, revision,
+                timeline, projection.creditSlate().clipId(), creditAuthority);
         boolean hasFileNarration = timeline.graph().clips().stream().anyMatch(clip -> clip.fileNarrationSource() != null);
         var narrationBindings = registeredNarrationBindings(authenticated, workspaceId, revision, timeline, renderPurposeRef,
                 preserveLegacySources && !hasFileNarration ? null : narrationAuthority);
@@ -681,7 +736,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             RationalTime finalDuration,
             long finalDurationFrames) { }
 
-    private static Projection projectTimeline(Revision revision, TimelineSnapshot timeline, String tenantId) {
+    private static Projection projectTimeline(
+            Revision revision, TimelineSnapshot timeline, String tenantId, boolean j18Profile) {
+        if (j18Profile) return projectJ18Timeline(revision, timeline, tenantId);
         var graph = timeline.graph();
         if (graph.clips().isEmpty() || graph.clips().size() > MAX_CLIPS) {
             throw failure("UNSUPPORTED", "the exact timeline must contain between one and 256 render clips");
@@ -781,6 +838,88 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 creditSlate, finalEnd, durationFrames);
     }
 
+    private static Projection projectJ18Timeline(Revision revision, TimelineSnapshot timeline, String tenantId) {
+        var graph = timeline.graph();
+        if (graph.clips().isEmpty() || graph.clips().size() > MAX_CLIPS) {
+            throw failure("UNSUPPORTED", "the exact timeline must contain between one and 256 render clips");
+        }
+        Map<String, Track> tracks = new HashMap<>();
+        for (Track track : graph.tracks()) {
+            if (track.semanticRole() != null) {
+                throw failure("UNSUPPORTED", "J18 does not admit a dedicated CREDIT track");
+            }
+            tracks.put(track.trackId(), track);
+        }
+        List<RoleBoundSource> roleSources = new ArrayList<>();
+        List<RoleBoundSource> videoSources = new ArrayList<>();
+        List<RoleBoundSource> audioSources = new ArrayList<>();
+        List<RoleBoundSource> captionSources = new ArrayList<>();
+        List<RoleBoundSource> graphicSources = new ArrayList<>();
+        for (Clip clip : graph.clips()) {
+            Track track = tracks.get(clip.trackId());
+            if (track == null) throw failure("UNSUPPORTED", "timeline clip has no owner-resolved track");
+            if (clip.storyStart().clock() != Clock.STORY || clip.storyDuration().clock() != Clock.STORY) {
+                throw failure("UNSUPPORTED", "render clip story timing must use the exact STORY clock");
+            }
+            requireExactSourceDuration(clip);
+            RationalTime storyEnd;
+            try {
+                storyEnd = clip.storyEnd();
+            } catch (RuntimeException unrepresentable) {
+                throw new ResolutionFailure("UNSUPPORTED", "clip story end is not exactly representable", unrepresentable);
+            }
+            requireFrameBoundary(clip.storyStart(), J18_FPS);
+            requireFrameBoundary(storyEnd, J18_FPS);
+            RenderSourceArtifactVersionRef source = new RenderSourceArtifactVersionRef(
+                    revision.tenantId(), clip.source().artifactId(), clip.source().artifactVersionId());
+            if (!tenantId.equals(source.tenantId())) {
+                throw failure("SOURCE_NOT_FOUND_OR_NOT_VISIBLE", "timeline source version is outside the authenticated tenant");
+            }
+            SourceRole role = switch (track.kind()) {
+                case VIDEO -> SourceRole.CAPTURE;
+                case AUDIO -> SourceRole.NARRATION;
+                case CAPTION -> SourceRole.CAPTION;
+                case OVERLAY -> SourceRole.GRAPHIC;
+            };
+            RoleBoundSource bound = new RoleBoundSource(role, clip.clipId(), clip.sceneId(), clip.trackId(), source,
+                    clip.sourceIn(), clip.sourceOut(), clip.storyStart(), storyEnd);
+            roleSources.add(bound);
+            switch (role) {
+                case CAPTURE -> videoSources.add(bound);
+                case NARRATION -> audioSources.add(bound);
+                case CAPTION -> captionSources.add(bound);
+                case GRAPHIC -> graphicSources.add(bound);
+                case CREDIT -> throw new IllegalStateException("J18 cannot project a CREDIT source");
+            }
+        }
+        if (videoSources.isEmpty()) throw failure("UNSUPPORTED", "J18 requires at least one VIDEO source clip");
+        RationalTime finalEnd = videoSources.stream().map(RoleBoundSource::storyEnd)
+                .max(RationalTime::compareTo)
+                .orElseThrow(() -> failure("UNSUPPORTED", "VIDEO sequence has no final STORY endpoint"));
+        RationalTime maximumDuration = new RationalTime(MAX_DURATION_SECONDS, 1, 1, Clock.STORY);
+        if (finalEnd.compareTo(new RationalTime(0, 1, 1, Clock.STORY)) <= 0
+                || finalEnd.compareTo(maximumDuration) > 0) {
+            throw failure("UNSUPPORTED", "J18 VIDEO sequence duration must be within the 86400 second profile bound");
+        }
+        validateVideoSequence(videoSources, finalEnd);
+        validateNoOverlapByTrack(audioSources, "AUDIO source");
+        validateNoOverlap(captionSources, "CAPTION source");
+        if (audioSources.stream().anyMatch(source -> source.storyEnd().compareTo(finalEnd) > 0)
+                || captionSources.stream().anyMatch(source -> source.storyEnd().compareTo(finalEnd) > 0)
+                || graphicSources.stream().anyMatch(source -> source.storyEnd().compareTo(finalEnd) > 0)) {
+            throw failure("UNSUPPORTED", "AUDIO, CAPTION or OVERLAY intervals may not extend beyond finalPlanDuration");
+        }
+        long durationFrames = frameIndex(finalEnd, J18_FPS);
+        if (durationFrames > MAX_DURATION_SECONDS * J18_FPS) {
+            throw failure("UNSUPPORTED", "J18 final render exceeds the profile frame budget");
+        }
+        List<RenderSourceArtifactVersionRef> orderedRefs = roleSources.stream()
+                .map(RoleBoundSource::sourceVersion).toList();
+        List<RoleBoundSource> exactCaptionRefs = List.copyOf(captionSources);
+        return new Projection(List.copyOf(roleSources), orderedRefs, exactCaptionRefs,
+                null, finalEnd, durationFrames);
+    }
+
     private static List<Map<String, Object>> captureReceiptBindings(
             TimelineSnapshot timeline, Projection projection, AuthenticatedPrincipal reader, String renderPurposeRef,
             CurrentCaptureReceiptReader captureReader) {
@@ -851,19 +990,36 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         }
     }
 
+    private static void validateNoOverlapByTrack(List<RoleBoundSource> sources, String label) {
+        Map<String, List<RoleBoundSource>> byTrack = new LinkedHashMap<>();
+        for (RoleBoundSource source : sources) {
+            byTrack.computeIfAbsent(source.trackId(), ignored -> new ArrayList<>()).add(source);
+        }
+        byTrack.values().forEach(trackSources -> validateNoOverlap(trackSources, label));
+    }
+
     private static void requireFrameBoundary(RationalTime time) {
         if (time.clock() != Clock.STORY) throw failure("UNSUPPORTED", "render boundaries must use STORY time");
         frameIndex(time);
     }
 
+    private static void requireFrameBoundary(RationalTime time, int fps) {
+        if (time.clock() != Clock.STORY) throw failure("UNSUPPORTED", "render boundaries must use STORY time");
+        frameIndex(time, fps);
+    }
+
     private static long frameIndex(RationalTime time) {
+        return frameIndex(time, FPS);
+    }
+
+    private static long frameIndex(RationalTime time, int fps) {
         BigInteger numerator = BigInteger.valueOf(time.ticks())
                 .multiply(BigInteger.valueOf(time.rateDenominator()))
-                .multiply(BigInteger.valueOf(FPS));
+                .multiply(BigInteger.valueOf(fps));
         BigInteger denominator = BigInteger.valueOf(time.rateNumerator());
         BigInteger[] division = numerator.divideAndRemainder(denominator);
         if (division[1].signum() != 0) {
-            throw failure("UNSUPPORTED", "a STORY boundary is not exactly representable at CFR 30");
+            throw failure("UNSUPPORTED", "a STORY boundary is not exactly representable at CFR " + fps);
         }
         try {
             return division[0].longValueExact();
@@ -976,7 +1132,18 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         outputPolicy.put("companionArtifacts", profile.output().get("companionArtifacts"));
         outputPolicy.put("partialSuccessAllowed", false);
         outputPolicy.put("deliveryOptions", List.of());
-        outputPolicy.put("artifactRegistrationPolicy", profile.output().get("artifactRegistrationPolicy"));
+        if (profile.output().containsKey("companionArtifactPolicy")) {
+            outputPolicy.put("companionArtifactPolicy", profile.output().get("companionArtifactPolicy"));
+        }
+        if (profile.output().containsKey("companionArtifactPolicyRef")) {
+            outputPolicy.put("companionArtifactPolicyRef", profile.output().get("companionArtifactPolicyRef"));
+        }
+        if (profile.output().containsKey("artifactRegistrationPolicy")) {
+            outputPolicy.put("artifactRegistrationPolicy", profile.output().get("artifactRegistrationPolicy"));
+        }
+        if (profile.output().containsKey("artifactRegistrationPolicyRef")) {
+            outputPolicy.put("artifactRegistrationPolicyRef", profile.output().get("artifactRegistrationPolicyRef"));
+        }
         outputPolicy.put("finalDuration", rationalValue(projection.finalDuration()));
         outputPolicy.put("frameCount", projection.finalDurationFrames());
         outputPolicy.put("requiredCompanionArtifacts", companionValues);
@@ -1025,7 +1192,12 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         return Map.of("timelineId", graph.timelineId(), "scenes", scenes, "tracks", tracks, "clips", clips);
     }
 
-    private static DevRenderProfile resolveProfile(Revision revision, AuthenticatedPrincipal authenticated) {
+    private static DevRenderProfile resolveProfile(
+            Revision revision, AuthenticatedPrincipal authenticated, boolean j18Profile) {
+        return j18Profile ? resolveJ18Profile(revision, authenticated) : resolveRecorderV1Profile(revision, authenticated);
+    }
+
+    private static DevRenderProfile resolveRecorderV1Profile(Revision revision, AuthenticatedPrincipal authenticated) {
         if (!revision.tenantId().equals(authenticated.tenantId())) {
             throw failure("PROFILE_UNAVAILABLE", "render profile tenant does not match authenticated tenant");
         }
@@ -1066,37 +1238,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 "maxOutputBytes", MAX_OUTPUT_BYTES));
         configuration.put("licensingDecisionRef", "NOT_ESTABLISHED");
         configuration.put("outputSlotRefs", List.of(OUTPUT_SLOT));
-        Map<String, Object> classificationPolicy = Map.of(
-                "source", "host-resolved-exact-sourceSnapshot.artifactVersionRefs-and-their-persisted-artifact-classifications",
-                "sourceRefs", "every-exact-source-version-including-caption-and-credit-sources; preserve-snapshot-order-and-repeated-occurrences",
-                "floor", "INTERNAL",
-                "rule", "maximum-of-INTERNAL-and-every-exact-source-artifact-classification",
-                "classOrder", List.of("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"),
-                "publicRule", "PUBLIC-source-classification-is-below-the-INTERNAL-floor",
-                "unknownOrMissing", "reject",
-                "callerClassification", "never-authoritative; any-caller-value-must-equal-the-host-derived-classification-or-be-denied");
-        Map<String, Object> expiryPolicy = Map.of(
-                "anchor", "host-output-registration-time",
-                "rule", "minimum-of-registration-time-plus-30-days-every-exact-source-artifact-expiresAt-and-every-accepted-current-source-rights-decision-expiresAt",
-                "exactSourceRefs", "every-exact-sourceSnapshot.artifactVersionRef-including-caption-and-credit-sources",
-                "rightsRefs", "every-current-source-rights-decision-bound-to-the-exact-sourceSnapshot-version",
-                "storageRetention", "expiresAt-minus-host-output-registration-time",
-                "remainingLifetime", "must-be-strictly-positive-at-registration",
-                "callerExpiryOrRetention", "never-authoritative; any-caller-value-must-equal-the-host-derived-bound-or-be-denied");
-        Map<String, Object> registrationPolicy = Map.of(
-                "appliesTo", "single-required-playable-output-and-any-required-caption-WebVTT-companion",
-                "classification", classificationPolicy,
-                "expiresAt", expiryPolicy,
-                "cap", "30-days; reused-existing-development-artifact-retention-cap",
-                "failureCases", List.of(
-                        "missing-or-malformed-source-classification",
-                        "unknown-source-classification",
-                        "caller-classification-downgrade",
-                        "source-artifact-expired-at-registration",
-                        "source-rights-decision-expired-at-registration",
-                        "output-expiry-after-any-source-or-rights-expiry",
-                        "output-expiry-after-30-day-cap",
-                        "nonpositive-computed-retention"));
+        Map<String, Object> registrationPolicy = developmentArtifactRegistrationPolicy();
         Map<String, Object> output = Map.of(
                 "requiredOutputSlotCount", 1,
                 "requiredOutputKind", "final-playable-recording",
@@ -1115,6 +1257,228 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 PROFILE_ID, PROFILE_VERSION, profileVersionRef, configurationDigest);
         return new DevRenderProfile(version, identity, configurationCopy, output,
                 List.of(new OutputSlot(OUTPUT_SLOT, "final-playable-recording")));
+    }
+
+    private static DevRenderProfile resolveJ18Profile(Revision revision, AuthenticatedPrincipal authenticated) {
+        if (!revision.tenantId().equals(authenticated.tenantId())) {
+            throw failure("PROFILE_UNAVAILABLE", "render profile tenant does not match authenticated tenant");
+        }
+        Map<String, Object> identity = Map.of(
+                "tenantId", revision.tenantId(), "projectId", revision.projectId(),
+                "revisionId", revision.revisionId(), "profileId", J18_PROFILE_ID,
+                "profileVersion", J18_PROFILE_VERSION);
+        String profileVersionRef = PROFILE_OWNER + ":sha256:" + sha256Hex(
+                MediaJobRequestFingerprint.canonicalJson(identity).getBytes(StandardCharsets.UTF_8));
+        Map<String, Object> colorAdjustment = Map.of(
+                "order", "before-positioned-graphics-and-burned-captions",
+                "brightness", "0.05", "contrast", "1.0", "saturation", "1.0");
+        List<Map<String, Object>> audioClipGains = List.of(
+                Map.of("clipId", "aud-nar", "gainDb", "0.0"),
+                Map.of("clipId", "aud-mus", "gainDb", "-12.0"));
+        Map<String, Object> graphics = Map.of(
+                "ordering", "exact-profile-array-order-after-color-before-burned-captions",
+                "intervalSource", "exact-half-open-STORY-interval-of-the-same-overlay-clip-in-the-committed-timeline",
+                "layers", List.of(Map.of("clipId", "ov-1", "x", 20, "y", 100,
+                        "opacity", "1.0", "mediaType", "image/png")));
+        Map<String, Object> configuration = new LinkedHashMap<>();
+        configuration.put("resolution", Map.of("width", 640, "height", 360, "fit", "letterbox",
+                "crop", false, "stretch", false));
+        configuration.put("containerProfileRef", "MP4-faststart");
+        configuration.put("frameRateRational", Map.of("numerator", J18_FPS, "denominator", 1));
+        configuration.put("frameRateModeRef", "CFR");
+        configuration.put("aspectRatioRational", Map.of("numerator", 16, "denominator", 9));
+        configuration.put("timebaseRef", "exact-committed-TimelineSnapshot-STORY-rationals; require-every-video-overlay-and-caption-boundary-to-land-on-the-explicit-25fps-output-grid; map-source-presentation-timestamps-to-CFR25-using-fps-round-near-eof-round; source-frame-selection-does-not-change-STORY-boundaries-or-duration; never-round-or-retime-STORY-times");
+        configuration.put("durationPolicyRef", "exact-final-video-STORY-end; generated-black-gaps-are-forbidden; profile-never-extends-or-trims-the-committed-timeline");
+        configuration.put("codecProfileRef", "H.264-libx264-CRF-18-yuv420p-plus-AAC-128-kbps-48kHz-stereo");
+        configuration.put("colorSpace", "BT.709-limited-range-yuv420p");
+        configuration.put("audioMixProfileRef", "only-explicit-AUDIO-track-clips-enter-the-program-mix; embedded-video-audio-is-excluded; sample-exact-48kHz-stereo-mix; every-audio-clip-requires-one-explicit-gain-in-compositionSettings; true-peak-LIMIT-before-encoding");
+        configuration.put("captionTreatmentRef", "exact-registered-WebVTT-source-version; burn-caption-cues-and-mux-MP4-mov_text; require-one-exact-WebVTT-companion-iff-the-exact-plan-contains-one-or-more-CAPTION-source-clip-occurrences");
+        configuration.put("creditTreatmentRef", "this-profile-has-no-dedicated-credit-track; no-attribution-is-inferred; any-authored-graphic-remains-a-separately-versioned-overlay-source");
+        configuration.put("accessibilityProfile", "NOT_ASSESSED_BY_THIS_DEV_ONLY_CANDIDATE");
+        configuration.put("qualityThresholds", List.of());
+        configuration.put("maxOutputBytes", MAX_OUTPUT_BYTES);
+        configuration.put("resourceBudget", Map.of("maxDurationSeconds", MAX_DURATION_SECONDS,
+                "maxTotalSourceBytes", MAX_SOURCE_BYTES, "maxClips", MAX_CLIPS,
+                "maxStagingBytes", 1_073_741_824L, "maxOutputBytes", MAX_OUTPUT_BYTES,
+                "minimumFreeSpaceBytes", 1_073_741_824L));
+        configuration.put("licensingDecisionRef", "NOT_ESTABLISHED");
+        configuration.put("outputSlotRefs", List.of(OUTPUT_SLOT));
+        configuration.put("compositionSettings", Map.of(
+                "colorAdjustment", colorAdjustment,
+                "audioPeakPolicy", "LIMIT",
+                "truePeakCeilingDbtp", "-1.0",
+                "audioClipGains", audioClipGains,
+                "graphics", graphics));
+        Map<String, Object> configurationCopy = immutableMap(configuration);
+        String companionPolicyRef = ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml"
+                + "#derivedValueObjects/@id=media.recorder.value.render-profile.v1/"
+                + "j18MultitrackDevOnlyCandidate/output/companionArtifactPolicy";
+        Map<String, Object> companionPolicy = Map.of(
+                "owner", "existing-media.domain.artifact-version-and-media_processing_attempt_outputs-registration-owners",
+                "derivation", "Exactly one CAPTION_WEBVTT_SIDECAR iff the exact accepted plan contains one or more CAPTION source clip occurrences; otherwise none. Derive only from the accepted ordered plan and source snapshot, preserving repeated occurrences; do not use cue count.",
+                "entryFields", List.of("kind", "expectedOutputSlotRef", "exactOrderedCaptionSourceVersionRefs", "timingBinding"),
+                "expectedOutputSlotRef", "The same single required final-playable-recording slot; the companion is not a playable output slot.",
+                "exactOrderedCaptionSourceVersionRefs", "Exact CAPTION source occurrences in committed-plan and source-snapshot order, including repeats.",
+                "timingBinding", "Canonical digest of ordered caption cue text and exact rational STORY intervals; the independent probe binds both the MP4 mov_text track and WebVTT companion to this digest.",
+                "registration", "Exactly one immutable WebVTT artifact version with content digest and attempt-scoped registration receipt from the same successful LOCAL_RENDER attempt and fencing token.",
+                "outputVersionRefs", "Contains only the single playable MP4 artifact version; the companion is exposed only through the J18 terminal result.",
+                "missingOrExtra", "A missing required, unexpected, duplicate, or mismatched companion prevents COMPLETED finality.");
+        Map<String, Object> output = Map.of(
+                "requiredOutputSlotCount", 1,
+                "requiredOutputKind", "final-playable-recording",
+                "companionArtifactPolicyRef", companionPolicyRef,
+                "companionArtifactPolicy", companionPolicy,
+                "companionArtifacts", "exactly-one-caption-WebVTT-companion-iff-the-exact-plan-contains-one-or-more-CAPTION-source-clip-occurrences;companion-is-not-a-playable-slot-or-outputVersionRef",
+                "partialSuccessAllowed", false,
+                "deliveryOptions", List.of(),
+                "artifactRegistrationPolicy", developmentArtifactRegistrationPolicy(),
+                "artifactRegistrationPolicyRef", ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml"
+                        + "#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate/output/artifactRegistrationPolicy");
+        String configurationDigest = prefixedDigest(MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "identity", identity, "configuration", configurationCopy, "output", output)));
+        RenderProfileVersionRef version = new RenderProfileVersionRef(
+                J18_PROFILE_ID, J18_PROFILE_VERSION, profileVersionRef, configurationDigest);
+        return new DevRenderProfile(version, identity, configurationCopy, output,
+                List.of(new OutputSlot(OUTPUT_SLOT, "final-playable-recording")));
+    }
+
+    static Map<String, Object> developmentArtifactRegistrationPolicy() {
+        Map<String, Object> classificationPolicy = Map.of(
+                "source", "host-resolved-exact-sourceSnapshot.artifactVersionRefs-and-their-persisted-artifact-classifications",
+                "sourceRefs", "every-exact-source-version-including-caption-and-credit-sources; preserve-snapshot-order-and-repeated-occurrences",
+                "floor", "INTERNAL",
+                "rule", "maximum-of-INTERNAL-and-every-exact-source-artifact-classification",
+                "classOrder", List.of("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"),
+                "publicRule", "PUBLIC-source-classification-is-below-the-INTERNAL-floor",
+                "unknownOrMissing", "reject",
+                "callerClassification", "never-authoritative; any-caller-value-must-equal-the-host-derived-classification-or-be-denied");
+        Map<String, Object> expiryPolicy = Map.of(
+                "anchor", "host-output-registration-time",
+                "rule", "minimum-of-registration-time-plus-30-days-every-exact-source-artifact-expiresAt-and-every-accepted-current-source-rights-decision-expiresAt",
+                "exactSourceRefs", "every-exact-sourceSnapshot.artifactVersionRef-including-caption-and-credit-sources",
+                "rightsRefs", "every-current-source-rights-decision-bound-to-the-exact-sourceSnapshot-version",
+                "storageRetention", "expiresAt-minus-host-output-registration-time",
+                "remainingLifetime", "must-be-strictly-positive-at-registration",
+                "callerExpiryOrRetention", "never-authoritative; any-caller-value-must-equal-the-host-derived-bound-or-be-denied");
+        return Map.of(
+                "appliesTo", "single-required-playable-output-and-any-required-caption-WebVTT-companion",
+                "classification", classificationPolicy,
+                "expiresAt", expiryPolicy,
+                "cap", "30-days; reused-existing-development-artifact-retention-cap",
+                "failureCases", List.of(
+                        "missing-or-malformed-source-classification",
+                        "unknown-source-classification",
+                        "caller-classification-downgrade",
+                        "source-artifact-expired-at-registration",
+                        "source-rights-decision-expired-at-registration",
+                        "output-expiry-after-any-source-or-rights-expiry",
+                        "output-expiry-after-30-day-cap",
+                        "nonpositive-computed-retention"));
+    }
+
+    static MediaDevCompositePlan.Spec compositionSpec(
+            DevRenderProfile profile, List<RoleBoundSource> orderedRoleSources) {
+        if (!J18_PROFILE_ID.equals(profile.version().profileRef())) return null;
+        Map<String, Object> settings = object(profile.configuration().get("compositionSettings"),
+                "J18 compositionSettings");
+        Map<String, Object> color = object(settings.get("colorAdjustment"), "J18 colorAdjustment");
+        Map<String, Object> graphics = object(settings.get("graphics"), "J18 graphics");
+        if (!"before-positioned-graphics-and-burned-captions".equals(color.get("order"))
+                || !"exact-profile-array-order-after-color-before-burned-captions".equals(graphics.get("ordering"))
+                || !"exact-half-open-STORY-interval-of-the-same-overlay-clip-in-the-committed-timeline"
+                        .equals(graphics.get("intervalSource"))) {
+            throw failure("PROFILE_UNAVAILABLE", "J18 composition order or exact overlay interval source is unsupported");
+        }
+        List<MediaDevCompositePlan.Gain> gains = new ArrayList<>();
+        Object gainRows = settings.get("audioClipGains");
+        if (!(gainRows instanceof List<?> gainList)) {
+            throw failure("PROFILE_UNAVAILABLE", "J18 requires an explicit audioClipGains list");
+        }
+        for (Object row : gainList) {
+            Map<String, Object> value = object(row, "J18 audio gain");
+            gains.add(new MediaDevCompositePlan.Gain(text(value.get("clipId"), "audioClipGains.clipId"),
+                    decimal(value.get("gainDb"), "audioClipGains.gainDb")));
+        }
+        List<MediaDevCompositePlan.Overlay> overlays = new ArrayList<>();
+        Object layers = graphics.get("layers");
+        if (!(layers instanceof List<?> layerList)) {
+            throw failure("PROFILE_UNAVAILABLE", "J18 requires an explicit graphics.layers list");
+        }
+        for (Object row : layerList) {
+            Map<String, Object> value = object(row, "J18 graphic layer");
+            if (!"image/png".equals(value.get("mediaType"))) {
+                throw failure("PROFILE_UNAVAILABLE", "J18 positioned graphics must name image/png sources");
+            }
+            overlays.add(new MediaDevCompositePlan.Overlay(
+                    text(value.get("clipId"), "graphics.layers.clipId"),
+                    integer(value.get("x"), "graphics.layers.x"), integer(value.get("y"), "graphics.layers.y"),
+                    decimal(value.get("opacity"), "graphics.layers.opacity")));
+        }
+        validateJ18CompositionControls(gains, overlays, orderedRoleSources);
+        if (!"LIMIT".equals(settings.get("audioPeakPolicy"))) {
+            throw failure("PROFILE_UNAVAILABLE", "J18 requires the explicit LIMIT audio peak policy");
+        }
+        Map<String, Object> resolution = object(profile.configuration().get("resolution"), "J18 resolution");
+        if (!Integer.valueOf(640).equals(resolution.get("width"))
+                || !Integer.valueOf(360).equals(resolution.get("height"))
+                || !"letterbox".equals(resolution.get("fit"))
+                || !Boolean.FALSE.equals(resolution.get("crop"))
+                || !Boolean.FALSE.equals(resolution.get("stretch"))) {
+            throw failure("PROFILE_UNAVAILABLE", "J18 requires the exact 640x360 letterbox geometry");
+        }
+        return new MediaDevCompositePlan.Spec(640, 360, J18_FPS,
+                MediaDevCompositePlan.GapPolicy.REFUSE, MediaDevCompositePlan.CaptionMode.BOTH,
+                new MediaDevCompositePlan.Color(decimal(color.get("brightness"), "colorAdjustment.brightness"),
+                        decimal(color.get("contrast"), "colorAdjustment.contrast"),
+                        decimal(color.get("saturation"), "colorAdjustment.saturation")),
+                overlays, gains, MediaDevCompositePlan.AudioPeakPolicy.LIMIT,
+                decimal(settings.get("truePeakCeilingDbtp"), "truePeakCeilingDbtp"));
+    }
+
+    static void validateJ18CompositionControls(
+            List<MediaDevCompositePlan.Gain> gains,
+            List<MediaDevCompositePlan.Overlay> overlays,
+            List<RoleBoundSource> orderedRoleSources) {
+        java.util.Set<String> audioIds = orderedRoleSources.stream()
+                .filter(source -> source.role() == SourceRole.NARRATION)
+                .map(RoleBoundSource::clipId).collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        java.util.Set<String> graphicIds = orderedRoleSources.stream()
+                .filter(source -> source.role() == SourceRole.GRAPHIC)
+                .map(RoleBoundSource::clipId).collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        validateControlIds(gains.stream().map(MediaDevCompositePlan.Gain::clipId).toList(), audioIds,
+                "audioClipGains", "AUDIO clip");
+        validateControlIds(overlays.stream().map(MediaDevCompositePlan.Overlay::clipId).toList(), graphicIds,
+                "graphics.layers", "OVERLAY clip");
+    }
+
+    private static void validateControlIds(List<String> selected, java.util.Set<String> expected,
+            String field, String label) {
+        java.util.Set<String> unique = new java.util.LinkedHashSet<>();
+        for (String id : selected) {
+            if (!expected.contains(id)) throw failure("PROFILE_UNAVAILABLE",
+                    field + " references an unknown " + label + " clip " + id);
+            if (!unique.add(id)) throw failure("PROFILE_UNAVAILABLE",
+                    field + " contains duplicate controls for " + label + " " + id);
+        }
+        if (!unique.equals(expected)) {
+            java.util.Set<String> missing = new java.util.LinkedHashSet<>(expected);
+            missing.removeAll(unique);
+            throw failure("PROFILE_UNAVAILABLE", field + " must control every " + label + "; missing " + missing);
+        }
+    }
+
+    private static double decimal(Object value, String field) {
+        if (value instanceof Number number) return number.doubleValue();
+        if (value instanceof String text) {
+            try { return Double.parseDouble(text); }
+            catch (NumberFormatException invalid) { throw failure("PROFILE_UNAVAILABLE", field + " is not a decimal"); }
+        }
+        throw failure("PROFILE_UNAVAILABLE", field + " is not a decimal");
+    }
+
+    private static int integer(Object value, String field) {
+        if (value instanceof Integer integer) return integer;
+        throw failure("PROFILE_UNAVAILABLE", field + " is not an integer");
     }
 
     private static String snapshotId(

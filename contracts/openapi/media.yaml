@@ -2507,13 +2507,19 @@ components:
             properties:
               job:
                 properties:
-                  result: { $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection" }
+                  result:
+                    oneOf:
+                      - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                      - $ref: "#/components/schemas/MediaCanonicalInspectJobJ18MultitrackResultProjection"
           else:
             properties:
               job:
                 properties:
                   result:
-                    not: { $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection" }
+                    not:
+                      anyOf:
+                        - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                        - $ref: "#/components/schemas/MediaCanonicalInspectJobJ18MultitrackResultProjection"
       x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/oneOf/OBSERVED
     MediaCanonicalInspectJobUnavailable:
       type: object
@@ -2579,6 +2585,7 @@ components:
               result:
                 oneOf:
                   - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                  - $ref: "#/components/schemas/MediaCanonicalInspectJobJ18MultitrackResultProjection"
                   - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
                   - $ref: "#/components/schemas/MediaCanonicalInspectJobResultNotPresent"
         - if:
@@ -2595,6 +2602,7 @@ components:
                 not:
                   anyOf:
                     - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                    - $ref: "#/components/schemas/MediaCanonicalInspectJobJ18MultitrackResultProjection"
                     - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
     MediaCanonicalInspectJobResult:
       oneOf:
@@ -2617,6 +2625,7 @@ components:
         - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
         - $ref: "#/components/schemas/MediaCanonicalInspectJobResultNotPresent"
         - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobJ18MultitrackResultProjection"
       x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/OBSERVED/job/result
     MediaCanonicalInspectJobRenderResultWithheld:
       type: object
@@ -2813,6 +2822,168 @@ components:
                           artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
                           versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
           x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/OBSERVED/job/result/recorderRenderResult
+    MediaCanonicalInspectJobJ18MultitrackResultProjection:
+      type: object
+      additionalProperties: false
+      required: [outputVersionRefs, j18MultitrackRenderResult]
+      properties:
+        outputVersionRefs:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+        j18MultitrackRenderResult:
+          $ref: "#/components/schemas/MediaJ18MultitrackRenderResult"
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
+    MediaJ18MultitrackRenderResult:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, projectRevisionRef, timelineRef, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef, companionArtifacts]
+      properties:
+        schemaVersion: { const: media.render-result-contract.j18-multitrack-master.v1 }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', minLength: 1, maxLength: 128 }
+        requestFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+        logicalJobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', minLength: 1, maxLength: 128 }
+        jobRevisionRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, jobId, revision]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            jobId: { type: string, minLength: 1, maxLength: 128 }
+            revision: { type: integer, minimum: 1 }
+        sourceSnapshotId: { type: string, minLength: 1, maxLength: 256 }
+        sourceSnapshotDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        exactSourceVersionRefs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: object
+            additionalProperties: false
+            required: [tenantId, artifactId, versionId]
+            properties:
+              tenantId: { type: string, minLength: 1, maxLength: 128 }
+              artifactId: { type: string, minLength: 1, maxLength: 128 }
+              versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+        projectRevisionRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, projectId, revisionId]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            projectId: { type: string, minLength: 1, maxLength: 128 }
+            revisionId: { type: string, minLength: 1, maxLength: 128 }
+        timelineRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, projectId, timelineId, semanticVersionId]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            projectId: { type: string, minLength: 1, maxLength: 128 }
+            timelineId: { type: string, minLength: 1, maxLength: 128 }
+            semanticVersionId: { type: string, minLength: 1, maxLength: 128 }
+        resolvedPlanRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, planId]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            planId: { type: string, minLength: 1, maxLength: 128 }
+        resolvedPlanVersionRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, planId, fingerprint]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            planId: { type: string, minLength: 1, maxLength: 128 }
+            fingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        renderProfileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+        renderProfileVersionRef:
+          type: object
+          additionalProperties: false
+          required: [profileRef, profileVersion, profileVersionRef, configurationDigest]
+          properties:
+            profileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+            profileVersion: { type: string, minLength: 1, maxLength: 128 }
+            profileVersionRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 512 }
+            configurationDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+        artifactVersionRef:
+          type: object
+          additionalProperties: false
+          required: [tenantId, artifactId, versionId]
+          properties:
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            artifactId: { type: string, minLength: 1, maxLength: 128 }
+            versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+        contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        registrationReceiptRef:
+          type: object
+          additionalProperties: false
+          required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+          properties:
+            owner: { const: media_processing_attempt_outputs }
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            jobId: { type: string, minLength: 1, maxLength: 128 }
+            attemptNumber: { type: integer, minimum: 1 }
+            artifactVersionRef: { $ref: "#/components/schemas/MediaJ18MultitrackRenderResult/properties/artifactVersionRef" }
+        decoderProbeEvidenceRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+        purposeBinding:
+          type: object
+          additionalProperties: false
+          required: [purpose, purposeRef]
+          properties:
+            purpose: { type: string, minLength: 1, maxLength: 240 }
+            purposeRef: { type: string, minLength: 1, maxLength: 256 }
+        sourceRightsDecisionRefs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: object
+            additionalProperties: false
+            required: [authorityId, decisionId, exactSourceArtifactVersionRef, purpose, verifiedAt, expiresAt, revocationEpoch]
+            properties:
+              authorityId: { type: string, minLength: 1, maxLength: 128 }
+              decisionId: { type: string, minLength: 1, maxLength: 128 }
+              exactSourceArtifactVersionRef: { $ref: "#/components/schemas/MediaJ18MultitrackRenderResult/properties/exactSourceVersionRefs/items" }
+              purpose: { type: string, minLength: 1, maxLength: 240 }
+              verifiedAt: { type: string, format: date-time }
+              expiresAt: { type: string, format: date-time }
+              revocationEpoch: { type: integer, minimum: 0 }
+        resultAuthorityRef:
+          type: object
+          additionalProperties: false
+          required: [owner, tenantId, jobId, revision, attemptNumber, fencingToken]
+          properties:
+            owner: { const: media_processing_jobs }
+            tenantId: { type: string, minLength: 1, maxLength: 128 }
+            jobId: { type: string, minLength: 1, maxLength: 128 }
+            revision: { type: integer, minimum: 1 }
+            attemptNumber: { type: integer, minimum: 1 }
+            fencingToken: { type: integer, minimum: 1 }
+        companionArtifacts:
+          type: array
+          maxItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, expectedOutputSlotRef, tenantId, artifactVersionRef, contentDigest, exactCaptionSourceVersionRefs, captionCueTimingDigest, registrationReceiptRef]
+            properties:
+              kind: { const: CAPTION_WEBVTT_SIDECAR }
+              expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+              tenantId: { type: string, minLength: 1, maxLength: 128 }
+              artifactVersionRef: { $ref: "#/components/schemas/MediaJ18MultitrackRenderResult/properties/artifactVersionRef" }
+              contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+              exactCaptionSourceVersionRefs:
+                type: array
+                minItems: 1
+                maxItems: 256
+                items: { $ref: "#/components/schemas/MediaJ18MultitrackRenderResult/properties/exactSourceVersionRefs/items" }
+              captionCueTimingDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+              registrationReceiptRef: { $ref: "#/components/schemas/MediaJ18MultitrackRenderResult/properties/registrationReceiptRef" }
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/$defs/j18MultitrackRenderResult
     MediaCanonicalInspectJobReadObservation:
       type: object
       additionalProperties: false

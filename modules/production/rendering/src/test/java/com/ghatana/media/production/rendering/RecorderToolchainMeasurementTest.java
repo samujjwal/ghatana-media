@@ -51,14 +51,29 @@ class RecorderToolchainMeasurementTest {
         assertThatThrownBy(() -> measurement.observe(PROFILE, true, false)).isInstanceOf(IOException.class);
     }
 
+    @Test
+    void refusesFfmpegWithoutZscaleFilter() throws Exception {
+        Path ffmpeg = executable("ffmpeg", true, false, "");
+        Path ffprobe = executable("ffprobe", true, true, "");
+
+        assertThatThrownBy(() -> measurement(ffmpeg, ffprobe).observe(PROFILE, true, true))
+                .isInstanceOf(IOException.class)
+                .hasMessage("ffmpeg is missing a required recorder capability");
+    }
+
     private RecorderToolchainMeasurement measurement(Path ffmpeg, Path ffprobe) {
         return new RecorderToolchainMeasurement(ffmpeg, ffprobe, workingDirectory, Map.of(), Duration.ofSeconds(2));
     }
 
     private Path executable(String name, boolean captions, String trailingComment) throws IOException {
+        return executable(name, captions, true, trailingComment);
+    }
+
+    private Path executable(String name, boolean captions, boolean zscale, String trailingComment) throws IOException {
         Path path = workingDirectory.resolve(name);
         String codec = "ffmpeg".equals(name) ? "libx264" : "h264";
         String subtitle = captions ? "S..... mov_text subtitle" : "";
+        String filter = zscale ? ".S zscale V->V Apply resizing, colorspace and bit depth conversion" : "";
         Files.writeString(path, """
                 #!/bin/sh
                 case "$1 $2" in
@@ -67,10 +82,11 @@ class RecorderToolchainMeasurementTest {
                     printf '%%s\\n' 'V..... %s video' 'A..... aac audio' '%s';;
                   '-hide_banner -muxers') printf ' E  mp4 MP4\\n';;
                   '-hide_banner -demuxers') printf ' D  mov,mp4,m4a QuickTime\\n';;
+                  '-hide_banner -filters') printf '%%s\\n' '%s';;
                   *) exit 1;;
                 esac
                 %s
-                """.formatted(name, codec, subtitle, trailingComment));
+                """.formatted(name, codec, subtitle, filter, trailingComment));
         assertThat(path.toFile().setExecutable(true, true)).isTrue();
         return path;
     }

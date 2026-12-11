@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,6 +45,12 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     MediaDevIssuerHeadlessAuthFixture(
             PostgreSQLContainer<?> postgres, Path workDirectory, String run, String tenant, String subject)
             throws Exception {
+        this(postgres, workDirectory, run, tenant, subject, Set.of());
+    }
+
+    MediaDevIssuerHeadlessAuthFixture(
+            PostgreSQLContainer<?> postgres, Path workDirectory, String run, String tenant, String subject,
+            Set<String> additionalMembershipScopes) throws Exception {
         this.postgres = postgres;
         this.tenant = tenant;
         this.subject = subject;
@@ -61,12 +68,14 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
             String authJdbcUrl = schemaJdbcUrl(authSchema);
             MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, postgres.getUsername(), postgres.getPassword());
             Instant membershipNow = Instant.now();
+            Set<String> membershipScopes = new LinkedHashSet<>(JOURNEY_MEMBERSHIP_SCOPES);
+            membershipScopes.addAll(additionalMembershipScopes);
             MediaSharedAuthGatewayFixture.insertMembershipRevision(
                     authJdbcUrl, postgres.getUsername(), postgres.getPassword(), tenant, principal, workspace,
                     UUID.nameUUIDFromBytes(("media-dev-headless-membership-" + run)
                             .getBytes(StandardCharsets.UTF_8)).toString(),
                     1, "ACTIVE", membershipNow.minusSeconds(1),
-                    membershipNow.plusSeconds(3600), null, JOURNEY_MEMBERSHIP_SCOPES);
+                    membershipNow.plusSeconds(3600), null, membershipScopes);
             authGateway = MediaSharedAuthGatewayFixture.start(workDirectory, authJdbcUrl,
                     postgres.getUsername(), postgres.getPassword(), MediaDevProjectTimelineRestartIT.freePort(),
                     issuer, jwksUri, "ghatana-media", "workspace-membership");
@@ -111,6 +120,8 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     }
 
     void configure(Map<String, String> environment) {
+        environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
+        environment.remove("MEDIA_DEV_JWT_HMAC_SECRET");
         environment.put("MEDIA_OIDC_ISSUER", issuer);
         environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
         environment.put("MEDIA_OIDC_JWKS_URI", "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks");

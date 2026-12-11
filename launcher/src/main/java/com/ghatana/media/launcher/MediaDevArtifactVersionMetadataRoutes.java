@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.sun.net.httpserver.HttpExchange;
 
@@ -79,6 +80,16 @@ final class MediaDevArtifactVersionMetadataRoutes {
             return;
         }
         if (artifact == null) {
+            out.error(exchange, 404, "NOT_FOUND_IN_CALLER_SCOPE", NOT_FOUND_MESSAGE, Map.of());
+            return;
+        }
+
+        // Canonical J18 outputs are disclosed only while their exact published result remains readable under
+        // current source rights. Legacy recorder metadata keeps its existing publication-only behavior.
+        if (MediaRuntime.isRecorderOutput(artifact)
+                && MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
+                        .equals(artifact.metadata().get("renderProfileRef"))
+                && !runtime.recorderOutputReadable(artifact, MediaSecurityFilter.authenticatedPrincipal(exchange))) {
             out.error(exchange, 404, "NOT_FOUND_IN_CALLER_SCOPE", NOT_FOUND_MESSAGE, Map.of());
             return;
         }

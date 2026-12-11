@@ -42,6 +42,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaAttemptId;
 import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionArtifactFinalizationEvidence;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionArtifactResult;
@@ -87,6 +88,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Repository
  */
 public final class PostgresqlMediaJobStore implements MediaJobStore {
+    private static final String LEGACY_REQUEST_IDENTITY_SCOPE = "TENANT_REQUEST";
+    private static final String CANONICAL_RENDER_REQUEST_IDENTITY_SCOPE = "TENANT_PRINCIPAL";
+    private static final int REQUEST_IDENTITY_VERSION = 1;
     private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
     private static final String UNKNOWN_RENDER_RECONCILIATION_OWNER_PREFIX = "media-recorder-render-reconcile-";
     private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
@@ -389,11 +393,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                 connection, persistable, acceptedEvent, creativeSnapshot);
                     }
                 }
-                ProcessingJob existing = byRequest(connection, persistable.tenantId(), persistable.requestId(), true);
+                ProcessingJob existing = byRequest(connection, persistable, true);
                 if (existing != null) {
                     verifyWorkspaceReplay(connection, existing, workspaceId);
                     verifyRequestIdentity(existing, persistable,
-                            submissionDigest(connection, persistable.tenantId(), persistable.requestId()), submissionDigest);
+                            submissionDigest(connection, persistable), submissionDigest);
                     verifySttRequestSnapshot(connection, persistable, sttSnapshot);
                     verifyMmOperationSnapshot(connection, persistable, mmSnapshot);
                     verifyRenderSubmissionSnapshot(connection, persistable, renderSnapshot);
@@ -411,8 +415,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                 + "(tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,"
                                 + "started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
                                 + "submission_digest,request_fingerprint,stt_request_snapshot,mm_operation_snapshot,"
-                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot,transcode_submission_snapshot,lease_token,workspace_id,creative_operation_snapshot) "
-                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot,transcode_submission_snapshot,lease_token,workspace_id,creative_operation_snapshot,"
+                                + "request_identity_scope,request_identity_version,request_identity_principal_id) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     bind(statement, persistable);
                     statement.setString(16, submissionDigest.isBlank()
                             ? persistable.requestFingerprint() : submissionDigest);
@@ -430,12 +435,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     statement.setLong(24, reservation == null ? 0 : FIRST_TRANSCODE_RESERVATION_FENCE);
                     statement.setString(25, workspaceId);
                     statement.setString(26, encodeCreativeOperationSnapshot(creativeSnapshot));
+                    bindRequestIdentity(statement, 27, persistable);
                     statement.executeUpdate();
                 }
                 if (reservation != null) insertTranscodeReservation(connection, persistable, reservation);
                 PostgresqlMediaOutboxPublicationSource.append(connection,
                         new PostgresqlMediaOutboxPublicationSource.MediaLifecycleEventRow(
-                                stableEventId("media.job.accepted", persistable.tenantId(), persistable.requestId()),
+                                acceptedJobEventId(persistable),
                                 persistable.tenantId(), persistable.principalId(), "MEDIA_JOB_ACCEPTED",
                                 jobLifecyclePayload(persistable, false),
                                 persistable.createdAt(), persistable.requestId()), state);
@@ -448,7 +454,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             } catch (RuntimeException | SQLException failure) {
                 rollback(connection, failure);
                 if (failure instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
-                    ProcessingJob existing = findByRequestInternal(persistable.tenantId(), persistable.requestId());
+                    ProcessingJob existing = findByRequestInternal(persistable);
                     if (existing != null) {
                         try (Connection readback = state.connection()) {
                             verifyWorkspaceReplay(readback, existing, workspaceId);
@@ -456,7 +462,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                             throw databaseFailure("verify replayed Media job workspace", unreadable);
                         }
                         verifyRequestIdentity(existing, persistable,
-                                findSubmissionDigest(persistable.tenantId(), persistable.requestId()), submissionDigest);
+                                findSubmissionDigest(persistable), submissionDigest);
                         verifySttRequestSnapshot(persistable, sttSnapshot);
                         verifyMmOperationSnapshot(persistable, mmSnapshot);
                         verifyRenderSubmissionSnapshot(persistable, renderSnapshot);
@@ -778,17 +784,51 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,completed_at,"
                              + "result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
-                             + "canonical_target_operation_ref,canonical_target_operation_version "
+                             + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot "
                              + "FROM media_processing_jobs "
                              + "WHERE tenant_id=? AND job_id=?")) {
             statement.setString(1, tenantId);
             statement.setString(2, jobId);
             try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? Optional.of(read(tenantId, jobId, result)) : Optional.empty();
+                if (!result.next()) return Optional.empty();
+                return Optional.of(withholdUnverifiedJ18Projection(
+                        read(tenantId, jobId, result), result.getString("render_submission_snapshot")));
             }
         } catch (SQLException failure) {
             throw databaseFailure("find Media job", failure);
         }
+    }
+
+    /** Generic job reads never disclose J18 output projections; callers use the typed verifier/readback API. */
+    private ProcessingJob withholdUnverifiedJ18Projection(ProcessingJob job, String acceptedSnapshotJson) {
+        if (job.result().isEmpty()) return job;
+        boolean j18 = job.result().containsKey("j18MultitrackRenderResult");
+        if (job.jobType() == JobType.RENDER
+                && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
+            try {
+                RenderSubmissionSnapshot snapshot = decodeRenderSubmissionSnapshot(acceptedSnapshotJson);
+                j18 |= snapshot == null || MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
+                        .equals(snapshot.renderProfile().profileRef());
+            } catch (RuntimeException malformedSnapshot) {
+                j18 = true;
+            }
+        }
+        if (!j18) return job;
+        Map<String, Object> safeControlResult = new java.util.LinkedHashMap<>();
+        Object cancellation = job.result().get("cancellationRequest");
+        if (cancellation instanceof Map<?, ?> cancellationRequest) {
+            Map<String, Object> safeCancellationRequest = new java.util.LinkedHashMap<>();
+            cancellationRequest.forEach((key, value) -> {
+                if (key instanceof String name) safeCancellationRequest.put(name, value);
+            });
+            if (!safeCancellationRequest.isEmpty()) {
+                safeControlResult.put("cancellationRequest", Map.copyOf(safeCancellationRequest));
+            }
+        }
+        return new ProcessingJob(job.jobId(), job.requestId(), job.tenantId(), job.principalId(), job.artifactId(),
+                job.jobType(), job.providerId(), job.status(), job.createdAt(), job.startedAt(), job.completedAt(),
+                Map.copyOf(safeControlResult), job.failureCode(), job.version(), job.expectedArtifactVersion(), job.requestFingerprint(),
+                job.canonicalTargetOperationRef(), job.canonicalTargetOperationVersion());
     }
 
     @Override
@@ -844,13 +884,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                      "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
                              + "completed_at,result_json,failure_code,version,expected_artifact_version,"
                              + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
-                             + "canonical_target_operation_ref,canonical_target_operation_version "
+                             + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot "
                 + "FROM media_processing_jobs "
                              + "WHERE tenant_id=? ORDER BY created_at DESC,job_id LIMIT ?")) {
             statement.setString(1, tenantId);
             statement.setInt(2, limit);
             try (ResultSet result = statement.executeQuery()) {
-                while (result.next()) values.add(read(tenantId, result.getString("job_id"), result));
+                while (result.next()) values.add(withholdUnverifiedJ18Projection(
+                        read(tenantId, result.getString("job_id"), result),
+                        result.getString("render_submission_snapshot")));
             }
             return List.copyOf(values);
         } catch (SQLException failure) {
@@ -909,14 +951,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
                                 + "completed_at,result_json,failure_code,version,expected_artifact_version,"
                                 + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
-                                + "canonical_target_operation_ref,canonical_target_operation_version "
+                                + "canonical_target_operation_ref,canonical_target_operation_version,"
+                                + "render_submission_snapshot "
                                 + "FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? "
                                 + "ORDER BY created_at DESC,job_id LIMIT ?")) {
                     statement.setString(1, tenantId);
                     statement.setString(2, principalId);
                     statement.setInt(3, limit);
                     try (ResultSet result = statement.executeQuery()) {
-                        while (result.next()) values.add(read(tenantId, result.getString("job_id"), result));
+                        while (result.next()) values.add(withholdUnverifiedJ18Projection(
+                                read(tenantId, result.getString("job_id"), result),
+                                result.getString("render_submission_snapshot")));
                     }
                 }
                 connection.commit();
@@ -2250,140 +2295,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         evidence.validateAgainst(expected, attempt, lease, snapshot, now);
         long terminalVersion = expected.version() + 1;
         RecorderRenderResult result = recorderRenderResult(expected, attempt, snapshot, evidence, terminalVersion);
-        if (!lifecycleEvent.eventType().equals("media.job.completed")
-                || !lifecycleEvent.tenantId().equals(expected.tenantId())
-                || !lifecycleEvent.aggregateId().equals(expected.jobId())
-                || lifecycleEvent.aggregateVersion() != terminalVersion
-                || !Set.of("job", "processing-job").contains(lifecycleEvent.aggregateType())) {
-            throw new IllegalArgumentException("recorder completion event does not match the exact job revision");
-        }
-
-        Map<String, Object> persistedResult = new java.util.LinkedHashMap<>();
-        persistedResult.put("outputVersionRefs", List.of(evidence.artifactVersionRef().canonicalRef()));
-        persistedResult.put("recorderRenderResult", result.toPdpV2JsonValue());
-        ProcessingJob terminal = new ProcessingJob(expected.jobId(), expected.requestId(), expected.tenantId(),
-                expected.principalId(), null, JobType.RENDER, null, JobStatus.COMPLETED,
-                expected.createdAt(), expected.startedAt(), now, persistedResult, "", terminalVersion,
-                expected.expectedArtifactVersion(), expected.requestFingerprint(),
-                expected.canonicalTargetOperationRef(), expected.canonicalTargetOperationVersion());
-        ProcessingJob persistable = sanitizeForPersistence(terminal);
-        String resultJson = json(persistable.result());
-        String attemptResultJson = json(result);
-        String resultDigest = sha256(attemptResultJson);
-        String provenanceJson = json(Map.of(
-                "executionKind", AttemptExecutionKind.LOCAL_RENDER.name(),
-                "requestFingerprint", attempt.requestFingerprint(),
-                "sourceSnapshotDigest", snapshot.sourceSnapshot().snapshotDigest(),
-                "resultDigest", resultDigest));
-        String observationJson = json(Map.of(
-                "decoderProbeEvidence", evidence.decoderProbeEvidence(),
-                "currentRightsReadback", evidence.currentRightsReadback()));
-        long committedAt = System.currentTimeMillis();
-
-        try (Connection connection = state.connection()) {
-            connection.setAutoCommit(false);
-            try {
-                RecorderRenderFinalizationFence finalizationFence = verifyRecorderRenderFinalizationFence(
-                        connection, expected, attempt, lease, snapshot);
-                Instant leaseExpiresAt = finalizationFence.leaseExpiresAt();
-                Instant renderDeadline = finalizationFence.renderDeadline();
-                Timestamp databaseRenderDeadline = finalizationFence.databaseDeadline();
-                RecorderArtifactRegistrationPolicy outputPolicy = verifyRecorderRenderArtifactRegistrationPolicy(
-                        connection, expected.tenantId(), snapshot, evidence.currentRightsReadback(),
-                        Instant.ofEpochMilli(committedAt), true);
-                Instant outputExpiresAt = verifyRecorderRenderUploadReceipt(
-                        connection, expected.tenantId(), expected.principalId(),
-                        expected.jobId(), expected.requestId(), expected.requestFingerprint(),
-                        attempt.attemptNumber(), attempt.fencingToken(), snapshot.outputSlotId(),
-                        evidence.artifactVersionRef(), evidence.contentDigest(), evidence.uploadReceiptIdentity(),
-                        Instant.ofEpochMilli(committedAt), true, null,
-                        outputPolicy.classification().name(), outputPolicy.maximumExpiresAt());
-                List<VerifiedAttemptOutput> verifiedOutputs = new ArrayList<>();
-                verifiedOutputs.add(new VerifiedAttemptOutput(evidence.artifactVersionRef(), evidence.contentDigest()));
-                outputExpiresAt = verifyAndCollectCompanionOutputs(
-                        connection, expected.tenantId(), expected.principalId(), expected.jobId(),
-                        expected.requestId(), expected.requestFingerprint(), attempt.attemptNumber(),
-                        attempt.fencingToken(), snapshot, evidence.companionArtifacts(),
-                        Instant.ofEpochMilli(committedAt), true, null, outputPolicy,
-                        outputExpiresAt, verifiedOutputs);
-                ensureNoAttemptOutputs(connection, attempt);
-
-                try (PreparedStatement updateAttempt = connection.prepareStatement(
-                        "UPDATE media_processing_attempts SET state='SUCCEEDED',result_json=?,result_digest=?,"
-                                + "provenance_json=?,observation_json=?,observed_at=?,updated_at=? "
-                                + "WHERE tenant_id=? AND job_id=? AND attempt_number=? AND request_id=? "
-                                + "AND request_fingerprint=? AND lease_owner=? AND fencing_token=? "
-                                + "AND execution_kind='LOCAL_RENDER' AND output_slot_id=? "
-                                + "AND provider_operation_id IS NULL AND provider_receipt_id IS NULL "
-                                + "AND state IN ('DISPATCH_INTENDED','DISPATCHED','OUTCOME_UNKNOWN')")) {
-                    updateAttempt.setString(1, attemptResultJson);
-                    updateAttempt.setString(2, resultDigest);
-                    updateAttempt.setString(3, provenanceJson);
-                    updateAttempt.setString(4, observationJson);
-                    updateAttempt.setLong(5, committedAt);
-                    updateAttempt.setLong(6, committedAt);
-                    updateAttempt.setString(7, attempt.tenantId());
-                    updateAttempt.setString(8, attempt.jobId());
-                    updateAttempt.setInt(9, attempt.attemptNumber());
-                    updateAttempt.setString(10, attempt.requestId());
-                    updateAttempt.setString(11, attempt.requestFingerprint());
-                    updateAttempt.setString(12, lease.ownerId());
-                    updateAttempt.setLong(13, lease.fencingToken());
-                    updateAttempt.setString(14, attempt.outputSlotId());
-                    if (updateAttempt.executeUpdate() != 1) {
-                        throw new IllegalStateException("recorder render attempt finality fence changed");
-                    }
-                }
-
-                recordVerifiedRecorderRenderAttemptOutputs(connection, attempt, verifiedOutputs, committedAt);
-
-                long jobUpdateAt = System.currentTimeMillis();
-                try (PreparedStatement updateJob = connection.prepareStatement(
-                        "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,result_json=?,"
-                                + "failure_code='',version=? WHERE tenant_id=? AND job_id=? AND request_id=? "
-                                + "AND principal_id=? AND job_type='RENDER' AND status='RUNNING' AND version=? "
-                                + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? "
-                                + "AND lease_expires_at>? AND ? > clock_timestamp() AND canonical_target_operation_ref=? "
-                                + "AND canonical_target_operation_version=1 AND render_submission_snapshot IS NOT NULL")) {
-                    updateJob.setLong(1, Objects.requireNonNull(persistable.completedAt(), "completedAt").toEpochMilli());
-                    updateJob.setString(2, resultJson);
-                    updateJob.setLong(3, terminalVersion);
-                    updateJob.setString(4, expected.tenantId());
-                    updateJob.setString(5, expected.jobId());
-                    updateJob.setString(6, expected.requestId());
-                    updateJob.setString(7, expected.principalId());
-                    updateJob.setLong(8, expected.version());
-                    updateJob.setString(9, expected.expectedArtifactVersion());
-                    updateJob.setString(10, lease.ownerId());
-                    updateJob.setLong(11, lease.fencingToken());
-                    updateJob.setLong(12, jobUpdateAt);
-                    updateJob.setTimestamp(13, databaseRenderDeadline);
-                    updateJob.setString(14, RenderSubmissionSnapshot.OPERATION_REF);
-                    if (updateJob.executeUpdate() != 1) {
-                        if (deadlineElapsed(connection, databaseRenderDeadline)) {
-                            throw new MediaJobFinalizationDeadlineExceededException(
-                                    "Recorder render deadline elapsed before durable finalization");
-                        }
-                        throw new IllegalStateException("recorder render job finality fence changed");
-                    }
-                }
-
-                PostgresqlMediaLifecycleOutboxWriter.insert(
-                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
-                        attempt.attemptNumber());
-                verifyRecorderRenderCommitWindow(
-                        connection, expected.principalId(), leaseExpiresAt, databaseRenderDeadline,
-                        outputExpiresAt, evidence.currentRightsReadback());
-                commitRecorderRenderBeforeDeadline(connection, renderDeadline, databaseRenderDeadline);
-                return persistable;
-            } catch (RuntimeException | SQLException failure) {
-                rollback(connection, failure);
-                if (failure instanceof RuntimeException runtime) throw runtime;
-                throw databaseFailure("commit canonical recorder render finality", (SQLException) failure);
-            }
-        } catch (SQLException failure) {
-            throw databaseFailure("open recorder render finality transaction", failure);
-        }
+        requireRenderCompletionEvent(expected, lifecycleEvent, terminalVersion, "recorder");
+        return commitRenderFinalOutcome(expected, attempt, lease, snapshot, evidence, lifecycleEvent,
+                "recorderRenderResult", result.toPdpV2JsonValue(), result, false);
     }
 
     @Override
@@ -2411,141 +2325,295 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         long terminalVersion = expectedUnknown.version() + 1;
         RecorderRenderResult result = recorderRenderResult(
                 expectedUnknown, originalAttempt, snapshot, evidence, terminalVersion);
-        if (!"media.job.completed".equals(lifecycleEvent.eventType())
-                || !lifecycleEvent.tenantId().equals(expectedUnknown.tenantId())
-                || !lifecycleEvent.aggregateId().equals(expectedUnknown.jobId())
-                || lifecycleEvent.aggregateVersion() != terminalVersion
-                || !Set.of("job", "processing-job").contains(lifecycleEvent.aggregateType())) {
-            throw new IllegalArgumentException("recorder reconciliation event does not match the exact job revision");
+        requireRenderCompletionEvent(expectedUnknown, lifecycleEvent, terminalVersion, "recorder reconciliation");
+        return commitRenderFinalOutcome(expectedUnknown, originalAttempt, reconciliationLease, snapshot, evidence,
+                lifecycleEvent, "recorderRenderResult", result.toPdpV2JsonValue(), result, true);
+    }
+
+    @Override
+    public ProcessingJob commitJ18MultitrackRenderFinalOutcome(
+            ProcessingJob expected, ProcessingAttempt attempt, JobLease lease,
+            FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+        ensureOpen();
+        Objects.requireNonNull(expected, "expected");
+        Objects.requireNonNull(attempt, "attempt");
+        Objects.requireNonNull(lease, "lease");
+        Objects.requireNonNull(evidence, "evidence");
+        Objects.requireNonNull(lifecycleEvent, "lifecycleEvent");
+
+        Optional<com.ghatana.media.runtime.MediaJ18RenderContracts.J18MultitrackRenderResult> priorResult =
+                findJ18MultitrackRenderResult(expected.tenantId(), expected.jobId());
+        if (priorResult.isPresent()) {
+            var prior = priorResult.orElseThrow();
+            if (com.ghatana.media.runtime.MediaJ18RenderContracts.sameFinalization(prior, evidence)
+                    && prior.requestId().equals(expected.requestId())
+                    && prior.requestFingerprint().equals(expected.requestFingerprint())
+                    && prior.jobRevisionRef().tenantId().equals(expected.tenantId())
+                    && prior.registrationReceiptRef().attemptNumber() == attempt.attemptNumber()
+                    && prior.resultAuthorityRef().attemptNumber() == attempt.attemptNumber()
+                    && prior.resultAuthorityRef().fencingToken() == attempt.fencingToken()
+                    && attempt.executionKind() == AttemptExecutionKind.LOCAL_RENDER
+                    && attempt.tenantId().equals(expected.tenantId()) && attempt.jobId().equals(expected.jobId())
+                    && attempt.requestId().equals(expected.requestId())
+                    && attempt.requestFingerprint().equals(expected.requestFingerprint())
+                    && lease.tenantId().equals(expected.tenantId()) && lease.jobId().equals(expected.jobId())
+                    && lease.fencingToken() == attempt.fencingToken()) {
+                ProcessingJob replay = find(expected.tenantId(), expected.jobId()).orElseThrow(() ->
+                        new IllegalStateException("completed J18 render job disappeared during idempotent readback"));
+                if (!replay.principalId().equals(expected.principalId())) {
+                    throw new IllegalStateException("completed J18 render principal does not match the replay");
+                }
+                return replay;
+            }
+            throw new IllegalStateException("J18 render job already has a different durable final result");
         }
 
+        RenderSubmissionSnapshot snapshot = findRenderSubmissionSnapshot(expected.tenantId(), expected.jobId())
+                .orElseThrow(() -> new IllegalStateException("render job has no durable accepted submission snapshot"));
+        com.ghatana.media.runtime.MediaJ18RenderContracts.validateAcceptedSnapshot(expected, snapshot);
+        Instant now = Instant.now();
+        evidence.validateAgainst(expected, attempt, lease, snapshot, now);
+        long terminalVersion = expected.version() + 1;
+        var result = com.ghatana.media.runtime.MediaJ18RenderContracts.fromAcceptedSnapshot(
+                expected, attempt, snapshot, evidence, terminalVersion);
+        requireRenderCompletionEvent(expected, lifecycleEvent, terminalVersion, "J18");
+        return withholdUnverifiedJ18Projection(commitRenderFinalOutcome(
+                expected, attempt, lease, snapshot, evidence, lifecycleEvent,
+                "j18MultitrackRenderResult", result.toJsonValue(), result, false), null);
+    }
+
+    @Override
+    public ProcessingJob commitReconciledJ18MultitrackRenderFinalOutcome(
+            ProcessingJob expectedUnknown, ProcessingAttempt originalAttempt, JobLease reconciliationLease,
+            FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+        ensureOpen();
+        Objects.requireNonNull(expectedUnknown, "expectedUnknown");
+        Objects.requireNonNull(originalAttempt, "originalAttempt");
+        Objects.requireNonNull(reconciliationLease, "reconciliationLease");
+        Objects.requireNonNull(evidence, "evidence");
+        Objects.requireNonNull(lifecycleEvent, "lifecycleEvent");
+        if (originalAttempt.finality() != AttemptFinality.UNKNOWN) {
+            throw new IllegalArgumentException("J18 reconciliation requires the original UNKNOWN effect attempt");
+        }
+        if (findJ18MultitrackRenderResult(expectedUnknown.tenantId(), expectedUnknown.jobId()).isPresent()) {
+            throw new IllegalStateException("UNKNOWN J18 render unexpectedly already has a terminal result");
+        }
+
+        RenderSubmissionSnapshot snapshot = findRenderSubmissionSnapshot(
+                expectedUnknown.tenantId(), expectedUnknown.jobId()).orElseThrow(() ->
+                        new IllegalStateException("render job has no durable accepted submission snapshot"));
+        com.ghatana.media.runtime.MediaJ18RenderContracts.validateAcceptedSnapshot(expectedUnknown, snapshot);
+        evidence.validateForReconciliation(
+                expectedUnknown, originalAttempt, reconciliationLease, snapshot, Instant.now());
+        long terminalVersion = expectedUnknown.version() + 1;
+        var result = com.ghatana.media.runtime.MediaJ18RenderContracts.fromAcceptedSnapshot(
+                expectedUnknown, originalAttempt, snapshot, evidence, terminalVersion);
+        requireRenderCompletionEvent(expectedUnknown, lifecycleEvent, terminalVersion, "J18 reconciliation");
+        return withholdUnverifiedJ18Projection(commitRenderFinalOutcome(
+                expectedUnknown, originalAttempt, reconciliationLease, snapshot, evidence,
+                lifecycleEvent, "j18MultitrackRenderResult", result.toJsonValue(), result, true), null);
+    }
+
+    private static void requireRenderCompletionEvent(
+            ProcessingJob expected, MediaLifecycleEvent lifecycleEvent, long terminalVersion, String family) {
+        if (!"media.job.completed".equals(lifecycleEvent.eventType())
+                || !lifecycleEvent.tenantId().equals(expected.tenantId())
+                || !lifecycleEvent.aggregateId().equals(expected.jobId())
+                || lifecycleEvent.aggregateVersion() != terminalVersion
+                || !Set.of("job", "processing-job").contains(lifecycleEvent.aggregateType())) {
+            throw new IllegalArgumentException(family + " completion event does not match the exact job revision");
+        }
+    }
+
+    /**
+     * Shared atomic terminal path for the recorder and J18 result projections. Both projections use the same
+     * accepted snapshot, attempt fence, output receipts, attempt-output manifest, lifecycle event, and deadline
+     * checks; only their exact typed job/attempt result values differ.
+     */
+    private ProcessingJob commitRenderFinalOutcome(
+            ProcessingJob expected, ProcessingAttempt attempt, JobLease lease, RenderSubmissionSnapshot snapshot,
+            FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent, String resultProperty,
+            Map<String, Object> typedResultProjection, Object internalAttemptResult, boolean reconciliation) {
+        Instant now = Instant.now();
+        long terminalVersion = expected.version() + 1;
         Map<String, Object> persistedResult = new java.util.LinkedHashMap<>();
         persistedResult.put("outputVersionRefs", List.of(evidence.artifactVersionRef().canonicalRef()));
-        persistedResult.put("recorderRenderResult", result.toPdpV2JsonValue());
-        ProcessingJob completed = new ProcessingJob(expectedUnknown.jobId(), expectedUnknown.requestId(),
-                expectedUnknown.tenantId(), expectedUnknown.principalId(), null, JobType.RENDER, null,
-                JobStatus.COMPLETED, expectedUnknown.createdAt(), expectedUnknown.startedAt(), now,
-                persistedResult, "", terminalVersion, expectedUnknown.expectedArtifactVersion(),
-                expectedUnknown.requestFingerprint(), expectedUnknown.canonicalTargetOperationRef(),
-                expectedUnknown.canonicalTargetOperationVersion());
+        persistedResult.put(resultProperty, typedResultProjection);
+        ProcessingJob completed = new ProcessingJob(expected.jobId(), expected.requestId(),
+                expected.tenantId(), expected.principalId(), null, JobType.RENDER, null,
+                JobStatus.COMPLETED, expected.createdAt(), expected.startedAt(), now,
+                persistedResult, "", terminalVersion, expected.expectedArtifactVersion(),
+                expected.requestFingerprint(), expected.canonicalTargetOperationRef(),
+                expected.canonicalTargetOperationVersion());
         ProcessingJob persistable = sanitizeForPersistence(completed);
         String resultJson = json(persistable.result());
-        String attemptResultJson = json(result);
+        String attemptResultJson = internalAttemptResult
+                instanceof MediaJ18RenderContracts.J18MultitrackRenderResult j18Result
+                        ? json(j18Result.toAttemptJsonValue())
+                        : json(internalAttemptResult);
         String resultDigest = sha256(attemptResultJson);
-        String provenanceJson = json(Map.of(
-                "executionKind", AttemptExecutionKind.LOCAL_RENDER.name(),
-                "requestFingerprint", originalAttempt.requestFingerprint(),
-                "sourceSnapshotDigest", snapshot.sourceSnapshot().snapshotDigest(),
-                "resultDigest", resultDigest,
-                "reconciled", true));
-        String observationJson = json(Map.of(
-                "decoderProbeEvidence", evidence.decoderProbeEvidence(),
-                "currentRightsReadback", evidence.currentRightsReadback(),
-                "reconciliation", Map.of(
-                        "jobLeaseFence", reconciliationLease.fencingToken(),
-                        "effectAttemptFence", originalAttempt.fencingToken())));
+        Map<String, Object> provenance = new java.util.LinkedHashMap<>();
+        provenance.put("executionKind", AttemptExecutionKind.LOCAL_RENDER.name());
+        provenance.put("requestFingerprint", attempt.requestFingerprint());
+        provenance.put("sourceSnapshotDigest", snapshot.sourceSnapshot().snapshotDigest());
+        provenance.put("resultDigest", resultDigest);
+        if (reconciliation) provenance.put("reconciled", true);
+        String provenanceJson = json(provenance);
+        Map<String, Object> observation = new java.util.LinkedHashMap<>();
+        observation.put("decoderProbeEvidence", evidence.decoderProbeEvidence());
+        observation.put("currentRightsReadback", evidence.currentRightsReadback());
+        if (reconciliation) {
+            observation.put("reconciliation", Map.of(
+                    "jobLeaseFence", lease.fencingToken(),
+                    "effectAttemptFence", attempt.fencingToken()));
+        }
+        String observationJson = json(observation);
         long committedAt = System.currentTimeMillis();
 
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
-                RecorderRenderFinalizationFence finalizationFence = verifyUnknownRecorderRenderReconciliationFence(
-                        connection, expectedUnknown, originalAttempt, reconciliationLease, snapshot);
+                RecorderRenderFinalizationFence finalizationFence = reconciliation
+                        ? verifyUnknownRecorderRenderReconciliationFence(
+                                connection, expected, attempt, lease, snapshot)
+                        : verifyRecorderRenderFinalizationFence(connection, expected, attempt, lease, snapshot);
                 Instant leaseExpiresAt = finalizationFence.leaseExpiresAt();
                 Instant renderDeadline = finalizationFence.renderDeadline();
                 Timestamp databaseRenderDeadline = finalizationFence.databaseDeadline();
                 RecorderArtifactRegistrationPolicy outputPolicy = verifyRecorderRenderArtifactRegistrationPolicy(
-                        connection, expectedUnknown.tenantId(), snapshot, evidence.currentRightsReadback(),
+                        connection, expected.tenantId(), snapshot, evidence.currentRightsReadback(),
                         Instant.ofEpochMilli(committedAt), true);
-                Instant outputExpiresAt = verifyRecorderRenderUploadReceipt(
-                        connection, expectedUnknown.tenantId(), expectedUnknown.principalId(),
-                        expectedUnknown.jobId(), expectedUnknown.requestId(), expectedUnknown.requestFingerprint(),
-                        originalAttempt.attemptNumber(), originalAttempt.fencingToken(), snapshot.outputSlotId(),
-                        evidence.artifactVersionRef(), evidence.contentDigest(), evidence.uploadReceiptIdentity(),
-                        Instant.ofEpochMilli(committedAt), true, evidence.decoderProbeEvidence().observedAt(),
+                Instant outputExpiresAt = "j18MultitrackRenderResult".equals(resultProperty)
+                        ? verifyJ18PlayableUploadReceipt(
+                                connection, expected.tenantId(), expected.principalId(), expected.jobId(),
+                                expected.requestId(), expected.requestFingerprint(), attempt.attemptNumber(),
+                                attempt.fencingToken(), snapshot.outputSlotId(), evidence.artifactVersionRef(),
+                                evidence.contentDigest(), evidence.uploadReceiptIdentity(),
+                                Instant.ofEpochMilli(committedAt), true,
+                                reconciliation ? evidence.decoderProbeEvidence().observedAt() : null,
+                                outputPolicy.classification().name(), outputPolicy.maximumExpiresAt())
+                        : verifyRecorderRenderUploadReceipt(
+                        connection, expected.tenantId(), expected.principalId(), expected.jobId(),
+                        expected.requestId(), expected.requestFingerprint(), attempt.attemptNumber(),
+                        attempt.fencingToken(), snapshot.outputSlotId(), evidence.artifactVersionRef(),
+                        evidence.contentDigest(), evidence.uploadReceiptIdentity(),
+                        Instant.ofEpochMilli(committedAt), true,
+                        reconciliation ? evidence.decoderProbeEvidence().observedAt() : null,
                         outputPolicy.classification().name(), outputPolicy.maximumExpiresAt());
                 List<VerifiedAttemptOutput> verifiedOutputs = new ArrayList<>();
                 verifiedOutputs.add(new VerifiedAttemptOutput(evidence.artifactVersionRef(), evidence.contentDigest()));
                 outputExpiresAt = verifyAndCollectCompanionOutputs(
-                        connection, expectedUnknown.tenantId(), expectedUnknown.principalId(), expectedUnknown.jobId(),
-                        expectedUnknown.requestId(), expectedUnknown.requestFingerprint(),
-                        originalAttempt.attemptNumber(), originalAttempt.fencingToken(), snapshot,
-                        evidence.companionArtifacts(), Instant.ofEpochMilli(committedAt), true,
-                        evidence.decoderProbeEvidence().observedAt(), outputPolicy,
-                        outputExpiresAt, verifiedOutputs);
-                ensureNoAttemptOutputs(connection, originalAttempt);
+                        connection, expected.tenantId(), expected.principalId(), expected.jobId(),
+                        expected.requestId(), expected.requestFingerprint(), attempt.attemptNumber(),
+                        attempt.fencingToken(), snapshot, evidence.companionArtifacts(),
+                        Instant.ofEpochMilli(committedAt), true,
+                        reconciliation ? evidence.decoderProbeEvidence().observedAt() : null,
+                        outputPolicy, outputExpiresAt, verifiedOutputs);
+                ensureNoAttemptOutputs(connection, attempt);
 
-                try (PreparedStatement updateAttempt = connection.prepareStatement(
-                        "UPDATE media_processing_attempts SET state='SUCCEEDED',result_json=?,result_digest=?,"
-                                + "provenance_json=?,observation_json=?,observed_at=?,updated_at=? "
-                                + "WHERE tenant_id=? AND job_id=? AND attempt_number=? AND request_id=? "
-                                + "AND request_fingerprint=? AND fencing_token=? AND execution_kind='LOCAL_RENDER' "
-                                + "AND output_slot_id=? AND provider_operation_id IS NULL AND provider_receipt_id IS NULL "
-                                + "AND state IN ('DISPATCH_INTENDED','DISPATCHED','OUTCOME_UNKNOWN')")) {
-                    updateAttempt.setString(1, attemptResultJson);
-                    updateAttempt.setString(2, resultDigest);
-                    updateAttempt.setString(3, provenanceJson);
-                    updateAttempt.setString(4, observationJson);
-                    updateAttempt.setLong(5, committedAt);
-                    updateAttempt.setLong(6, committedAt);
-                    updateAttempt.setString(7, originalAttempt.tenantId());
-                    updateAttempt.setString(8, originalAttempt.jobId());
-                    updateAttempt.setInt(9, originalAttempt.attemptNumber());
-                    updateAttempt.setString(10, originalAttempt.requestId());
-                    updateAttempt.setString(11, originalAttempt.requestFingerprint());
-                    updateAttempt.setLong(12, originalAttempt.fencingToken());
-                    updateAttempt.setString(13, originalAttempt.outputSlotId());
-                    if (updateAttempt.executeUpdate() != 1) {
-                        throw new IllegalStateException("original recorder render effect fence changed during reconciliation");
+                if (reconciliation) {
+                    try (PreparedStatement updateAttempt = connection.prepareStatement(
+                            "UPDATE media_processing_attempts SET state='SUCCEEDED',result_json=?,result_digest=?,"
+                                    + "provenance_json=?,observation_json=?,observed_at=?,updated_at=? "
+                                    + "WHERE tenant_id=? AND job_id=? AND attempt_number=? AND request_id=? "
+                                    + "AND request_fingerprint=? AND fencing_token=? AND execution_kind='LOCAL_RENDER' "
+                                    + "AND output_slot_id=? AND provider_operation_id IS NULL AND provider_receipt_id IS NULL "
+                                    + "AND state IN ('DISPATCH_INTENDED','DISPATCHED','OUTCOME_UNKNOWN')")) {
+                        updateAttempt.setString(1, attemptResultJson);
+                        updateAttempt.setString(2, resultDigest);
+                        updateAttempt.setString(3, provenanceJson);
+                        updateAttempt.setString(4, observationJson);
+                        updateAttempt.setLong(5, committedAt);
+                        updateAttempt.setLong(6, committedAt);
+                        updateAttempt.setString(7, attempt.tenantId());
+                        updateAttempt.setString(8, attempt.jobId());
+                        updateAttempt.setInt(9, attempt.attemptNumber());
+                        updateAttempt.setString(10, attempt.requestId());
+                        updateAttempt.setString(11, attempt.requestFingerprint());
+                        updateAttempt.setLong(12, attempt.fencingToken());
+                        updateAttempt.setString(13, attempt.outputSlotId());
+                        if (updateAttempt.executeUpdate() != 1) {
+                            throw new IllegalStateException("original render effect fence changed during reconciliation");
+                        }
+                    }
+                } else {
+                    try (PreparedStatement updateAttempt = connection.prepareStatement(
+                            "UPDATE media_processing_attempts SET state='SUCCEEDED',result_json=?,result_digest=?,"
+                                    + "provenance_json=?,observation_json=?,observed_at=?,updated_at=? "
+                                    + "WHERE tenant_id=? AND job_id=? AND attempt_number=? AND request_id=? "
+                                    + "AND request_fingerprint=? AND lease_owner=? AND fencing_token=? "
+                                    + "AND execution_kind='LOCAL_RENDER' AND output_slot_id=? "
+                                    + "AND provider_operation_id IS NULL AND provider_receipt_id IS NULL "
+                                    + "AND state IN ('DISPATCH_INTENDED','DISPATCHED','OUTCOME_UNKNOWN')")) {
+                        updateAttempt.setString(1, attemptResultJson);
+                        updateAttempt.setString(2, resultDigest);
+                        updateAttempt.setString(3, provenanceJson);
+                        updateAttempt.setString(4, observationJson);
+                        updateAttempt.setLong(5, committedAt);
+                        updateAttempt.setLong(6, committedAt);
+                        updateAttempt.setString(7, attempt.tenantId());
+                        updateAttempt.setString(8, attempt.jobId());
+                        updateAttempt.setInt(9, attempt.attemptNumber());
+                        updateAttempt.setString(10, attempt.requestId());
+                        updateAttempt.setString(11, attempt.requestFingerprint());
+                        updateAttempt.setString(12, lease.ownerId());
+                        updateAttempt.setLong(13, lease.fencingToken());
+                        updateAttempt.setString(14, attempt.outputSlotId());
+                        if (updateAttempt.executeUpdate() != 1) {
+                            throw new IllegalStateException("render attempt finality fence changed");
+                        }
                     }
                 }
-                recordVerifiedRecorderRenderAttemptOutputs(connection, originalAttempt, verifiedOutputs, committedAt);
+                recordVerifiedRecorderRenderAttemptOutputs(connection, attempt, verifiedOutputs, committedAt);
 
                 long jobUpdateAt = System.currentTimeMillis();
-                try (PreparedStatement updateJob = connection.prepareStatement(
-                        "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,result_json=?,"
-                                + "failure_code='',version=? WHERE tenant_id=? AND job_id=? AND request_id=? "
-                                + "AND principal_id=? AND job_type='RENDER' AND status='OUTCOME_UNKNOWN' AND version=? "
-                                + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? "
-                                + "AND lease_expires_at>? AND ? > clock_timestamp() AND canonical_target_operation_ref=? "
-                                + "AND canonical_target_operation_version=1 AND render_submission_snapshot IS NOT NULL")) {
+                String expectedStatus = reconciliation ? "OUTCOME_UNKNOWN" : "RUNNING";
+                String jobUpdateSql = "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,result_json=?,"
+                        + "failure_code='',version=? WHERE tenant_id=? AND job_id=? AND request_id=? "
+                        + "AND principal_id=? AND job_type='RENDER' AND status=? AND version=? "
+                        + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? "
+                        + "AND lease_expires_at>? AND ? > clock_timestamp() AND canonical_target_operation_ref=? "
+                        + "AND canonical_target_operation_version=1 AND render_submission_snapshot IS NOT NULL";
+                try (PreparedStatement updateJob = connection.prepareStatement(jobUpdateSql)) {
                     updateJob.setLong(1, Objects.requireNonNull(persistable.completedAt(), "completedAt").toEpochMilli());
                     updateJob.setString(2, resultJson);
                     updateJob.setLong(3, terminalVersion);
-                    updateJob.setString(4, expectedUnknown.tenantId());
-                    updateJob.setString(5, expectedUnknown.jobId());
-                    updateJob.setString(6, expectedUnknown.requestId());
-                    updateJob.setString(7, expectedUnknown.principalId());
-                    updateJob.setLong(8, expectedUnknown.version());
-                    updateJob.setString(9, expectedUnknown.expectedArtifactVersion());
-                    updateJob.setString(10, reconciliationLease.ownerId());
-                    updateJob.setLong(11, reconciliationLease.fencingToken());
-                    updateJob.setLong(12, jobUpdateAt);
-                    updateJob.setTimestamp(13, databaseRenderDeadline);
-                    updateJob.setString(14, RenderSubmissionSnapshot.OPERATION_REF);
+                    updateJob.setString(4, expected.tenantId());
+                    updateJob.setString(5, expected.jobId());
+                    updateJob.setString(6, expected.requestId());
+                    updateJob.setString(7, expected.principalId());
+                    updateJob.setString(8, expectedStatus);
+                    updateJob.setLong(9, expected.version());
+                    updateJob.setString(10, expected.expectedArtifactVersion());
+                    updateJob.setString(11, lease.ownerId());
+                    updateJob.setLong(12, lease.fencingToken());
+                    updateJob.setLong(13, jobUpdateAt);
+                    updateJob.setTimestamp(14, databaseRenderDeadline);
+                    updateJob.setString(15, RenderSubmissionSnapshot.OPERATION_REF);
                     if (updateJob.executeUpdate() != 1) {
                         if (deadlineElapsed(connection, databaseRenderDeadline)) {
                             throw new MediaJobFinalizationDeadlineExceededException(
-                                    "Recorder render deadline elapsed before reconciled finalization");
+                                    "Canonical render deadline elapsed before durable finalization");
                         }
-                        throw new IllegalStateException("recorder reconciliation job lease fence changed");
+                        throw new IllegalStateException("canonical render job finality fence changed");
                     }
                 }
+
                 PostgresqlMediaLifecycleOutboxWriter.insert(
                         connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
-                        originalAttempt.attemptNumber());
+                        attempt.attemptNumber());
                 verifyRecorderRenderCommitWindow(
-                        connection, expectedUnknown.principalId(), leaseExpiresAt, databaseRenderDeadline,
+                        connection, expected.principalId(), leaseExpiresAt, databaseRenderDeadline,
                         outputExpiresAt, evidence.currentRightsReadback());
                 commitRecorderRenderBeforeDeadline(connection, renderDeadline, databaseRenderDeadline);
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
                 rollback(connection, failure);
                 if (failure instanceof RuntimeException runtime) throw runtime;
-                throw databaseFailure("commit reconciled canonical recorder render finality", (SQLException) failure);
+                throw databaseFailure("commit canonical render finality", (SQLException) failure);
             }
         } catch (SQLException failure) {
-            throw databaseFailure("open reconciled recorder render finality transaction", failure);
+            throw databaseFailure("open canonical render finality transaction", failure);
         }
     }
 
@@ -2625,6 +2693,363 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         } catch (SQLException failure) {
             throw databaseFailure("open recorder render result readback", failure);
         }
+    }
+
+    @Override
+    public Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> findJ18MultitrackRenderResult(
+            String tenantId, String jobId) {
+        ensureOpen();
+        if (tenantId == null || tenantId.isBlank() || jobId == null || jobId.isBlank()) {
+            throw new IllegalArgumentException("tenant and job are required for J18 result readback");
+        }
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            try {
+                ProcessingJob job;
+                RenderSubmissionSnapshot snapshot;
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,"
+                                + "started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
+                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                                + "canonical_target_operation_ref,canonical_target_operation_version,"
+                                + "render_submission_snapshot FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+                    query.setString(1, tenantId);
+                    query.setString(2, jobId);
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next()) {
+                            connection.commit();
+                            return Optional.empty();
+                        }
+                        job = read(tenantId, jobId, row);
+                        snapshot = decodeRenderSubmissionSnapshot(row.getString("render_submission_snapshot"));
+                    }
+                }
+                if (job.jobType() != JobType.RENDER || job.status() != JobStatus.COMPLETED
+                        || job.completedAt() == null
+                        || !RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                        || !Long.valueOf(1L).equals(job.canonicalTargetOperationVersion()) || snapshot == null) {
+                    connection.commit();
+                    return Optional.empty();
+                }
+                try {
+                    MediaJ18RenderContracts.validateAcceptedSnapshot(job, snapshot);
+                } catch (IllegalArgumentException notJ18) {
+                    connection.commit();
+                    return Optional.empty();
+                }
+                Object rawResult = job.result().get("j18MultitrackRenderResult");
+                if (!(rawResult instanceof Map<?, ?> persistedResult)) {
+                    throw new SQLException("completed J18 job has no typed terminal result");
+                }
+                if (job.result().containsKey("recorderRenderResult")) {
+                    throw new SQLException("J18 job must not expose the recorder sibling result projection");
+                }
+                MediaJ18RenderContracts.J18MultitrackRenderResult result;
+                try {
+                    result = readPersistedJ18AttemptResult(connection, job, persistedResult);
+                    if (!com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(result.toJsonValue())
+                            .equals(com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(persistedResult))) {
+                        throw new IllegalArgumentException(
+                                "persisted J18 job result is not the exact accepted J18 projection");
+                    }
+                    validateJ18ResultJoin(job, snapshot, result);
+                } catch (RuntimeException invalid) {
+                    throw new SQLException("completed J18 result does not match its accepted snapshot", invalid);
+                }
+                List<String> outputRefs = parseCompletedOutputManifest(job).stream()
+                        .map(MediaArtifactVersionReference::canonicalRef).toList();
+                if (!outputRefs.equals(List.of(result.artifactVersionRef().canonicalRef()))) {
+                    throw new SQLException("completed J18 result is not the exact one-slot playable output manifest");
+                }
+                if (hasErasedJ18Output(connection, tenantId, result)) {
+                    connection.commit();
+                    return Optional.empty();
+                }
+                verifyJ18MultitrackRenderReadback(connection, job, snapshot, result);
+                connection.commit();
+                return Optional.of(result);
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("read canonical J18 multitrack render result", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open J18 multitrack result readback", failure);
+        }
+    }
+
+    private MediaJ18RenderContracts.J18MultitrackRenderResult readPersistedJ18AttemptResult(
+            Connection connection, ProcessingJob job, Map<?, ?> persistedResult) throws SQLException {
+        Object authorityValue = persistedResult.get("resultAuthorityRef");
+        if (!(authorityValue instanceof Map<?, ?> authority)) {
+            throw new SQLException("persisted J18 result has no canonical result-authority reference");
+        }
+        int attemptNumber = exactPositiveInt(authority.get("attemptNumber"), "attemptNumber");
+        long fencingToken = exactPositiveLong(authority.get("fencingToken"), "fencingToken");
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT request_id,request_fingerprint,fencing_token,state,execution_kind,output_slot_id,"
+                        + "result_json,result_digest FROM media_processing_attempts "
+                        + "WHERE tenant_id=? AND job_id=? AND attempt_number=?")) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            query.setInt(3, attemptNumber);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()
+                        || !job.requestId().equals(row.getString("request_id"))
+                        || !job.requestFingerprint().equals(row.getString("request_fingerprint"))
+                        || fencingToken != row.getLong("fencing_token")
+                        || !"SUCCEEDED".equals(row.getString("state"))
+                        || !AttemptExecutionKind.LOCAL_RENDER.name().equals(row.getString("execution_kind"))) {
+                    throw new SQLException("J18 result does not identify its exact successful local-render attempt");
+                }
+                String internalResultJson = row.getString("result_json");
+                String recordedDigest = row.getString("result_digest");
+                if (internalResultJson == null || recordedDigest == null
+                        || !recordedDigest.equals(sha256(internalResultJson))) {
+                    throw new SQLException("internal J18 attempt result digest is absent or mismatched");
+                }
+                Map<String, Object> internalResult = objectMap(internalResultJson);
+                MediaJ18RenderContracts.J18MultitrackRenderResult decoded;
+                try {
+                    decoded = state.mapper().convertValue(
+                            internalResult, MediaJ18RenderContracts.J18MultitrackRenderResult.class);
+                } catch (RuntimeException malformed) {
+                    throw new SQLException("internal J18 attempt result is malformed", malformed);
+                }
+                if (decoded.resultAuthorityRef().attemptNumber() != attemptNumber
+                        || decoded.resultAuthorityRef().fencingToken() != fencingToken
+                        || !decoded.expectedOutputSlotRef().equals(row.getString("output_slot_id"))) {
+                    throw new SQLException("internal J18 attempt evidence does not match its persisted attempt row");
+                }
+                if (row.next()) throw new SQLException("J18 attempt identity resolved more than once");
+                return decoded;
+            }
+        }
+    }
+
+    private void validateJ18ResultJoin(
+            ProcessingJob job, RenderSubmissionSnapshot snapshot,
+            MediaJ18RenderContracts.J18MultitrackRenderResult result) {
+        MediaJ18RenderContracts.validateAcceptedSnapshot(job, snapshot);
+        if (!snapshot.requestId().equals(job.requestId())
+                || !snapshot.requestFingerprint().equals(job.requestFingerprint())
+                || !result.requestId().equals(job.requestId())
+                || !result.requestFingerprint().equals(job.requestFingerprint())
+                || !result.logicalJobId().equals(job.jobId())
+                || !result.jobRevisionRef().tenantId().equals(job.tenantId())
+                || !result.jobRevisionRef().jobId().equals(job.jobId())
+                || result.jobRevisionRef().revision() != job.version()
+                || !result.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                || !result.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                || !result.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                || !result.projectRevisionRef().equals(MediaJ18RenderContracts.projectRevisionFromSnapshot(snapshot))
+                || !result.timelineRef().equals(MediaJ18RenderContracts.timelineFromSnapshot(snapshot))
+                || !result.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
+                || !result.sourceRightsDecisionRefs().stream()
+                        .map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList()
+                        .equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                || !result.resolvedPlanRef().tenantId().equals(snapshot.resolvedPlan().tenantId())
+                || !result.resolvedPlanRef().planId().equals(snapshot.resolvedPlan().planId())
+                || !result.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
+                || !result.renderProfileRef().equals(snapshot.renderProfile().profileRef())
+                || !result.renderProfileVersionRef().equals(snapshot.renderProfile())
+                || !result.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                || !"media_processing_attempt_outputs".equals(result.registrationReceiptRef().owner())
+                || !job.tenantId().equals(result.registrationReceiptRef().tenantId())
+                || !job.jobId().equals(result.registrationReceiptRef().jobId())
+                || !result.registrationReceiptRef().artifactVersionRef().equals(result.artifactVersionRef())
+                || !"media_processing_jobs".equals(result.resultAuthorityRef().owner())
+                || !job.tenantId().equals(result.resultAuthorityRef().tenantId())
+                || !job.jobId().equals(result.resultAuthorityRef().jobId())
+                || result.resultAuthorityRef().revision() != job.version()) {
+            throw new IllegalArgumentException("J18 result does not join its exact accepted job snapshot");
+        }
+        List<RequiredCompanionArtifact> required = snapshot.requiredCompanionArtifacts();
+        List<MediaJ18RenderContracts.J18CompanionArtifact> companions = result.companionArtifacts();
+        if (required.size() != companions.size()) {
+            throw new IllegalArgumentException("J18 companion set differs from the accepted snapshot");
+        }
+        for (int index = 0; index < required.size(); index++) {
+            RequiredCompanionArtifact expected = required.get(index);
+            MediaJ18RenderContracts.J18CompanionArtifact actual = companions.get(index);
+            VerifiedCaptionWebVttCompanion verified = actual.verifiedCompanion();
+            CompanionRegistrationReceiptRef receipt = actual.registrationReceiptRef();
+            if (verified.kind() != expected.kind()
+                    || !verified.expectedOutputSlotRef().equals(expected.expectedOutputSlotRef())
+                    || !verified.exactOrderedCaptionSourceVersionRefs().equals(
+                            expected.exactOrderedCaptionSourceVersionRefs())
+                    || !verified.timingBinding().equals(expected.timingBinding())
+                    || !verified.playableOutputSha256().equals(result.contentDigest())
+                    || !verified.sha256().equals(actual.contentDigest())
+                    || !actual.artifactVersionRef().equals(receipt.artifactVersionRef())
+                    || !"media_processing_attempt_outputs".equals(receipt.owner())
+                    || !job.tenantId().equals(receipt.tenantId())
+                    || !job.jobId().equals(receipt.jobId())
+                    || receipt.attemptNumber() != result.resultAuthorityRef().attemptNumber()
+                    || receipt.kind() != expected.kind()
+                    || !receipt.expectedOutputSlotRef().equals(snapshot.outputSlotId())) {
+                throw new IllegalArgumentException("J18 companion result does not match its exact plan or registration receipt");
+            }
+        }
+    }
+
+    private void verifyJ18MultitrackRenderReadback(
+            Connection connection, ProcessingJob job, RenderSubmissionSnapshot snapshot,
+            MediaJ18RenderContracts.J18MultitrackRenderResult result) throws SQLException {
+        validateJ18ResultJoin(job, snapshot, result);
+        RegistrationReceiptRef receipt = result.registrationReceiptRef();
+        ResultAuthorityRef authority = result.resultAuthorityRef();
+        if (authority.attemptNumber() != receipt.attemptNumber()) {
+            throw new SQLException("J18 result authority and playable receipt attempt keys differ");
+        }
+        RecorderArtifactRegistrationPolicy outputPolicy;
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT request_id,request_fingerprint,fencing_token,state,execution_kind,output_slot_id,"
+                        + "outputs_recorded,observation_json FROM media_processing_attempts "
+                        + "WHERE tenant_id=? AND job_id=? AND attempt_number=?")) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            query.setInt(3, receipt.attemptNumber());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next() || !job.requestId().equals(row.getString("request_id"))
+                        || !job.requestFingerprint().equals(row.getString("request_fingerprint"))
+                        || authority.fencingToken() != row.getLong("fencing_token")
+                        || !"SUCCEEDED".equals(row.getString("state"))
+                        || !AttemptExecutionKind.LOCAL_RENDER.name().equals(row.getString("execution_kind"))
+                        || !snapshot.outputSlotId().equals(row.getString("output_slot_id"))
+                        || !row.getBoolean("outputs_recorded")) {
+                    throw new SQLException("J18 result has no exact successful fenced local-render attempt");
+                }
+                Map<String, Object> observation = objectMap(row.getString("observation_json"));
+                DecoderProbeEvidence probe = state.mapper().convertValue(
+                        observation.get("decoderProbeEvidence"), DecoderProbeEvidence.class);
+                CurrentRightsReadback rights = state.mapper().convertValue(
+                        observation.get("currentRightsReadback"), CurrentRightsReadback.class);
+                Instant now = Instant.now();
+                if (!probe.evidenceRef().equals(result.decoderProbeEvidenceRef())
+                        || !probe.requestId().equals(job.requestId())
+                        || !probe.requestFingerprint().equals(job.requestFingerprint())
+                        || !probe.logicalJobId().equals(job.jobId())
+                        || probe.attemptNumber() != receipt.attemptNumber()
+                        || probe.fencingToken() != authority.fencingToken()
+                        || !probe.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                        || !probe.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                        || !probe.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                        || !probe.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
+                        || !probe.renderProfileRef().equals(snapshot.renderProfile().profileRef())
+                        || !probe.renderProfileVersionRef().equals(snapshot.renderProfile().profileVersionRef())
+                        || !probe.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                        || !probe.artifactVersionRef().equals(result.artifactVersionRef())
+                        || !probe.contentDigest().equals(result.contentDigest())
+                        || !probe.independentDecodePassed() || !probe.profileProbePassed()
+                        || probe.observedAt().isAfter(now)
+                        || !rights.requestId().equals(job.requestId())
+                        || !rights.requestFingerprint().equals(job.requestFingerprint())
+                        || !rights.logicalJobId().equals(job.jobId())
+                        || rights.attemptNumber() != receipt.attemptNumber()
+                        || rights.fencingToken() != authority.fencingToken()
+                        || !rights.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                        || !rights.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                        || !rights.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                        || !rights.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
+                        || !rights.sourceRightsDecisionRefs().equals(result.sourceRightsDecisionRefs())
+                        || !rights.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
+                        || !rights.renderProfileRef().equals(snapshot.renderProfile().profileRef())
+                        || !rights.renderProfileVersionRef().equals(snapshot.renderProfile().profileVersionRef())
+                        || !rights.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                        || !rights.currentAt(now)) {
+                    throw new SQLException("J18 probe or current-rights evidence is stale or mismatched");
+                }
+                outputPolicy = verifyRecorderRenderArtifactRegistrationPolicy(
+                        connection, job.tenantId(), snapshot, rights, now, false);
+            }
+        }
+
+        Map<String, String> expectedOutputDigests = new java.util.LinkedHashMap<>();
+        expectedOutputDigests.put(result.artifactVersionRef().canonicalRef(), result.contentDigest());
+        for (MediaJ18RenderContracts.J18CompanionArtifact companion : result.companionArtifacts()) {
+            if (expectedOutputDigests.put(
+                    companion.artifactVersionRef().canonicalRef(), companion.contentDigest()) != null) {
+                throw new SQLException("J18 playable and companion artifacts must be distinct versions");
+            }
+        }
+        int outputCount = 0;
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT artifact_id,artifact_version_id,artifact_sha256 FROM media_processing_attempt_outputs "
+                        + "WHERE tenant_id=? AND job_id=? AND attempt_number=?")) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            query.setInt(3, receipt.attemptNumber());
+            try (ResultSet row = query.executeQuery()) {
+                while (row.next()) {
+                    outputCount++;
+                    String canonicalRef = new MediaArtifactVersionReference(
+                            row.getString("artifact_id"), row.getString("artifact_version_id")).canonicalRef();
+                    String expectedDigest = expectedOutputDigests.remove(canonicalRef);
+                    if (expectedDigest == null || !expectedDigest.equals(row.getString("artifact_sha256"))) {
+                        throw new SQLException("J18 attempt output registration differs from the exact result artifact set");
+                    }
+                }
+            }
+        }
+        if (outputCount != 1 + result.companionArtifacts().size() || !expectedOutputDigests.isEmpty()) {
+            throw new SQLException("J18 result must have the exact playable and required companion registrations");
+        }
+        verifyJ18PlayableUploadReceipt(connection, job.tenantId(), job.principalId(), job.jobId(),
+                job.requestId(), job.requestFingerprint(), authority.attemptNumber(), authority.fencingToken(),
+                snapshot.outputSlotId(), result.artifactVersionRef(), result.contentDigest(),
+                result.uploadReceiptIdentity(), Instant.now(), false, null,
+                outputPolicy.classification().name(), outputPolicy.maximumExpiresAt());
+        for (int index = 0; index < result.companionArtifacts().size(); index++) {
+            RequiredCompanionArtifact required = snapshot.requiredCompanionArtifacts().get(index);
+            MediaJ18RenderContracts.J18CompanionArtifact companion = result.companionArtifacts().get(index);
+            verifyRecorderRenderCompanionUploadReceipt(
+                    connection, job.tenantId(), job.principalId(), job.jobId(), job.requestId(),
+                    job.requestFingerprint(), authority.attemptNumber(), authority.fencingToken(),
+                    snapshot.outputSlotId(), required, companion.verifiedCompanion(),
+                    companion.artifactVersionRef(), companion.contentDigest(), companion.uploadReceiptIdentity(),
+                    Instant.now(), false, null, outputPolicy);
+        }
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=? "
+                        + "AND aggregate_type='processing-job' AND aggregate_id=? AND aggregate_version=? "
+                        + "AND event_type='media.job.completed'")) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            query.setLong(3, job.version());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next() || row.getLong(1) != 1) {
+                    throw new SQLException("J18 terminal result has no unique canonical completion event");
+                }
+            }
+        }
+    }
+
+    private static boolean hasErasedJ18Output(
+            Connection connection, String tenantId,
+            MediaJ18RenderContracts.J18MultitrackRenderResult result) throws SQLException {
+        List<Map.Entry<String, String>> outputs = new ArrayList<>();
+        outputs.add(Map.entry(result.artifactVersionRef().artifactId(), result.contentDigest()));
+        for (MediaJ18RenderContracts.J18CompanionArtifact companion : result.companionArtifacts()) {
+            outputs.add(Map.entry(companion.artifactVersionRef().artifactId(), companion.contentDigest()));
+        }
+        boolean erased = false;
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT sha256 FROM media_erasure_tombstones WHERE tenant_id=? AND artifact_id=?")) {
+            for (Map.Entry<String, String> output : outputs) {
+                query.setString(1, tenantId);
+                query.setString(2, output.getKey());
+                try (ResultSet row = query.executeQuery()) {
+                    if (!row.next()) continue;
+                    if (!output.getValue().equals(row.getString("sha256")) || row.next()) {
+                        throw new SQLException("J18 output erasure tombstone does not match its exact digest");
+                    }
+                    erased = true;
+                }
+            }
+        }
+        return erased;
     }
 
     private static boolean hasErasedRecorderOutput(
@@ -3479,6 +3904,344 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("open pre-dispatch Media denial transaction", failure);
+        }
+    }
+
+    @Override
+    public ProcessingJob markLocalRenderCancelledNoEffect(
+            ProcessingJob expected, ProcessingAttempt attempt, JobLease lease,
+            ProcessingJob cancelled, MediaLifecycleEvent lifecycleEvent) {
+        ensureOpen();
+        validateUpdate(expected, cancelled);
+        Map<?, ?> cancellation = cancellationRequest(expected);
+        if (expected.status() != JobStatus.RUNNING || expected.jobType() != JobType.RENDER
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(expected.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(expected.canonicalTargetOperationVersion())
+                || !hasCancellationRequest(expected) || cancellation == null
+                || !"CANCEL_REQUESTED".equals(cancellation.get("state"))
+                || !confirmedCancellation(cancelled)
+                || !sameCancellationRequest(cancellation, cancellationRequest(cancelled))
+                || attempt == null || attempt.executionKind() != AttemptExecutionKind.LOCAL_RENDER
+                || !attempt.tenantId().equals(expected.tenantId()) || !attempt.jobId().equals(expected.jobId())
+                || !attempt.requestId().equals(expected.requestId())
+                || !attempt.requestFingerprint().equals(expected.requestFingerprint())
+                || !lease.tenantId().equals(expected.tenantId()) || !lease.jobId().equals(expected.jobId())
+                || attempt.fencingToken() != lease.fencingToken()
+                || !"media.job.cancelled".equals(lifecycleEvent.eventType())
+                || !Objects.equals(cancellation.get("requestId"), lifecycleEvent.correlationId())
+                || !lifecycleEvent.tenantId().equals(expected.tenantId())
+                || !lifecycleEvent.aggregateId().equals(expected.jobId())
+                || lifecycleEvent.aggregateVersion() != cancelled.version()) {
+            throw new IllegalArgumentException("local-render cancellation finality identity is invalid");
+        }
+        if (expected.result().containsKey("recorderRenderResult")
+                || expected.result().containsKey("j18MultitrackRenderResult")) {
+            throw new IllegalArgumentException("local-render cancellation cannot follow a typed output result");
+        }
+
+        ProcessingJob persistable = sanitizeForPersistence(cancelled);
+        long now = System.currentTimeMillis();
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                String snapshotJson;
+                String leaseOwner;
+                long leaseToken;
+                long leaseExpiresAt;
+                String persistedResultJson;
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT request_id,principal_id,status,version,"
+                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                                + "canonical_target_operation_ref,canonical_target_operation_version,"
+                                + "render_submission_snapshot,lease_owner,lease_token,lease_expires_at,result_json "
+                                + "FROM media_processing_jobs WHERE tenant_id=? AND job_id=? FOR UPDATE")) {
+                    query.setString(1, expected.tenantId());
+                    query.setString(2, expected.jobId());
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next() || !expected.requestId().equals(row.getString("request_id"))
+                                || !expected.principalId().equals(row.getString("principal_id"))
+                                || !"RUNNING".equals(row.getString("status"))
+                                || expected.version() != row.getLong("version")
+                                || !expected.requestFingerprint().equals(row.getString("job_fingerprint"))
+                                || !RenderSubmissionSnapshot.OPERATION_REF.equals(
+                                        row.getString("canonical_target_operation_ref"))
+                                || row.getLong("canonical_target_operation_version") != 1L) {
+                            throw new IllegalStateException("local-render cancellation job fence changed");
+                        }
+                        snapshotJson = row.getString("render_submission_snapshot");
+                        leaseOwner = row.getString("lease_owner");
+                        leaseToken = row.getLong("lease_token");
+                        leaseExpiresAt = row.getLong("lease_expires_at");
+                        persistedResultJson = row.getString("result_json");
+                    }
+                }
+                Instant databaseNow = currentDatabaseTime(connection);
+                if (!lease.ownerId().equals(leaseOwner) || lease.fencingToken() != leaseToken
+                        || leaseExpiresAt <= databaseNow.toEpochMilli()) {
+                    throw new IllegalStateException("local-render cancellation lease is stale");
+                }
+                RenderSubmissionSnapshot snapshot = decodeRenderSubmissionSnapshot(snapshotJson);
+                if (snapshot == null || !snapshot.requestId().equals(expected.requestId())
+                        || !snapshot.requestFingerprint().equals(expected.requestFingerprint())
+                        || !snapshot.outputSlotId().equals(attempt.outputSlotId())) {
+                    throw new IllegalStateException("local-render cancellation snapshot or output slot changed");
+                }
+                Map<String, Object> persistedResult = objectMap(persistedResultJson);
+                if (!Objects.equals(persistedResult.get("cancellationRequest"),
+                        expected.result().get("cancellationRequest"))
+                        || persistedResult.containsKey("recorderRenderResult")
+                        || persistedResult.containsKey("j18MultitrackRenderResult")) {
+                    throw new IllegalStateException("local-render cancellation request changed");
+                }
+                try (PreparedStatement attemptQuery = connection.prepareStatement(
+                        "SELECT request_id,request_fingerprint,lease_owner,fencing_token,state,execution_kind,"
+                                + "output_slot_id,provider_operation_id,provider_receipt_id,outputs_recorded,"
+                                + "result_json,result_digest,observation_json FROM media_processing_attempts "
+                                + "WHERE tenant_id=? AND job_id=? AND attempt_number=? FOR UPDATE")) {
+                    attemptQuery.setString(1, attempt.tenantId());
+                    attemptQuery.setString(2, attempt.jobId());
+                    attemptQuery.setInt(3, attempt.attemptNumber());
+                    try (ResultSet row = attemptQuery.executeQuery()) {
+                        if (!row.next() || !expected.requestId().equals(row.getString("request_id"))
+                                || !expected.requestFingerprint().equals(row.getString("request_fingerprint"))
+                                || !lease.ownerId().equals(row.getString("lease_owner"))
+                                || lease.fencingToken() != row.getLong("fencing_token")
+                                || !("DISPATCH_INTENDED".equals(row.getString("state"))
+                                        || "DISPATCHED".equals(row.getString("state")))
+                                || !AttemptExecutionKind.LOCAL_RENDER.name().equals(row.getString("execution_kind"))
+                                || !snapshot.outputSlotId().equals(row.getString("output_slot_id"))
+                                || row.getString("provider_operation_id") != null
+                                || row.getString("provider_receipt_id") != null
+                                || row.getBoolean("outputs_recorded")
+                                || !"{}".equals(row.getString("result_json"))
+                                || row.getString("result_digest") != null) {
+                            throw new IllegalStateException("local-render cancellation attempt fence changed");
+                        }
+                        if ("DISPATCHED".equals(row.getString("state"))) {
+                            Map<String, Object> observation = objectMap(row.getString("observation_json"));
+                            if (!MediaRuntimeContracts.LOCAL_RENDER_DISPATCH_PROTOCOL_REF.equals(
+                                            observation.get("dispatchProtocolRef"))
+                                    || !"DISPATCHED".equals(observation.get("dispatchState"))) {
+                                throw new IllegalStateException("local-render cancellation has no durable dispatch marker");
+                            }
+                        }
+                    }
+                }
+                ensureNoAttemptOutputs(connection, attempt);
+                if (hasExactRenderOutputSession(connection, expected, snapshot, attempt)) {
+                    throw new IllegalStateException(
+                            "local-render cancellation cannot finalize after an exact output upload was created");
+                }
+                try (PreparedStatement updateAttempt = connection.prepareStatement(
+                        "UPDATE media_processing_attempts SET state='NO_EFFECT_PROVEN',observation_json=?,"
+                                + "observed_at=?,updated_at=? WHERE tenant_id=? AND job_id=? AND attempt_number=? "
+                                + "AND request_id=? AND request_fingerprint=? AND lease_owner=? AND fencing_token=? "
+                                + "AND execution_kind='LOCAL_RENDER' AND output_slot_id=? "
+                                + "AND provider_operation_id IS NULL AND provider_receipt_id IS NULL "
+                                + "AND outputs_recorded=FALSE AND state IN ('DISPATCH_INTENDED','DISPATCHED')")) {
+                    updateAttempt.setString(1, json(Map.of(
+                            "finality", "NO_EFFECT_PROVEN", "reason", "EXPLICIT_RENDER_CANCELLED",
+                            "cancellationRequestId", cancellation.get("requestId"))));
+                    updateAttempt.setLong(2, databaseNow.toEpochMilli());
+                    updateAttempt.setLong(3, databaseNow.toEpochMilli());
+                    updateAttempt.setString(4, attempt.tenantId());
+                    updateAttempt.setString(5, attempt.jobId());
+                    updateAttempt.setInt(6, attempt.attemptNumber());
+                    updateAttempt.setString(7, expected.requestId());
+                    updateAttempt.setString(8, expected.requestFingerprint());
+                    updateAttempt.setString(9, lease.ownerId());
+                    updateAttempt.setLong(10, lease.fencingToken());
+                    updateAttempt.setString(11, snapshot.outputSlotId());
+                    if (updateAttempt.executeUpdate() != 1) {
+                        throw new IllegalStateException("local-render cancellation attempt fence changed");
+                    }
+                }
+                try (PreparedStatement updateJob = connection.prepareStatement(
+                        "UPDATE media_processing_jobs SET status='CANCELLED',started_at=?,completed_at=?,"
+                                + "result_json=?,failure_code='CANCELLED',version=? WHERE tenant_id=? AND job_id=? "
+                                + "AND request_id=? AND principal_id=? AND status='RUNNING' AND version=? "
+                                + "AND COALESCE(NULLIF(request_fingerprint,''),submission_digest)=? "
+                                + "AND lease_owner=? AND lease_token=? AND lease_expires_at>? "
+                                + "AND canonical_target_operation_ref=? AND canonical_target_operation_version=1")) {
+                    nullableLong(updateJob, 1, persistable.startedAt());
+                    nullableLong(updateJob, 2, persistable.completedAt());
+                    updateJob.setString(3, json(persistable.result()));
+                    updateJob.setLong(4, persistable.version());
+                    updateJob.setString(5, expected.tenantId());
+                    updateJob.setString(6, expected.jobId());
+                    updateJob.setString(7, expected.requestId());
+                    updateJob.setString(8, expected.principalId());
+                    updateJob.setLong(9, expected.version());
+                    updateJob.setString(10, expected.requestFingerprint());
+                    updateJob.setString(11, lease.ownerId());
+                    updateJob.setLong(12, lease.fencingToken());
+                    updateJob.setLong(13, databaseNow.toEpochMilli());
+                    updateJob.setString(14, RenderSubmissionSnapshot.OPERATION_REF);
+                    if (updateJob.executeUpdate() != 1) {
+                        throw new IllegalStateException("local-render cancellation job fence changed");
+                    }
+                }
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
+                        attempt.attemptNumber());
+                connection.commit();
+                return persistable;
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("persist canonical local-render cancellation", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open canonical local-render cancellation transaction", failure);
+        }
+    }
+
+    @Override
+    public ProcessingJob markCanonicalRenderCancelledBeforeAttemptNoEffect(
+            ProcessingJob expected, JobLease lease, ProcessingJob cancelled, MediaLifecycleEvent lifecycleEvent) {
+        ensureOpen();
+        validateUpdate(expected, cancelled);
+        Map<?, ?> cancellation = cancellationRequest(expected);
+        if (expected.status() != JobStatus.ACCEPTED || expected.jobType() != JobType.RENDER
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(expected.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(expected.canonicalTargetOperationVersion())
+                || !hasCancellationRequest(expected) || cancellation == null
+                || !"CANCEL_REQUESTED".equals(cancellation.get("state"))
+                || !confirmedCancellation(cancelled)
+                || !sameCancellationRequest(cancellation, cancellationRequest(cancelled))
+                || lease != null && (!lease.tenantId().equals(expected.tenantId())
+                        || !lease.jobId().equals(expected.jobId()))
+                || !"media.job.cancelled".equals(lifecycleEvent.eventType())
+                || !Objects.equals(cancellation.get("requestId"), lifecycleEvent.correlationId())
+                || !lifecycleEvent.tenantId().equals(expected.tenantId())
+                || !lifecycleEvent.aggregateId().equals(expected.jobId())
+                || lifecycleEvent.aggregateVersion() != cancelled.version()) {
+            throw new IllegalArgumentException("pre-attempt render cancellation identity is invalid");
+        }
+        if (expected.result().containsKey("recorderRenderResult")
+                || expected.result().containsKey("j18MultitrackRenderResult")) {
+            throw new IllegalArgumentException("pre-attempt render cancellation cannot contain output results");
+        }
+
+        ProcessingJob persistable = sanitizeForPersistence(cancelled);
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                String snapshotJson;
+                String leaseOwner;
+                long leaseToken;
+                long leaseExpiresAt;
+                String persistedResultJson;
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT request_id,principal_id,status,version,"
+                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                                + "canonical_target_operation_ref,canonical_target_operation_version,"
+                                + "render_submission_snapshot,lease_owner,lease_token,lease_expires_at,result_json "
+                                + "FROM media_processing_jobs WHERE tenant_id=? AND job_id=? FOR UPDATE")) {
+                    query.setString(1, expected.tenantId());
+                    query.setString(2, expected.jobId());
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next() || !expected.requestId().equals(row.getString("request_id"))
+                                || !expected.principalId().equals(row.getString("principal_id"))
+                                || !"ACCEPTED".equals(row.getString("status"))
+                                || expected.version() != row.getLong("version")
+                                || !expected.requestFingerprint().equals(row.getString("job_fingerprint"))
+                                || !RenderSubmissionSnapshot.OPERATION_REF.equals(
+                                        row.getString("canonical_target_operation_ref"))
+                                || row.getLong("canonical_target_operation_version") != 1L) {
+                            throw new IllegalStateException("pre-attempt render cancellation job fence changed");
+                        }
+                        snapshotJson = row.getString("render_submission_snapshot");
+                        leaseOwner = row.getString("lease_owner");
+                        leaseToken = row.getLong("lease_token");
+                        leaseExpiresAt = row.getLong("lease_expires_at");
+                        persistedResultJson = row.getString("result_json");
+                    }
+                }
+                RenderSubmissionSnapshot snapshot = decodeRenderSubmissionSnapshot(snapshotJson);
+                if (snapshot == null || !snapshot.requestId().equals(expected.requestId())
+                        || !snapshot.requestFingerprint().equals(expected.requestFingerprint())) {
+                    throw new IllegalStateException("pre-attempt render cancellation snapshot changed");
+                }
+                Map<String, Object> persistedResult = objectMap(persistedResultJson);
+                if (!Objects.equals(persistedResult.get("cancellationRequest"),
+                        expected.result().get("cancellationRequest"))
+                        || persistedResult.containsKey("recorderRenderResult")
+                        || persistedResult.containsKey("j18MultitrackRenderResult")) {
+                    throw new IllegalStateException("pre-attempt render cancellation request changed");
+                }
+                if (lease == null) {
+                    if (leaseOwner != null || leaseToken != 0L) {
+                        throw new IllegalStateException("pre-attempt render cancellation has an unowned lease");
+                    }
+                } else {
+                    Instant databaseNow = currentDatabaseTime(connection);
+                    if (!lease.ownerId().equals(leaseOwner) || lease.fencingToken() != leaseToken
+                            || leaseExpiresAt <= databaseNow.toEpochMilli()) {
+                        throw new IllegalStateException("pre-attempt render cancellation lease is stale");
+                    }
+                }
+                try (PreparedStatement attemptQuery = connection.prepareStatement(
+                        "SELECT 1 FROM media_processing_attempts WHERE tenant_id=? AND job_id=? LIMIT 1")) {
+                    attemptQuery.setString(1, expected.tenantId());
+                    attemptQuery.setString(2, expected.jobId());
+                    try (ResultSet row = attemptQuery.executeQuery()) {
+                        if (row.next()) {
+                            throw new IllegalStateException("pre-attempt render cancellation found an existing attempt");
+                        }
+                    }
+                }
+                try (PreparedStatement outputQuery = connection.prepareStatement(
+                        "SELECT 1 FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=? LIMIT 1")) {
+                    outputQuery.setString(1, expected.tenantId());
+                    outputQuery.setString(2, expected.jobId());
+                    try (ResultSet row = outputQuery.executeQuery()) {
+                        if (row.next()) {
+                            throw new IllegalStateException("pre-attempt render cancellation found output associations");
+                        }
+                    }
+                }
+                String leasePredicate = lease == null
+                        ? "AND lease_owner IS NULL AND lease_token=0"
+                        : "AND lease_owner=? AND lease_token=? AND lease_expires_at>?";
+                try (PreparedStatement updateJob = connection.prepareStatement(
+                        "UPDATE media_processing_jobs SET status='CANCELLED',started_at=?,completed_at=?,"
+                                + "result_json=?,failure_code='CANCELLED',version=? WHERE tenant_id=? AND job_id=? "
+                                + "AND request_id=? AND principal_id=? AND status='ACCEPTED' AND version=? "
+                                + "AND COALESCE(NULLIF(request_fingerprint,''),submission_digest)=? "
+                                + "AND canonical_target_operation_ref=? AND canonical_target_operation_version=1 "
+                                + leasePredicate)) {
+                    nullableLong(updateJob, 1, persistable.startedAt());
+                    nullableLong(updateJob, 2, persistable.completedAt());
+                    updateJob.setString(3, json(persistable.result()));
+                    updateJob.setLong(4, persistable.version());
+                    updateJob.setString(5, expected.tenantId());
+                    updateJob.setString(6, expected.jobId());
+                    updateJob.setString(7, expected.requestId());
+                    updateJob.setString(8, expected.principalId());
+                    updateJob.setLong(9, expected.version());
+                    updateJob.setString(10, expected.requestFingerprint());
+                    updateJob.setString(11, RenderSubmissionSnapshot.OPERATION_REF);
+                    if (lease != null) {
+                        updateJob.setString(12, lease.ownerId());
+                        updateJob.setLong(13, lease.fencingToken());
+                        updateJob.setLong(14, currentDatabaseTime(connection).toEpochMilli());
+                    }
+                    if (updateJob.executeUpdate() != 1) {
+                        throw new IllegalStateException("pre-attempt render cancellation job fence changed");
+                    }
+                }
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor());
+                connection.commit();
+                return persistable;
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("persist pre-attempt canonical render cancellation", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open pre-attempt canonical render cancellation transaction", failure);
         }
     }
 
@@ -4961,6 +5724,21 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 null, null, null, now, lockRows, probeObservedAt, expectedClassification, maximumExpiresAt);
     }
 
+    private Instant verifyJ18PlayableUploadReceipt(
+            Connection connection, String tenantId, String principalId, String jobId,
+            String requestId, String requestFingerprint, int attemptNumber, long fencingToken,
+            String outputSlotId, MediaArtifactVersionReference output, String contentDigest,
+            UploadReceiptIdentity receipt, Instant now, boolean lockRows, Instant probeObservedAt,
+            String expectedClassification, Instant maximumExpiresAt) throws SQLException {
+        String expectedIdempotencyKey = MediaRecorderRenderContracts.renderOutputUploadIdempotencyKey(
+                tenantId, jobId, requestId, requestFingerprint, attemptNumber, fencingToken, outputSlotId);
+        return verifyRecorderRenderUploadReceiptByIdempotencyKey(
+                connection, tenantId, principalId, jobId, requestId, requestFingerprint, attemptNumber,
+                fencingToken, outputSlotId, output, contentDigest, receipt, expectedIdempotencyKey,
+                null, "video/mp4", null, now, lockRows, probeObservedAt,
+                expectedClassification, maximumExpiresAt);
+    }
+
     private Instant verifyRecorderRenderUploadReceiptByIdempotencyKey(
             Connection connection, String tenantId, String principalId, String jobId,
             String requestId, String requestFingerprint, int attemptNumber, long fencingToken,
@@ -5587,19 +6365,46 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         if (closed.compareAndSet(false, true)) state.release();
     }
 
-    private ProcessingJob byRequest(Connection connection, String tenantId, String requestId, boolean lock)
+    private ProcessingJob byRequest(Connection connection, ProcessingJob request, boolean lock)
             throws SQLException {
         String sql = "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
                 + "completed_at,result_json,failure_code,version,expected_artifact_version,"
                 + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
-                + "canonical_target_operation_ref,canonical_target_operation_version "
+                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot "
                 + "FROM media_processing_jobs "
-                + "WHERE tenant_id=? AND request_id=?" + (lock ? " FOR UPDATE" : "");
+                + "WHERE tenant_id=? AND request_id=? AND request_identity_scope=? "
+                + "AND request_identity_version=? AND request_identity_principal_id=?"
+                + (lock ? " FOR UPDATE" : "");
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, request.tenantId());
+            statement.setString(2, request.requestId());
+            bindRequestIdentity(statement, 3, request);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? withholdUnverifiedJ18Projection(
+                        read(request.tenantId(), result.getString("job_id"), result),
+                        result.getString("render_submission_snapshot")) : null;
+            }
+        }
+    }
+
+    private ProcessingJob byRequest(Connection connection, String tenantId, String requestId,
+            RequestIdentity identity, boolean lock) throws SQLException {
+        String sql = "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
+                + "completed_at,result_json,failure_code,version,expected_artifact_version,"
+                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot "
+                + "FROM media_processing_jobs "
+                + "WHERE tenant_id=? AND request_id=? AND request_identity_scope=? "
+                + "AND request_identity_version=? AND request_identity_principal_id=?"
+                + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, tenantId);
             statement.setString(2, requestId);
+            bindRequestIdentity(statement, 3, identity);
             try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? read(tenantId, result.getString("job_id"), result) : null;
+                return result.next() ? withholdUnverifiedJ18Projection(
+                        read(tenantId, result.getString("job_id"), result),
+                        result.getString("render_submission_snapshot")) : null;
             }
         }
     }
@@ -5608,6 +6413,23 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public Optional<ProcessingJob> findByRequest(String tenantId, String requestId) {
         ensureOpen();
         return Optional.ofNullable(findByRequestInternal(tenantId, requestId));
+    }
+
+    @Override
+    public Optional<ProcessingJob> findCanonicalRenderByRequest(
+            String tenantId, String principalId, String requestId) {
+        ensureOpen();
+        if (tenantId == null || principalId == null || requestId == null) return Optional.empty();
+        RequestIdentity identity = RequestIdentity.canonicalRender(principalId);
+        try (Connection connection = state.connection()) {
+            ProcessingJob job = byRequest(connection, tenantId, requestId, identity, false);
+            return job != null
+                    && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                    && Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
+                    ? Optional.of(job) : Optional.empty();
+        } catch (SQLException failure) {
+            throw databaseFailure("reconcile canonical render request", failure);
+        }
     }
 
     @Override
@@ -5898,10 +6720,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private void verifyRenderSubmissionSnapshot(
             Connection connection, ProcessingJob requested, RenderSubmissionSnapshot requestedSnapshot)
             throws SQLException {
-        String sql = "SELECT render_submission_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=?";
+        String sql = "SELECT render_submission_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=? "
+                + "AND request_identity_scope=? AND request_identity_version=? AND request_identity_principal_id=?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, requested.tenantId());
             statement.setString(2, requested.requestId());
+            bindRequestIdentity(statement, 3, requested);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new MediaJobStoreConflictException(
@@ -6047,14 +6871,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             Connection connection, ProcessingJob requested,
             CreativeOperationSubmissionSnapshot requestedSnapshot) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT creative_operation_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=?")) {
+                "SELECT creative_operation_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=? "
+                        + "AND request_identity_scope=? AND request_identity_version=? "
+                        + "AND request_identity_principal_id=?")) {
             statement.setString(1, requested.tenantId());
             statement.setString(2, requested.requestId());
+            bindRequestIdentity(statement, 3, requested);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) throw new MediaJobStoreConflictException(
                         "Media request disappeared while checking its creative operation snapshot");
                 CreativeOperationSubmissionSnapshot retained = decodeCreativeOperationSnapshot(result.getString(1));
-                if (retained == null || !retained.samePersistedValue(requestedSnapshot)) {
+                boolean matches = requestedSnapshot == null
+                        ? retained == null
+                        : retained != null && retained.samePersistedValue(requestedSnapshot);
+                if (!matches) {
                     throw new IllegalStateException(
                             "Media request ID was reused with a different creative operation snapshot");
                 }
@@ -6092,10 +6922,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private void verifyMmOperationSnapshot(
             Connection connection, ProcessingJob requested,
             MultimodalOperationSnapshot requestedSnapshot) throws SQLException {
-        String sql = "SELECT mm_operation_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=?";
+        String sql = "SELECT mm_operation_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=? "
+                + "AND request_identity_scope=? AND request_identity_version=? AND request_identity_principal_id=?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, requested.tenantId());
             statement.setString(2, requested.requestId());
+            bindRequestIdentity(statement, 3, requested);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new MediaJobStoreConflictException(
@@ -6147,18 +6979,30 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     }
 
     private ProcessingJob findByRequestInternal(String tenantId, String requestId) {
+        return findByRequestInternal(tenantId, requestId, RequestIdentity.legacy());
+    }
+
+    private ProcessingJob findByRequestInternal(ProcessingJob request) {
+        return findByRequestInternal(request.tenantId(), request.requestId(), requestIdentity(request));
+    }
+
+    private ProcessingJob findByRequestInternal(
+            String tenantId, String requestId, RequestIdentity identity) {
         try (Connection connection = state.connection()) {
-            return byRequest(connection, tenantId, requestId, false);
+            return byRequest(connection, tenantId, requestId, identity, false);
         } catch (SQLException failure) {
             throw databaseFailure("reconcile Media job request", failure);
         }
     }
 
-    private String submissionDigest(Connection connection, String tenantId, String requestId) throws SQLException {
+    private String submissionDigest(Connection connection, ProcessingJob request) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT submission_digest FROM media_processing_jobs WHERE tenant_id=? AND request_id=?")) {
-            statement.setString(1, tenantId);
-            statement.setString(2, requestId);
+                "SELECT submission_digest FROM media_processing_jobs WHERE tenant_id=? AND request_id=? "
+                        + "AND request_identity_scope=? AND request_identity_version=? "
+                        + "AND request_identity_principal_id=?")) {
+            statement.setString(1, request.tenantId());
+            statement.setString(2, request.requestId());
+            bindRequestIdentity(statement, 3, request);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) throw new IllegalStateException("Media request digest row disappeared");
                 return result.getString("submission_digest");
@@ -6166,9 +7010,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         }
     }
 
-    private String findSubmissionDigest(String tenantId, String requestId) {
+    private String findSubmissionDigest(ProcessingJob request) {
         try (Connection connection = state.connection()) {
-            return submissionDigest(connection, tenantId, requestId);
+            return submissionDigest(connection, request);
         } catch (SQLException failure) {
             throw databaseFailure("reconcile Media request digest", failure);
         }
@@ -6225,6 +7069,52 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static java.util.UUID stableEventId(String kind, String tenantId, String identity) {
         return java.util.UUID.nameUUIDFromBytes((kind + ":" + tenantId + ":" + identity)
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static java.util.UUID acceptedJobEventId(ProcessingJob job) {
+        // Historical outbox rows keep their original tenant/request UUIDs. New rows use
+        // identity-family namespaces so a legacy request cannot collide with a migrated
+        // canonical row whose accepted event was written by the pre-discriminator runtime.
+        String identity = isCanonicalRenderRequest(job)
+                ? "media.job.accepted\u0000" + job.tenantId()
+                        + "\u0000submit-render-v1\u0000" + job.principalId() + "\u0000" + job.requestId()
+                : "media.job.accepted\u0000" + job.tenantId()
+                        + "\u0000tenant-request-v1\u0000" + job.requestId();
+        return java.util.UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static RequestIdentity requestIdentity(ProcessingJob job) {
+        if (isCanonicalRenderRequest(job)) return RequestIdentity.canonicalRender(job.principalId());
+        return RequestIdentity.legacy();
+    }
+
+    private static boolean isCanonicalRenderRequest(ProcessingJob job) {
+        return job.jobType() == JobType.RENDER
+                && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                && Long.valueOf(REQUEST_IDENTITY_VERSION).equals(job.canonicalTargetOperationVersion());
+    }
+
+    private static void bindRequestIdentity(
+            PreparedStatement statement, int index, ProcessingJob job) throws SQLException {
+        bindRequestIdentity(statement, index, requestIdentity(job));
+    }
+
+    private static void bindRequestIdentity(
+            PreparedStatement statement, int index, RequestIdentity identity) throws SQLException {
+        statement.setString(index, identity.scope());
+        statement.setInt(index + 1, identity.version());
+        statement.setString(index + 2, identity.principalIdKey());
+    }
+
+    private record RequestIdentity(String scope, int version, String principalIdKey) {
+        private static RequestIdentity legacy() {
+            return new RequestIdentity(LEGACY_REQUEST_IDENTITY_SCOPE, REQUEST_IDENTITY_VERSION, "");
+        }
+
+        private static RequestIdentity canonicalRender(String principalId) {
+            return new RequestIdentity(CANONICAL_RENDER_REQUEST_IDENTITY_SCOPE,
+                    REQUEST_IDENTITY_VERSION, Objects.requireNonNull(principalId, "principalId"));
+        }
     }
 
     private static Map<String, Object> jobLifecyclePayload(ProcessingJob job, boolean includeFailureCode) {
@@ -6317,6 +7207,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 && "CANCELLED".equals(request.get("state"));
     }
 
+    private static boolean sameCancellationRequest(Map<?, ?> expected, Map<?, ?> terminal) {
+        return terminal != null
+                && Objects.equals(expected.get("operationRef"), terminal.get("operationRef"))
+                && Objects.equals(expected.get("requestId"), terminal.get("requestId"))
+                && Objects.equals(expected.get("requestFingerprint"), terminal.get("requestFingerprint"));
+    }
+
     private static Map<?, ?> cancellationRequest(ProcessingJob job) {
         Object request = job.result().get("cancellationRequest");
         return request instanceof Map<?, ?> map ? map : null;
@@ -6368,10 +7265,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private void verifySttRequestSnapshot(
             Connection connection, ProcessingJob requested, SttSubmissionSnapshot requestedSnapshot) throws SQLException {
-        String sql = "SELECT stt_request_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=?";
+        String sql = "SELECT stt_request_snapshot FROM media_processing_jobs WHERE tenant_id=? AND request_id=? "
+                + "AND request_identity_scope=? AND request_identity_version=? AND request_identity_principal_id=?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, requested.tenantId());
             statement.setString(2, requested.requestId());
+            bindRequestIdentity(statement, 3, requested);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new MediaJobStoreConflictException("Media request disappeared while checking its STT snapshot");

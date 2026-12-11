@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionArtifactFinalizationEvidence;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.DecoderProbeEvidence;
@@ -21,6 +22,7 @@ import com.ghatana.media.runtime.MediaRecorderRenderContracts.VerifiedCaptionWeb
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
+import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
@@ -67,6 +69,7 @@ class PostgresqlMediaRenderFinalizationTest {
     private static final String CUE_DIGEST = "sha256:" + "d".repeat(64);
     private static final String VTT_DIGEST = "e".repeat(64);
     private static final String SLOT = "final-playable-recording-v1";
+    private static final String TEST_WORKSPACE_ID = "workspace-render-finalization-test";
 
     @Test
     void staleFenceCannotFinalizeOrChangeTheRunningJob() throws Exception {
@@ -193,12 +196,14 @@ class PostgresqlMediaRenderFinalizationTest {
             RenderSubmissionSnapshot firstSnapshot = snapshotWithObservedAt(requestId, Instant.now(), "principal-render");
             insertSnapshotSources(firstSnapshot);
             ProcessingJob firstCandidate = renderJob(requestId);
-            ProcessingJob accepted = store.createRenderJob(firstCandidate, FINGERPRINT, firstSnapshot);
+            ProcessingJob accepted = store.createRenderJob(firstCandidate, FINGERPRINT, firstSnapshot,
+                    acceptedRenderEvent(firstCandidate), TEST_WORKSPACE_ID);
 
             RenderSubmissionSnapshot replaySnapshot = snapshotWithObservedAt(
                     requestId, Instant.now().plusMillis(1), "principal-render");
             ProcessingJob replayCandidate = renderJob(requestId);
-            ProcessingJob replay = store.createRenderJob(replayCandidate, FINGERPRINT, replaySnapshot);
+            ProcessingJob replay = store.createRenderJob(replayCandidate, FINGERPRINT, replaySnapshot,
+                    acceptedRenderEvent(replayCandidate), TEST_WORKSPACE_ID);
 
             assertThat(replay.jobId()).isEqualTo(accepted.jobId());
             assertThat(store.findRenderSubmissionSnapshot(accepted.tenantId(), accepted.jobId()))
@@ -212,8 +217,9 @@ class PostgresqlMediaRenderFinalizationTest {
 
             RenderSubmissionSnapshot wrongActorSnapshot = snapshotWithObservedAt(
                     requestId, Instant.now().plusMillis(2), "different-principal");
+            ProcessingJob wrongActor = renderJob(requestId);
             assertThatThrownBy(() -> store.createRenderJob(
-                    renderJob(requestId), FINGERPRINT, wrongActorSnapshot))
+                    wrongActor, FINGERPRINT, wrongActorSnapshot, acceptedRenderEvent(wrongActor), TEST_WORKSPACE_ID))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("different render submission snapshot");
         } finally {
@@ -279,7 +285,7 @@ class PostgresqlMediaRenderFinalizationTest {
                     started.running(), started.attempt(), lease,
                     evidence(accepted, started.attempt(), snapshot, "missing-artifact"), completedEvent(running)))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("canonical recorder render finality")
+                    .hasMessageContaining("canonical render finality")
                     .hasRootCauseMessage("recorder output upload session is absent, incomplete, or has a mismatched identity");
             assertThat(store.find(accepted.tenantId(), accepted.jobId()).orElseThrow().status())
                     .isEqualTo(JobStatus.RUNNING);
@@ -438,6 +444,141 @@ class PostgresqlMediaRenderFinalizationTest {
             assertThatThrownBy(() -> store.findRecorderRenderResult(accepted.tenantId(), accepted.jobId()))
                     .isInstanceOf(IllegalStateException.class)
                     .hasRootCauseMessage("persisted recorder upload fingerprint does not match its canonical request fields");
+        } finally {
+            s3.stop(0);
+        }
+    }
+
+    @Test
+    void j18FinalizationPersistsAndReadsBackOnlyItsExactTypedProjection() throws Exception {
+        HttpServer s3 = server();
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            ProcessingJob accepted = renderJob("request-j18-result-" + UUID.randomUUID());
+            RenderSubmissionSnapshot snapshot = j18Snapshot(accepted.requestId(), true, true);
+            createRenderJobWithSources(store, environment, accepted, FINGERPRINT, snapshot);
+            insertAcceptedEvent(accepted);
+            JobLease lease = store.claim(accepted, "j18-render-worker", Instant.now().plusSeconds(90));
+            ProcessingJob running = running(accepted);
+            var started = store.startRenderAttempt(accepted, running, lease, 1, FINGERPRINT, SLOT);
+            store.markRenderDispatched(started.running(), started.attempt(), lease);
+
+            FinalizationEvidence evidence = evidenceWithCompanion(
+                    accepted, started.attempt(), snapshot, "registered-j18-caption-" + UUID.randomUUID());
+            insertCleanArtifact(environment, accepted, started.attempt(),
+                    evidence.artifactVersionRef().artifactId(), evidence.artifactVersionRef().versionId(),
+                    DIGEST, evidence.uploadReceiptIdentity());
+            insertCleanCompanionArtifact(environment, accepted, started.attempt(),
+                    evidence.companionArtifacts().getFirst(), "CAPTION_WEBVTT_SIDECAR");
+
+            ProcessingJob completed = store.commitJ18MultitrackRenderFinalOutcome(
+                    started.running(), started.attempt(), lease, evidence, completedEvent(running));
+
+            assertThat(completed.status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(completed.result()).isEmpty();
+            assertThat(store.find(accepted.tenantId(), accepted.jobId()).orElseThrow().result()).isEmpty();
+            var result = store.findJ18MultitrackRenderResult(accepted.tenantId(), accepted.jobId()).orElseThrow();
+            Map<String, Object> projection = result.toJsonValue();
+            assertThat(projection.get("schemaVersion"))
+                    .isEqualTo(MediaJ18RenderContracts.J18_MULTITRACK_RENDER_RESULT_VERSION);
+            assertThat(projection.keySet()).containsExactlyInAnyOrderElementsOf(List.of(
+                    "schemaVersion", "requestId", "requestFingerprint", "logicalJobId", "jobRevisionRef",
+                    "sourceSnapshotId", "sourceSnapshotDigest", "exactSourceVersionRefs", "projectRevisionRef",
+                    "timelineRef", "resolvedPlanRef", "resolvedPlanVersionRef", "renderProfileRef",
+                    "renderProfileVersionRef", "expectedOutputSlotRef", "artifactVersionRef", "contentDigest",
+                    "registrationReceiptRef", "decoderProbeEvidenceRef", "purposeBinding",
+                    "sourceRightsDecisionRefs", "resultAuthorityRef", "companionArtifacts"));
+            assertThat(projection).doesNotContainKey("uploadReceiptIdentity");
+            assertThat(projection.get("projectRevisionRef")).isEqualTo(Map.of(
+                    "tenantId", "tenant-render", "projectId", "project-j18", "revisionId", "revision-j18"));
+            assertThat(projection.get("timelineRef")).isEqualTo(Map.of(
+                    "tenantId", "tenant-render", "projectId", "project-j18", "timelineId", "timeline-j18",
+                    "semanticVersionId", "timeline-version-j18"));
+            Map<?, ?> companionProjection = (Map<?, ?>) ((List<?>) projection.get("companionArtifacts")).getFirst();
+            assertThat(companionProjection.keySet().stream().map(Object::toString).toList()).containsExactlyInAnyOrder(
+                    "kind", "expectedOutputSlotRef", "tenantId", "artifactVersionRef", "contentDigest",
+                    "exactCaptionSourceVersionRefs", "captionCueTimingDigest", "registrationReceiptRef");
+            assertThat(companionProjection.containsKey("timingBinding")).isFalse();
+            assertThat(companionProjection.get("kind")).isEqualTo("CAPTION_WEBVTT_SIDECAR");
+            assertThat(companionProjection.get("tenantId")).isEqualTo("tenant-render");
+            assertThat(companionProjection.get("exactCaptionSourceVersionRefs")).isEqualTo(List.of(Map.of(
+                    "tenantId", "tenant-render", "artifactId", "artifact-j18-caption",
+                    "versionId", "version-j18-caption")));
+            assertThat(companionProjection.get("captionCueTimingDigest")).isEqualTo(CUE_DIGEST);
+
+            assertThat(result.requestId()).isEqualTo(accepted.requestId());
+            assertThat(result.requestFingerprint()).isEqualTo(FINGERPRINT);
+            assertThat(result.resultAuthorityRef().attemptNumber()).isEqualTo(started.attempt().attemptNumber());
+            assertThat(result.resultAuthorityRef().fencingToken()).isEqualTo(started.attempt().fencingToken());
+            assertThat(result.projectRevisionRef().revisionId()).isEqualTo("revision-j18");
+            assertThat(result.timelineRef().semanticVersionId()).isEqualTo("timeline-version-j18");
+            assertThat(result.companionArtifacts()).hasSize(1);
+            assertThat(result.companionArtifacts().getFirst().verifiedCompanion()
+                    .exactOrderedCaptionSourceVersionRefs()).isEqualTo(
+                            snapshot.requiredCompanionArtifacts().getFirst().exactOrderedCaptionSourceVersionRefs());
+            assertThat(store.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1))
+                    .hasValueSatisfying(attempt -> assertThat(attempt.finality()).isEqualTo(AttemptFinality.SUCCEEDED));
+            assertThat(attemptOutputCount(environment, accepted, 1)).isEqualTo(2);
+            try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
+                 var query = connection.prepareStatement(
+                         "SELECT result_json FROM media_processing_attempts "
+                                 + "WHERE tenant_id=? AND job_id=? AND attempt_number=?")) {
+                query.setString(1, accepted.tenantId());
+                query.setString(2, accepted.jobId());
+                query.setInt(3, 1);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    Map<?, ?> attemptResult = JsonMapper.builder().build().readValue(row.getString(1), Map.class);
+                    assertThat(attemptResult.containsKey("uploadReceiptIdentity")).isTrue();
+                    Map<?, ?> internalCompanion = (Map<?, ?>) ((List<?>) attemptResult.get("companionArtifacts")).getFirst();
+                    assertThat(internalCompanion.keySet().stream().map(Object::toString).toList())
+                            .contains("verifiedCompanion", "registrationReceiptRef", "uploadReceiptIdentity");
+                }
+            }
+        } finally {
+            s3.stop(0);
+        }
+    }
+
+    @Test
+    void j18FinalizationRejectsMissingIndependentProbeWithoutCommittingAnyOwnerState() throws Exception {
+        HttpServer s3 = server();
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            ProcessingJob accepted = renderJob("request-j18-probe-reject-" + UUID.randomUUID());
+            RenderSubmissionSnapshot snapshot = j18Snapshot(accepted.requestId(), true, false);
+            createRenderJobWithSources(store, environment, accepted, FINGERPRINT, snapshot);
+            JobLease lease = store.claim(accepted, "j18-render-worker", Instant.now().plusSeconds(90));
+            var started = store.startRenderAttempt(accepted, running(accepted), lease, 1, FINGERPRINT, SLOT);
+            FinalizationEvidence valid = evidence(
+                    accepted, started.attempt(), snapshot, "unregistered-j18-output-" + UUID.randomUUID());
+            DecoderProbeEvidence failedProbe = new DecoderProbeEvidence(
+                    valid.decoderProbeEvidence().evidenceRef(), valid.decoderProbeEvidence().requestId(),
+                    valid.decoderProbeEvidence().requestFingerprint(), valid.decoderProbeEvidence().logicalJobId(),
+                    valid.decoderProbeEvidence().attemptNumber(), valid.decoderProbeEvidence().fencingToken(),
+                    valid.decoderProbeEvidence().sourceSnapshotId(), valid.decoderProbeEvidence().sourceSnapshotDigest(),
+                    valid.decoderProbeEvidence().exactSourceVersionRefs(), valid.decoderProbeEvidence().resolvedPlanVersionRef(),
+                    valid.decoderProbeEvidence().renderProfileRef(), valid.decoderProbeEvidence().renderProfileVersionRef(),
+                    valid.decoderProbeEvidence().expectedOutputSlotRef(), valid.decoderProbeEvidence().artifactVersionRef(),
+                    valid.decoderProbeEvidence().contentDigest(), true, false, valid.decoderProbeEvidence().observedAt());
+            FinalizationEvidence evidence = new FinalizationEvidence(
+                    valid.artifactVersionRef(), valid.contentDigest(), valid.uploadReceiptIdentity(), failedProbe,
+                    valid.currentRightsReadback(), valid.companionArtifacts());
+
+            assertThatThrownBy(() -> store.commitJ18MultitrackRenderFinalOutcome(
+                    started.running(), started.attempt(), lease, evidence, completedEvent(started.running())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("decode/probe");
+            assertThat(store.find(accepted.tenantId(), accepted.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.RUNNING);
+            assertThat(store.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1))
+                    .hasValueSatisfying(attempt -> assertThat(attempt.finality()).isEqualTo(AttemptFinality.UNKNOWN));
+            assertThat(store.findJ18MultitrackRenderResult(accepted.tenantId(), accepted.jobId())).isEmpty();
+            assertThat(attemptOutputCount(environment, accepted, 1)).isZero();
         } finally {
             s3.stop(0);
         }
@@ -1025,7 +1166,7 @@ class PostgresqlMediaRenderFinalizationTest {
             PostgresqlMediaJobStore store, Map<String, String> environment, ProcessingJob job,
             String submissionDigest, RenderSubmissionSnapshot snapshot) throws Exception {
         insertSnapshotSources(snapshot);
-        return store.createRenderJob(job, submissionDigest, snapshot);
+        return store.createRenderJob(job, submissionDigest, snapshot, acceptedRenderEvent(job), TEST_WORKSPACE_ID);
     }
 
     private static void insertSnapshotSources(RenderSubmissionSnapshot snapshot) throws Exception {
@@ -1035,8 +1176,8 @@ class PostgresqlMediaRenderFinalizationTest {
         try (var connection = state.connection();
              var insert = connection.prepareStatement(
                      "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
-                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status) "
-                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status,workspace_id) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             for (RenderSourceArtifactVersionRef source : snapshot.sourceSnapshot().artifactVersionRefs().stream()
                     .distinct().toList()) {
                 insert.setString(1, source.tenantId());
@@ -1055,6 +1196,7 @@ class PostgresqlMediaRenderFinalizationTest {
                 insert.setLong(12, expiresAt);
                 insert.setString(13, "{}");
                 insert.setString(14, "CLEAN");
+                insert.setString(15, TEST_WORKSPACE_ID);
                 insert.addBatch();
             }
             int[] counts = insert.executeBatch();
@@ -1065,6 +1207,15 @@ class PostgresqlMediaRenderFinalizationTest {
         } finally {
             state.release();
         }
+    }
+
+    private static MediaLifecycleEvent acceptedRenderEvent(ProcessingJob job) {
+        return new MediaLifecycleEvent(
+                "media:media.job.accepted:" + job.jobId() + ":" + job.version(),
+                "media.job.accepted", job.tenantId(), job.principalId(), job.requestId(), job.requestId(),
+                "processing-job", job.jobId(), job.version(), "RESTRICTED", job.createdAt(),
+                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
     }
 
     private static long sourceFixtureSizeBytes(RenderSourceArtifactVersionRef source) {
@@ -1229,8 +1380,8 @@ class PostgresqlMediaRenderFinalizationTest {
         try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
              var insert = connection.prepareStatement(
                      "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
-                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status) "
-                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status,workspace_id) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             insert.setString(1, job.tenantId());
             insert.setString(2, artifactId);
             insert.setString(3, job.principalId());
@@ -1245,6 +1396,7 @@ class PostgresqlMediaRenderFinalizationTest {
             insert.setLong(12, createdAt + 86_400_000L);
             insert.setString(13, JsonMapper.builder().build().writeValueAsString(uploadMetadata(job, attempt, digest)));
             insert.setString(14, "CLEAN");
+            insert.setString(15, TEST_WORKSPACE_ID);
             assertThat(insert.executeUpdate()).isEqualTo(1);
         }
         try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
@@ -1308,8 +1460,8 @@ class PostgresqlMediaRenderFinalizationTest {
         try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
              var insert = connection.prepareStatement(
                      "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
-                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status) "
-                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status,workspace_id) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             insert.setString(1, job.tenantId());
             insert.setString(2, artifactId);
             insert.setString(3, job.principalId());
@@ -1324,6 +1476,7 @@ class PostgresqlMediaRenderFinalizationTest {
             insert.setLong(12, expiresAt);
             insert.setString(13, metadataJson);
             insert.setString(14, "CLEAN");
+            insert.setString(15, TEST_WORKSPACE_ID);
             assertThat(insert.executeUpdate()).isEqualTo(1);
         }
         try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
@@ -1490,6 +1643,46 @@ class PostgresqlMediaRenderFinalizationTest {
                 new RenderProfileVersionRef("profile-render", "1", "profile-version-render", SOURCE_DIGEST),
                 typedInputs, List.of(), resolvedPurposeAndRights(600_000),
                 SLOT, List.of(companion));
+    }
+
+    private static RenderSubmissionSnapshot j18Snapshot(
+            String requestId, boolean includeTimelineRef, boolean includeCaption) {
+        RenderSourceArtifactVersionRef source = new RenderSourceArtifactVersionRef(
+                "tenant-render", "artifact-j18-video", "version-j18-video");
+        RenderSourceArtifactVersionRef caption = new RenderSourceArtifactVersionRef(
+                "tenant-render", "artifact-j18-caption", "version-j18-caption");
+        List<RenderSourceArtifactVersionRef> sourceRefs = includeCaption ? List.of(source, caption) : List.of(source);
+        Map<String, Object> projectIdentity = Map.of(
+                "tenantId", "tenant-render", "projectId", "project-j18", "revisionId", "revision-j18");
+        String projectRevisionSnapshotRef = MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "objectType", "media.domain.project-revision", "identity", projectIdentity));
+        Map<String, Object> resolved = new LinkedHashMap<>(resolvedPurposeAndRights(600_000));
+        resolved.put("projectRevisionRef", projectIdentity);
+        if (includeTimelineRef) {
+            resolved.put("timelineRef", Map.of(
+                    "tenantId", "tenant-render", "projectId", "project-j18", "timelineId", "timeline-j18",
+                    "semanticVersionId", "timeline-version-j18"));
+        }
+        List<RequiredCompanionArtifact> companions = includeCaption
+                ? List.of(new RequiredCompanionArtifact(
+                        RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR, SLOT, List.of(caption),
+                        new CaptionTimingBinding(
+                                CaptionTimingBinding.SCHEMA_ID, SOURCE_DIGEST, CaptionTimingBinding.COMPARISON_RULE)))
+                : List.of();
+        return new RenderSubmissionSnapshot(
+                RenderSubmissionSnapshot.VERSION, requestId, FINGERPRINT,
+                RenderSubmissionSnapshot.OPERATION_REF, 1,
+                new RenderPlanVersionRef("tenant-render", "plan-j18", SOURCE_DIGEST),
+                new RenderSourceSnapshot("snapshot-j18" + (includeCaption ? "-caption" : ""),
+                        sourceRefs, SOURCE_DIGEST, true,
+                        projectRevisionSnapshotRef),
+                Map.of("confirmationReceiptRef", "confirmation-j18"),
+                new RenderProfileVersionRef(
+                        MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF,
+                        MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_VERSION,
+                        "profile-version-j18", SOURCE_DIGEST),
+                sourceRefs.stream().map(PostgresqlMediaRenderFinalizationTest::typedInput).toList(),
+                List.of(), resolved, SLOT, companions);
     }
 
     private static RenderSubmissionSnapshot withMaximumDuration(

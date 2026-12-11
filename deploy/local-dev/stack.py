@@ -68,9 +68,11 @@ TEST_SELECTORS = {
     "events": "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT",
     "workload-delegation": "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT",
     "job-recovery": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+    "j18-canonical": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
 }
 TEST_SELECTOR_METHODS = {
     "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
+    "j18-canonical": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart",
 }
 
 OWNER_SCOPES = [

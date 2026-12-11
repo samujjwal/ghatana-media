@@ -2,6 +2,10 @@ package com.ghatana.media.launcher;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -268,5 +272,78 @@ class MediaDevMasterDspTest {
         assertThat(guarded.maxGainReductionDb()).isZero();
         assertThat(guarded.limitedFrames()).isZero();
         assertThat(guarded.postTruePeakDbtp()).isEqualTo(guarded.preTruePeakDbtp());
+    }
+
+    @Test
+    void streamingPeakGuardTracksArrayOracleAcrossChunkAndLimiterBoundaries() throws Exception {
+        int frames = 65_700;
+        double[][] input = sineBus(997, 0.82, frames);
+        for (int frame : new int[] { 0, 15, 16, 47, 48, 49, 65_519, 65_535, 65_536, 65_699 }) {
+            input[0][frame] = 1.25;
+            input[1][frame] = -1.18;
+        }
+        double[] referenceLeft = new double[frames];
+        double[] referenceRight = new double[frames];
+        ByteBuffer raw = ByteBuffer.allocate(frames * 8).order(ByteOrder.LITTLE_ENDIAN);
+        for (int frame = 0; frame < frames; frame++) {
+            float left = (float) input[0][frame];
+            float right = (float) input[1][frame];
+            raw.putFloat(left).putFloat(right);
+            referenceLeft[frame] = left;
+            referenceRight[frame] = right;
+        }
+
+        Path root = Files.createTempDirectory("media-true-peak-stream-");
+        Path source = root.resolve("mix.f32");
+        Path limited = root.resolve("limited.f32");
+        try {
+            Files.write(source, raw.array());
+            MediaDevMasterDsp.PeakGuarded expected = MediaDevMasterDsp.truePeakGuard(
+                    referenceLeft, referenceRight, -1.0, 0.5);
+            double measured = MediaDevMasterDsp.truePeakDbtp(source, frames, () -> { });
+            MediaDevMasterDsp.FilePeakGuarded actual = MediaDevMasterDsp.truePeakGuard(
+                    source, limited, frames, measured, -1.0, 0.5, () -> { });
+
+            assertThat(actual.honoured()).isEqualTo(expected.honoured());
+            assertThat(actual.preTruePeakDbtp()).isCloseTo(expected.preTruePeakDbtp(),
+                    org.assertj.core.data.Offset.offset(1e-10));
+            assertThat(actual.postTruePeakDbtp()).isCloseTo(expected.postTruePeakDbtp(),
+                    org.assertj.core.data.Offset.offset(1e-7));
+            assertThat(actual.maxGainReductionDb()).isCloseTo(expected.maxGainReductionDb(),
+                    org.assertj.core.data.Offset.offset(1e-6));
+            assertThat(actual.limitedFrames()).isEqualTo(expected.limitedFrames());
+            assertThat(actual.internalCeilingDbtp()).isCloseTo(expected.internalCeilingDbtp(),
+                    org.assertj.core.data.Offset.offset(1e-10));
+
+            ByteBuffer expectedBytes = ByteBuffer.allocate(frames * 8).order(ByteOrder.LITTLE_ENDIAN);
+            for (int frame = 0; frame < frames; frame++) {
+                expectedBytes.putFloat((float) expected.left()[frame]).putFloat((float) expected.right()[frame]);
+            }
+            ByteBuffer actualBytes = ByteBuffer.wrap(Files.readAllBytes(limited)).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer oracleBytes = ByteBuffer.wrap(expectedBytes.array()).order(ByteOrder.LITTLE_ENDIAN);
+            double maximumSampleDifference = 0.0;
+            for (int frame = 0; frame < frames; frame++) {
+                maximumSampleDifference = Math.max(maximumSampleDifference,
+                        Math.abs(actualBytes.getFloat() - oracleBytes.getFloat()));
+                maximumSampleDifference = Math.max(maximumSampleDifference,
+                        Math.abs(actualBytes.getFloat() - oracleBytes.getFloat()));
+            }
+            assertThat(maximumSampleDifference).as("bounded floating-point variation across streaming blocks")
+                    .isLessThanOrEqualTo(1e-7);
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void audioFrameCountUsesLongForTheDeclaredJ18DurationCeiling() {
+        long frames = 25L * 86_400L;
+        assertThat(MediaDevCompositeRenderRuntime.audioTimelineSamples(frames, 25))
+                .isEqualTo(86_400L * MediaDevCompositePlan.AUDIO_RATE)
+                .isGreaterThan(Integer.MAX_VALUE);
+        assertThat(Math.multiplyExact(MediaDevCompositeRenderRuntime.audioTimelineSamples(frames, 25), 8L))
+                .isEqualTo(33_177_600_000L);
     }
 }

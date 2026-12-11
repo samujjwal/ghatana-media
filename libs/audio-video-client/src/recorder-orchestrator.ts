@@ -726,8 +726,8 @@ export interface CanonicalFinalRenderJobSubmitRequest {
   }>;
   readonly parameters: Readonly<Record<string, never>>;
   readonly requestId: string;
-  /** Exact source-version inputs, kept in the same order as sourceSnapshot.artifactVersionRefs. */
-  readonly typedInputs: readonly RecorderRenderSourceVersionRef[];
+  /** submit-render binds exact sources through sourceSnapshot; its generic typedInputs field stays empty. */
+  readonly typedInputs: readonly [];
   readonly profile: RecorderRenderProfileIdentity;
   readonly fallbackPolicy: Readonly<{ readonly mode: "DENY"; readonly alternatives: readonly [] }>;
   readonly deadline: Readonly<{ readonly maximumDurationMs: number }>;
@@ -975,7 +975,7 @@ export function createFinalRenderJobSubmission(
     }),
     parameters: Object.freeze({}),
     requestId,
-    typedInputs: artifactVersionRefs,
+    typedInputs: Object.freeze([]) as readonly [],
     profile,
     fallbackPolicy: Object.freeze({ mode: "DENY" as const, alternatives: Object.freeze([]) as readonly [] }),
     deadline,
@@ -1151,8 +1151,9 @@ export async function readFinalRenderJobOutcome(
   const observation = await client.getFinalRenderJobReadback(
     admission.logicalJobId, admission.requestId, admission.requestFingerprint, signal,
   );
-  if (observation.outcome === "OBSERVED" && observation.recorderRenderResult) {
-    const result = observation.recorderRenderResult;
+  if (observation.outcome === "OBSERVED"
+    && (observation.recorderRenderResult || observation.j18MultitrackRenderResult)) {
+    const result = observation.recorderRenderResult ?? observation.j18MultitrackRenderResult;
     if (result.sourceSnapshotDigest !== admission.sourceSnapshotDigest
       || result.renderProfileRef !== admission.renderProfileRef
       || result.renderProfileVersionRef.profileVersionRef !== admission.renderProfileVersionRef) {

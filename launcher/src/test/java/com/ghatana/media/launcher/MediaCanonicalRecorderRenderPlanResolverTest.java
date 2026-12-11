@@ -389,6 +389,108 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
     }
 
     @Test
+    void resolvesJ18OwnerProfileCompositionAndExactRationalTimeline() {
+        try (Fixture fixture = j18Fixture()) {
+            var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    revisionRef(fixture), fixture.authenticated(), fixture.projects(),
+                    MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+
+            assertThat(owner.profile().version().profileRef())
+                    .isEqualTo(MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            assertThat(owner.profile().version().profileVersion()).isEqualTo("1");
+            assertThat(owner.profile().version().configurationDigest()).matches("sha256:[a-f0-9]{64}");
+            assertThat(owner.profile().output()).containsKey("companionArtifactPolicy")
+                    .containsEntry("artifactRegistrationPolicy",
+                            MediaCanonicalRecorderRenderPlanResolver.developmentArtifactRegistrationPolicy())
+                    .doesNotContainKey("resultPolicyRef");
+            assertThat(object(owner.plan().canonicalMaterial().get("outputSlotAndPolicy")))
+                    .containsKey("companionArtifactPolicy")
+                    .containsEntry("companionArtifactPolicyRef",
+                            owner.profile().output().get("companionArtifactPolicyRef"));
+            assertThat(owner.plan().creditSlate()).isNull();
+            assertThat(owner.plan().finalDurationFrames()).isEqualTo(250);
+            assertThat(owner.plan().orderedRoleSources().stream().map(
+                    MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource::role).toList())
+                    .contains(MediaCanonicalRecorderRenderPlanResolver.SourceRole.GRAPHIC);
+            assertThat(owner.requiredCompanionArtifacts()).hasSize(1);
+            assertThat(owner.plan().canonicalMaterial()).doesNotContainKey("registeredCreditBinding");
+
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    validRequest(owner, fixture.authenticated(), "render-j18-profile"),
+                    fixture.authenticated(), fixture.projects(), OBSERVED_AT);
+            var renderer = resolved.rendererRequest();
+            assertThat(renderer.frameRateNumerator()).isEqualTo(25);
+            assertThat(renderer.frameRateDenominator()).isEqualTo(1);
+            assertThat(renderer.compositionSpec()).isEqualTo(new MediaDevCompositePlan.Spec(
+                    640, 360, 25, MediaDevCompositePlan.GapPolicy.REFUSE, MediaDevCompositePlan.CaptionMode.BOTH,
+                    new MediaDevCompositePlan.Color(0.05, 1.0, 1.0),
+                    List.of(new MediaDevCompositePlan.Overlay("ov-1", 20, 100, 1.0)),
+                    List.of(new MediaDevCompositePlan.Gain("aud-nar", 0.0),
+                            new MediaDevCompositePlan.Gain("aud-mus", -12.0)),
+                    MediaDevCompositePlan.AudioPeakPolicy.LIMIT, -1.0));
+            assertThat(renderer.creditSlate()).isNull();
+            assertThat(renderer.orderedSourceClips().stream().filter(source ->
+                    source.role() == MediaCanonicalRecorderRenderPlanResolver.SourceRole.GRAPHIC)
+                    .map(MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource::storyStart).toList())
+                    .containsExactly(new RationalTime(100, 50, 1, Clock.STORY));
+        }
+    }
+
+    @Test
+    void rejectsJ18MissingDuplicateUnknownControlsStaleRevisionAndOffGridRationals() {
+        try (Fixture fixture = j18Fixture()) {
+            var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    revisionRef(fixture), fixture.authenticated(), fixture.projects(),
+                    MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> sources = owner.plan().orderedRoleSources();
+            var narrationGain = new MediaDevCompositePlan.Gain("aud-nar", 0.0);
+            var musicGain = new MediaDevCompositePlan.Gain("aud-mus", -12.0);
+            var graphic = new MediaDevCompositePlan.Overlay("ov-1", 20, 100, 1.0);
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain), List.of(graphic), sources)).hasMessageContaining("missing");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain, narrationGain, musicGain), List.of(graphic), sources))
+                    .hasMessageContaining("duplicate");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain, musicGain, new MediaDevCompositePlan.Gain("unknown-audio", 0.0)),
+                    List.of(graphic), sources)).hasMessageContaining("unknown");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain, musicGain), List.of(), sources)).hasMessageContaining("missing");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain, musicGain), List.of(graphic, graphic), sources))
+                    .hasMessageContaining("duplicate");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateJ18CompositionControls(
+                    List.of(narrationGain, musicGain), List.of(new MediaDevCompositePlan.Overlay(
+                            "unknown-graphic", 20, 100, 1.0)), sources)).hasMessageContaining("unknown");
+
+            var stale = fixture.projects().editTimeline(TENANT, PRINCIPAL, fixture.revision().projectId(),
+                    "timeline-main", fixture.revision().revisionId(), List.of(new AddScene(new Scene("later", 1))));
+            assertThat(stale.revisionId()).isNotEqualTo(fixture.revision().revisionId());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    revisionRef(fixture), fixture.authenticated(), fixture.projects(),
+                    MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID))
+                    .hasMessageContaining("current committed project revision");
+        }
+
+        try (Fixture fixture = j18Fixture()) {
+            Clip alignedOtherDenominator = clipWithRationals("ov-1", "overlay-track", "graphic", "graphic-v1",
+                    new RationalTime(0, 25, 1, Clock.SOURCE_PRESENTATION),
+                    new RationalTime(100, 25, 1, Clock.SOURCE_PRESENTATION),
+                    new RationalTime(1, 50, 1, Clock.STORY),
+                    new RationalTime(100, 25, 1, Clock.STORY));
+            fixture.projects().editTimeline(TENANT, PRINCIPAL, fixture.revision().projectId(), "timeline-main",
+                    fixture.revision().revisionId(), List.of(new PutClip(alignedOtherDenominator)));
+            var current = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(
+                    TENANT, fixture.revision().projectId(), fixture.projects().project(TENANT, PRINCIPAL,
+                            fixture.revision().projectId()).headRevisionId());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    current, fixture.authenticated(), fixture.projects(),
+                    MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID))
+                    .hasMessageContaining("not exactly representable at CFR 25");
+        }
+    }
+
+    @Test
     void refusesUnboundOverlayRolesAndNonFrameRepresentableStoryBoundaries() {
         try (Fixture fixture = fixture(false, false)) {
             assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
@@ -531,6 +633,49 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
                                 new RationalTime(299, 60, 1, Clock.STORY),
                                 new RationalTime(300, 60, 1, Clock.STORY)))));
         return new Fixture(projects, revision, new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.EPOCH));
+    }
+
+    private static Fixture j18Fixture() {
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(
+                new MediaDevProjectRenderHttpTest.InMemoryManagedStore());
+        String workspace = projects.workspaceId(TENANT, PRINCIPAL);
+        var created = projects.createProject(TENANT, PRINCIPAL, workspace, "J18 multitrack", "j18-project-create");
+        var timeline = projects.createTimeline(TENANT, PRINCIPAL, created.project().projectId(),
+                created.initialRevision().revisionId(), "timeline-main");
+        var sourceZero = new RationalTime(0, 25, 1, Clock.SOURCE_PRESENTATION);
+        var sourceTen = new RationalTime(250, 25, 1, Clock.SOURCE_PRESENTATION);
+        var revision = projects.editTimeline(TENANT, PRINCIPAL, created.project().projectId(), "timeline-main",
+                timeline.revisionId(), List.of(
+                        new AddScene(new Scene("scene-main", 0)),
+                        new AddTrack(new Track("video-track", "scene-main", TrackKind.VIDEO, 0)),
+                        new AddTrack(new Track("narration-track", "scene-main", TrackKind.AUDIO, 1)),
+                        new AddTrack(new Track("music-track", "scene-main", TrackKind.AUDIO, 2)),
+                        new AddTrack(new Track("caption-track", "scene-main", TrackKind.CAPTION, 3)),
+                        new AddTrack(new Track("overlay-track", "scene-main", TrackKind.OVERLAY, 4)),
+                        new PutClip(clipWithRationals("video-main", "video-track", "video", "video-v1",
+                                sourceZero, sourceTen, new RationalTime(0, 25, 1, Clock.STORY),
+                                new RationalTime(250, 25, 1, Clock.STORY))),
+                        new PutClip(clipWithRationals("aud-nar", "narration-track", "narration", "nar-v1",
+                                sourceZero, sourceTen, new RationalTime(0, 25, 1, Clock.STORY),
+                                new RationalTime(250, 25, 1, Clock.STORY))),
+                        new PutClip(clipWithRationals("aud-mus", "music-track", "music", "music-v1",
+                                sourceZero, sourceTen, new RationalTime(0, 25, 1, Clock.STORY),
+                                new RationalTime(250, 25, 1, Clock.STORY))),
+                        new PutClip(clipWithRationals("caption-1", "caption-track", "caption", "caption-v1",
+                                sourceZero, new RationalTime(50, 25, 1, Clock.SOURCE_PRESENTATION),
+                                new RationalTime(50, 50, 1, Clock.STORY),
+                                new RationalTime(100, 50, 1, Clock.STORY))),
+                        new PutClip(clipWithRationals("ov-1", "overlay-track", "graphic", "graphic-v1",
+                                sourceZero, new RationalTime(100, 25, 1, Clock.SOURCE_PRESENTATION),
+                                new RationalTime(100, 50, 1, Clock.STORY),
+                                new RationalTime(200, 50, 1, Clock.STORY)))));
+        return new Fixture(projects, revision, new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.EPOCH));
+    }
+
+    private static Clip clipWithRationals(String clipId, String trackId, String artifactId, String versionId,
+            RationalTime sourceIn, RationalTime sourceOut, RationalTime storyStart, RationalTime storyDuration) {
+        return new Clip(clipId, "scene-main", trackId, new SourceVersion(artifactId, versionId),
+                sourceIn, sourceOut, storyStart, storyDuration);
     }
 
     private static Clip clip(String clipId, String trackId, String artifactId, String versionId,

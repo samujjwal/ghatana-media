@@ -14,10 +14,11 @@ public final class PostgresqlDevFileNarrationApprovalStoreFactory implements Sto
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
         if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))
+                || !PostgresqlDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)
                 || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_RIGHTS_DEV_ENABLED", "false"))) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY FILE narration approval storage requires profile=dev, DEV identity and durable rights authority");
+                    "DEV_ONLY FILE narration approval storage requires profile=dev, one development auth mode, "
+                            + "and durable rights authority");
         }
         if (!environment.getOrDefault("MEDIA_POSTGRES_JDBC_URL", "").trim()
                 .toLowerCase(Locale.ROOT).startsWith("jdbc:postgresql:")) {

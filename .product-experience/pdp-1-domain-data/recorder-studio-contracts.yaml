@@ -138,6 +138,10 @@ objects:
         identityTuple: [trustedContext.tenantId, projectId, revisionId, profileId, profileVersion]
         devOnlyCandidateProfileId: media.recorder.profile.dev-final-mp4-h264-aac-cfr30
         devOnlyCandidateProfileVersion: "1"
+        j18MultitrackDevOnlyCandidate:
+          profileId: media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25
+          profileVersion: "1"
+          candidateRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/j18MultitrackDevOnlyCandidate
         issuance: existing-render-profile-owner-resolves-the-exact-source-defined-candidate-for-the-exact-tenant-project-and-projectRevision; profileVersionRef-is-the-owner-reference-to-the-complete-identityTuple; no-separate-profile-store-or-mutable-latest-pointer
         profileVersionRef: exact-owner-reference-to-that-complete-identity-tuple
         configurationDigest: sha256-of-canonical-json-v1-over-the-immutable-profile-identity-and-all-declared-profile-fields
@@ -373,6 +377,11 @@ derivedValueObjects:
   - id: media.recorder.value.render-profile.v1
     identity: [tenantId, projectId, revisionId, profileId, profileVersion]
     fields: [resolution, containerProfileRef, frameRateRational, frameRateModeRef, aspectRatioRational, timebaseRef, durationPolicyRef, codecProfileRef, colorSpace, audioMixProfileRef, captionTreatmentRef, creditTreatmentRef, accessibilityProfile, qualityThresholds, maxOutputBytes, resourceBudget, licensingDecisionRef, outputSlotRefs]
+    optionalFields:
+      - compositionSettings
+      # The recorder v1 candidate above intentionally omits this field. The J-18
+      # candidate below supplies it in full, and its value is included in that
+      # candidate's configuration digest and resolved-plan fingerprint.
     acceptanceCaseRefs: [MEDIA-REC-P0-AC-037, MEDIA-REC-P0-AC-038, MEDIA-REC-P0-AC-054]
     invariant: qualified-output-profile-and-render-time-fidelity-cannot-be-inferred-from-preview
     devOnlyCandidate:
@@ -461,6 +470,80 @@ derivedValueObjects:
       requiredOutputKind: final-playable-recording
       partialSuccessAllowed: false
       deliveryOptions: []
+    j18MultitrackDevOnlyCandidate:
+      profileId: media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25
+      profileVersion: "1"
+      scope: DEV_ONLY
+      purpose: One deterministic owner-authored profile for the J-18 multitrack engineering journey; it is not a default profile or general profile registry entry.
+      sourcePlanRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#terminalSuccess
+      configuration:
+        resolution: {width: 640, height: 360, fit: letterbox, crop: false, stretch: false}
+        containerProfileRef: MP4-faststart
+        frameRateRational: {numerator: 25, denominator: 1}
+        frameRateModeRef: CFR
+        aspectRatioRational: {numerator: 16, denominator: 9}
+        timebaseRef: exact-committed-TimelineSnapshot-STORY-rationals; require-every-video-overlay-and-caption-boundary-to-land-on-the-explicit-25fps-output-grid; map-source-presentation-timestamps-to-CFR25-using-fps-round-near-eof-round; source-frame-selection-does-not-change-STORY-boundaries-or-duration; never-round-or-retime-STORY-times
+        durationPolicyRef: exact-final-video-STORY-end; generated-black-gaps-are-forbidden; profile-never-extends-or-trims-the-committed-timeline
+        codecProfileRef: H.264-libx264-CRF-18-yuv420p-plus-AAC-128-kbps-48kHz-stereo
+        colorSpace: BT.709-limited-range-yuv420p
+        audioMixProfileRef: only-explicit-AUDIO-track-clips-enter-the-program-mix; embedded-video-audio-is-excluded; sample-exact-48kHz-stereo-mix; every-audio-clip-requires-one-explicit-gain-in-compositionSettings; true-peak-LIMIT-before-encoding
+        captionTreatmentRef: exact-registered-WebVTT-source-version; burn-caption-cues-and-mux-MP4-mov_text; require-one-exact-WebVTT-companion-iff-the-exact-plan-contains-one-or-more-CAPTION-source-clip-occurrences
+        creditTreatmentRef: this-profile-has-no-dedicated-credit-track; no-attribution-is-inferred; any authored graphic remains a separately versioned overlay source
+        accessibilityProfile: NOT_ASSESSED_BY_THIS_DEV_ONLY_CANDIDATE
+        qualityThresholds: []
+        maxOutputBytes: 2147483648
+        resourceBudget: {maxDurationSeconds: 86400, maxTotalSourceBytes: 268435456, maxClips: 256, maxStagingBytes: 1073741824, maxOutputBytes: 2147483648, minimumFreeSpaceBytes: 1073741824}
+        licensingDecisionRef: NOT_ESTABLISHED
+        outputSlotRefs: [final-playable-recording]
+        compositionSettings:
+          colorAdjustment:
+            order: before-positioned-graphics-and-burned-captions
+            brightness: "0.05"
+            contrast: "1.0"
+            saturation: "1.0"
+          audioPeakPolicy: LIMIT
+          truePeakCeilingDbtp: "-1.0"
+          audioClipGains:
+            - {clipId: aud-nar, gainDb: "0.0"}
+            - {clipId: aud-mus, gainDb: "-12.0"}
+          graphics:
+            ordering: exact-profile-array-order-after-color-before-burned-captions
+            intervalSource: exact-half-open-STORY-interval-of-the-same-overlay-clip-in-the-committed-timeline
+            layers:
+              - {clipId: ov-1, x: 20, y: 100, opacity: "1.0", mediaType: image/png}
+      output:
+        requiredOutputSlotCount: 1
+        requiredOutputKind: final-playable-recording
+        companionArtifactPolicyRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/j18MultitrackDevOnlyCandidate/output/companionArtifactPolicy
+        companionArtifacts: exactly-one-caption-WebVTT-companion-iff-the-exact-plan-contains-one-or-more-CAPTION-source-clip-occurrences; companion-is-not-a-playable-slot-or-outputVersionRef
+        companionArtifactPolicy:
+          owner: existing-media.domain.artifact-version-and-media_processing_attempt_outputs-registration-owners
+          derivation: Exactly one CAPTION_WEBVTT_SIDECAR iff the exact accepted plan contains one or more CAPTION source clip occurrences; otherwise none. Derive only from the accepted ordered plan and source snapshot, preserving repeated occurrences; do not use cue count.
+          entryFields: [kind, expectedOutputSlotRef, exactOrderedCaptionSourceVersionRefs, timingBinding]
+          expectedOutputSlotRef: The same single required final-playable-recording slot; the companion is not a playable output slot.
+          exactOrderedCaptionSourceVersionRefs: Exact CAPTION source occurrences in committed-plan and source-snapshot order, including repeats.
+          timingBinding: Canonical digest of ordered caption cue text and exact rational STORY intervals; the independent probe binds both the MP4 mov_text track and WebVTT companion to this digest.
+          registration: Exactly one immutable WebVTT artifact version with content digest and attempt-scoped registration receipt from the same successful LOCAL_RENDER attempt and fencing token.
+          outputVersionRefs: Contains only the single playable MP4 artifact version; the companion is exposed only through the J18 terminal result.
+          missingOrExtra: A missing required, unexpected, duplicate, or mismatched companion prevents COMPLETED finality.
+        partialSuccessAllowed: false
+        deliveryOptions: []
+        artifactRegistrationPolicyRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate/output/artifactRegistrationPolicy
+      canonicalVersionAndConfigurationDigestRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/canonicalVersionAndConfigurationDigest
+      negativeCases:
+        - reject-any-profileRef-or-version-other-than-this-explicit-J18-candidate
+        - reject-unknown-or-duplicate-overlay-or-audio-clip-IDs
+        - reject-any-AUDIO-clip-without-exactly-one-profile-gain
+        - reject-any-overlay-clip-without-exactly-one-explicit-placement-opacity-and-PNG-source-version
+        - reject-profile-clip-IDs-not-present-in-the-exact-committed-revision
+        - reject-non-frame-aligned-video-overlay-or-caption-intervals-without-rounding
+        - reject-unsupported-geometry-color-audio-or-caption-profile-before-dispatch
+        - reject-missing-stale-expired-or-revoked-processing-rights-for-any-exact-source-version
+      qualification:
+        runtime: NOT_ADMITTED
+        codec: NOT_ESTABLISHED
+        license: NOT_ASSERTED
+        production: NOT_ADMITTED
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.run-receipt.v1
     identity: [tenantId, runId, attemptId, receiptId]

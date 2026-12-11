@@ -3836,11 +3836,26 @@ public final class MediaRuntimeContracts {
         }
         /** Whether this store can atomically persist the accepted event with a newly-created job. */
         default boolean supportsAtomicAcceptedLifecycleEvent() { return false; }
-        /** Reads one job by its tenant-scoped idempotent request identity. */
+        /** Reads one legacy job by its tenant-scoped idempotent request identity. */
         default Optional<ProcessingJob> findByRequest(String tenantId, String requestId) {
             return list(tenantId, 1_000).stream()
                     .filter(job -> job.requestId().equals(requestId))
                     .findFirst();
+        }
+        /**
+         * Reads one canonical submit-render job by its tenant + authenticated principal + request identity.
+         * The tenant-scoped {@link #findByRequest(String, String)} remains the legacy lookup contract.
+         * Durable stores that permit multiple request identities within one tenant must override this
+         * method and select the exact persisted submit-render v1 identity discriminator.
+         */
+        default Optional<ProcessingJob> findCanonicalRenderByRequest(
+                String tenantId, String principalId, String requestId) {
+            return findByRequest(tenantId, requestId)
+                    .filter(job -> job.principalId().equals(principalId)
+                            && job.requestId().equals(requestId)
+                            && com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot.OPERATION_REF
+                                    .equals(job.canonicalTargetOperationRef())
+                            && Long.valueOf(1L).equals(job.canonicalTargetOperationVersion()));
         }
         /** Reconstructs the durable multimodal operation snapshot for one parent job. */
         default Optional<MultimodalOperationSnapshot> findMultimodalOperationSnapshot(
@@ -3981,6 +3996,30 @@ public final class MediaRuntimeContracts {
                 String tenantId, String jobId) {
             throw new UnsupportedOperationException("canonical recorder render result readback is not supported");
         }
+        /**
+         * Atomically commits the exact project-backed J18 multitrack result on the existing LOCAL_RENDER attempt.
+         * This sibling result projection uses the same accepted job snapshot, output receipts, artifact versions,
+         * attempt-output manifest, and completion event as the canonical recorder result path.
+         */
+        default ProcessingJob commitJ18MultitrackRenderFinalOutcome(
+                ProcessingJob expected, ProcessingAttempt attempt, JobLease lease,
+                MediaRecorderRenderContracts.FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("canonical J18 multitrack render finalization is not supported");
+        }
+        /**
+         * Read-only finalization of output already observed for an UNKNOWN J18 local-render attempt. The original
+         * attempt number and effect fence remain authoritative; reconciliation never dispatches another render.
+         */
+        default ProcessingJob commitReconciledJ18MultitrackRenderFinalOutcome(
+                ProcessingJob expectedUnknown, ProcessingAttempt originalAttempt, JobLease reconciliationLease,
+                MediaRecorderRenderContracts.FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("UNKNOWN J18 render reconciliation is not supported");
+        }
+        /** Exact terminal J18 projection after canonical job, attempt, output, artifact, and rights readback. */
+        default Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> findJ18MultitrackRenderResult(
+                String tenantId, String jobId) {
+            throw new UnsupportedOperationException("canonical J18 multitrack result readback is not supported");
+        }
         /** Atomically persists the exact attempt observation, terminal job state, and lifecycle outbox row. */
         default ProcessingJob commitFinalOutcome(
                 ProcessingJob expected, ProcessingAttempt attempt, ProcessingJob terminal,
@@ -4040,6 +4079,27 @@ public final class MediaRuntimeContracts {
                 ProcessingJob expected, ProcessingAttempt attempt, ProcessingJob failed,
                 MediaLifecycleEvent lifecycleEvent) {
             throw new UnsupportedOperationException("pre-dispatch finality is not supported");
+        }
+        /**
+         * Atomically finalizes an explicitly cancelled canonical LOCAL_RENDER attempt after the renderer has
+         * stopped and removed its private output workspace. Implementations must bind the durable cancellation
+         * request, current render snapshot, exact attempt/output slot and live lease, and prove that no output
+         * association or typed terminal result was registered. Lease/version loss remains non-final.
+         */
+        default ProcessingJob markLocalRenderCancelledNoEffect(
+                ProcessingJob expectedCancellationRequest, ProcessingAttempt attempt, JobLease lease,
+                ProcessingJob cancelled, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("canonical local-render cancellation finality is not supported");
+        }
+        /**
+         * Atomically cancels a canonical render before its LOCAL_RENDER attempt exists. A null lease requires an
+         * unclaimed ACCEPTED job; a non-null lease must be the current live claim on that same ACCEPTED job.
+         * Implementations must prove there is no attempt, output association, or typed terminal result.
+         */
+        default ProcessingJob markCanonicalRenderCancelledBeforeAttemptNoEffect(
+                ProcessingJob expectedCancellationRequest, JobLease lease,
+                ProcessingJob cancelled, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("pre-attempt canonical render cancellation is not supported");
         }
         /** Atomically fails an ACCEPTED job only if no lease has ever been issued and no attempt exists. */
         default ProcessingJob failUnclaimedJob(ProcessingJob expected, ProcessingJob failed) {

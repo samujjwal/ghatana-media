@@ -5,6 +5,8 @@ import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
+import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts;
 import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
@@ -84,6 +86,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authenticated
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence;
 import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.DecoderProbeEvidence;
@@ -320,9 +323,48 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
         MediaSourceAuthorizationContracts.Status status() { return status; }
     }
+
+    /** Sticky user cancellation shared with the exact composite-render invocation before it is scheduled. */
+    private static final class CanonicalRenderCancellation {
+        private final String tenantId;
+        private final String principalId;
+        private final String requestId;
+        private final BoundedProcessRunner.CancellationSource signal =
+                new BoundedProcessRunner.CancellationSource();
+        private final AtomicReference<String> cancellationRequestId = new AtomicReference<>();
+
+        private CanonicalRenderCancellation(ProcessingJob job) {
+            tenantId = job.tenantId();
+            principalId = job.principalId();
+            requestId = job.requestId();
+        }
+
+        private boolean matches(String tenant, String principal, String request) {
+            return tenantId.equals(tenant) && principalId.equals(principal) && requestId.equals(request);
+        }
+
+        private void request(String cancellationId) {
+            String prior = cancellationRequestId.get();
+            if (prior == null) cancellationRequestId.compareAndSet(null, cancellationId);
+            prior = cancellationRequestId.get();
+            if (!Objects.equals(prior, cancellationId)) {
+                throw new IllegalStateException("canonical render already has a different cancellation request");
+            }
+            signal.cancel();
+        }
+
+        private String cancellationRequestId() { return cancellationRequestId.get(); }
+
+        private boolean wasRequestedBy(String cancellationId) {
+            return signal.isCancelled() && Objects.equals(cancellationRequestId.get(), cancellationId);
+        }
+    }
+
     private final List<MediaProcessingProvider> processingProviders;
     private final List<MediaStreamingProvider> streamingProviders;
     private final ConcurrentMap<String, JobControl> activeJobs = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CanonicalRenderCancellation> activeCanonicalRenderCancellations =
+            new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Object> workloadAdmissionLocks = new ConcurrentHashMap<>();
     private final Set<String> activeRecorderRenderJobs = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, StreamControl> activeStreams = new ConcurrentHashMap<>();
@@ -1338,9 +1380,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             ProcessingJob job = jobStore.find(artifact.tenantId(), jobId).orElse(null);
             if (job == null || job.status() != JobStatus.COMPLETED
                     || !artifact.principalId().equals(job.principalId())) return false;
+            if (isJ18RecorderOutput(artifact)) {
+                RenderSubmissionSnapshot snapshot = jobStore.findRenderSubmissionSnapshot(artifact.tenantId(), jobId)
+                        .orElse(null);
+                MediaJ18RenderContracts.J18MultitrackRenderResult j18Result =
+                        jobStore.findJ18MultitrackRenderResult(artifact.tenantId(), jobId).orElse(null);
+                return snapshot != null && j18Result != null
+                        && j18ResultMatchesAcceptedSnapshot(job, snapshot, j18Result)
+                        && j18ResultContainsArtifact(j18Result, artifact);
+            }
             RecorderRenderResult result = jobStore.findRecorderRenderResult(artifact.tenantId(), jobId).orElse(null);
-            if (result == null || !recorderResultMatchesJob(job, result)) return false;
-            return recorderResultContains(result, artifact);
+            if (result != null && recorderResultMatchesJob(job, result)) {
+                return recorderResultContains(result, artifact);
+            }
+            return false;
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -1350,12 +1403,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return RECORDER_OUTPUT_SCHEMA.equals(artifact.metadata().get("renderSchema"));
     }
 
+    private static boolean isJ18RecorderOutput(MediaArtifact artifact) {
+        return isRecorderOutput(artifact)
+                && MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
+                        .equals(artifact.metadata().get("renderProfileRef"));
+    }
+
     /** The direct HTTP download must satisfy the same current recorder disclosure decision as typed result readback. */
     boolean recorderOutputReadable(MediaArtifact artifact, AuthenticatedPrincipal reader) {
         if (reader == null || !reader.tenantId().equals(artifact.tenantId())
                 || !reader.principalId().equals(artifact.principalId())
                 || !(artifact.metadata().get("jobId") instanceof String jobId) || jobId.isBlank()) {
             return false;
+        }
+        if (isJ18RecorderOutput(artifact)) {
+            J18MultitrackRenderReadback j18 = readJ18MultitrackRenderResult(jobId, reader);
+            return j18.disposition() == J18MultitrackRenderReadbackDisposition.PUBLISHED
+                    && j18.result().filter(result -> j18ResultContainsArtifact(result, artifact)).isPresent();
         }
         return readRecorderRenderResult(jobId, reader).result()
                 .filter(result -> recorderResultContains(result, artifact)).isPresent();
@@ -1399,6 +1463,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return exact.equals(result.artifactVersionRef()) && artifact.sha256().equals(result.contentDigest())
                 || result.companionArtifacts().stream().anyMatch(companion ->
                         exact.equals(companion.artifactVersionRef()) && artifact.sha256().equals(companion.contentDigest()));
+    }
+
+    private static boolean j18ResultContainsArtifact(
+            MediaJ18RenderContracts.J18MultitrackRenderResult result, MediaArtifact artifact) {
+        var exact = MediaArtifactVersionReference.from(artifact);
+        return exact.equals(result.artifactVersionRef()) && artifact.sha256().equals(result.contentDigest())
+                || result.companionArtifacts().stream().anyMatch(companion ->
+                        exact.equals(companion.artifactVersionRef())
+                                && artifact.sha256().equals(companion.contentDigest()));
     }
 
     /**
@@ -2823,7 +2896,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         String rawFingerprint = transportFingerprint.substring("sha256:".length());
         final Optional<ProcessingJob> prior;
         try {
-            prior = jobStore.findByRequest(authenticated.tenantId(), request.requestId());
+            prior = jobStore.findCanonicalRenderByRequest(
+                    authenticated.tenantId(), authenticated.principalId(), request.requestId());
         } catch (RuntimeException unavailable) {
             return canonicalRenderUnknown(request, transportFingerprint,
                     "durable job request identity could not be read");
@@ -2934,6 +3008,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
 
         Map<String, Object> purposeAndRights = new LinkedHashMap<>(resolved.resolvedPurposeFields());
+        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(
+                resolved.profile().version().profileRef())) {
+            var exactOwnerRequest = resolved.rendererRequest();
+            purposeAndRights.put("projectRevisionRef", Map.of(
+                    "tenantId", authenticated.tenantId(),
+                    "projectId", exactOwnerRequest.projectId(),
+                    "revisionId", exactOwnerRequest.revisionId()));
+            purposeAndRights.put("timelineRef", Map.of(
+                    "tenantId", authenticated.tenantId(),
+                    "projectId", exactOwnerRequest.projectId(),
+                    "timelineId", exactOwnerRequest.timelineId(),
+                    "semanticVersionId", exactOwnerRequest.timelineSemanticVersionId()));
+        }
         purposeAndRights.put("renderExecutionBounds", executionBounds);
         Map<String, Object> processingBinding = new LinkedHashMap<>(Map.of(
                 "providerId", MediaDevCompositeRenderRuntime.ENGINE,
@@ -3005,7 +3092,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             permit.close();
             final Optional<ProcessingJob> raced;
             try {
-                raced = jobStore.findByRequest(authenticated.tenantId(), request.requestId());
+                raced = jobStore.findCanonicalRenderByRequest(
+                        authenticated.tenantId(), authenticated.principalId(), request.requestId());
             } catch (RuntimeException readUnavailable) {
                 return canonicalRenderUnknown(request, transportFingerprint,
                         "durable render admission could not be confirmed");
@@ -3254,16 +3342,29 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             List<MediaArtifact> initialSourceArtifacts,
             List<SourceRightsDecisionRef> acceptedRights,
             MediaDevRenderAdmission.Permit permit) {
-        CompletableFuture<ProcessingJob> completion = executeRecorderRender(permit, () -> {
-            try {
-                return executeCanonicalRender(accepted, snapshot, rendererRequest, authenticated,
-                        compositeRenderOwner, initialSourceArtifacts, acceptedRights);
-            } finally {
-                activeRecorderRenderJobs.remove(accepted.jobId());
-            }
-        });
+        CanonicalRenderCancellation cancellation = new CanonicalRenderCancellation(accepted);
+        if (activeCanonicalRenderCancellations.putIfAbsent(accepted.jobId(), cancellation) != null) {
+            permit.close();
+            throw new IllegalStateException("canonical render cancellation slot is already active");
+        }
+        CompletableFuture<ProcessingJob> completion;
+        try {
+            completion = executeRecorderRender(permit, () -> {
+                try {
+                    return executeCanonicalRender(accepted, snapshot, rendererRequest, authenticated,
+                            compositeRenderOwner, initialSourceArtifacts, acceptedRights, cancellation);
+                } finally {
+                    activeRecorderRenderJobs.remove(accepted.jobId());
+                    activeCanonicalRenderCancellations.remove(accepted.jobId(), cancellation);
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            activeCanonicalRenderCancellations.remove(accepted.jobId(), cancellation);
+            throw failure;
+        }
         completion.whenComplete((ignored, failure) -> {
             activeRecorderRenderJobs.remove(accepted.jobId());
+            activeCanonicalRenderCancellations.remove(accepted.jobId(), cancellation);
             if (failure != null) {
                 audit.warn("MEDIA_CANONICAL_RENDER_WORKER_FAILED tenantId={} jobId={} failureType={}",
                         accepted.tenantId(), accepted.jobId(), failure.getClass().getSimpleName());
@@ -4031,11 +4132,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             AuthenticatedPrincipal authenticated,
             MediaDevCompositeRenderRuntime compositeRenderOwner,
             List<MediaArtifact> initialSourceArtifacts,
-            List<SourceRightsDecisionRef> acceptedRights) {
+            List<SourceRightsDecisionRef> acceptedRights,
+            CanonicalRenderCancellation cancellation) {
         if (accepted.status() != JobStatus.ACCEPTED
                 || accepted.jobType() != JobType.RENDER
                 || !accepted.requestFingerprint().equals(snapshot.requestFingerprint())) {
             return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        }
+        ProcessingJob latestAccepted = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        String cancellationRequestId = pendingCanonicalRenderCancellationId(latestAccepted);
+        if (latestAccepted.status() == JobStatus.ACCEPTED && cancellationRequestId != null) {
+            cancellation.request(cancellationRequestId);
+            return markCanonicalRenderCancelledBeforeAttemptNoEffect(latestAccepted, null, cancellationRequestId);
         }
         if (workloadDelegation != null) {
             try {
@@ -4063,9 +4171,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         try {
             lease = jobStore.claim(accepted, "media-recorder-render-" + UUID.randomUUID(), leaseExpiry);
         } catch (RuntimeException claimUnavailable) {
-            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            ProcessingJob current = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            cancellationRequestId = pendingCanonicalRenderCancellationId(current);
+            if (current.status() == JobStatus.ACCEPTED && cancellationRequestId != null) {
+                cancellation.request(cancellationRequestId);
+                return markCanonicalRenderCancelledBeforeAttemptNoEffect(current, null, cancellationRequestId);
+            }
+            return current;
         }
-        if (lease == null) return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        if (lease == null) {
+            ProcessingJob current = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            cancellationRequestId = pendingCanonicalRenderCancellationId(current);
+            if (current.status() == JobStatus.ACCEPTED && cancellationRequestId != null) {
+                cancellation.request(cancellationRequestId);
+                return markCanonicalRenderCancelledBeforeAttemptNoEffect(current, null, cancellationRequestId);
+            }
+            return current;
+        }
 
         if (workloadDelegation != null) {
             try {
@@ -4086,13 +4208,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 JobType.RENDER, "", JobStatus.RUNNING, accepted.createdAt(), startedAt, null,
                 Map.of(), "", accepted.version() + 1, "", accepted.requestFingerprint(),
                 accepted.canonicalTargetOperationRef(), accepted.canonicalTargetOperationVersion());
+        ProcessingJob beforeAttempt = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        cancellationRequestId = pendingCanonicalRenderCancellationId(beforeAttempt);
+        if (beforeAttempt.status() == JobStatus.ACCEPTED && cancellationRequestId != null) {
+            cancellation.request(cancellationRequestId);
+            return markCanonicalRenderCancelledBeforeAttemptNoEffect(beforeAttempt, lease, cancellationRequestId);
+        }
         final AttemptStart claim;
         try {
             claim = jobStore.startRenderAttempt(accepted, runningCandidate, lease, 1,
                     accepted.requestFingerprint(), snapshot.outputSlotId());
         } catch (RuntimeException startUnavailable) {
+            ProcessingJob current = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            cancellationRequestId = pendingCanonicalRenderCancellationId(current);
+            if (current.status() == JobStatus.ACCEPTED && cancellationRequestId != null) {
+                cancellation.request(cancellationRequestId);
+                return markCanonicalRenderCancelledBeforeAttemptNoEffect(current, lease, cancellationRequestId);
+            }
             jobStore.release(lease);
-            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            return current;
         }
         ProcessingJob running = claim.running();
         ProcessingAttempt attempt = claim.attempt();
@@ -4102,18 +4236,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         List<SourceRightsDecisionRef> rights = acceptedRights.isEmpty()
                 ? decodeSourceRightsDecisionRefs(snapshot) : List.copyOf(acceptedRights);
 
+        ProcessingJob cancellationBeforeDispatch = finalizeCanonicalRenderCancellationIfRequested(
+                running, attempt, lease, cancellation);
+        if (cancellationBeforeDispatch != null) return cancellationBeforeDispatch;
+
         if (workloadDelegation != null) {
             try {
                 requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
             } catch (WorkloadDelegationDeniedException denied) {
+                ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
+                        running, attempt, lease, cancellation);
+                if (cancelled != null) return cancelled;
                 return markRenderPreDispatchNoEffect(running, attempt, lease,
                         "WORKLOAD_DELEGATION_DENIED");
             } catch (RuntimeException unavailable) {
+                ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
+                        running, attempt, lease, cancellation);
+                if (cancelled != null) return cancelled;
                 return markRenderOutcomeUnknown(running, attempt, lease, unavailable);
             }
         }
 
         if (!currentRenderFence.getAsBoolean()) {
+            ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
+                    running, attempt, lease, cancellation);
+            if (cancelled != null) return cancelled;
             return markRenderPreDispatchNoEffect(running, attempt, lease,
                     "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
         }
@@ -4127,14 +4274,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     : List.copyOf(initialSourceArtifacts);
             currentRenderRightsReadback(running, attempt, snapshot, authenticated, rights);
             if (!currentRenderFence.getAsBoolean()) {
+                ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
+                        running, attempt, lease, cancellation);
+                if (cancelled != null) return cancelled;
                 return markRenderPreDispatchNoEffect(running, attempt, lease,
                         "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
             }
         } catch (RuntimeException deniedBeforeRender) {
+            ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
+                    running, attempt, lease, cancellation);
+            if (cancelled != null) return cancelled;
             return markRenderPreDispatchNoEffect(running, attempt, lease,
                     "RENDER_SOURCE_NOT_CURRENT");
         }
 
+        AtomicBoolean renderEncoderDispatched = new AtomicBoolean();
         try (MediaDevCompositeRenderRuntime.VerifiedRenderOutput output =
                      compositeRenderOwner.renderVerifiedOutput(
                              claim, snapshot, rendererRequest,
@@ -4145,7 +4299,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                      requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
                                  }
                                  jobStore.markRenderDispatched(running, attempt, lease);
-                             }, authenticated)) {
+                                 renderEncoderDispatched.set(true);
+                             }, authenticated, cancellation.signal)) {
+            if (cancellation.signal.isCancelled()) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(409, "RENDER_CANCELLED",
+                        "the render was cancelled before output registration");
+            }
             if (!currentRenderFence.getAsBoolean()) {
                 throw new IllegalStateException("recorder render lease fence was superseded");
             }
@@ -4160,6 +4319,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Map<String, Object> lineage = canonicalRenderOutputMetadata(
                     running, attempt, snapshot, rendererRequest, acceptedRenderProviderVersion(snapshot),
                     output.verification(), output.sha256(), output.sizeBytes());
+            if (cancellation.signal.isCancelled()) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(409, "RENDER_CANCELLED",
+                        "the render was cancelled before output registration");
+            }
             RegisteredRenderArtifact playable = registerRenderFile(
                     running, snapshot, null,
                     output.file(), output.sha256(), output.sizeBytes(), "video/mp4", "mp4",
@@ -4176,6 +4339,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             } else {
                 var companion = verifiedCompanion.orElseThrow(() ->
                         new IllegalStateException("renderer omitted the required caption WebVTT companion"));
+                if (cancellation.signal.isCancelled()) {
+                    throw new MediaDevSpeechRuntime.SpeechRefusedException(409, "RENDER_CANCELLED",
+                            "the render was cancelled before companion registration");
+                }
                 Map<String, Object> companionMetadata = new LinkedHashMap<>(lineage);
                 companionMetadata.put("companionKind", companion.kind().name());
                 companionMetadata.put("companionArtifact", companion.toJsonValue());
@@ -4204,6 +4371,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             if (workloadDelegation != null) {
                 requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
+            }
+            if (cancellation.signal.isCancelled()) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(409, "RENDER_CANCELLED",
+                        "the render was cancelled before durable finalization");
             }
             Object independentDecode = output.verification().get("independentDecodePassed");
             Object profileProbe = output.verification().get("profileProbePassed");
@@ -4239,32 +4410,83 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (!currentRenderFence.getAsBoolean()) {
                 throw new IllegalStateException("recorder render deadline expired before durable finalization");
             }
-            jobStore.commitRecorderRenderFinalOutcome(running, attempt, lease, finalization, completedEvent);
+            if (isJ18MultitrackProfile(snapshot)) {
+                jobStore.commitJ18MultitrackRenderFinalOutcome(
+                        running, attempt, lease, finalization, completedEvent);
+            } else {
+                jobStore.commitRecorderRenderFinalOutcome(running, attempt, lease, finalization, completedEvent);
+            }
             if (workloadDelegation != null) {
                 requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
             }
             ProcessingJob committed = jobStore.find(running.tenantId(), running.jobId()).orElseThrow(
                     () -> new IllegalStateException("completed recorder render job could not be read back"));
-            Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
-                    running.tenantId(), running.jobId());
-            if (committed.status() != JobStatus.COMPLETED || result.isEmpty()
-                    || !recorderResultMatchesJob(committed, result.orElseThrow())) {
-                throw new IllegalStateException("canonical recorder final result failed exact durable readback");
-            }
-            RecorderRenderReadback currentReadback = readRecorderRenderResult(running.jobId(), authenticated);
-            if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
-                    || currentReadback.result().isEmpty()) {
-                audit.warn("MEDIA_CANONICAL_RENDER_COMMITTED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
-                        running.tenantId(), running.jobId(), currentReadback.disposition().name());
+            if (isJ18MultitrackProfile(snapshot)) {
+                Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> result =
+                        jobStore.findJ18MultitrackRenderResult(running.tenantId(), running.jobId());
+                if (committed.status() != JobStatus.COMPLETED || result.isEmpty()
+                        || !j18ResultMatchesAcceptedSnapshot(committed, snapshot, result.orElseThrow())) {
+                    throw new IllegalStateException("canonical J18 final result failed exact durable readback");
+                }
+                J18MultitrackRenderReadback currentReadback =
+                        readJ18MultitrackRenderResult(running.jobId(), authenticated);
+                if (currentReadback.disposition() != J18MultitrackRenderReadbackDisposition.PUBLISHED
+                        || currentReadback.result().isEmpty()) {
+                    audit.warn("MEDIA_CANONICAL_J18_RENDER_COMMITTED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                            running.tenantId(), running.jobId(), currentReadback.disposition().name());
+                }
+            } else {
+                Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
+                        running.tenantId(), running.jobId());
+                if (committed.status() != JobStatus.COMPLETED || result.isEmpty()
+                        || !recorderResultMatchesJob(committed, result.orElseThrow())) {
+                    throw new IllegalStateException("canonical recorder final result failed exact durable readback");
+                }
+                RecorderRenderReadback currentReadback = readRecorderRenderResult(running.jobId(), authenticated);
+                if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
+                        || currentReadback.result().isEmpty()) {
+                    audit.warn("MEDIA_CANONICAL_RENDER_COMMITTED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                            running.tenantId(), running.jobId(), currentReadback.disposition().name());
+                }
             }
             return committed;
         } catch (RuntimeException ambiguous) {
             ProcessingJob current = jobStore.find(running.tenantId(), running.jobId()).orElse(running);
             if (current.status() == JobStatus.COMPLETED) return current;
+            Map<String, Object> cancellationRequest = canonicalCancellationRequest(current.result());
+            cancellationRequestId = cancellation.cancellationRequestId();
+            if (isExplicitRenderCancellation(ambiguous)
+                    && cancellation.wasRequestedBy(cancellationRequestId)
+                    && cancellationRequest != null
+                    && cancellationRequestId.equals(cancellationRequest.get("requestId"))) {
+                return markRenderCancelledNoEffect(current, attempt, lease, cancellationRequestId);
+            }
+            if (cancellation.wasRequestedBy(cancellationRequestId)
+                    && MediaDevCompositeRenderRuntime.hasUnconfirmedCancellationCleanup(ambiguous)) {
+                audit.warn("MEDIA_CANONICAL_RENDER_CANCELLATION_CLEANUP_UNCONFIRMED tenantId={} jobId={} reason=TEMP_WORKSPACE_REMAINS",
+                        current.tenantId(), current.jobId());
+            }
+            String preDispatchBudgetFailure = !renderEncoderDispatched.get()
+                    ? canonicalRenderPreDispatchBudgetFailure(ambiguous) : null;
+            if (preDispatchBudgetFailure != null) {
+                return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchBudgetFailure);
+            }
             return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
         } finally {
             jobStore.release(lease);
         }
+    }
+
+    private static String canonicalRenderPreDispatchBudgetFailure(Throwable failure) {
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
+                    && ("RENDER_SPACE_BUDGET".equals(refused.code())
+                    || "STAGING_BUDGET_EXCEEDED".equals(refused.code()))) {
+                return refused.code();
+            }
+        }
+        return null;
     }
 
     private static Instant canonicalRenderDeadline(ProcessingJob job, RenderSubmissionSnapshot snapshot) {
@@ -4516,22 +4738,44 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
             if (!currentReconciliationFence.getAsBoolean()) return current;
             reconciliationStage = "commit-finality";
-            jobStore.commitReconciledRecorderRenderFinalOutcome(
-                    current, attempt, reconciliationLease, finalization,
-                    lifecycleEvent(current, completedCandidate, outputPolicy.classification().name()));
+            MediaLifecycleEvent completedEvent =
+                    lifecycleEvent(current, completedCandidate, outputPolicy.classification().name());
+            if (isJ18MultitrackProfile(snapshot)) {
+                jobStore.commitReconciledJ18MultitrackRenderFinalOutcome(
+                        current, attempt, reconciliationLease, finalization, completedEvent);
+            } else {
+                jobStore.commitReconciledRecorderRenderFinalOutcome(
+                        current, attempt, reconciliationLease, finalization, completedEvent);
+            }
             reconciliationStage = "completed-readback";
             ProcessingJob completed = jobStore.find(current.tenantId(), current.jobId()).orElseThrow();
-            Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
-                    current.tenantId(), current.jobId());
-            if (completed.status() != JobStatus.COMPLETED || result.isEmpty()
-                    || !recorderResultMatchesJob(completed, result.orElseThrow())) {
-                throw new IllegalStateException("reconciled recorder result failed exact durable readback");
-            }
-            RecorderRenderReadback currentReadback = readRecorderRenderResult(current.jobId(), authenticated);
-            if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
-                    || currentReadback.result().isEmpty()) {
-                audit.warn("MEDIA_CANONICAL_RENDER_RECONCILED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
-                        current.tenantId(), current.jobId(), currentReadback.disposition().name());
+            if (isJ18MultitrackProfile(snapshot)) {
+                Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> result =
+                        jobStore.findJ18MultitrackRenderResult(current.tenantId(), current.jobId());
+                if (completed.status() != JobStatus.COMPLETED || result.isEmpty()
+                        || !j18ResultMatchesAcceptedSnapshot(completed, snapshot, result.orElseThrow())) {
+                    throw new IllegalStateException("reconciled J18 result failed exact durable readback");
+                }
+                J18MultitrackRenderReadback currentReadback =
+                        readJ18MultitrackRenderResult(current.jobId(), authenticated);
+                if (currentReadback.disposition() != J18MultitrackRenderReadbackDisposition.PUBLISHED
+                        || currentReadback.result().isEmpty()) {
+                    audit.warn("MEDIA_CANONICAL_J18_RENDER_RECONCILED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                            current.tenantId(), current.jobId(), currentReadback.disposition().name());
+                }
+            } else {
+                Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
+                        current.tenantId(), current.jobId());
+                if (completed.status() != JobStatus.COMPLETED || result.isEmpty()
+                        || !recorderResultMatchesJob(completed, result.orElseThrow())) {
+                    throw new IllegalStateException("reconciled recorder result failed exact durable readback");
+                }
+                RecorderRenderReadback currentReadback = readRecorderRenderResult(current.jobId(), authenticated);
+                if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
+                        || currentReadback.result().isEmpty()) {
+                    audit.warn("MEDIA_CANONICAL_RENDER_RECONCILED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                            current.tenantId(), current.jobId(), currentReadback.disposition().name());
+                }
             }
             reconciled = completed.status() == JobStatus.COMPLETED;
             return completed;
@@ -4640,6 +4884,98 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
+    private static String pendingCanonicalRenderCancellationId(ProcessingJob job) {
+        Map<String, Object> cancellation = canonicalCancellationRequest(job.result());
+        if (cancellation == null || !"CANCEL_REQUESTED".equals(cancellation.get("state"))) return null;
+        Object requestId = cancellation.get("requestId");
+        return requestId instanceof String text && !text.isBlank() ? text : null;
+    }
+
+    private ProcessingJob markCanonicalRenderCancelledBeforeAttemptNoEffect(
+            ProcessingJob cancellationRequested, JobLease lease, String cancellationRequestId) {
+        try {
+            Map<String, Object> request = canonicalCancellationRequest(cancellationRequested.result());
+            if (request == null || !cancellationRequestId.equals(request.get("requestId"))) {
+                return jobStore.find(cancellationRequested.tenantId(), cancellationRequested.jobId())
+                        .orElse(cancellationRequested);
+            }
+            ProcessingJob cancelled = confirmedCancellation(cancellationRequested, "NO_EFFECT_PROVEN");
+            MediaLifecycleEvent event = lifecycleEvent(
+                    cancellationRequested, cancelled, "INTERNAL", cancellationRequestId);
+            return jobStore.markCanonicalRenderCancelledBeforeAttemptNoEffect(
+                    cancellationRequested, lease, cancelled, event);
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_PRE_ATTEMPT_CANCELLATION_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    cancellationRequested.tenantId(), cancellationRequested.jobId(),
+                    unavailable.getClass().getSimpleName());
+            return jobStore.find(cancellationRequested.tenantId(), cancellationRequested.jobId())
+                    .orElse(cancellationRequested);
+        }
+    }
+
+    private ProcessingJob markRenderCancelledNoEffect(
+            ProcessingJob cancellationRequested, ProcessingAttempt attempt, JobLease lease,
+            String cancellationRequestId) {
+        try {
+            if (!jobStore.leaseValid(lease)) {
+                return jobStore.find(cancellationRequested.tenantId(), cancellationRequested.jobId())
+                        .orElse(cancellationRequested);
+            }
+            Map<String, Object> cancellation = canonicalCancellationRequest(cancellationRequested.result());
+            if (cancellation == null || !cancellationRequestId.equals(cancellation.get("requestId"))) {
+                return jobStore.find(cancellationRequested.tenantId(), cancellationRequested.jobId())
+                        .orElse(cancellationRequested);
+            }
+            ProcessingJob cancelled = confirmedCancellation(cancellationRequested, "NO_EFFECT_PROVEN");
+            MediaLifecycleEvent event = lifecycleEvent(
+                    cancellationRequested, cancelled, "INTERNAL", cancellationRequestId);
+            return jobStore.markLocalRenderCancelledNoEffect(
+                    cancellationRequested, attempt, lease, cancelled, event);
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_CANCELLATION_FINALITY_UNAVAILABLE tenantId={} jobId={} failureType={} failureReason={}",
+                    cancellationRequested.tenantId(), cancellationRequested.jobId(),
+                    unavailable.getClass().getSimpleName(), canonicalRenderFinalityFailureReason(unavailable));
+            ProcessingJob latest = jobStore.find(cancellationRequested.tenantId(), cancellationRequested.jobId())
+                    .orElse(cancellationRequested);
+            try {
+                if (latest.status() == JobStatus.RUNNING && jobStore.leaseValid(lease)) {
+                    return markRenderOutcomeUnknown(latest, attempt, lease, unavailable);
+                }
+            } catch (RuntimeException fenceUnavailable) {
+                unavailable.addSuppressed(fenceUnavailable);
+            }
+            return latest;
+        }
+    }
+
+    private ProcessingJob finalizeCanonicalRenderCancellationIfRequested(
+            ProcessingJob running, ProcessingAttempt attempt, JobLease lease,
+            CanonicalRenderCancellation cancellation) {
+        String cancellationRequestId = cancellation.cancellationRequestId();
+        if (!cancellation.wasRequestedBy(cancellationRequestId)) return null;
+        ProcessingJob current = jobStore.find(running.tenantId(), running.jobId()).orElse(running);
+        Map<String, Object> request = canonicalCancellationRequest(current.result());
+        if (request == null || !cancellationRequestId.equals(request.get("requestId"))) return null;
+        if (current.status() != JobStatus.RUNNING) return current;
+        return markRenderCancelledNoEffect(current, attempt, lease, cancellationRequestId);
+    }
+
+    private static String canonicalRenderFinalityFailureReason(RuntimeException failure) {
+        return switch (Objects.toString(failure.getMessage(), "")) {
+            case "local-render cancellation finality identity is invalid" -> "IDENTITY_MISMATCH";
+            case "local-render cancellation cannot follow a typed output result" -> "OUTPUT_RESULT_PRESENT";
+            case "local-render cancellation job fence changed" -> "JOB_FENCE_CHANGED";
+            case "local-render cancellation lease is stale" -> "LEASE_STALE";
+            case "local-render cancellation snapshot or output slot changed" -> "SNAPSHOT_CHANGED";
+            case "local-render cancellation request changed" -> "REQUEST_CHANGED";
+            case "local-render cancellation attempt fence changed" -> "ATTEMPT_FENCE_CHANGED";
+            case "local-render cancellation has no durable dispatch marker" -> "DISPATCH_MARKER_MISSING";
+            case "recorder render attempt already has an output association" -> "OUTPUT_ASSOCIATION_PRESENT";
+            case "local-render cancellation cannot finalize after an exact output upload was created" -> "UPLOAD_PRESENT";
+            default -> "UNAVAILABLE";
+        };
+    }
+
     private ProcessingJob markRenderOutcomeUnknown(
             ProcessingJob running, ProcessingAttempt attempt, JobLease lease, RuntimeException failure) {
         Throwable rootCause = failure;
@@ -4663,7 +4999,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             ProcessingJob unknown = new ProcessingJob(
                     running.jobId(), running.requestId(), running.tenantId(), running.principalId(), "",
                     JobType.RENDER, "", JobStatus.OUTCOME_UNKNOWN, running.createdAt(), running.startedAt(),
-                    null, Map.of(), "RENDER_OUTCOME_UNKNOWN", running.version() + 1, "",
+                    null, unknownRenderResult(running), "RENDER_OUTCOME_UNKNOWN", running.version() + 1, "",
                     running.requestFingerprint(), running.canonicalTargetOperationRef(),
                     running.canonicalTargetOperationVersion());
             return jobStore.markOutcomeUnknown( running, attempt, unknown,
@@ -4675,6 +5011,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
             return jobStore.find(running.tenantId(), running.jobId()).orElse(running);
         }
+    }
+
+    private static Map<String, Object> unknownRenderResult(ProcessingJob running) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        Map<String, Object> cancellation = canonicalCancellationRequest(running.result());
+        if (cancellation != null) {
+            cancellation.put("providerOutcome", "UNKNOWN");
+            result.put("cancellationRequest", Map.copyOf(cancellation));
+        }
+        return Map.copyOf(result);
     }
 
     private record RenderOutputRegistrationPolicy(
@@ -4766,6 +5112,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         metadata.put("purpose", RenderPurposeBinding.fromSnapshot(snapshot).purpose());
         metadata.put("renderSchema", RECORDER_OUTPUT_SCHEMA);
         metadata.put("scope", "DEV_ONLY");
+        metadata.put("renderProfileRef", snapshot.renderProfile().profileRef());
         metadata.put("engine", MediaDevCompositeRenderRuntime.ENGINE);
         metadata.put("engineVersion", rendererProviderVersion);
         metadata.put("requestId", job.requestId());
@@ -7266,12 +7613,29 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         String tenantId = authenticated.tenantId();
         String principalId = authenticated.principalId();
-        Optional<ProcessingJob> owned = jobStore.findByRequest(tenantId, requestId)
+        Optional<ProcessingJob> canonicalRender = jobStore.findCanonicalRenderByRequest(
+                tenantId, principalId, requestId)
                 .filter(value -> value.tenantId().equals(tenantId)
                         && value.principalId().equals(principalId)
                         && value.requestId().equals(requestId));
+        Optional<ProcessingJob> legacy = jobStore.findByRequest(tenantId, requestId)
+                .filter(value -> value.tenantId().equals(tenantId)
+                        && value.principalId().equals(principalId)
+                        && value.requestId().equals(requestId)
+                        && !isCanonicalSubmitRenderJob(value));
+        // Request-only lookup cannot disambiguate a historical tenant/request identity from a
+        // canonical submit-render tenant/principal/request identity when both were legitimately
+        // retained. The job-id route remains exact and available for either job.
+        if (canonicalRender.isPresent() && legacy.isPresent()) return Optional.empty();
+        Optional<ProcessingJob> owned = canonicalRender.isPresent() ? canonicalRender : legacy;
         owned.ifPresent(this::requireWorkloadDelegationForDisclosure);
         return owned;
+    }
+
+    private static boolean isCanonicalSubmitRenderJob(ProcessingJob job) {
+        return job != null
+                && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                && Long.valueOf(1L).equals(job.canonicalTargetOperationVersion());
     }
 
     /** @deprecated A tenant-scoped list is insufficient where jobs belong to principals. */
@@ -7541,6 +7905,183 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 RecorderRenderReadbackDisposition.PUBLISHED, Optional.of(result), observedAt, Optional.of(job));
     }
 
+    public enum J18MultitrackRenderReadbackDisposition {
+        PUBLISHED, OUTPUT_REGISTRATION_UNVERIFIED, UNKNOWN, NOT_TERMINAL, NOT_APPLICABLE
+    }
+
+    /** Internal owner-verified readback for the J18 sibling result projection. */
+    public record J18MultitrackRenderReadback(
+            J18MultitrackRenderReadbackDisposition disposition,
+            Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> result,
+            Instant observedAt,
+            Optional<ProcessingJob> currentJob) {
+        public J18MultitrackRenderReadback {
+            disposition = java.util.Objects.requireNonNull(disposition, "disposition");
+            result = java.util.Objects.requireNonNull(result, "result");
+            observedAt = java.util.Objects.requireNonNull(observedAt, "observedAt");
+            currentJob = java.util.Objects.requireNonNull(currentJob, "currentJob");
+            if ((disposition == J18MultitrackRenderReadbackDisposition.PUBLISHED) != result.isPresent()) {
+                throw new IllegalArgumentException("PUBLISHED requires one verified J18 result only");
+            }
+        }
+    }
+
+    /**
+     * Reads the J18 result under the authenticated tenant/principal after the job store proves exact terminal
+     * attempt/output joins. Every persisted source-rights decision is then revalidated before disclosure.
+     */
+    public J18MultitrackRenderReadback readJ18MultitrackRenderResult(
+            String jobId, AuthenticatedPrincipal authenticated) {
+        if (authenticated == null || jobId == null || jobId.isBlank()) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        try {
+            ensureOpen();
+        } catch (RuntimeException unavailable) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+
+        final ProcessingJob job;
+        try {
+            job = jobStore.find(authenticated.tenantId(), jobId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        if (job == null || !authenticated.tenantId().equals(job.tenantId())
+                || !authenticated.principalId().equals(job.principalId()) || job.jobType() != JobType.RENDER) {
+            return j18RenderReadback(
+                    J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), Optional.ofNullable(job));
+        }
+        if (job.status() != JobStatus.COMPLETED || job.completedAt() == null) {
+            return j18RenderReadback(
+                    J18MultitrackRenderReadbackDisposition.NOT_TERMINAL, Optional.empty(), Optional.of(job));
+        }
+        if (!RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())) {
+            return j18RenderReadback(
+                    J18MultitrackRenderReadbackDisposition.NOT_APPLICABLE, Optional.empty(), Optional.of(job));
+        }
+
+        final RenderSubmissionSnapshot snapshot;
+        try {
+            snapshot = jobStore.findRenderSubmissionSnapshot(authenticated.tenantId(), job.jobId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+        if (snapshot == null) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+        try {
+            if (!isJ18MultitrackProfile(snapshot)) {
+                return j18RenderReadback(
+                        J18MultitrackRenderReadbackDisposition.NOT_APPLICABLE,
+                        Optional.empty(), Optional.of(job));
+            }
+            MediaJ18RenderContracts.validateAcceptedSnapshot(job, snapshot);
+        } catch (RuntimeException invalidSnapshot) {
+            return j18RenderReadback(
+                    J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), Optional.of(job));
+        }
+
+        if (workloadDelegation != null) {
+            try {
+                requireCurrentWorkloadDelegation(job, 1);
+            } catch (WorkloadDelegationDeniedException | WorkloadDelegationConflictException denied) {
+                return j18RenderReadback(
+                        J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                        Optional.empty(), Optional.of(job));
+            } catch (RuntimeException unavailable) {
+                return j18RenderReadback(
+                        J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+            }
+        }
+
+        final Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> storedResult;
+        try {
+            storedResult = jobStore.findJ18MultitrackRenderResult(authenticated.tenantId(), job.jobId());
+        } catch (RuntimeException unavailable) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+        if (storedResult == null || storedResult.isEmpty()
+                || !j18ResultMatchesAcceptedSnapshot(job, snapshot, storedResult.orElseThrow())) {
+            return j18RenderReadback(
+                    J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), Optional.of(job));
+        }
+
+        if (sourceAuthorizationAuthority == null) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+        try {
+            if (!sourceAuthorizationAuthority.ready()
+                    || config.productionLike() && !sourceAuthorizationAuthority.productionEligible()
+                    || config.productionLike() && !authenticated.idpVerified()) {
+                return j18RenderReadback(
+                        J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+            }
+        } catch (RuntimeException unavailable) {
+            return j18RenderReadback(J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+
+        MediaJ18RenderContracts.J18MultitrackRenderResult result = storedResult.orElseThrow();
+        List<SourceRightsDecisionRef> references = result.sourceRightsDecisionRefs();
+        List<Evidence> revalidated = new ArrayList<>(references.size());
+        boolean deniedOrMismatched = false;
+        boolean unavailable = false;
+        for (SourceRightsDecisionRef reference : references) {
+            final MediaSourceAuthorizationContracts.Decision decision;
+            try {
+                decision = sourceAuthorizationAuthority.revalidatePersistedDecision(reference, authenticated);
+            } catch (RuntimeException failure) {
+                unavailable = true;
+                continue;
+            }
+            if (decision == null || decision.status() == MediaSourceAuthorizationContracts.Status.UNAVAILABLE) {
+                unavailable = true;
+                continue;
+            }
+            if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED || decision.evidence() == null) {
+                deniedOrMismatched = true;
+                continue;
+            }
+            revalidated.add(decision.evidence());
+        }
+
+        Instant observedAt = clock.instant();
+        if (unavailable) {
+            return new J18MultitrackRenderReadback(
+                    J18MultitrackRenderReadbackDisposition.UNKNOWN, Optional.empty(), observedAt, Optional.of(job));
+        }
+        if (deniedOrMismatched || revalidated.size() != references.size()) {
+            return new J18MultitrackRenderReadback(
+                    J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), observedAt, Optional.of(job));
+        }
+        for (int index = 0; index < references.size(); index++) {
+            if (!persistedDecisionMatches(references.get(index), revalidated.get(index), authenticated, observedAt)) {
+                return new J18MultitrackRenderReadback(
+                        J18MultitrackRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                        Optional.empty(), observedAt, Optional.of(job));
+            }
+        }
+        return new J18MultitrackRenderReadback(
+                J18MultitrackRenderReadbackDisposition.PUBLISHED, Optional.of(result), observedAt, Optional.of(job));
+    }
+
+    private J18MultitrackRenderReadback j18RenderReadback(
+            J18MultitrackRenderReadbackDisposition disposition, Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> result) {
+        return new J18MultitrackRenderReadback(disposition, result, clock.instant(), Optional.empty());
+    }
+
+    private J18MultitrackRenderReadback j18RenderReadback(
+            J18MultitrackRenderReadbackDisposition disposition,
+            Optional<MediaJ18RenderContracts.J18MultitrackRenderResult> result,
+            Optional<ProcessingJob> currentJob) {
+        return new J18MultitrackRenderReadback(disposition, result, clock.instant(), currentJob);
+    }
+
     private RecorderRenderReadback recorderRenderReadback(
             RecorderRenderReadbackDisposition disposition, Optional<RecorderRenderResult> result) {
         return new RecorderRenderReadback(disposition, result, clock.instant(), Optional.empty());
@@ -7583,6 +8124,70 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
         }
         return true;
+    }
+
+    private static boolean isJ18MultitrackProfile(RenderSubmissionSnapshot snapshot) {
+        return snapshot != null && MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
+                .equals(snapshot.renderProfile().profileRef());
+    }
+
+    private static boolean j18ResultMatchesAcceptedSnapshot(
+            ProcessingJob job,
+            RenderSubmissionSnapshot snapshot,
+            MediaJ18RenderContracts.J18MultitrackRenderResult result) {
+        try {
+            MediaJ18RenderContracts.validateAcceptedSnapshot(job, snapshot);
+            if (job.status() != JobStatus.COMPLETED || job.completedAt() == null
+                    || !RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                    || !Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
+                    || !job.requestId().equals(result.requestId())
+                    || !job.requestFingerprint().equals(result.requestFingerprint())
+                    || !job.jobId().equals(result.logicalJobId())
+                    || !job.tenantId().equals(result.jobRevisionRef().tenantId())
+                    || !job.jobId().equals(result.jobRevisionRef().jobId())
+                    || job.version() != result.jobRevisionRef().revision()
+                    || !job.tenantId().equals(result.resultAuthorityRef().tenantId())
+                    || !job.jobId().equals(result.resultAuthorityRef().jobId())
+                    || job.version() != result.resultAuthorityRef().revision()
+                    || result.registrationReceiptRef().attemptNumber()
+                            != result.resultAuthorityRef().attemptNumber()
+                    || !job.tenantId().equals(result.registrationReceiptRef().tenantId())
+                    || !job.jobId().equals(result.registrationReceiptRef().jobId())
+                    || !result.artifactVersionRef().equals(result.registrationReceiptRef().artifactVersionRef())
+                    || !result.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                    || !result.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                    || !result.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                    || !result.projectRevisionRef().equals(MediaJ18RenderContracts.projectRevisionFromSnapshot(snapshot))
+                    || !result.timelineRef().equals(MediaJ18RenderContracts.timelineFromSnapshot(snapshot))
+                    || !result.resolvedPlanRef().equals(new MediaRecorderRenderContracts.PlanIdentityRef(
+                            snapshot.resolvedPlan().tenantId(), snapshot.resolvedPlan().planId()))
+                    || !result.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
+                    || !result.renderProfileRef().equals(snapshot.renderProfile().profileRef())
+                    || !result.renderProfileVersionRef().equals(snapshot.renderProfile())
+                    || !result.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                    || !result.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
+                    || !result.sourceRightsDecisionRefs().equals(decodeSourceRightsDecisionRefs(snapshot))) {
+                return false;
+            }
+            List<com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact> required =
+                    snapshot.requiredCompanionArtifacts();
+            List<MediaJ18RenderContracts.J18CompanionArtifact> actual = result.companionArtifacts();
+            if (required.size() != actual.size()) return false;
+            for (int index = 0; index < required.size(); index++) {
+                var expected = required.get(index);
+                var verified = actual.get(index).verifiedCompanion();
+                if (expected.kind() != verified.kind()
+                        || !expected.expectedOutputSlotRef().equals(verified.expectedOutputSlotRef())
+                        || !expected.exactOrderedCaptionSourceVersionRefs()
+                                .equals(verified.exactOrderedCaptionSourceVersionRefs())
+                        || !expected.timingBinding().equals(verified.timingBinding())) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
     }
 
     private static boolean persistedDecisionMatches(
@@ -7690,8 +8295,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     ? JobCancellationState.UNKNOWN_OUTCOME
                     : JobCancellationState.CANCEL_REQUESTED;
             Instant recordedAt = parseCancellationTimestamp(prior.get("requestedAt"));
+            CanonicalRenderCancellation replayRenderCancellation = activeCanonicalRenderCancellations.get(jobId);
+            boolean activeCanonicalRender = !cancellationTerminal(current.status())
+                    && replayRenderCancellation != null
+                    && replayRenderCancellation.matches(tenantId, principalId, current.requestId());
             if (parentCause != null && !cancellationTerminal(current.status())
-                    && retryChildCancellation(prior.get("providerOutcome"))) {
+                    && !activeCanonicalRender && retryChildCancellation(prior.get("providerOutcome"))) {
                 CancellationOutcome retriedOutcome;
                 try {
                     String retryProviderId = current.providerId();
@@ -7706,6 +8315,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 current = updateCancellationProviderOutcome(current, requestId, retriedOutcome.name());
                 state = retriedOutcome == CancellationOutcome.UNSUPPORTED
                         ? JobCancellationState.UNKNOWN_OUTCOME : JobCancellationState.CANCEL_REQUESTED;
+            }
+            if (activeCanonicalRender) {
+                replayRenderCancellation.request(requestId);
+                current = findOwnedJobForCancellation(tenantId, principalId, jobId);
+                state = cancellationTerminal(current.status())
+                        ? JobCancellationState.ALREADY_TERMINAL : JobCancellationState.CANCEL_REQUESTED;
             }
             JobControl replayControl = activeJobs.get(jobId);
             if (!cancellationTerminal(current.status()) && replayControl != null) {
@@ -7775,8 +8390,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         JobControl control = activeJobs.get(jobId);
         ParentCancellationContext cancellationContext = persistedParentCancellationContext(reserved);
         if (noDispatchProven) {
+            CanonicalRenderCancellation renderCancellation = activeCanonicalRenderCancellations.get(jobId);
+            if (renderCancellation != null && renderCancellation.matches(tenantId, principalId, current.requestId())) {
+                renderCancellation.request(requestId);
+            }
             if (control != null) control.cancellation().cancel(cancellationContext);
-            return cancellationResponse(reserved, requestId, JobCancellationState.CANCEL_REQUESTED,
+            ProcessingJob latest = jobStore.find(tenantId, jobId).orElse(reserved);
+            return cancellationResponse(latest, requestId,
+                    cancellationTerminal(latest.status())
+                            ? JobCancellationState.ALREADY_TERMINAL : JobCancellationState.CANCEL_REQUESTED,
+                    false, requestedAt);
+        }
+
+        CanonicalRenderCancellation renderCancellation = activeCanonicalRenderCancellations.get(jobId);
+        if (renderCancellation != null && renderCancellation.matches(tenantId, principalId, current.requestId())) {
+            renderCancellation.request(requestId);
+            ProcessingJob latest = findOwnedJobForCancellation(tenantId, principalId, jobId);
+            return cancellationResponse(latest, requestId,
+                    cancellationTerminal(latest.status())
+                            ? JobCancellationState.ALREADY_TERMINAL : JobCancellationState.CANCEL_REQUESTED,
                     false, requestedAt);
         }
 
@@ -12486,6 +13118,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || failure instanceof PreDispatchDeadlineExceededException
                 || failure instanceof WorkloadDelegationDeniedException
                 || failure instanceof WorkloadDelegationConflictException;
+    }
+
+    private static boolean isExplicitRenderCancellation(Throwable failure) {
+        if (MediaDevCompositeRenderRuntime.hasUnconfirmedCancellationCleanup(failure)) return false;
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
+                    && "RENDER_CANCELLED".equals(refused.code())) return true;
+        }
+        return false;
     }
 
     private static boolean isProviderTimeout(Throwable failure) {

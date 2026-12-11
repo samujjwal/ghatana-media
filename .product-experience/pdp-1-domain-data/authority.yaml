@@ -146,7 +146,7 @@ ownerDefinedPdp10AuthorityScopes:
     id: media.authority.job-owner-inspect-read.v1
     owner: Media-job-owner-of-the-exact-tenant-and-owning-principal-ProcessingJob
     operationRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job
-    purpose: inspect-one-current-owner-job-projection-and-conditionally-disclose-its-exact-authorized-recorder-render-result
+    purpose: inspect-one-current-owner-job-projection-and-conditionally-disclose-its-exact-authorized-recorder-or-J18-render-result
     authenticatedScope: host-attested tenantId and principalId plus exact jobId; caller body never supplies or widens tenant/principal scope
     readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
     readVersion: exact-stored-ProcessingJob.version-returned-by-the-owner-read
@@ -160,15 +160,22 @@ ownerDefinedPdp10AuthorityScopes:
       scope: complete OBSERVED inspect-job envelope after host scope and status mapping, excluding only `readObservation.resultDigest`
       integrity: content-integrity-checksum-only; it is not a signature, authority proof, identity credential, or substitute for authenticated host transport
     recorderRenderDisclosure:
-      appliesWhen: job.jobType=RENDER
+      appliesWhen: completed-render-using-the-exact-PXD-288-recorder-profile-and-result-schema
       PUBLISHED: require the exact persisted recorder result joined to the request fingerprint, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decoder/probe evidence, and exact source-rights decisions; at observedAt every source decision must still match tenant, principal, artifact version, operation, purpose, decision identity, and current revocation epoch and be unexpired
       staleDeniedMissingOrMismatchedRights: do-not-disclose-recorder-result-or-output-version; map to OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN according to whether the owner read is available
       unavailableRightsOwner: OBSERVATION_UNAVAILABLE with effectFinality UNKNOWN; no result disclosure
       nonPublished: do-not-disclose-recorderRenderResult-or-outputVersionRefs
+    j18MultitrackRenderDisclosure:
+      appliesWhen: completed-render-using-the-exact-J18-profile-version-and-media.render-result-contract.j18-multitrack-master.v1-schema
+      PUBLISHED: require the exact persisted J18 result joined to the request and fingerprint, canonical job revision, committed project revision and timeline, successful LOCAL_RENDER attempt fence, immutable source/plan/profile versions, required output slot, registered artifact and companion digests, decoder/probe evidence, and exact source-rights decisions; at observedAt every source decision must still match tenant, principal, artifact version, purpose, decision identity, and current revocation epoch and be unexpired
+      staleDeniedMissingOrMismatchedRights: do-not-disclose-j18MultitrackRenderResult-or-output-version; map to OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN according to whether the owner read is available
+      unavailableRightsOwner: OBSERVATION_UNAVAILABLE with effectFinality UNKNOWN; no J18 result disclosure
+      nonPublished: do-not-disclose-j18MultitrackRenderResult-or-outputVersionRefs
     separation: distinct-from-jobStatusRead-seven-dimensional-status-observation; does not infer queueing, dispatch absence, retry safety, provider reconciliation, or external-effect finality from ProcessingJob.status alone
     sourceRefs:
       - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema
       - launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#readRecorderRenderResult
+      - launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#readJ18MultitrackRenderResult
       - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaSourceAuthorizationContracts.java
     runtimeAdmission: LOCAL_SOURCE_COMPOSITE_ONLY; production-trusted-identity-and-independent-acceptance-unqualified
   jobReconcile:

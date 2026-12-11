@@ -10,6 +10,16 @@ import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
@@ -33,6 +43,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -330,6 +341,202 @@ class MediaDevCompositeRenderHttpTest {
             server.stop(0);
             deleteTree(root);
         }
+    }
+
+    @Test
+    void canonicalJ18ConformsVfrSourceToExactCfr25OutputGrid() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-j18-vfr-grid-");
+        Path work = Files.createDirectories(root.resolve("work"));
+        Path vfrWork = Files.createDirectories(root.resolve("vfr-source"));
+        Path vfrVideo = vfrWork.resolve("vfr.mp4");
+        Path narration = root.resolve("narration.wav");
+        Path music = root.resolve("music.wav");
+        Path graphicPath = root.resolve("overlay.png");
+        byte[] vfrVideoBytes = TrackingVideoFixture.generate(Path.of(ffmpeg), vfrWork, true);
+        BufferedImage decodedSourceRed = frame(vfrVideo, 14);
+        int decodedSourceRedRgb = decodedSourceRed.getRGB(260, 300) & 0x00ff_ffff;
+        assertThat(nearlyRgb(decodedSourceRed, 260, 300, 0xc81e1e, 12))
+                .as("known red patch in the independently decoded BT.709 VFR input; RGB=%06x"
+                        .formatted(decodedSourceRedRgb)).isTrue();
+        run(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "sine=f=440:r=48000:d=5", "-af", "volume=0.01", "-ac", "1", "-c:a", "pcm_s16le",
+                narration.toString());
+        run(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "sine=f=220:r=48000:d=5", "-af", "volume=0.01", "-ac", "2", "-c:a", "pcm_s16le",
+                music.toString());
+        BufferedImage overlay = new BufferedImage(20, 20, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < overlay.getHeight(); y++) {
+            for (int x = 0; x < overlay.getWidth(); x++) overlay.setRGB(x, y, 0xffff00ff);
+        }
+        ImageIO.write(overlay, "png", graphicPath.toFile());
+
+        List<Long> sourcePts = TrackingVideoFixture.probe(Path.of(ffprobe), vfrVideo).pts();
+        assertThat(sourcePts).hasSizeGreaterThan(20);
+        long distinctSourceCadences = java.util.stream.IntStream.range(1, sourcePts.size())
+                .mapToLong(index -> sourcePts.get(index) - sourcePts.get(index - 1)).distinct().count();
+        assertThat(distinctSourceCadences).as("source PTS confirms genuine VFR cadence").isGreaterThan(1);
+
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4);
+        MediaDevProjectTimelineRuntime projectOwner = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        MediaDevDubSupport sourceSupport = new MediaDevDubSupport(runtime,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver);
+        MediaDevCompositeRenderRuntime renderer = new MediaDevCompositeRenderRuntime(runtime, projectOwner, sourceSupport,
+                MediaDevRequestLedger.inMemory(), config(work, "ultrafast", 120, 64L << 20, 0), () -> Long.MAX_VALUE);
+        try (runtime; projectOwner; renderer) {
+            MediaArtifact videoArtifact = upload(runtime, "j18-vfr-video.mp4", "video/mp4", vfrVideoBytes);
+            MediaArtifact narrationArtifact = upload(runtime, "j18-narration.wav", "audio/wav", Files.readAllBytes(narration));
+            MediaArtifact musicArtifact = upload(runtime, "j18-music.wav", "audio/wav", Files.readAllBytes(music));
+            MediaArtifact graphicArtifact = upload(runtime, "j18-overlay.png", "image/png", Files.readAllBytes(graphicPath));
+
+            String workspace = projectOwner.workspaceId(TENANT, OWNER);
+            var created = projectOwner.createProject(TENANT, OWNER, workspace, "J18 VFR CFR25", "j18-vfr-project-create");
+            var timeline = projectOwner.createTimeline(TENANT, OWNER, created.project().projectId(),
+                    created.initialRevision().revisionId(), "timeline-main", "j18-vfr-timeline-create");
+            RationalTime sourceZero = new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceTwoSeconds = new RationalTime(2, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceVfrDuration = new RationalTime(14, 5, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceVfrTailDuration = new RationalTime(11, 5, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime storyZero = new RationalTime(0, 1, 1, Clock.STORY);
+            RationalTime storyTwoSeconds = new RationalTime(2, 1, 1, Clock.STORY);
+            RationalTime storyVfrDuration = new RationalTime(14, 5, 1, Clock.STORY);
+            RationalTime storyVfrTailDuration = new RationalTime(11, 5, 1, Clock.STORY);
+            RationalTime storyFiveSeconds = new RationalTime(5, 1, 1, Clock.STORY);
+            var committed = projectOwner.editTimeline(TENANT, OWNER, created.project().projectId(), "timeline-main",
+                    timeline.revisionId(), List.of(
+                            new AddScene(new Scene("scene-main", 0)),
+                            new AddTrack(new Track("video-track", "scene-main", TrackKind.VIDEO, 0)),
+                            new AddTrack(new Track("narration-track", "scene-main", TrackKind.AUDIO, 1)),
+                            new AddTrack(new Track("music-track", "scene-main", TrackKind.AUDIO, 2)),
+                            new AddTrack(new Track("overlay-track", "scene-main", TrackKind.OVERLAY, 3)),
+                            new PutClip(new Clip("video-main", "scene-main", "video-track",
+                                    new SourceVersion(videoArtifact.artifactId(), videoArtifact.versionId()),
+                                    sourceZero, sourceVfrDuration, storyZero, storyVfrDuration)),
+                            new PutClip(new Clip("video-tail", "scene-main", "video-track",
+                                    new SourceVersion(videoArtifact.artifactId(), videoArtifact.versionId()),
+                                    sourceZero, sourceVfrTailDuration, storyVfrDuration,
+                                    storyVfrTailDuration)),
+                            new PutClip(new Clip("aud-nar", "scene-main", "narration-track",
+                                    new SourceVersion(narrationArtifact.artifactId(), narrationArtifact.versionId()),
+                                    sourceZero, new RationalTime(5, 1, 1, Clock.SOURCE_PRESENTATION),
+                                    storyZero, storyFiveSeconds)),
+                            new PutClip(new Clip("aud-mus", "scene-main", "music-track",
+                                    new SourceVersion(musicArtifact.artifactId(), musicArtifact.versionId()),
+                                    sourceZero, new RationalTime(5, 1, 1, Clock.SOURCE_PRESENTATION),
+                                    storyZero, storyFiveSeconds)),
+                            new PutClip(new Clip("ov-1", "scene-main", "overlay-track",
+                                    new SourceVersion(graphicArtifact.artifactId(), graphicArtifact.versionId()),
+                                    sourceZero, sourceTwoSeconds, storyTwoSeconds,
+                                    storyTwoSeconds))), "j18-vfr-timeline-commit");
+
+            var actor = new AuthenticatedPrincipal(TENANT, OWNER, Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+            var revisionRef = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(
+                    TENANT, committed.projectId(), committed.revisionId());
+            var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    revisionRef, actor, projectOwner, MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            assertThat(owner.plan().finalDurationFrames()).isEqualTo(125);
+            assertThat(owner.profile().configuration().get("timebaseRef").toString())
+                    .contains("map-source-presentation-timestamps-to-CFR25", "never-round-or-retime-STORY-times");
+            var submit = MediaCanonicalRecorderRenderPlanResolverTest.validRequest(
+                    owner, actor, "j18-vfr-cfr25-render", "fixture-purpose");
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(submit, actor, projectOwner, Instant.now());
+            String fingerprint = "a".repeat(64);
+            Map<String, Object> purposeAndBounds = new java.util.LinkedHashMap<>(resolved.resolvedPurposeFields());
+            purposeAndBounds.put("renderExecutionBounds", Map.of(
+                    "maximumOutputBytes", MediaCanonicalRecorderRenderPlanResolver.MAX_OUTPUT_BYTES,
+                    "effectiveMaximumOutputBytes", 8L << 20));
+            RenderSubmissionSnapshot snapshot = new RenderSubmissionSnapshot(
+                    RenderSubmissionSnapshot.VERSION, submit.requestId(), fingerprint,
+                    RenderSubmissionSnapshot.OPERATION_REF, 1, resolved.planVersion(), resolved.sourceSnapshot(),
+                    resolved.confirmationReceipt(), resolved.profile().version(), resolved.typedInputs(), List.of(),
+                    purposeAndBounds, MediaCanonicalRecorderRenderPlanResolver.OUTPUT_SLOT,
+                    resolved.requiredCompanionArtifacts());
+            AttemptStart claim = renderClaim(submit.requestId(), "job-j18-vfr-cfr25", snapshot);
+            try (var rendered = renderer.renderVerifiedOutput(claim, snapshot, resolved.rendererRequest(),
+                    () -> true, () -> currentRightsReadback(claim, snapshot), () -> { }, actor)) {
+                assertThat(rendered.verification()).containsEntry("profileProbePassed", true);
+                JsonNode outputProbe = JSON.readTree(run(ffprobe, "-v", "error", "-count_frames",
+                        "-select_streams", "v:0", "-show_entries",
+                        "stream=time_base,r_frame_rate,nb_read_frames,pix_fmt,color_space,color_primaries,"
+                                + "color_transfer,color_range:frame=pts", "-show_frames", "-of", "json",
+                        rendered.file().toString()));
+                JsonNode video = outputProbe.path("streams").get(0);
+                assertThat(video.path("r_frame_rate").asString()).isEqualTo("25/1");
+                assertThat(video.path("nb_read_frames").asString()).isEqualTo("125");
+                assertThat(video.path("pix_fmt").asString()).isEqualTo("yuv420p");
+                assertThat(video.path("color_space").asString()).isEqualTo("bt709");
+                assertThat(video.path("color_primaries").asString()).isEqualTo("bt709");
+                assertThat(video.path("color_transfer").asString()).isEqualTo("bt709");
+                assertThat(video.path("color_range").asString()).isEqualTo("tv");
+                int[] sourceRedYuv = yuv444Pixel(vfrVideo, 640, 360, 14, 260, 300);
+                int[] renderedRedYuv = yuv444Pixel(rendered.file(), 640, 360, 50, 260, 300);
+                assertThat(renderedRedYuv[0] - sourceRedYuv[0])
+                        .as("BT.709 limited-range luma reflects the J18 brightness=0.05 profile adjustment")
+                        .isBetween(8, 16);
+                assertThat(renderedRedYuv[1]).as("BT.709 Cb remains stable through the brightness grade")
+                        .isCloseTo(sourceRedYuv[1], org.assertj.core.data.Offset.offset(4));
+                assertThat(renderedRedYuv[2]).as("BT.709 Cr remains stable through the brightness grade")
+                        .isCloseTo(sourceRedYuv[2], org.assertj.core.data.Offset.offset(4));
+                List<Long> outputPts = new ArrayList<>();
+                for (JsonNode frame : outputProbe.path("frames")) {
+                    outputPts.add(frame.path("pts").asLong(Long.MIN_VALUE));
+                }
+                assertThat(outputPts).hasSize(125).allMatch(pts -> pts != Long.MIN_VALUE);
+                outputPts.sort(Long::compareTo);
+                String[] timeBase = video.path("time_base").asString().split("/", -1);
+                java.math.BigInteger timeBaseNumerator = new java.math.BigInteger(timeBase[0]);
+                java.math.BigInteger timeBaseDenominator = new java.math.BigInteger(timeBase[1]);
+                for (int frame = 0; frame < outputPts.size(); frame++) {
+                    java.math.BigInteger outputScaled = java.math.BigInteger.valueOf(outputPts.get(frame))
+                            .multiply(timeBaseNumerator).multiply(java.math.BigInteger.valueOf(25));
+                    java.math.BigInteger expectedScaled = java.math.BigInteger.valueOf(frame)
+                            .multiply(timeBaseDenominator);
+                    assertThat(outputScaled).as("frame %s PTS is exactly %s/25 seconds", frame, frame)
+                            .isEqualTo(expectedScaled);
+                }
+            }
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    @Test
+    void canonicalColorContractAcceptsTaggedSdrAndRefusesUnknownOrHdrSources() {
+        assertThat(MediaDevCompositeRenderRuntime.supportsCanonicalSdrColor(
+                "yuv420p", "bt709", "bt709", "bt709", "tv")).isTrue();
+        assertThat(MediaDevCompositeRenderRuntime.supportsCanonicalSdrColor(
+                "yuv422p", "smpte170m", "smpte170m", "smpte170m", "pc")).isTrue();
+        assertThat(MediaDevCompositeRenderRuntime.supportsCanonicalSdrColor(
+                "yuv420p", "unknown", "unknown", "unknown", "unknown")).isFalse();
+        assertThat(MediaDevCompositeRenderRuntime.supportsCanonicalSdrColor(
+                "yuv420p10le", "bt2020nc", "bt2020", "smpte2084", "tv")).isFalse();
+    }
+
+    @Test
+    void canonicalStagingBudgetUsesTheTighterHostOrProfileLimit() {
+        assertThat(MediaDevCompositeRenderRuntime.effectiveStagingBudgetBytes(2L << 30, Map.of()))
+                .isEqualTo(2L << 30);
+        assertThat(MediaDevCompositeRenderRuntime.effectiveStagingBudgetBytes(512L << 20,
+                Map.of("resourceBudget", Map.of("maxStagingBytes", 1_073_741_824L))))
+                .isEqualTo(512L << 20);
+        assertThat(MediaDevCompositeRenderRuntime.effectiveStagingBudgetBytes(2L << 30,
+                Map.of("resourceBudget", Map.of("maxStagingBytes", 1_073_741_824L))))
+                .isEqualTo(1_073_741_824L);
+        Map<String, Object> j18Budget = Map.of("resourceBudget", Map.of(
+                "maxStagingBytes", 1_073_741_824L, "minimumFreeSpaceBytes", 1_073_741_824L));
+        assertThat(MediaDevCompositeRenderRuntime.effectiveMinimumFreeSpaceReserveBytes(512L << 20, j18Budget))
+                .isEqualTo(1_073_741_824L);
+        assertThat(MediaDevCompositeRenderRuntime.effectiveMinimumFreeSpaceReserveBytes(512L << 20, Map.of()))
+                .isEqualTo(512L << 20);
+        assertThat(MediaDevCompositeRenderRuntime.captionCompanionScratchBytes(2L << 30, 100, true))
+                .isEqualTo(2L * 100 + (3L << 20));
+        assertThat(MediaDevCompositeRenderRuntime.captionCompanionScratchBytes(2L << 30, 100, false)).isZero();
+        assertThat(MediaDevCompositeRenderRuntime.audioStagingBytes(10, 100, 20, false)).isEqualTo(130);
+        assertThat(MediaDevCompositeRenderRuntime.audioStagingBytes(10, 100, 20, true)).isEqualTo(230);
+        assertThatThrownBy(() -> MediaDevCompositeRenderRuntime.effectiveStagingBudgetBytes(1L, Map.of(
+                "resourceBudget", Map.of("maxStagingBytes", "unbounded"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("maxStagingBytes");
     }
 
     @Test
@@ -1904,9 +2111,14 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     private static boolean nearly(BufferedImage image, int x, int y, int r, int g, int b) {
+        return nearlyRgb(image, x, y, (r << 16) | (g << 8) | b, 24);
+    }
+
+    private static boolean nearlyRgb(BufferedImage image, int x, int y, int expectedRgb, int tolerance) {
         int rgb = image.getRGB(x, y);
-        return Math.abs(((rgb >> 16) & 0xff) - r) <= 24 && Math.abs(((rgb >> 8) & 0xff) - g) <= 24
-                && Math.abs((rgb & 0xff) - b) <= 24;
+        return Math.abs(((rgb >> 16) & 0xff) - ((expectedRgb >> 16) & 0xff)) <= tolerance
+                && Math.abs(((rgb >> 8) & 0xff) - ((expectedRgb >> 8) & 0xff)) <= tolerance
+                && Math.abs((rgb & 0xff) - (expectedRgb & 0xff)) <= tolerance;
     }
 
     private short[] audio(Path mp4) throws Exception {
@@ -1981,6 +2193,15 @@ class MediaDevCompositeRenderHttpTest {
                 "select=eq(n\\," + index + ")", "-frames:v", "1", "-pix_fmt", "yuv444p", "-f", "rawvideo", "-");
         int u = raw[W * H + y * W + x] & 0xff, v = raw[2 * W * H + y * W + x] & 0xff;
         return Math.hypot(u - 128, v - 128);
+    }
+
+    private int[] yuv444Pixel(Path mp4, int width, int height, int index, int x, int y) throws Exception {
+        byte[] raw = runBytes(ffmpeg, "-hide_banner", "-loglevel", "error", "-i", mp4.toString(), "-vf",
+                "select=eq(n\\," + index + "),format=yuv444p", "-frames:v", "1", "-pix_fmt", "yuv444p",
+                "-f", "rawvideo", "-");
+        int planeSize = Math.multiplyExact(width, height);
+        int offset = Math.addExact(Math.multiplyExact(y, width), x);
+        return new int[] {raw[offset] & 0xff, raw[planeSize + offset] & 0xff, raw[2 * planeSize + offset] & 0xff};
     }
 
     // ---- processes, uploads, cleanup ----

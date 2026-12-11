@@ -124,6 +124,27 @@ export interface CanonicalRecorderRenderResult {
   };
 }
 
+/** Project-backed J-18 result exposed only by the exact PUBLISHED inspect projection. */
+export interface CanonicalJ18MultitrackRenderResult extends Omit<CanonicalRecorderRenderResult,
+  "schemaVersion" | "artifactVersionRef" | "registrationReceiptRef"> {
+  readonly schemaVersion: "media.render-result-contract.j18-multitrack-master.v1";
+  readonly projectRevisionRef: { readonly tenantId: string; readonly projectId: string; readonly revisionId: string };
+  readonly timelineRef: {
+    readonly tenantId: string; readonly projectId: string; readonly timelineId: string; readonly semanticVersionId: string;
+  };
+  readonly artifactVersionRef: CanonicalRecorderScopedArtifactVersion;
+  readonly registrationReceiptRef: {
+    readonly owner: "media_processing_attempt_outputs";
+    readonly tenantId: string;
+    readonly jobId: string;
+    readonly attemptNumber: number;
+    readonly artifactVersionRef: CanonicalRecorderScopedArtifactVersion;
+  };
+  readonly companionArtifacts: readonly CanonicalRecorderCaptionCompanion[];
+}
+
+export type CanonicalPublishedRenderResult = CanonicalRecorderRenderResult | CanonicalJ18MultitrackRenderResult;
+
 export interface CanonicalFinalRenderReadObservation {
   readonly tenantId: string;
   readonly principalId: string;
@@ -170,6 +191,18 @@ export type CanonicalFinalRenderJobReadback =
     readonly job: CanonicalFinalRenderReadbackJob;
     readonly readObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: "PUBLISHED" };
     readonly recorderRenderResult: CanonicalRecorderRenderResult;
+    readonly j18MultitrackRenderResult?: never;
+  }
+  | {
+    readonly outcome: "OBSERVED";
+    readonly operationRef: "media.operation-slice.inspect-job";
+    readonly operationVersion: 1;
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly job: CanonicalFinalRenderReadbackJob;
+    readonly readObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: "PUBLISHED" };
+    readonly j18MultitrackRenderResult: CanonicalJ18MultitrackRenderResult;
+    readonly recorderRenderResult?: never;
   }
   | {
     readonly outcome: "OBSERVED";
@@ -180,6 +213,7 @@ export type CanonicalFinalRenderJobReadback =
     readonly job: CanonicalFinalRenderReadbackJob;
     readonly readObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: Exclude<CanonicalReadEffectFinality, "PUBLISHED"> };
     readonly recorderRenderResult?: never;
+    readonly j18MultitrackRenderResult?: never;
   }
   | {
     readonly outcome: "NOT_FOUND_IN_CALLER_SCOPE";
@@ -986,6 +1020,11 @@ export function parseCanonicalProcessingJob(input: unknown): CanonicalProcessing
 }
 
 const INSPECT_JOB_OPERATION = "media.operation-slice.inspect-job" as const;
+const J18_MULTITRACK_RESULT_SCHEMA = "media.render-result-contract.j18-multitrack-master.v1" as const;
+const J18_MULTITRACK_PROFILE_REF = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+const J18_MULTITRACK_PROFILE_VERSION = "1";
+const J18_MULTITRACK_PURPOSE = "media.recording.render";
+const J18_MULTITRACK_PURPOSE_REF = "purpose-render";
 const INSPECT_JOB_READ_AUTHORITY_REF = ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
 const INSPECT_EFFECT_FINALITIES = new Set([
   "NOT_TERMINAL", "EFFECT_MAY_BE_ACTIVE", "OUTCOME_UNKNOWN", "OUTPUT_REGISTRATION_UNVERIFIED",
@@ -1032,6 +1071,12 @@ const INSPECT_COMPLETED_PUBLISHED: InspectExpectedObservation = {
   disposition: "EXACT_CANONICAL_STATE" as const,
   canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE,
   reason: "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
+};
+const INSPECT_J18_COMPLETED_PUBLISHED: InspectExpectedObservation = {
+  effectFinality: "PUBLISHED" as const,
+  disposition: "EXACT_CANONICAL_STATE" as const,
+  canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE,
+  reason: "RENDER completion is canonical only when the typed J18 result is joined to the exact request, job revision, successful attempt fence, immutable project revision, timeline, source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
 };
 
 function boundedText(value: Record<string, unknown>, key: string, dto: string, min: number, max: number): string {
@@ -1306,14 +1351,201 @@ function parseRecorderRenderResult(input: unknown): CanonicalRecorderRenderResul
     : result;
 }
 
+function parseJ18MultitrackRenderResult(input: unknown): CanonicalJ18MultitrackRenderResult {
+  const value = asRecord(input, "PDP-1 J-18 multitrack render result");
+  exactFields(value, ["schemaVersion", "requestId", "requestFingerprint", "logicalJobId", "jobRevisionRef",
+    "sourceSnapshotId", "sourceSnapshotDigest", "exactSourceVersionRefs", "projectRevisionRef", "timelineRef",
+    "resolvedPlanRef", "resolvedPlanVersionRef", "renderProfileRef", "renderProfileVersionRef",
+    "expectedOutputSlotRef", "artifactVersionRef", "contentDigest", "registrationReceiptRef",
+    "decoderProbeEvidenceRef", "purposeBinding", "sourceRightsDecisionRefs", "resultAuthorityRef",
+    "companionArtifacts"], [], "PDP-1 J-18 multitrack render result");
+  if (value.schemaVersion !== J18_MULTITRACK_RESULT_SCHEMA) {
+    throw new TypeError("PDP-1 J-18 multitrack result schemaVersion is unsupported.");
+  }
+  boundedText(value, "requestId", "PDP-1 J-18 multitrack render result", 1, 128);
+  boundedText(value, "logicalJobId", "PDP-1 J-18 multitrack render result", 1, 128);
+  const jobRevision = asRecord(value.jobRevisionRef, "PDP-1 J-18 jobRevisionRef");
+  exactFields(jobRevision, ["tenantId", "jobId", "revision"], [], "PDP-1 J-18 jobRevisionRef");
+  boundedText(jobRevision, "tenantId", "PDP-1 J-18 jobRevisionRef", 1, 128);
+  boundedText(jobRevision, "jobId", "PDP-1 J-18 jobRevisionRef", 1, 128);
+  requiredInt(jobRevision, "revision", 1, "PDP-1 J-18 jobRevisionRef");
+  boundedText(value, "sourceSnapshotId", "PDP-1 J-18 multitrack render result", 1, 256);
+
+  const projectRevision = asRecord(value.projectRevisionRef, "PDP-1 J-18 projectRevisionRef");
+  exactFields(projectRevision, ["tenantId", "projectId", "revisionId"], [], "PDP-1 J-18 projectRevisionRef");
+  const projectRevisionRef = {
+    tenantId: boundedText(projectRevision, "tenantId", "PDP-1 J-18 projectRevisionRef", 1, 128),
+    projectId: boundedText(projectRevision, "projectId", "PDP-1 J-18 projectRevisionRef", 1, 128),
+    revisionId: boundedText(projectRevision, "revisionId", "PDP-1 J-18 projectRevisionRef", 1, 128),
+  };
+  const timeline = asRecord(value.timelineRef, "PDP-1 J-18 timelineRef");
+  exactFields(timeline, ["tenantId", "projectId", "timelineId", "semanticVersionId"], [], "PDP-1 J-18 timelineRef");
+  const timelineRef = {
+    tenantId: boundedText(timeline, "tenantId", "PDP-1 J-18 timelineRef", 1, 128),
+    projectId: boundedText(timeline, "projectId", "PDP-1 J-18 timelineRef", 1, 128),
+    timelineId: boundedText(timeline, "timelineId", "PDP-1 J-18 timelineRef", 1, 128),
+    semanticVersionId: boundedText(timeline, "semanticVersionId", "PDP-1 J-18 timelineRef", 1, 128),
+  };
+
+  const rawSources = value.exactSourceVersionRefs;
+  if (!Array.isArray(rawSources) || rawSources.length < 1 || rawSources.length > 256) {
+    throw new TypeError("PDP-1 J-18 exact source references must contain between one and 256 entries.");
+  }
+  const exactSourceVersionRefs = rawSources.map((rawSource) => {
+    const source = asRecord(rawSource, "PDP-1 J-18 exact source version reference");
+    exactFields(source, ["tenantId", "artifactId", "versionId"], [], "PDP-1 J-18 exact source version reference");
+    boundedText(source, "tenantId", "PDP-1 J-18 exact source version reference", 1, 128);
+    boundedText(source, "artifactId", "PDP-1 J-18 exact source version reference", 1, 128);
+    boundedText(source, "versionId", "PDP-1 J-18 exact source version reference", 1, 128);
+    return source;
+  });
+
+  const resolvedPlan = asRecord(value.resolvedPlanRef, "PDP-1 J-18 resolvedPlanRef");
+  exactFields(resolvedPlan, ["tenantId", "planId"], [], "PDP-1 J-18 resolvedPlanRef");
+  boundedText(resolvedPlan, "tenantId", "PDP-1 J-18 resolvedPlanRef", 1, 128);
+  boundedText(resolvedPlan, "planId", "PDP-1 J-18 resolvedPlanRef", 1, 128);
+  const resolvedPlanVersion = asRecord(value.resolvedPlanVersionRef, "PDP-1 J-18 resolvedPlanVersionRef");
+  exactFields(resolvedPlanVersion, ["tenantId", "planId", "fingerprint"], [], "PDP-1 J-18 resolvedPlanVersionRef");
+  boundedText(resolvedPlanVersion, "tenantId", "PDP-1 J-18 resolvedPlanVersionRef", 1, 128);
+  boundedText(resolvedPlanVersion, "planId", "PDP-1 J-18 resolvedPlanVersionRef", 1, 128);
+  const purpose = asRecord(value.purposeBinding, "PDP-1 J-18 purposeBinding");
+  exactFields(purpose, ["purpose", "purposeRef"], [], "PDP-1 J-18 purposeBinding");
+  inspectEqual(boundedText(purpose, "purpose", "PDP-1 J-18 purposeBinding", 1, 240),
+    J18_MULTITRACK_PURPOSE, "J-18 processing purpose");
+  inspectEqual(boundedText(purpose, "purposeRef", "PDP-1 J-18 purposeBinding", 1, 256),
+    J18_MULTITRACK_PURPOSE_REF, "J-18 processing purpose reference");
+  boundedText(value, "expectedOutputSlotRef", "PDP-1 J-18 multitrack render result", 1, 384);
+  boundedText(value, "decoderProbeEvidenceRef", "PDP-1 J-18 multitrack render result", 1, 384);
+  const rights = value.sourceRightsDecisionRefs;
+  if (!Array.isArray(rights) || rights.length < 1 || rights.length > 256) {
+    throw new TypeError("PDP-1 J-18 source rights decisions must cover between one and 256 sources.");
+  }
+  for (const rawRight of rights) {
+    const right = asRecord(rawRight, "PDP-1 J-18 source rights decision reference");
+    exactFields(right, ["authorityId", "decisionId", "exactSourceArtifactVersionRef", "purpose", "verifiedAt", "expiresAt", "revocationEpoch"], [],
+      "PDP-1 J-18 source rights decision reference");
+    boundedText(right, "authorityId", "PDP-1 J-18 source rights decision reference", 1, 128);
+    boundedText(right, "decisionId", "PDP-1 J-18 source rights decision reference", 1, 128);
+    boundedText(right, "purpose", "PDP-1 J-18 source rights decision reference", 1, 240);
+    const rightsSource = asRecord(right.exactSourceArtifactVersionRef, "PDP-1 J-18 rights source reference");
+    exactFields(rightsSource, ["tenantId", "artifactId", "versionId"], [], "PDP-1 J-18 rights source reference");
+    boundedText(rightsSource, "tenantId", "PDP-1 J-18 rights source reference", 1, 128);
+    boundedText(rightsSource, "artifactId", "PDP-1 J-18 rights source reference", 1, 128);
+    boundedText(rightsSource, "versionId", "PDP-1 J-18 rights source reference", 1, 128);
+  }
+
+  const profileVersion = asRecord(value.renderProfileVersionRef, "PDP-1 J-18 renderProfileVersionRef");
+  exactFields(profileVersion, ["profileRef", "profileVersion", "profileVersionRef", "configurationDigest"], [],
+    "PDP-1 J-18 renderProfileVersionRef");
+  const profileRef = boundedText(value, "renderProfileRef", "PDP-1 J-18 multitrack render result", 1, 384);
+  const profileVersionRef = boundedText(profileVersion, "profileRef", "PDP-1 J-18 renderProfileVersionRef", 1, 384);
+  const profileVersionNumber = boundedText(profileVersion, "profileVersion", "PDP-1 J-18 renderProfileVersionRef", 1, 128);
+  inspectEqual(profileRef, J18_MULTITRACK_PROFILE_REF, "J-18 render profile");
+  inspectEqual(profileVersionRef, J18_MULTITRACK_PROFILE_REF, "J-18 render profile version identity");
+  inspectEqual(profileVersionNumber, J18_MULTITRACK_PROFILE_VERSION, "J-18 render profile version");
+
+  const artifactVersion = asRecord(value.artifactVersionRef, "PDP-1 J-18 artifactVersionRef");
+  exactFields(artifactVersion, ["tenantId", "artifactId", "versionId"], [], "PDP-1 J-18 artifactVersionRef");
+  const artifactVersionRef = {
+    tenantId: boundedText(artifactVersion, "tenantId", "PDP-1 J-18 artifactVersionRef", 1, 128),
+    artifactId: boundedText(artifactVersion, "artifactId", "PDP-1 J-18 artifactVersionRef", 1, 128),
+    versionId: boundedText(artifactVersion, "versionId", "PDP-1 J-18 artifactVersionRef", 1, 128),
+  };
+  const receipt = asRecord(value.registrationReceiptRef, "PDP-1 J-18 registrationReceiptRef");
+  exactFields(receipt, ["owner", "tenantId", "jobId", "attemptNumber", "artifactVersionRef"], [],
+    "PDP-1 J-18 registrationReceiptRef");
+  boundedText(receipt, "tenantId", "PDP-1 J-18 registrationReceiptRef", 1, 128);
+  boundedText(receipt, "jobId", "PDP-1 J-18 registrationReceiptRef", 1, 128);
+  requiredInt(receipt, "attemptNumber", 1, "PDP-1 J-18 registrationReceiptRef");
+  const receiptArtifact = asRecord(receipt.artifactVersionRef, "PDP-1 J-18 receipt artifactVersionRef");
+  exactFields(receiptArtifact, ["tenantId", "artifactId", "versionId"], [], "PDP-1 J-18 receipt artifactVersionRef");
+  const receiptArtifactVersionRef = {
+    tenantId: boundedText(receiptArtifact, "tenantId", "PDP-1 J-18 receipt artifactVersionRef", 1, 128),
+    artifactId: boundedText(receiptArtifact, "artifactId", "PDP-1 J-18 receipt artifactVersionRef", 1, 128),
+    versionId: boundedText(receiptArtifact, "versionId", "PDP-1 J-18 receipt artifactVersionRef", 1, 128),
+  };
+  const authority = asRecord(value.resultAuthorityRef, "PDP-1 J-18 resultAuthorityRef");
+  exactFields(authority, ["owner", "tenantId", "jobId", "revision", "attemptNumber", "fencingToken"], [],
+    "PDP-1 J-18 resultAuthorityRef");
+  boundedText(authority, "tenantId", "PDP-1 J-18 resultAuthorityRef", 1, 128);
+  boundedText(authority, "jobId", "PDP-1 J-18 resultAuthorityRef", 1, 128);
+
+  // Reuse the recorder result validator for all shared digest, rights, attempt, and companion joins.
+  const shared = parseRecorderRenderResult({
+    schemaVersion: "media.recorder.render-result.v2",
+    requestId: value.requestId,
+    requestFingerprint: value.requestFingerprint,
+    logicalJobId: value.logicalJobId,
+    jobRevisionRef: value.jobRevisionRef,
+    sourceSnapshotId: value.sourceSnapshotId,
+    sourceSnapshotDigest: value.sourceSnapshotDigest,
+    exactSourceVersionRefs,
+    resolvedPlanRef: value.resolvedPlanRef,
+    resolvedPlanVersionRef: value.resolvedPlanVersionRef,
+    renderProfileRef: profileRef,
+    renderProfileVersionRef: value.renderProfileVersionRef,
+    expectedOutputSlotRef: value.expectedOutputSlotRef,
+    artifactVersionRef: { artifactId: artifactVersionRef.artifactId, versionId: artifactVersionRef.versionId },
+    contentDigest: value.contentDigest,
+    registrationReceiptRef: {
+      owner: receipt.owner,
+      tenantId: receipt.tenantId,
+      jobId: receipt.jobId,
+      attemptNumber: receipt.attemptNumber,
+      artifactVersionRef: {
+        artifactId: receiptArtifactVersionRef.artifactId,
+        versionId: receiptArtifactVersionRef.versionId,
+      },
+    },
+    decoderProbeEvidenceRef: value.decoderProbeEvidenceRef,
+    purposeBinding: value.purposeBinding,
+    sourceRightsDecisionRefs: value.sourceRightsDecisionRefs,
+    resultAuthorityRef: value.resultAuthorityRef,
+    companionArtifacts: value.companionArtifacts,
+  });
+  inspectEqual(artifactVersionRef.tenantId, shared.jobRevisionRef.tenantId, "J-18 output tenant join");
+  inspectEqual(receiptArtifactVersionRef.tenantId, shared.jobRevisionRef.tenantId, "J-18 receipt artifact tenant join");
+  inspectEqual(projectRevisionRef.tenantId, shared.jobRevisionRef.tenantId, "J-18 project tenant join");
+  inspectEqual(timelineRef.tenantId, projectRevisionRef.tenantId, "J-18 timeline tenant join");
+  inspectEqual(timelineRef.projectId, projectRevisionRef.projectId, "J-18 timeline project join");
+  return {
+    ...shared,
+    schemaVersion: J18_MULTITRACK_RESULT_SCHEMA,
+    projectRevisionRef,
+    timelineRef,
+    artifactVersionRef,
+    registrationReceiptRef: {
+      ...shared.registrationReceiptRef,
+      artifactVersionRef: receiptArtifactVersionRef,
+    },
+    companionArtifacts: shared.companionArtifacts ?? [],
+  };
+}
+
 type ParsedInspectJobResult =
   | { readonly kind: "RECORDER_RENDER"; readonly outputVersionRef: string; readonly result: CanonicalRecorderRenderResult }
+  | { readonly kind: "J18_MULTITRACK_RENDER"; readonly outputVersionRef: string; readonly result: CanonicalJ18MultitrackRenderResult }
   | { readonly kind: "RESULT_NOT_PRESENT" }
   | { readonly kind: "RENDER_RESULT_WITHHELD" }
   | { readonly kind: "OTHER" };
 
 function parseInspectJobResult(input: unknown): ParsedInspectJobResult {
   const value = asRecord(input, "PDP-1 inspect-job result");
+  if (Object.hasOwn(value, "j18MultitrackRenderResult")) {
+    exactFields(value, ["outputVersionRefs", "j18MultitrackRenderResult"], [], "PDP-1 J-18 result projection");
+    if (!Array.isArray(value.outputVersionRefs) || value.outputVersionRefs.length !== 1) {
+      throw new TypeError("PDP-1 J-18 outputVersionRefs must contain exactly one output.");
+    }
+    const outputVersionRef = value.outputVersionRefs[0];
+    if (typeof outputVersionRef !== "string" || outputVersionRef.length < 1 || outputVersionRef.length > 384
+      || !MEDIA_ARTIFACT_VERSION_REF.test(outputVersionRef)) {
+      throw new TypeError("PDP-1 J-18 outputVersionRefs contains an invalid artifact version reference.");
+    }
+    return {
+      kind: "J18_MULTITRACK_RENDER", outputVersionRef,
+      result: parseJ18MultitrackRenderResult(value.j18MultitrackRenderResult),
+    };
+  }
   if (Object.hasOwn(value, "recorderRenderResult") || Object.hasOwn(value, "outputVersionRefs")) {
     exactFields(value, ["outputVersionRefs", "recorderRenderResult"], [], "PDP-1 recorder result projection");
     if (!Array.isArray(value.outputVersionRefs) || value.outputVersionRefs.length !== 1) {
@@ -1473,7 +1705,8 @@ async function parseCanonicalFinalRenderJobReadback(
   const observedAt = requiredDateTime(observation.observedAt, "inspect-job read observedAt");
   const effectFinality = requiredText(observation, "effectFinality", "PDP-1 readObservation");
   if (!INSPECT_EFFECT_FINALITIES.has(effectFinality)) throw new TypeError("PDP-1 readObservation effectFinality is unsupported.");
-  if (effectFinality === "PUBLISHED" && parsedResult.kind !== "RECORDER_RENDER") {
+  if (effectFinality === "PUBLISHED"
+    && parsedResult.kind !== "RECORDER_RENDER" && parsedResult.kind !== "J18_MULTITRACK_RENDER") {
     throw new TypeError("PDP-1 PUBLISHED readback requires the exact typed recorder result.");
   }
   const mapping = asRecord(observation.canonicalStateMapping, "PDP-1 canonicalStateMapping");
@@ -1495,7 +1728,8 @@ async function parseCanonicalFinalRenderJobReadback(
   const digestInput = { ...envelope, readObservation: observationWithoutDigest };
   inspectEqual(resultDigest, await canonicalInspectSha256(digestInput), "PDP-1 inspect-job result digest");
   const expectedObservation = status === "COMPLETED"
-    ? parsedResult.kind === "RECORDER_RENDER" ? INSPECT_COMPLETED_PUBLISHED : INSPECT_COMPLETED_UNVERIFIED
+    ? parsedResult.kind === "J18_MULTITRACK_RENDER" ? INSPECT_J18_COMPLETED_PUBLISHED
+      : parsedResult.kind === "RECORDER_RENDER" ? INSPECT_COMPLETED_PUBLISHED : INSPECT_COMPLETED_UNVERIFIED
     : INSPECT_STATUS_OBSERVATIONS[status];
   inspectEqual(effectFinality, expectedObservation.effectFinality, "status/finality mapping");
   inspectEqual(mapping.disposition, expectedObservation.disposition, "canonical status disposition");
@@ -1507,7 +1741,8 @@ async function parseCanonicalFinalRenderJobReadback(
   }
   if (effectFinality === "PUBLISHED") {
     if (job.status !== "COMPLETED" || mapping.disposition !== "EXACT_CANONICAL_STATE"
-      || canonicalStateRef !== INSPECT_EXACT_CANONICAL_STATE || parsedResult.kind !== "RECORDER_RENDER") {
+      || canonicalStateRef !== INSPECT_EXACT_CANONICAL_STATE
+      || parsedResult.kind !== "RECORDER_RENDER" && parsedResult.kind !== "J18_MULTITRACK_RENDER") {
       throw new TypeError("PDP-1 PUBLISHED readback requires the exact completed typed recorder result joins.");
     }
     const result = parsedResult.result;
@@ -1533,21 +1768,25 @@ async function parseCanonicalFinalRenderJobReadback(
         throw new TypeError("PDP-1 source rights evidence is not valid at the host observation time.");
       }
     }
-    return {
-      outcome: "OBSERVED", operationRef: INSPECT_JOB_OPERATION, operationVersion: 1,
-      tenantId: expected.tenantId, principalId: expected.principalId, job,
-      readObservation: {
-        tenantId: expected.tenantId, principalId: expected.principalId, readVersion, resultDigest,
-        observedAt, readAuthorityRef, effectFinality: "PUBLISHED",
-        canonicalStateMapping: {
-          sourceStatus: job.status, disposition: "EXACT_CANONICAL_STATE",
-          canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE, reason,
-        },
+    const publishedReadObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: "PUBLISHED" } = {
+      tenantId: expected.tenantId, principalId: expected.principalId, readVersion, resultDigest,
+      observedAt, readAuthorityRef, effectFinality: "PUBLISHED",
+      canonicalStateMapping: {
+        sourceStatus: job.status, disposition: "EXACT_CANONICAL_STATE",
+        canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE, reason,
       },
-      recorderRenderResult: result,
     };
+    const publishedReadback = {
+      outcome: "OBSERVED" as const, operationRef: INSPECT_JOB_OPERATION, operationVersion: 1 as const,
+      tenantId: expected.tenantId, principalId: expected.principalId, job,
+      readObservation: publishedReadObservation,
+    };
+    if (parsedResult.kind === "RECORDER_RENDER") {
+      return { ...publishedReadback, recorderRenderResult: parsedResult.result };
+    }
+    return { ...publishedReadback, j18MultitrackRenderResult: parsedResult.result };
   }
-  if (parsedResult.kind === "RECORDER_RENDER") {
+  if (parsedResult.kind === "RECORDER_RENDER" || parsedResult.kind === "J18_MULTITRACK_RENDER") {
     throw new TypeError("PDP-1 recorder render result cannot be exposed without PUBLISHED finality.");
   }
   return {

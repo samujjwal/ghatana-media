@@ -49,7 +49,9 @@ final class TrackingVideoFixture {
         Files.write(person, personSprite());
         Path out = work.resolve(vfr ? "vfr.mp4" : "cfr.mp4");
         String chain = "[0:v][1:v]overlay=x='20+90*t':y=" + CAR_Y + ":format=rgb[a];"
-                + "[a][2:v]overlay=x=" + PERSON_X + ":y='40+50*t':format=rgb[b];[b]format=yuv420p"
+                + "[a][2:v]overlay=x=" + PERSON_X + ":y='40+50*t':format=rgb[b];"
+                + "[b]zscale=matrixin=gbr:primariesin=709:transferin=iec61966-2-1:rangein=full:"
+                + "matrix=709:primaries=709:transfer=709:range=limited,format=yuv420p"
                 + (vfr ? ",select='lt(mod(n\\,7)\\,5)'" : "") + "[out]";
         List<String> command = new java.util.ArrayList<>(List.of(ffmpeg.toString(), "-nostdin", "-v", "error",
                 "-loop", "1", "-framerate", "10", "-t", "3", "-i", bg.toString(),
@@ -57,6 +59,8 @@ final class TrackingVideoFixture {
         // CFR pins the 10 fps clock; VFR keeps the irregular PTS left by the frame drop.
         command.addAll(vfr ? List.of("-fps_mode", "vfr") : List.of("-fps_mode", "cfr", "-r", "10"));
         command.addAll(List.of("-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                "-color_range", "tv", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
                 "-movflags", "+faststart", "-y", out.toString()));
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         byte[] log = process.getInputStream().readAllBytes();

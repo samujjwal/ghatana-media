@@ -14,12 +14,21 @@ import {
   type MediaTransportConfig,
 } from "./http-core.js";
 
-import type { CanonicalFinalRenderJobReadback, CanonicalRecorderRenderResult } from "./canonical-operations.js";
+import type {
+  CanonicalFinalRenderJobReadback,
+  CanonicalJ18MultitrackRenderResult,
+  CanonicalPublishedRenderResult,
+  CanonicalRecorderCaptionCompanion,
+  CanonicalRecorderRenderResult,
+} from "./canonical-operations.js";
 import { MediaDevArtifactMetadataClient } from "./dev-artifact-metadata.js";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
+const J18_MULTITRACK_PROFILE_REF = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+const J18_MULTITRACK_PURPOSE = "media.recording.render";
+const J18_MULTITRACK_PURPOSE_REF = "purpose-render";
 const EXPORT_STATUSES = new Set(["QUEUED", "SENT", "DESTINATION_CONFIRMED", "OUTCOME_UNKNOWN", "REVOKED", "UNAVAILABLE"]);
 const RENDER_CONTENT_TYPES: Readonly<Record<string, string>> = { gif: "image/gif", mp4: "video/mp4" };
 const DEFINITIVE_STATUSES = new Set([400, 401, 403, 404, 409, 422, 429, 503]);
@@ -367,6 +376,29 @@ export class MediaDevOnlyRenderExportClient {
     readback: CanonicalFinalRenderJobReadback, maxBytes?: number, signal?: AbortSignal,
   ): Promise<Uint8Array | undefined> {
     const companions = this.requirePublishedRecorderResult(readback).companionArtifacts ?? [];
+    return this.readCaptionCompanion(companions, maxBytes, signal);
+  }
+
+  /** Reads the J-18 MP4 and its required WebVTT sidecar from one exact published result. */
+  public async readJ18MultitrackPlaybackBundle(
+    readback: CanonicalFinalRenderJobReadback,
+    options: { readonly maxVideoBytes?: number; readonly maxCaptionBytes?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<{ readonly video: Uint8Array; readonly captions: Uint8Array }> {
+    const result = this.requirePublishedJ18Result(readback);
+    const caption = result.companionArtifacts[0];
+    if (result.companionArtifacts.length !== 1 || !caption) {
+      throw new TypeError("Published J-18 playback requires its exact WebVTT caption companion.");
+    }
+    const [video, captions] = await Promise.all([
+      this.readRecorderArtifact(result, "video/mp4", options.maxVideoBytes, options.signal),
+      this.readRecorderArtifact(caption, "text/vtt", options.maxCaptionBytes, options.signal),
+    ]);
+    return { video, captions };
+  }
+
+  private async readCaptionCompanion(
+    companions: readonly CanonicalRecorderCaptionCompanion[], maxBytes?: number, signal?: AbortSignal,
+  ): Promise<Uint8Array | undefined> {
     if (companions.length === 0) return undefined;
     const [caption] = companions;
     if (companions.length !== 1 || caption?.kind !== "CAPTION_WEBVTT_SIDECAR"
@@ -386,8 +418,84 @@ export class MediaDevOnlyRenderExportClient {
     return readback.recorderRenderResult;
   }
 
+  private requirePublishedJ18Result(readback: CanonicalFinalRenderJobReadback): CanonicalJ18MultitrackRenderResult {
+    if (readback?.outcome !== "OBSERVED") {
+      throw new TypeError("J-18 playback requires a PUBLISHED canonical result and its exact required WebVTT companion.");
+    }
+    const result = readback.j18MultitrackRenderResult;
+    if (!result) {
+      throw new TypeError("J-18 playback requires a PUBLISHED canonical result and its exact required WebVTT companion.");
+    }
+    const caption = result.companionArtifacts[0];
+    if (readback.readObservation.effectFinality !== "PUBLISHED"
+      || readback.readObservation.tenantId !== this.transport.tenantId
+      || readback.readObservation.principalId !== this.principalId
+      || readback.job.status !== "COMPLETED"
+      || readback.job.tenantId !== this.transport.tenantId
+      || readback.job.principalId !== this.principalId
+      || readback.readObservation.readVersion !== readback.job.version
+      || result.schemaVersion !== "media.render-result-contract.j18-multitrack-master.v1"
+      || result.renderProfileRef !== J18_MULTITRACK_PROFILE_REF
+      || result.renderProfileVersionRef.profileRef !== J18_MULTITRACK_PROFILE_REF
+      || result.renderProfileVersionRef.profileVersion !== "1"
+      || result.purposeBinding.purpose !== J18_MULTITRACK_PURPOSE
+      || result.purposeBinding.purposeRef !== J18_MULTITRACK_PURPOSE_REF
+      || result.logicalJobId !== readback.job.jobId || result.requestId !== readback.job.requestId
+      || `sha256:${result.requestFingerprint}` !== readback.job.requestFingerprint
+      || result.jobRevisionRef.tenantId !== readback.job.tenantId
+      || result.jobRevisionRef.jobId !== readback.job.jobId
+      || result.jobRevisionRef.revision !== readback.job.version
+      || result.resultAuthorityRef.tenantId !== readback.job.tenantId
+      || result.resultAuthorityRef.jobId !== readback.job.jobId
+      || result.resultAuthorityRef.revision !== readback.job.version
+      || result.registrationReceiptRef.tenantId !== readback.job.tenantId
+      || result.registrationReceiptRef.jobId !== readback.job.jobId
+      || result.registrationReceiptRef.attemptNumber !== result.resultAuthorityRef.attemptNumber
+      || result.registrationReceiptRef.artifactVersionRef.tenantId !== readback.job.tenantId
+      || result.registrationReceiptRef.artifactVersionRef.artifactId !== result.artifactVersionRef.artifactId
+      || result.registrationReceiptRef.artifactVersionRef.versionId !== result.artifactVersionRef.versionId
+      || result.artifactVersionRef.tenantId !== this.transport.tenantId
+      || result.projectRevisionRef.tenantId !== readback.job.tenantId
+      || result.timelineRef.tenantId !== result.projectRevisionRef.tenantId
+      || result.timelineRef.projectId !== result.projectRevisionRef.projectId
+      || result.resolvedPlanVersionRef.tenantId !== result.resolvedPlanRef.tenantId
+      || result.resolvedPlanVersionRef.planId !== result.resolvedPlanRef.planId
+      || result.renderProfileVersionRef.profileRef !== result.renderProfileRef
+      || result.exactSourceVersionRefs.length !== result.sourceRightsDecisionRefs.length
+      || !Number.isFinite(Date.parse(readback.readObservation.observedAt))
+      || result.sourceRightsDecisionRefs.some((right, index) => {
+        const source = result.exactSourceVersionRefs[index];
+        const verifiedAt = Date.parse(right.verifiedAt);
+        const expiresAt = Date.parse(right.expiresAt);
+        const observedAt = Date.parse(readback.readObservation.observedAt);
+        return !source || right.exactSourceArtifactVersionRef.tenantId !== source.tenantId
+          || right.exactSourceArtifactVersionRef.artifactId !== source.artifactId
+          || right.exactSourceArtifactVersionRef.versionId !== source.versionId
+          || right.purpose !== result.purposeBinding.purpose
+          || !Number.isFinite(verifiedAt) || !Number.isFinite(expiresAt)
+          || verifiedAt > observedAt || expiresAt <= observedAt;
+      })
+      || result.companionArtifacts.length !== 1
+      || !caption || caption.kind !== "CAPTION_WEBVTT_SIDECAR"
+      || caption.tenantId !== readback.job.tenantId
+      || caption.artifactVersionRef.tenantId !== readback.job.tenantId
+      || caption.expectedOutputSlotRef !== result.expectedOutputSlotRef
+      || caption.registrationReceiptRef.tenantId !== readback.job.tenantId
+      || caption.registrationReceiptRef.jobId !== readback.job.jobId
+      || caption.registrationReceiptRef.attemptNumber !== result.resultAuthorityRef.attemptNumber
+      || caption.registrationReceiptRef.artifactVersionRef.artifactId !== caption.artifactVersionRef.artifactId
+      || caption.registrationReceiptRef.artifactVersionRef.versionId !== caption.artifactVersionRef.versionId
+      || caption.exactCaptionSourceVersionRefs.length < 1
+      || caption.exactCaptionSourceVersionRefs.some((captionSource) =>
+        !result.exactSourceVersionRefs.some((source) => source.tenantId === captionSource.tenantId
+          && source.artifactId === captionSource.artifactId && source.versionId === captionSource.versionId))) {
+      throw new TypeError("J-18 playback requires a PUBLISHED canonical result and its exact required WebVTT companion.");
+    }
+    return result;
+  }
+
   private async readRecorderArtifact(
-    output: Pick<CanonicalRecorderRenderResult, "artifactVersionRef" | "contentDigest">,
+    output: Pick<CanonicalPublishedRenderResult, "artifactVersionRef" | "contentDigest">,
     contentType: "video/mp4" | "text/vtt", maxBytes?: number, signal?: AbortSignal,
   ): Promise<Uint8Array> {
     const { artifactVersionRef: { artifactId, versionId }, contentDigest } = output;

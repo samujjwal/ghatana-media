@@ -92,10 +92,11 @@ final class PostgresqlDevProjectTimelinePersistenceState implements ProjectTimel
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(java.util.Locale.ROOT);
         if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))
+                || !PostgresqlDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)
                 || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "false"))) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY project timeline storage requires profile=dev, MEDIA_DEV_IDENTITY_ENABLED=true, and MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true");
+                    "DEV_ONLY project timeline storage requires profile=dev, exactly one development auth mode, "
+                            + "and MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true");
         }
     }
 

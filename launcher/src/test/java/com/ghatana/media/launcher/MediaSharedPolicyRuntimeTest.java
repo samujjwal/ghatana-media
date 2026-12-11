@@ -154,7 +154,8 @@ class MediaSharedPolicyRuntimeTest {
     @Test
     void projectRenderPolicyMustBindExactWorkspaceProcessingContext(@TempDir Path directory) throws Exception {
         String sourceRuleMissingContext = sourceUseSnapshot().replace("CALL_EXTERNAL", "READ")
-                .replace("SPEECH_TO_TEXT", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+                .replace("SPEECH_TO_TEXT", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION)
+                .replace("development-transcription", MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, sourceRuleMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -177,17 +178,104 @@ class MediaSharedPolicyRuntimeTest {
                       "actorPrincipalId": "actor-a",
                       "workspaceId": "workspace-a",
                       "operation": "%s",
+                      "purpose": "%s",
                       "policyTargetType": "MEDIA_PROJECT",
                       "policyTargetId": "project-a"
                     },
                     "enabled": true
                   }]
                 }
-                """.formatted(VERSION, MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+                """.formatted(VERSION, MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
                 writeSnapshot(directory, projectRuleMissingContext), List.of(new RecordingAuditSink())))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Media ALLOW policy must bind");
+    }
+
+    @Test
+    void canonicalSubmitRenderPolicyBindsExactSourceProcessingWithoutProjectContext(@TempDir Path directory)
+            throws Exception {
+        String snapshot = """
+                {
+                  "schemaVersion": "media.policy-snapshot.v1",
+                  "source": "test-fixture:canonical-render-source-use",
+                  "version": "%s",
+                  "rules": [{
+                    "id": "canonical-render-source-use",
+                    "name": "Exact synthetic canonical render source use",
+                    "priority": 1,
+                    "applicableActionClasses": ["CALL_EXTERNAL"],
+                    "applicableCriticalities": ["HIGH"],
+                    "tenantScopes": ["tenant-a"],
+                    "decision": "ALLOW",
+                    "conditions": {
+                      "actorPrincipalId": "actor-a",
+                      "operation": "%s",
+                      "policyTargetType": "MEDIA_SOURCE_ARTIFACT",
+                      "policyTargetId": "artifact-a",
+                      "sourceVersion": "version-a",
+                      "sourceSha256": "%s",
+                      "purpose": "media.recording.render",
+                      "processingRegion": "local",
+                      "providerRetention": "NONE",
+                      "processingBoundary": "LOCAL",
+                      "providerId": "ffmpeg/filter_complex+libx264+aac",
+                      "providerVersion": "ffmpeg version test-fixture",
+                      "provenanceRef": "fixture:canonical-render-rights",
+                      "consentDisposition": "NOT_APPLICABLE_HUMAN_CONSENT",
+                      "revocationEpoch": "0"
+                    },
+                    "enabled": true
+                  }]
+                }
+                """.formatted(VERSION, MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                "a".repeat(64));
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, snapshot.replace("CALL_EXTERNAL", "READ")),
+                List.of(new RecordingAuditSink())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must bind CALL_EXTERNAL at HIGH criticality");
+        RecordingAuditSink sink = new RecordingAuditSink();
+        try (MediaSharedPolicyRuntime runtime = MediaSharedPolicyRuntime.compose(
+                writeSnapshot(directory, snapshot), List.of(sink)).orElseThrow()) {
+            String correlationId = "canonical-render-policy-correlation";
+            Instant verifiedAt = Instant.now();
+            var identity = new PrincipalIdentity("tenant-a", "actor-a", null, Set.of(), verifiedAt);
+            var request = PolicyEvaluationRequest.builder()
+                    .principalId("actor-a")
+                    .tenantId("tenant-a")
+                    .actionClass("CALL_EXTERNAL")
+                    .targetType("MEDIA_SOURCE_ARTIFACT")
+                    .targetId("artifact-a")
+                    .criticality("HIGH")
+                    .reversibility("IRREVERSIBLE")
+                    .attributes(Map.ofEntries(
+                            Map.entry("actorPrincipalId", "actor-a"),
+                            Map.entry("operation", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION),
+                            Map.entry("policyTargetType", "MEDIA_SOURCE_ARTIFACT"),
+                            Map.entry("policyTargetId", "artifact-a"),
+                            Map.entry("sourceVersion", "version-a"),
+                            Map.entry("sourceSha256", "a".repeat(64)),
+                            Map.entry("purpose", "media.recording.render"),
+                            Map.entry("processingRegion", "local"),
+                            Map.entry("providerRetention", "NONE"),
+                            Map.entry("processingBoundary", "LOCAL"),
+                            Map.entry("providerId", "ffmpeg/filter_complex+libx264+aac"),
+                            Map.entry("providerVersion", "ffmpeg version test-fixture"),
+                            Map.entry("provenanceRef", "fixture:canonical-render-rights"),
+                            Map.entry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT"),
+                            Map.entry("revocationEpoch", "0")))
+                    .policyVersion(VERSION)
+                    .correlationId(correlationId)
+                    .verifiedContext(VerifiedPolicyContext.from(identity, correlationId))
+                    .build();
+
+            var decision = runtime.engine().evaluate(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(decision.outcome()).isEqualTo(PolicyDecisionOutcome.ALLOW);
+            assertThat(decision.policyVersion()).isEqualTo(VERSION);
+            assertThat(sink.recordCount()).isEqualTo(1);
+        }
     }
 
     @Test

@@ -57,6 +57,7 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
     static final String SNAPSHOT_SHA256_ENV = "MEDIA_POLICY_SNAPSHOT_SHA256";
     static final int MAX_SNAPSHOT_BYTES = 1_048_576;
     private static final String SNAPSHOT_SCHEMA = "media.policy-snapshot.v1";
+    private static final String CANONICAL_RECORDING_RENDER_PURPOSE = "media.recording.render";
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
     private static final Logger log = LoggerFactory.getLogger(MediaSharedPolicyRuntime.class);
     private static final ObjectMapper MAPPER = JsonMapper.builder(
@@ -295,17 +296,42 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
         for (CompiledPolicy policy : policies) {
             if (policy.outcome() != PolicyDecisionOutcome.ALLOW) continue;
             String targetType = policy.conditions().get("policyTargetType");
+            String operation = policy.conditions().get("operation");
+            String purpose = policy.conditions().get("purpose");
             boolean sourceUseTarget = "MEDIA_SOURCE_ARTIFACT".equals(targetType);
             boolean localReference = MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION
-                    .equals(policy.conditions().get("operation"));
-            boolean workspaceProcessing = MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION
-                    .equals(policy.conditions().get("operation"));
+                    .equals(operation);
+            boolean submitRender = MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION.equals(operation);
+            boolean workspaceProcessing = submitRender
+                    && MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE.equals(purpose);
+            boolean canonicalRecordingProcessing = submitRender
+                    && CANONICAL_RECORDING_RENDER_PURPOSE.equals(purpose);
+            if (submitRender && !workspaceProcessing && !canonicalRecordingProcessing) {
+                throw new IllegalArgumentException(
+                        "Media submit-render ALLOW policy must bind an exact supported render purpose");
+            }
+            if (localReference
+                    && !MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE.equals(purpose)) {
+                throw new IllegalArgumentException(
+                        "Media source-attach ALLOW policy must bind its exact attach purpose");
+            }
+            if (canonicalRecordingProcessing && !sourceUseTarget) {
+                throw new IllegalArgumentException(
+                        "Canonical recording processing ALLOW policy must bind an exact source artifact");
+            }
+            if (canonicalRecordingProcessing
+                    && (!policy.applicableActionClasses().equals(List.of("CALL_EXTERNAL"))
+                    || !policy.applicableCriticalities().equals(List.of("HIGH")))) {
+                throw new IllegalArgumentException(
+                        "Canonical recording processing ALLOW policy must bind CALL_EXTERNAL at HIGH criticality");
+            }
             boolean projectBoundUse = localReference || workspaceProcessing;
             boolean jobReconciliation = MediaSharedJobReconciliationPolicy.OPERATION
                     .equals(policy.conditions().get("operation"));
             if (projectBoundUse) {
                 String expectedTargetType = sourceUseTarget ? "MEDIA_SOURCE_ARTIFACT" : "MEDIA_PROJECT";
-                String expectedAction = sourceUseTarget ? "READ"
+                String expectedAction = sourceUseTarget
+                        ? localReference || workspaceProcessing ? "READ" : "CALL_EXTERNAL"
                         : localReference ? "WRITE_REVERSIBLE" : "WRITE_IRREVERSIBLE";
                 if (!expectedTargetType.equals(targetType)
                         || !policy.applicableActionClasses().equals(List.of(expectedAction))) {
@@ -367,6 +393,10 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
             if (sourceUseTarget) {
                 Set<String> sourceScope = new java.util.HashSet<>(Set.of(
                         "sourceVersion", "sourceSha256", "purpose", "processingRegion", "providerRetention"));
+                if (canonicalRecordingProcessing) {
+                    sourceScope.addAll(Set.of("processingBoundary", "providerId", "providerVersion",
+                            "provenanceRef", "revocationEpoch"));
+                }
                 if (projectBoundUse) {
                     sourceScope.addAll(Set.of("effectMode", "workspaceId", "sourceWorkspaceId",
                             "projectWorkspaceId", "projectId",

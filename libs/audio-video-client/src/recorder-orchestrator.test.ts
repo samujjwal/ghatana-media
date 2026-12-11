@@ -967,10 +967,7 @@ describe("final render canonical job submission", () => {
     }]);
     expect(first.directRequestFields.sourceSnapshot.artifactVersionRefs.map((reference) => reference.identity.artifactId))
       .toEqual(["artifact-a", "artifact-b"]);
-    expect(first.typedInputs).toEqual(first.directRequestFields.sourceSnapshot.artifactVersionRefs);
-    expect(first.typedInputs.map((reference) => reference.identity.versionId))
-      .toEqual(["version-a", "version-b"]);
-    expect(first.typedInputs).toBe(first.directRequestFields.sourceSnapshot.artifactVersionRefs);
+    expect(first.typedInputs).toEqual([]);
     expect(first.directRequestFields.explicitConfirmation.targetRef.identity)
       .toEqual(first.directRequestFields.exactTargetRefs[0]!.identity);
     expect(first.directRequestFields.destinationOptions).toEqual([]);
@@ -981,7 +978,7 @@ describe("final render canonical job submission", () => {
     expect(Object.isFrozen(first.directRequestFields.sourceSnapshot.artifactVersionRefs)).toBe(true);
   });
 
-  it("preserves caller source order in both typedInputs and the source snapshot", () => {
+  it("preserves caller source order in the source snapshot with empty typedInputs", () => {
     const sourceSnapshot = input().sourceSnapshot;
     const artifactVersionRefs = [...sourceSnapshot.artifactVersionRefs].reverse();
 
@@ -989,20 +986,19 @@ describe("final render canonical job submission", () => {
       sourceSnapshot: { ...sourceSnapshot, artifactVersionRefs },
     }));
 
-    expect(submission.typedInputs).toEqual(artifactVersionRefs);
+    expect(submission.typedInputs).toEqual([]);
     expect(submission.directRequestFields.sourceSnapshot.artifactVersionRefs).toEqual(artifactVersionRefs);
-    expect(submission.typedInputs.map((reference) => reference.identity.artifactId))
+    expect(submission.directRequestFields.sourceSnapshot.artifactVersionRefs.map((reference) => reference.identity.artifactId))
       .toEqual(["artifact-b", "artifact-a"]);
   });
 
-  it("rejects mutation that could make typedInputs differ from the source snapshot", () => {
+  it("keeps the canonical typedInputs field empty and immutable", () => {
     const submission = createFinalRenderJobSubmission(input());
 
     expect(Object.isFrozen(submission.typedInputs)).toBe(true);
-    expect(Object.isFrozen(submission.typedInputs[0])).toBe(true);
-    expect(Object.isFrozen(submission.typedInputs[0]!.identity)).toBe(true);
-    expect(() => (submission.typedInputs as unknown as unknown[]).reverse()).toThrow(TypeError);
-    expect(submission.typedInputs).toEqual(submission.directRequestFields.sourceSnapshot.artifactVersionRefs);
+    expect(() => (submission.typedInputs as unknown as unknown[]).push({})).toThrow(TypeError);
+    expect(submission.typedInputs).toEqual([]);
+    expect(submission.directRequestFields.sourceSnapshot.artifactVersionRefs).toHaveLength(2);
   });
 
   it.each([

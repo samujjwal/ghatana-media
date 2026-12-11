@@ -76,4 +76,11 @@ export class MediaDevOnlyProjectRenderClient {
     ]);
     return captions === undefined ? { video } : { video, captions };
   }
+
+  /** Reads the exact J-18 MP4 and its required WebVTT companion as one verified playback bundle. */
+  public readJ18MultitrackPlaybackBundle(
+    readback: CanonicalFinalRenderJobReadback, options: RecorderPlaybackBundleOptions = {},
+  ): Promise<{ readonly video: Uint8Array; readonly captions: Uint8Array }> {
+    return this.client.readJ18MultitrackPlaybackBundle(readback, options);
+  }
 }

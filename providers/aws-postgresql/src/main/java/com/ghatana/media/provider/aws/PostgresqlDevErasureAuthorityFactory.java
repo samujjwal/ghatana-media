@@ -23,9 +23,9 @@ public final class PostgresqlDevErasureAuthorityFactory implements ErasureAuthor
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
         if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
+                || !PostgresqlDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY erasure storage requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+                    "DEV_ONLY erasure storage requires profile=dev and exactly one development auth mode");
         }
         PostgresqlDevProjectTimelinePersistenceState review = null;
         if (!environment.getOrDefault("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", "").isBlank()) {

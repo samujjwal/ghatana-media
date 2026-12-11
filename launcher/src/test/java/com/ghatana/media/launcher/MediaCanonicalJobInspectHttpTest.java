@@ -3,6 +3,10 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
+import com.ghatana.media.runtime.MediaJ18RenderContracts.J18MultitrackRenderResult;
+import com.ghatana.media.runtime.MediaJ18RenderContracts.ProjectRevisionRef;
+import com.ghatana.media.runtime.MediaJ18RenderContracts.TimelineRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.JobRevisionRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionArtifactResult;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionRegistrationReceiptRef;
@@ -58,6 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -126,6 +132,59 @@ class MediaCanonicalJobInspectHttpTest {
             String actualDigest = "sha256:" + hex(MessageDigest.getInstance("SHA-256").digest(
                     MediaJobRequestFingerprint.canonicalJson(digestMaterial).getBytes(StandardCharsets.UTF_8)));
             assertThat(declaredDigest).isEqualTo(actualDigest);
+        }
+    }
+
+    @Test
+    void canonicalJ18InspectPublishesItsSeparateTypedResultAfterCurrentRightsRevalidation() throws Exception {
+        List<SourceRightsDecisionRef> rights = rightsReferences();
+        ProcessingJob job = renderJob(Map.of());
+        RenderSubmissionSnapshot snapshot = j18RoutingSnapshot(rights);
+        J18MultitrackRenderResult result = j18Result(rights);
+        MediaJ18RenderContracts.validateAcceptedSnapshot(job, snapshot);
+        var authority = allowedAuthority(rights);
+        var root = Files.createTempDirectory("media-inspect-j18-job-read-");
+        var jobStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
+        jobStore.create(job, FINGERPRINT);
+        doReturn(Optional.of(snapshot)).when(jobStore).findRenderSubmissionSnapshot(TENANT, JOB_ID);
+        doReturn(Optional.of(result)).when(jobStore).findJ18MultitrackRenderResult(TENANT, JOB_ID);
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(), List.of(), List.of(), List.of(),
+                authority, null, CLOCK);
+        try (RuntimeFixture fixture = new RuntimeFixture(runtime, jobStore)) {
+            ExchangeResult read = request(new MediaHttpHandler(fixture.runtime()), JOB_ID, PRINCIPAL);
+            assertThat(read.status()).isEqualTo(200);
+            verify(jobStore).findJ18MultitrackRenderResult(TENANT, JOB_ID);
+            verify(authority).revalidatePersistedDecision(rights.get(0), OWNER);
+            verify(authority).revalidatePersistedDecision(rights.get(1), OWNER);
+            Map<String, Object> envelope = JSON.readValue(read.body(), Map.class);
+            Map<String, Object> jobProjection = (Map<String, Object>) envelope.get("job");
+            Map<String, Object> resultProjection = (Map<String, Object>) jobProjection.get("result");
+            Map<String, Object> observation = (Map<String, Object>) envelope.get("readObservation");
+
+            assertThat(observation).containsEntry("effectFinality", "PUBLISHED");
+            assertThat(resultProjection.keySet()).containsExactlyInAnyOrder("outputVersionRefs", "j18MultitrackRenderResult");
+            assertThat((List<String>) resultProjection.get("outputVersionRefs"))
+                    .containsExactly(new MediaArtifactVersionReference("j18-output", "output-v1").canonicalRef());
+            Map<String, Object> typed = (Map<String, Object>) resultProjection.get("j18MultitrackRenderResult");
+            assertThat(typed).containsEntry("schemaVersion", MediaJ18RenderContracts.J18_MULTITRACK_RENDER_RESULT_VERSION)
+                    .containsEntry("projectRevisionRef", Map.of(
+                            "tenantId", TENANT, "projectId", "project-j18", "revisionId", "revision-j18"))
+                    .containsEntry("timelineRef", Map.of(
+                            "tenantId", TENANT, "projectId", "project-j18", "timelineId", "timeline-j18",
+                            "semanticVersionId", "timeline-version-j18"))
+                    .containsOnlyKeys("schemaVersion", "requestId", "requestFingerprint", "logicalJobId",
+                            "jobRevisionRef", "sourceSnapshotId", "sourceSnapshotDigest", "exactSourceVersionRefs",
+                            "projectRevisionRef", "timelineRef", "resolvedPlanRef", "resolvedPlanVersionRef",
+                            "renderProfileRef", "renderProfileVersionRef", "expectedOutputSlotRef",
+                            "artifactVersionRef", "contentDigest", "registrationReceiptRef", "decoderProbeEvidenceRef",
+                            "purposeBinding", "sourceRightsDecisionRefs", "resultAuthorityRef", "companionArtifacts");
+            assertThat(read.body()).doesNotContain("recorderRenderResult", "j18-output-caption");
         }
     }
 
@@ -206,6 +265,24 @@ class MediaCanonicalJobInspectHttpTest {
     }
 
     @Test
+    void j18MarkerWithoutAcceptedSnapshotReturnsUnavailableWithoutRecorderFallback() throws Exception {
+        try (RuntimeFixture fixture = runtime(renderJob(Map.of("j18MultitrackRenderResult", "private-j18-result")),
+                Optional.empty(), mock(MediaSourceAuthorizationContracts.Authority.class))) {
+            doReturn(Optional.empty()).when(fixture.jobStore()).findRenderSubmissionSnapshot(TENANT, JOB_ID);
+            ExchangeResult read = request(new MediaHttpHandler(fixture.runtime()), JOB_ID, PRINCIPAL);
+            assertThat(read.status()).isEqualTo(200);
+            Map<String, Object> envelope = JSON.readValue(read.body(), Map.class);
+            assertThat(envelope).containsEntry("outcome", "OBSERVATION_UNAVAILABLE")
+                    .containsEntry("observationDisposition", "READ_UNAVAILABLE")
+                    .containsEntry("effectFinality", "UNKNOWN")
+                    .containsEntry("retryDisposition", "BOUNDED_REOBSERVATION_ONLY");
+            assertThat(envelope).doesNotContainKey("job");
+            assertThat(read.body()).doesNotContain("j18MultitrackRenderResult", "private-j18-result");
+            verify(fixture.jobStore(), never()).findRecorderRenderResult(TENANT, JOB_ID);
+        }
+    }
+
+    @Test
     void changedSecondJobReadReturnsUnknownInsteadOfJoiningDifferentRevision() throws Exception {
         List<SourceRightsDecisionRef> rights = rightsReferences();
         var authority = allowedAuthority(rights);
@@ -218,6 +295,8 @@ class MediaCanonicalJobInspectHttpTest {
         jobStore.create(projected, FINGERPRINT);
         doReturn(Optional.of(projected), Optional.of(current)).when(jobStore).find(TENANT, JOB_ID);
         doReturn(Optional.of(result(rights))).when(jobStore).findRecorderRenderResult(TENANT, JOB_ID);
+        doReturn(Optional.of(recorderRoutingSnapshot(rights)))
+                .when(jobStore).findRenderSubmissionSnapshot(TENANT, JOB_ID);
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
@@ -276,6 +355,8 @@ class MediaCanonicalJobInspectHttpTest {
         var jobStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
         jobStore.create(job, FINGERPRINT);
         doReturn(result).when(jobStore).findRecorderRenderResult(TENANT, job.jobId());
+        doReturn(Optional.of(recorderRoutingSnapshot(rightsReferences())))
+                .when(jobStore).findRenderSubmissionSnapshot(TENANT, job.jobId());
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
@@ -306,6 +387,96 @@ class MediaCanonicalJobInspectHttpTest {
         return new ProcessingJob(JOB_ID, REQUEST_ID, TENANT, PRINCIPAL, "", JobType.RENDER, "",
                 JobStatus.COMPLETED, NOW.minusSeconds(60), NOW.minusSeconds(45), NOW.minusSeconds(1),
                 result, "", 2, "", FINGERPRINT, RenderSubmissionSnapshot.OPERATION_REF, 1L);
+    }
+
+    private static RenderSubmissionSnapshot recorderRoutingSnapshot(List<SourceRightsDecisionRef> rights) {
+        List<RenderSourceArtifactVersionRef> sources = rights.stream()
+                .map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList();
+        List<Map<String, Object>> inputs = sources.stream().map(source -> Map.<String, Object>of(
+                "objectType", "media.domain.artifact-version",
+                "identity", Map.of("tenantId", source.tenantId(), "artifactId", source.artifactId(),
+                        "versionId", source.versionId()))).toList();
+        return new RenderSubmissionSnapshot(
+                RenderSubmissionSnapshot.VERSION, REQUEST_ID, FINGERPRINT,
+                RenderSubmissionSnapshot.OPERATION_REF, 1,
+                new RenderPlanVersionRef(TENANT, "plan-1", "sha256:" + "2".repeat(64)),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot(
+                        "snapshot-1", sources, "sha256:" + "1".repeat(64), false, ""),
+                Map.of("confirmationReceiptRef", "confirmation-render"),
+                new RenderProfileVersionRef(
+                        "media.recorder.profile.dev-final-mp4-h264-aac-cfr30", "1", "profile-version-1",
+                        "sha256:" + "3".repeat(64)),
+                inputs, List.of(), Map.of("purpose", PURPOSE, "purposeRef", "purpose-ref"),
+                "output-slot-1", List.of());
+    }
+
+    private static RenderSubmissionSnapshot j18RoutingSnapshot(List<SourceRightsDecisionRef> rights) {
+        List<RenderSourceArtifactVersionRef> sources = rights.stream()
+                .map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList();
+        Map<String, Object> projectIdentity = Map.of(
+                "tenantId", TENANT, "projectId", "project-j18", "revisionId", "revision-j18");
+        Map<String, Object> timelineIdentity = Map.of(
+                "tenantId", TENANT, "projectId", "project-j18", "timelineId", "timeline-j18",
+                "semanticVersionId", "timeline-version-j18");
+        String projectRevisionRef = MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "objectType", "media.domain.project-revision", "identity", projectIdentity));
+        Map<String, Object> resolved = new LinkedHashMap<>(Map.of(
+                "purpose", PURPOSE, "purposeRef", "purpose-ref",
+                "sourceRightsDecisionRefs", rights.stream().map(reference -> Map.<String, Object>of(
+                        "authorityId", reference.authorityId(), "decisionId", reference.decisionId(),
+                        "exactSourceArtifactVersionRef", Map.of(
+                                "tenantId", reference.exactSourceArtifactVersionRef().tenantId(),
+                                "artifactId", reference.exactSourceArtifactVersionRef().artifactId(),
+                                "versionId", reference.exactSourceArtifactVersionRef().versionId()),
+                        "purpose", reference.purpose(), "verifiedAt", reference.verifiedAt().toString(),
+                        "expiresAt", reference.expiresAt().toString(),
+                        "revocationEpoch", reference.revocationEpoch())).toList(),
+                "projectRevisionRef", projectIdentity, "timelineRef", timelineIdentity));
+        List<Map<String, Object>> inputs = sources.stream().map(source -> Map.<String, Object>of(
+                "objectType", "media.domain.artifact-version",
+                "identity", Map.of("tenantId", source.tenantId(), "artifactId", source.artifactId(),
+                        "versionId", source.versionId()))).toList();
+        return new RenderSubmissionSnapshot(
+                RenderSubmissionSnapshot.VERSION, REQUEST_ID, FINGERPRINT,
+                RenderSubmissionSnapshot.OPERATION_REF, 1,
+                new RenderPlanVersionRef(TENANT, "plan-j18", "sha256:" + "2".repeat(64)),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot(
+                        "snapshot-j18", sources, "sha256:" + "1".repeat(64), true, projectRevisionRef),
+                Map.of("confirmationReceiptRef", "confirmation-j18"),
+                new RenderProfileVersionRef(MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF,
+                        MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_VERSION, "profile-version-j18",
+                        "sha256:" + "3".repeat(64)),
+                inputs, List.of(), resolved, "j18-output-slot", List.of());
+    }
+
+    private static J18MultitrackRenderResult j18Result(List<SourceRightsDecisionRef> rights) {
+        List<RenderSourceArtifactVersionRef> sources = rights.stream()
+                .map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList();
+        String sourceDigest = "sha256:" + "1".repeat(64);
+        String planDigest = "sha256:" + "2".repeat(64);
+        String contentDigest = "4".repeat(64);
+        MediaArtifactVersionReference output = new MediaArtifactVersionReference("j18-output", "output-v1");
+        RenderPlanVersionRef plan = new RenderPlanVersionRef(TENANT, "plan-j18", planDigest);
+        RenderProfileVersionRef profile = new RenderProfileVersionRef(
+                MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF,
+                MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_VERSION,
+                "profile-version-j18", "sha256:" + "3".repeat(64));
+        return new J18MultitrackRenderResult(
+                MediaJ18RenderContracts.J18_MULTITRACK_RENDER_RESULT_VERSION,
+                REQUEST_ID, FINGERPRINT, JOB_ID, new JobRevisionRef(TENANT, JOB_ID, 2),
+                "snapshot-j18", sourceDigest, sources,
+                new ProjectRevisionRef(TENANT, "project-j18", "revision-j18"),
+                new TimelineRef(TENANT, "project-j18", "timeline-j18", "timeline-version-j18"),
+                new PlanIdentityRef(TENANT, "plan-j18"), plan,
+                MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF, profile, "j18-output-slot", output,
+                contentDigest,
+                new RegistrationReceiptRef("media_processing_attempt_outputs", TENANT, JOB_ID, 1, output),
+                new UploadReceiptIdentity("j18-upload-session",
+                        MediaRecorderRenderContracts.renderOutputUploadIdempotencyKey(
+                                TENANT, JOB_ID, REQUEST_ID, FINGERPRINT, 1, 9, "j18-output-slot"),
+                        "sha256:" + "5".repeat(64)),
+                "j18-decoder-probe", new RenderPurposeBinding(PURPOSE, "purpose-ref"), rights,
+                new ResultAuthorityRef("media_processing_jobs", TENANT, JOB_ID, 2, 1, 9), List.of());
     }
 
     private static List<SourceRightsDecisionRef> rightsReferences() {

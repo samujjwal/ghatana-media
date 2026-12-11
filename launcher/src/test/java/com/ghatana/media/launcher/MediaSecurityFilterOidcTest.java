@@ -86,6 +86,14 @@ class MediaSecurityFilterOidcTest {
         return new MediaSecurityFilter(delegate, "dev", environment, clock, verifier);
     }
 
+    private MediaSecurityFilter oidcOnlyDev(HttpHandler delegate) {
+        return new MediaSecurityFilter(delegate, "dev", Map.of(
+                OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, ISSUER,
+                OidcConfig.AUDIENCE, AUDIENCE,
+                "MEDIA_DEV_IDENTITY_ENABLED", "false"), clock, verifier);
+    }
+
     private JWTClaimsSet.Builder claims() { return OidcTestSupport.claims(NOW); }
 
     private String token(JWTClaimsSet claims) { return OidcTestSupport.signRs256(key, claims); }
@@ -839,5 +847,60 @@ class MediaSecurityFilterOidcTest {
                 mock(HttpHandler.class), "dev", environment, clock, verifier))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("cannot be enabled");
+    }
+
+    @Test
+    void oidcOnlyDevProfileAllowsMappedDevOnlyRouteWhenDevIdentityIsDisabled() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange exchange = exchange("GET", "/dev/v1/context", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of("media:project:dev:read"))).build())));
+
+        oidcOnlyDev(delegate).handle(exchange);
+
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        assertThat(MediaSecurityFilter.isDevOnlyIdentity(seen.getValue())).isTrue();
+        assertThat(MediaSecurityFilter.verifiedIdentity(seen.getValue()).assurance())
+                .isEqualTo(AssuranceSource.OIDC_VERIFIED);
+        assertThat(MediaSecurityFilter.authenticatedPrincipal(seen.getValue()).tenantId()).isEqualTo("tenant-a");
+    }
+
+    @Test
+    void oidcOnlyDevProfileDeniesDevRouteWithoutRoleAndUnmappedDevRoute() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        MediaSecurityFilter filter = oidcOnlyDev(delegate);
+        HttpExchange missingRole = exchange("GET", "/dev/v1/context", bearer(token(claims().build())));
+        filter.handle(missingRole);
+        verify(missingRole).sendResponseHeaders(eq(403), anyLong());
+
+        HttpExchange unmappedRoute = exchange("GET", "/dev/v1/not-a-route", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of("media:project:dev:read"))).build())));
+        filter.handle(unmappedRoute);
+        verify(unmappedRoute).sendResponseHeaders(eq(403), anyLong());
+        verify(delegate, never()).handle(any());
+    }
+
+    @Test
+    void oidcOnlyDevPermissionCannotAuthorizeCanonicalRoute() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange canonicalJobRead = exchange("GET", "/api/v2/jobs/job-1", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of("media:project:dev:read"))).build())));
+
+        oidcOnlyDev(delegate).handle(canonicalJobRead);
+
+        verify(canonicalJobRead).sendResponseHeaders(eq(403), anyLong());
+        verify(delegate, never()).handle(any());
+    }
+
+    @Test
+    void oidcOnlyDevProfileRejectsDevSignedToken() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange devSigned = exchange("GET", "/dev/v1/context",
+                Map.of("Authorization", "Bearer " + devToken("dev-user")));
+
+        oidcOnlyDev(delegate).handle(devSigned);
+
+        verify(devSigned).sendResponseHeaders(eq(401), anyLong());
+        verify(delegate, never()).handle(any());
     }
 }
