@@ -201,6 +201,8 @@ export default {
       // Resolve the public DEV_ONLY package subpath from source for this local
       // review host; production package exports and canonical SDK remain separate.
       "@audio-video/client/dev-project-timeline": resolve(mediaRoot, "libs/audio-video-client/src/dev-project-timeline.ts"),
+      "@audio-video/client/dev-artifact-metadata": resolve(mediaRoot, "libs/audio-video-client/src/dev-artifact-metadata.ts"),
+      "@audio-video/client/workspace-context": resolve(mediaRoot, "libs/audio-video-client/src/workspace-context.ts"),
       "@audio-video/client/operations": resolve(mediaRoot, "libs/audio-video-client/src/operations.ts"),
       "@audio-video/client/canonical-operations": resolve(mediaRoot, "libs/audio-video-client/src/canonical-operations.ts"),
       "@audio-video/client/oidc-login": resolve(mediaRoot, "libs/audio-video-client/src/oidc-login.ts"),
