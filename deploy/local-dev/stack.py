@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import ssl
 import stat
 import subprocess
@@ -1710,19 +1711,17 @@ def _preflight_compose_ports(state: pathlib.Path, shared_root: pathlib.Path) -> 
 
     listed = _run(["docker", "ps", "--quiet"], timeout=20)
     container_ids = listed.stdout.decode("utf-8").split()
-    if not container_ids:
-        return
     template = ('{{.Id}}\t{{with index .Config.Labels "com.docker.compose.project"}}'
                 '{{.}}{{else}}<unlabelled>{{end}}\t{{json .NetworkSettings.Ports}}')
-    inspected = _run(["docker", "inspect", "--format", template, *container_ids], timeout=30)
+    output = (_run(["docker", "inspect", "--format", template, *container_ids], timeout=30).stdout
+              if container_ids else b"")
     conflicts: dict[int, set[tuple[str, str]]] = {}
-    for line in inspected.stdout.decode("utf-8").splitlines():
+    owned = set()
+    for line in output.decode("utf-8").splitlines():
         fields = line.split("\t", 2)
         if len(fields) != 3:
             raise StackError("Docker port ownership preflight returned invalid container data")
         container_id, owner_project, encoded_ports = fields
-        if owner_project == project:
-            continue
         try:
             port_bindings = json.loads(encoded_ports)
         except ValueError as exc:
@@ -1738,7 +1737,9 @@ def _preflight_compose_ports(state: pathlib.Path, shared_root: pathlib.Path) -> 
                 host_port = binding.get("HostPort")
                 if isinstance(host_port, str) and host_port.isdigit():
                     port = int(host_port)
-                    if port in required_ports:
+                    if owner_project == project:
+                        owned.add(port)
+                    elif port in required_ports:
                         conflicts.setdefault(port, set()).add((owner_project, container_id[:12]))
     if conflicts:
         port = min(conflicts)
@@ -1746,6 +1747,15 @@ def _preflight_compose_ports(state: pathlib.Path, shared_root: pathlib.Path) -> 
             f"project {owner_project} (container {container_id})"
             for owner_project, container_id in sorted(conflicts[port]))
         raise StackError(f"required local loopback port {port} is already owned by {owners}")
+    # Docker Desktop and the native daemon can both run locally. The selected
+    # daemon cannot enumerate the other's listeners (or non-Docker services).
+    for port in sorted(required_ports - owned):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise StackError(f"required local loopback port {port} is unavailable; "
+                             "verify the Docker context and existing target state directory") from exc
 
 
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:

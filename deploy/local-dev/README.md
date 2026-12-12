@@ -18,6 +18,8 @@ The managed worker must have exclusive write access to its checkouts. Give raw G
 
 For an existing target use `status` then `up`, skipping `init`. For owner-authorized rights work set `MEDIA_RIGHTS_DEV_ENABLED=true`, `MEDIA_OIDC_REQUIRED=true`, `MEDIA_DEV_IDENTITY_ENABLED=false` in the private target `.env` before `up`. Use the actual owner's PKCE session and current membership.
 
+If both native Docker and Docker Desktop are installed, `status` only sees the selected daemon. Check `docker context ls` and each local context's `docker --context NAME ps` for port ownership. Match the running project's Compose name and mounted certificate directory to the existing state. Set `DOCKER_CONTEXT` and `MEDIA_LOCAL_DEV_HOME` together for that shell. `up` checks loopback availability for ports the selected project does not already own.
+
 ```sh
 python3 deploy/local-dev/stack.py init \
   --new-local-target --shared-root ../ghatana-shared

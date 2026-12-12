@@ -559,6 +559,21 @@ class LocalStackTest(unittest.TestCase):
             install_tls.assert_not_called()
             migrate.assert_not_called()
 
+    def test_preflight_detects_listener_outside_selected_docker_context(self):
+        with stack.socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            config = {"services": {"media": {"ports": [{"published": str(port)}]}}}
+            with (mock.patch.object(stack, "_load_json", return_value={"composeProject": "local-media"}),
+                  mock.patch.object(stack, "_compose", return_value=subprocess.CompletedProcess(
+                      [], 0, stdout=json.dumps(config).encode())),
+                  mock.patch.object(stack, "_run", return_value=subprocess.CompletedProcess([], 0, stdout=b""))):
+                with self.assertRaisesRegex(stack.StackError, f"port {port} is unavailable"):
+                    stack._preflight_compose_ports(pathlib.Path("."), pathlib.Path("."))
+                listener.close()
+                stack._preflight_compose_ports(pathlib.Path("."), pathlib.Path("."))
+
     def test_up_does_not_start_services_when_auth_gateway_build_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
@@ -575,7 +590,7 @@ class LocalStackTest(unittest.TestCase):
             stack._save_env(state, {"MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED": "false"})
             run = mock.Mock(side_effect=lambda args, **_kwargs: subprocess.CompletedProcess(
                 [], 0, stdout=b"" if args == ["docker", "ps", "--quiet"] else b"local", stderr=b""))
-            config = {"services": {"keycloak": {"ports": [{"published": "18180"}]}}}
+            config = {"services": {"keycloak": {"ports": [{"published": "0"}]}}}
             compose_calls = []
 
             def compose(_state, _shared, args, **_kwargs):
@@ -593,7 +608,7 @@ class LocalStackTest(unittest.TestCase):
                     stack.up_target(state, shared)
 
             self.assertEqual([["config", "--format", "json"], ["build", "auth-gateway"]], compose_calls)
-            self.assertEqual(2, run.call_count)  # Docker context and empty-container preflights.
+            self.assertEqual(1, run.call_count)  # Docker info, no fixed host port.
             install_tls.assert_not_called()
             migrate.assert_not_called()
 
