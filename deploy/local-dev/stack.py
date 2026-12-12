@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
 import datetime as dt
 import fcntl
 import hashlib
@@ -15,6 +16,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import ssl
 import stat
 import subprocess
@@ -69,10 +71,12 @@ TEST_SELECTORS = {
     "workload-delegation": "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT",
     "job-recovery": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
     "j18-canonical": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+    "dubbing-stale-alignment": "com.ghatana.media.production.dubbing.DubbingOrchestratorTest",
 }
 TEST_SELECTOR_METHODS = {
     "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
     "j18-canonical": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart",
+    "dubbing-stale-alignment": "alignmentResultBoundToPriorSourceVersionCannotExposeDubbedAudio",
 }
 
 OWNER_SCOPES = [
@@ -170,13 +174,13 @@ def _load_json(path: pathlib.Path) -> dict:
 
 def _run(args: list[str], *, cwd: pathlib.Path | None = None, env: dict | None = None,
          input_bytes: bytes | None = None, timeout: int = 120, check: bool = True,
-         capture: bool = True, pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
+         capture: bool = True) -> subprocess.CompletedProcess:
     try:
         result = subprocess.run(
             args, cwd=cwd, env=env, input=input_bytes,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
-            timeout=timeout, check=False, pass_fds=pass_fds,
+            timeout=timeout, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StackError(f"command unavailable or timed out: {pathlib.Path(args[0]).name}") from exc
@@ -1923,27 +1927,59 @@ def owner_target(
 
 @contextlib.contextmanager
 def _gradle_lock() -> object:
-    lock_dir = _gradle_lock_directory()
-    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock_path = lock_dir / "integration-tests.lock"
-    with lock_path.open("a") as stream:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-        yield stream.fileno()
+    # Lock checkout inodes, never a build directory that clean can unlink.
+    # Composite siblings can be symlinks shared by otherwise distinct worktrees.
+    root = MEDIA_ROOT.resolve(strict=True)
+    siblings = ("ghatana", "ghatana-shared", "ghatana-kernel", "ghatana-tools", "ghatana-lifecycle")
+    roots = {root, *((root.parent / name).resolve() for name in siblings
+                     if (root.parent / name).is_dir())}
+    with contextlib.ExitStack() as handles:
+        for path in sorted(roots):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            handles.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
 
 
-def _gradle_lock_directory() -> pathlib.Path:
-    configured_lock_dir = os.environ.get("GHATANA_MEDIA_GRADLE_LOCK_DIR", "").strip()
-    if configured_lock_dir:
-        lock_dir = pathlib.Path(configured_lock_dir)
-        if not lock_dir.is_absolute():
-            raise StackError("GHATANA_MEDIA_GRADLE_LOCK_DIR must be an absolute path")
-    else:
-        lock_dir = pathlib.Path.home() / ".cache/ghatana-media"
-    return lock_dir.resolve()
+@contextlib.contextmanager
+def _build_processes():
+    # This single-purpose CLI has no unrelated children. Even a single-use
+    # Gradle daemon can detach from its client's process group. Adopt it on
+    # client exit and drain descendants before reading XML or releasing locks.
+    if not sys.platform.startswith("linux"):
+        raise StackError("managed Gradle execution requires a Linux worker")
+    prctl = ctypes.CDLL(None).prctl
+    set_child_subreaper = 36
+    if prctl(set_child_subreaper, 1, 0, 0, 0) != 0:
+        raise StackError("cannot supervise Gradle descendants")
+
+    def interrupt(signum, frame):
+        raise StackError("managed Gradle execution interrupted")
+
+    previous = {sig: signal.signal(sig, interrupt)
+                for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            while True:
+                os.waitpid(-1, 0)
+        except ChildProcessError:
+            pass
+        finally:
+            prctl(set_child_subreaper, 0, 0, 0, 0)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def _is_jdk27(version_text: str) -> bool:
     return re.search(r'"27(?:[.+-]|"|$)', version_text) is not None
+
+
+def _selector_module(selector: str) -> str:
+    return "modules:production:dubbing" if selector == "dubbing-stale-alignment" else "integration-tests"
 
 
 def _selector_gradle_command(selector: str) -> list[str]:
@@ -1953,11 +1989,11 @@ def _selector_gradle_command(selector: str) -> list[str]:
     method = TEST_SELECTOR_METHODS.get(selector)
     if method is not None:
         test_filter = f"{test_filter}.{method}"
+    profile = (["-Pghatana.media.compositeScope=FULL"] if selector == "dubbing-stale-alignment" else
+               ["-Pghatana.media.compositeScope=FOCUSED", "-Pghatana.media.focusedModules=runtime-integration"])
     return [
         "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
-        "-Pghatana.media.compositeScope=FOCUSED",
-        "-Pghatana.media.focusedModules=runtime-integration",
-        ":services:media:integration-tests:test", "--tests", test_filter, "--offline",
+        *profile, f":services:media:{_selector_module(selector)}:test", "--tests", test_filter, "--offline",
     ]
 
 
@@ -1965,7 +2001,8 @@ def _selector_report_path(selector: str) -> pathlib.Path:
     if selector not in TEST_SELECTORS:
         raise StackError("test selector is not in the local runner allowlist")
     # Gradle writes one XML report per test class, even when --tests selects one method.
-    return MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+    module = MEDIA_ROOT.joinpath(*_selector_module(selector).split(":"))
+    return module / "build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
 
 
 def _report_signature(path: pathlib.Path) -> tuple[int, int, int, int] | None:
@@ -2099,9 +2136,7 @@ def _configure_render_tool_environment(env: dict[str, str]) -> None:
                 env[variable] = resolved
 
 
-def run_test(selector: str) -> None:
-    if selector not in TEST_SELECTORS:
-        raise StackError("test selector is not in the local runner allowlist")
+def _gradle_environment() -> dict[str, str]:
     jdk_root = pathlib.Path.home() / ".gradle/jdks"
     candidates = sorted(jdk_root.glob("*/bin/java"), reverse=True)
     java = None
@@ -2120,23 +2155,55 @@ def run_test(selector: str) -> None:
     if java is None:
         raise StackError("JDK 27 is required for the exact offline integration selectors")
     env = os.environ.copy()
-    env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(_gradle_lock_directory())
     env["JAVA_HOME"] = str(java)
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
     _configure_render_tool_environment(env)
+    return env
+
+
+def _execute_gradle(command, cwd, env, *, capture=False):
+    with _build_processes():
+        return _run([*command, "--no-daemon"], cwd=cwd, env=env, timeout=7200,
+                    capture=capture, check=not capture)
+
+
+GRADLE_OPERATIONS = {
+    "help": ("runtime-integration", "help"),
+    "build": ("launcher", ":services:media:launcher:build"),
+    "install": ("launcher", ":services:media:launcher:installDist"),
+    "clean": ("runtime-integration", "clean"),
+    "source-rights-installed": ("runtime-integration",
+                                ":services:media:integration-tests:sourceRightsInstalledDistributionTest"),
+}
+
+
+def run_gradle(operation: str, shared_root: pathlib.Path) -> None:
+    module, task = GRADLE_OPERATIONS[operation]
+    env = _gradle_environment()
+    if shared_root.resolve() != (MEDIA_ROOT.parent / "ghatana-shared").resolve():
+        raise StackError("managed builds require the Shared checkout used by the Media composite")
+    with _gradle_lock():
+        if operation == "install":
+            _execute_gradle(["./gradlew", ":shared-services:auth-gateway:installDist", "--offline"],
+                            shared_root, env)
+        _execute_gradle(["./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+                         "-Pghatana.media.compositeScope=FOCUSED",
+                         f"-Pghatana.media.focusedModules={module}", task, "--offline"], MEDIA_ROOT, env)
+
+
+def run_test(selector: str) -> None:
     gradle = _selector_gradle_command(selector)
+    env = _gradle_environment()
     report = _selector_report_path(selector)
-    with _gradle_lock() as lock_fd:
-        env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(lock_fd)
+    with _gradle_lock():
         previous_report = _report_signature(report)
         started_ns = time.time_ns()
-        result = _run(gradle, cwd=MEDIA_ROOT, env=env, timeout=7200, capture=True,
-                      check=False, pass_fds=(lock_fd,))
+        result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
         if result.returncode != 0:
             raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         reused = re.search(
-            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+            rf":services:media:{_selector_module(selector)}:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
         signature, counts = _capture_junit_result(report, selector)
         _validate_junit_freshness(previous_report, signature, started_ns, reused=reused)
     tests, skipped, failures, errors = counts
@@ -2161,6 +2228,8 @@ def parser() -> argparse.ArgumentParser:
     default_shared = pathlib.Path(os.environ.get("MEDIA_SHARED_ROOT", MEDIA_ROOT.parent / "ghatana-shared"))
     p.add_argument("--shared-root", type=pathlib.Path, default=default_shared)
     sub = p.add_subparsers(dest="command", required=True)
+    managed = sub.add_parser("gradle", help="Run a managed offline build in the composite workspace")
+    managed.add_argument("operation", choices=GRADLE_OPERATIONS)
     init = sub.add_parser("init", help="create one new, private local target")
     init.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     init.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -2202,6 +2271,8 @@ def main(argv: list[str] | None = None) -> int:
             init_target(state, shared_root, new_local_target=args.new_local_target)
         elif args.command == "test":
             run_test(args.selector)
+        elif args.command == "gradle":
+            run_gradle(args.operation, shared_root)
         elif args.command == "up":
             up_target(state, shared_root)
         elif args.command == "owner":

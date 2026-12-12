@@ -6,18 +6,17 @@ Private S3 storage runs [PGSTY Silo](https://github.com/pgsty/silo), a maintaine
 
 ## Build once
 
-Use JDK 27 and build the existing installed distributions from their repository roots:
+On the Linux worker, install Shared Auth Gateway and Media together from the Media checkout (JDK 27, offline):
 
 ```sh
-(cd ../ghatana-shared && ./gradlew :shared-services:auth-gateway:installDist --offline)
-./gradlew \
-  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
-  -Pghatana.media.compositeScope=FOCUSED \
-  -Pghatana.media.focusedModules=launcher \
-  :services:media:launcher:installDist --offline
+python3 deploy/local-dev/stack.py gradle install
 ```
 
+The managed worker must have exclusive write access to its checkouts. Give raw Gradle, IDE and CI jobs separate writable copies of **all** composite roots (or mount managed roots read-only). Never bind a managed sibling or its outputs into an independent job writable. The portable wrapper does not enforce host filesystem permissions. On the shared checkouts use `stack.py gradle help`, `build` (launcher), `install`, `clean` (runtime integration), or `source-rights-installed` with the [disposable inputs](../../integration-tests/README.md#installed-source-rights-command). The runner accepts fixed operations only.
+
 ## Initialize and start
+
+For an existing target use `status` then `up`, skipping `init`. For owner-authorized rights work set `MEDIA_RIGHTS_DEV_ENABLED=true`, `MEDIA_OIDC_REQUIRED=true`, `MEDIA_DEV_IDENTITY_ENABLED=false` in the private target `.env` before `up`. Use the actual owner's PKCE session and current membership.
 
 ```sh
 python3 deploy/local-dev/stack.py init \
@@ -65,12 +64,14 @@ PostgreSQL and the Silo console are not published. PostgreSQL, Keycloak and Silo
 
 Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an interprocess Gradle lock, the existing source composite and `--offline`; it checks the selected JUnit report for at least one test and zero skips, failures or errors.
 
-The lock directory defaults to `~/.cache/ghatana-media`; set `GHATANA_MEDIA_GRADLE_LOCK_DIR` to a writable shared directory when the home cache is read-only.
+The runner locks the Media and sibling checkout directories themselves in canonical order, including symlinked siblings. It waits for the single-use Gradle process and orphaned writers, then validates the exact JUnit report before unlocking. An interrupt or timeout can therefore take longer than the client timeout. Do not forcibly kill the supervising worker while writers remain.
 
 ```sh
 python3 deploy/local-dev/stack.py test first-use
 python3 deploy/local-dev/stack.py test j07
 python3 deploy/local-dev/stack.py test j17
+python3 deploy/local-dev/stack.py test j18-canonical
+python3 deploy/local-dev/stack.py test dubbing-stale-alignment
 python3 deploy/local-dev/stack.py test j12
 python3 deploy/local-dev/stack.py test j13
 python3 deploy/local-dev/stack.py test source-rights

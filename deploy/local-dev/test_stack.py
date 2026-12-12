@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -978,26 +979,6 @@ class LocalStackTest(unittest.TestCase):
         self.assertTrue(stack._is_jdk27('openjdk version "27.0.1" 2026-09-15'))
         self.assertFalse(stack._is_jdk27('openjdk version "127" 2026-09-15'))
 
-    def test_gradle_lock_accepts_a_task_specific_writable_directory(self):
-        with tempfile.TemporaryDirectory() as root:
-            lock_dir = pathlib.Path(root) / "gradle-locks"
-            with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(lock_dir)}):
-                with stack._gradle_lock():
-                    self.assertTrue((lock_dir / "integration-tests.lock").is_file())
-
-    def test_gradle_lock_rejects_relative_override_in_both_entrypoints(self):
-        with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": "relative-locks"}):
-            with self.assertRaisesRegex(stack.StackError, "must be an absolute path"):
-                stack._gradle_lock_directory()
-        env = os.environ.copy()
-        env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = "relative-locks"
-        result = subprocess.run(
-            [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
-        )
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn(b"must be an absolute path", result.stderr)
-
     def test_junit_result_requires_exact_selected_method_and_clean_outcome(self):
         selector = "j18-canonical"
         test_class = stack.TEST_SELECTORS[selector]
@@ -1065,7 +1046,7 @@ class LocalStackTest(unittest.TestCase):
         def lock():
             active["locked"] = True
             try:
-                yield 93
+                yield
             finally:
                 active["locked"] = False
 
@@ -1090,9 +1071,11 @@ class LocalStackTest(unittest.TestCase):
             def run(command, **kwargs):
                 if command[-1:] == ["-version"]:
                     return subprocess.CompletedProcess(command, 0, b"", b'openjdk version "27.0.1"')
-                self.assertEqual("93", kwargs["env"]["GHATANA_MEDIA_GRADLE_LOCK_FD"])
-                self.assertEqual((93,), kwargs["pass_fds"])
+                self.assertIn("--no-daemon", command)
                 report.write_text(xml)
+                # The mock completes within one filesystem clock tick.
+                now = time.time_ns()
+                os.utime(report, ns=(now, now))
                 return subprocess.CompletedProcess(command, 0, b"", b"")
 
             with (
@@ -1105,164 +1088,93 @@ class LocalStackTest(unittest.TestCase):
                 stack.run_test(selector)
         self.assertFalse(active["locked"])
 
-    def test_gradle_wrapper_serializes_direct_builds_on_the_shared_lock(self):
-        with tempfile.TemporaryDirectory() as root:
-            root_path = pathlib.Path(root)
-            java_home = root_path / "jdk"
-            java_bin = java_home / "bin" / "java"
-            java_bin.parent.mkdir(parents=True)
-            events = root_path / "events.txt"
-            java_bin.write_text(
-                "#!/usr/bin/env python3\n"
-                "import pathlib, sys, time\n"
-                f"events = pathlib.Path({str(events)!r})\n"
-                "with events.open('a') as out: out.write('start\\n')\n"
-                "time.sleep(0.2)\n"
-                "with events.open('a') as out: out.write('end\\n')\n"
-            )
-            java_bin.chmod(0o755)
-            env = os.environ.copy()
-            env["JAVA_HOME"] = str(java_home)
-            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(root_path / "locks")
-            first = subprocess.Popen(
-                [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            second = subprocess.Popen(
-                [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            first_output = first.communicate(timeout=10)
-            second_output = second.communicate(timeout=10)
-            self.assertEqual(0, first.returncode, first_output)
-            self.assertEqual(0, second.returncode, second_output)
-            self.assertEqual(["start", "end", "start", "end"], events.read_text().splitlines())
+    @unittest.skipUnless(sys.platform == "linux", "managed Linux worker")
+    def test_gradle_clean_waits_for_interrupted_writer_but_isolated_build_runs(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
+            base = pathlib.Path(tmp)
+            def workspace(name):
+                root = base / name / "media"
+                root.mkdir(parents=True)
+                wrapper = root / "gradlew"
+                wrapper.write_text(
+                    "#!/bin/sh\n"
+                    "case \"$*\" in\n"
+                    "*:launcher:build*) (trap '' HUP; touch started; "
+                    "while ! test -e release; do sleep .05; done; touch finished) & wait;;\n"
+                    "*) touch ran;;\n"
+                    "esac\n")
+                wrapper.chmod(0o755)
+                return root
 
-            inherited_env = env.copy()
-            with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(root_path / "locks")}):
-                with stack._gradle_lock() as lock_fd:
-                    inherited_env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(lock_fd)
-                    inherited = subprocess.run(
-                        [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
-                        env=inherited_env, pass_fds=(lock_fd,), stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, timeout=10,
-                    )
-            self.assertEqual(0, inherited.returncode, (inherited.stdout, inherited.stderr))
-            self.assertEqual(["start", "end", "start", "end", "start", "end"], events.read_text().splitlines())
+            def launch(root, operation):
+                script = ("import pathlib,stack; stack.MEDIA_ROOT=pathlib.Path.cwd(); "
+                          "raise SystemExit(stack.main(['gradle', %r]))" % operation)
+                return cleanup.enter_context(subprocess.Popen(
+                    [sys.executable, "-c", script], cwd=root,
+                    env=dict(os.environ, PYTHONPATH=str(STACK_PATH.resolve().parent),
+                             MEDIA_SHARED_ROOT=str(root.parent / "ghatana-shared"))))
 
-    def test_settings_lock_serializes_raw_gradle_and_clean_wrapper_invocations(self):
-        settings = (stack.MEDIA_ROOT / "settings.gradle.kts").read_text()
-        self.assertIn("scripts/gradle-host-lock.sh", settings)
-        self.assertIn('System.getProperty("ghatana.media.gradle.lockHeld")', settings)
-        self.assertIn('ProcessBuilder("flock", "--exclusive", "--nonblock"', settings)
-        self.assertIn("-Dghatana.media.gradle.lockHeld=true", (stack.MEDIA_ROOT / "gradlew").read_text())
-
-        with tempfile.TemporaryDirectory() as root:
-            root_path = pathlib.Path(root)
-            lock_file = root_path / "locks" / "integration-tests.lock"
-            lock_file.parent.mkdir()
-            fake_bin = root_path / "bin"
-            fake_bin.mkdir()
-            flock_probe = fake_bin / "flock"
-            attempted_lock = root_path / "clean-attempted-lock"
-            flock_probe.write_text(
-                "#!/bin/sh\n"
-                f"printf attempted > {str(attempted_lock)!r}\n"
-                "exec /usr/bin/flock \"$@\"\n"
-            )
-            flock_probe.chmod(0o755)
-            java_home = root_path / "jdk"
-            java_bin = java_home / "bin" / "java"
-            java_bin.parent.mkdir(parents=True)
-            launched = root_path / "gradle-clean-started"
-            java_bin.write_text(
-                "#!/usr/bin/env python3\n"
-                "import pathlib\n"
-                f"pathlib.Path({str(launched)!r}).write_text('started')\n"
-            )
-            java_bin.chmod(0o755)
-            env = os.environ.copy()
-            env["JAVA_HOME"] = str(java_home)
-            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(lock_file.parent)
-            env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
-
-            processes = []
-            raw_gradle = clean = None
+            root, peer, other = map(workspace, ("one", "two", "three"))
+            shared = root.parent / "ghatana-shared"
+            shared.mkdir()
+            (peer.parent / "ghatana-shared").symlink_to(shared)
+            build = launch(root, "build")
             try:
-                raw_gradle = subprocess.Popen(
-                    [str(stack.MEDIA_ROOT / "scripts/gradle-host-lock.sh"), str(lock_file)],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                )
-                processes.append(raw_gradle)
-                self.assertEqual(b"LOCKED\n", raw_gradle.stdout.readline())
-                clean = subprocess.Popen(
-                    [str(stack.MEDIA_ROOT / "gradlew"), "clean"], cwd=stack.MEDIA_ROOT,
-                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                )
-                processes.append(clean)
                 deadline = time.monotonic() + 10
-                while not attempted_lock.exists() and time.monotonic() < deadline:
-                    if clean.poll() is not None:
-                        break
-                    time.sleep(0.01)
-                self.assertTrue(attempted_lock.exists(), "clean must reach the shared lock before this assertion")
-                self.assertFalse(launched.exists(), "clean must not reach Gradle while the shared lock is held")
-
-                raw_gradle.stdin.close()
-                raw_gradle.stdin = None
-                raw_output = raw_gradle.communicate(timeout=10)
-                clean_output = clean.communicate(timeout=10)
-                self.assertEqual(0, raw_gradle.returncode, raw_output)
-                self.assertEqual(0, clean.returncode, clean_output)
-                self.assertTrue(launched.is_file())
+                while not (root / "started").exists():
+                    self.assertIsNone(build.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                clean = launch(peer, "clean")
+                build.terminate()
+                self.assertEqual(0, launch(other, "help").wait(timeout=10))
+                self.assertTrue((other / "ran").exists())
+                self.assertIsNone(build.poll())
+                self.assertIsNone(clean.poll())
+                self.assertFalse((peer / "ran").exists())
             finally:
-                if raw_gradle is not None and raw_gradle.stdin is not None:
-                    raw_gradle.stdin.close()
-                    raw_gradle.stdin = None
-                for process in processes:
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.communicate(timeout=5)
+                (root / "release").touch()
+            self.assertEqual(2, build.wait(timeout=10))
+            self.assertTrue((root / "finished").exists())
+            self.assertEqual(0, clean.wait(timeout=10))
+            self.assertTrue((peer / "ran").exists())
 
-    def test_gradle_wrapper_rejects_unlocked_inherited_fd_when_lock_is_held(self):
-        with tempfile.TemporaryDirectory() as root:
-            root_path = pathlib.Path(root)
-            lock_dir = root_path / "locks"
-            lock_file = lock_dir / "integration-tests.lock"
-            java_home = root_path / "jdk"
-            java_bin = java_home / "bin" / "java"
-            java_bin.parent.mkdir(parents=True)
-            launched = root_path / "java-launched"
-            java_bin.write_text(
-                "#!/usr/bin/env python3\n"
-                "import pathlib\n"
-                f"pathlib.Path({str(launched)!r}).write_text('unexpected')\n"
-            )
-            java_bin.chmod(0o755)
-            env = os.environ.copy()
-            env["JAVA_HOME"] = str(java_home)
-            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(lock_dir)
+    def test_gradle_failure_never_consumes_previous_green_xml(self):
+        with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess([], 1)),
+              mock.patch.object(stack, "_capture_junit_result") as capture):
+            with self.assertRaisesRegex(stack.StackError, "exit 1"):
+                stack.run_test("j18-canonical")
+            capture.assert_not_called()
 
-            with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(lock_dir)}):
-                with stack._gradle_lock():
-                    unlocked_fd = os.open(lock_file, os.O_RDWR)
-                    try:
-                        env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(unlocked_fd)
-                        result = subprocess.run(
-                            [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
-                            env=env, pass_fds=(unlocked_fd,), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=10,
-                        )
-                    finally:
-                        os.close(unlocked_fd)
+    def test_gradle_install_uses_composite_shared_root_and_stops_on_failure(self):
+        with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_execute_gradle", side_effect=stack.StackError("failed")) as execute,
+              mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext())):
+            with self.assertRaisesRegex(stack.StackError, "Shared checkout"):
+                stack.run_gradle("install", stack.MEDIA_ROOT)
+            execute.assert_not_called()
+            with self.assertRaisesRegex(stack.StackError, "failed"):
+                stack.run_gradle("install", stack.MEDIA_ROOT.parent / "ghatana-shared")
+            self.assertEqual(1, execute.call_count)
+            self.assertIn(":shared-services:auth-gateway:installDist", execute.call_args.args[0])
 
-            self.assertNotEqual(0, result.returncode)
-            self.assertIn(b"not held or cannot be acquired", result.stderr)
-            self.assertFalse(launched.exists())
+    @unittest.skipUnless(sys.platform == "linux", "managed Linux worker")
+    def test_gradle_timeout_drains_detached_result_writer_before_returning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # A detached writer outlives its wrapper even after subprocess.run
+            # kills the wrapper on timeout. It must finish before we return.
+            writer = ("import pathlib,time; time.sleep(0.6); "
+                      "pathlib.Path('result').write_text('final')")
+            wrapper = ("import subprocess,sys,time; "
+                       f"subprocess.Popen([sys.executable,'-c',{writer!r}],start_new_session=True); "
+                       "time.sleep(30)")
+            with self.assertRaisesRegex(stack.StackError, "timed out"):
+                with stack._build_processes():
+                    stack._run([sys.executable, "-c", wrapper], cwd=pathlib.Path(tmp),
+                               timeout=0.3, capture=False)
+            self.assertEqual("final", (pathlib.Path(tmp) / "result").read_text())
 
     def test_selector_runner_uses_the_focused_runtime_integration_closure(self):
         command = stack._selector_gradle_command("j13")

@@ -53,7 +53,7 @@ export MEDIA_DEV_SOURCE_RIGHTS_TARGET_ALLOWLIST_FILE=/path/to/root-managed-test-
 export MEDIA_SOURCE_RIGHTS_IT_POSTGRES_PORT=25432
 export MEDIA_SOURCE_RIGHTS_IT_S3_PORT=24566
 export MEDIA_SOURCE_RIGHTS_IT_BUCKET=media-source-rights-it
-./gradlew :services:media:integration-tests:sourceRightsInstalledDistributionTest
+python3 deploy/local-dev/stack.py gradle source-rights-installed
 ```
 
 The allowlist and every path ancestor must already exist, be root-owned and non-writable by group/others, and bind exactly those values. The task fails before fixture execution if the allowlist path, ports, bucket, or packaged script is missing. It also fails if JUnit skips the fixture (including unavailable Docker or FFmpeg), so a skip cannot count as installed-command coverage. Choose unused fixed ports and an isolated test bucket; do not point this selector at an active or customer store.

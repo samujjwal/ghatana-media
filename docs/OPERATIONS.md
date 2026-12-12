@@ -52,7 +52,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
 | Redaction | MEDIA_SEMANTIC_REDACTION_PROVIDER_ID | Required when a request demands semantic de-identification |
 | Auth | MEDIA_API_KEY, bootstrap API-key settings, MEDIA_JWT_HMAC_SECRET_REFERENCE, MEDIA_JWT_ISSUER, MEDIA_JWT_AUDIENCE | Business routes require tenant/principal identity and permission; use typed secret references |
-| DEV_ONLY project timeline | MEDIA_DEV_IDENTITY_ENABLED, MEDIA_PROJECT_TIMELINE_DEV_ENABLED, MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL, MEDIA_PROJECT_TIMELINE_SCHEMA, MEDIA_PROJECT_TIMELINE_POSTGRES_USER, MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE | Both flags must be true, profile exactly `dev`, loopback PostgreSQL only, isolated `media_dev_*` schema; applies only the local project migration |
+| DEV_ONLY project timeline | MEDIA_OIDC_REQUIRED, MEDIA_DEV_IDENTITY_ENABLED, MEDIA_PROJECT_TIMELINE_DEV_ENABLED, MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL, MEDIA_PROJECT_TIMELINE_SCHEMA, MEDIA_PROJECT_TIMELINE_POSTGRES_USER, MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE | Enable timeline and exactly one authentication mode, profile exactly `dev`, loopback PostgreSQL only, isolated `media_dev_*` schema; applies only the local project migration |
 
 Production-like profiles (staging, production, prod, sovereign, integration,
 and e2e) forbid local stores/providers and require selected durable stores,
@@ -138,7 +138,9 @@ active job/stream state and leases; it is not restart-durable.
 
 The optional project lane is independent of the canonical route manifest. To
 enable it, set `MEDIA_RUNTIME_ENABLED=true`, `MEDIA_RUNTIME_ENVIRONMENT=dev`,
-`MEDIA_DEV_IDENTITY_ENABLED=true`, and `MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true`.
+and `MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true`. On the persistent owner target
+use `MEDIA_OIDC_REQUIRED=true`, `MEDIA_DEV_IDENTITY_ENABLED=false` and
+`MEDIA_RIGHTS_DEV_ENABLED=true`. Sign in with [PKCE](../deploy/local-dev/README.md#local-owner-sign-in-with-pkce).
 Supply `MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL` with a loopback PostgreSQL
 URL, a `MEDIA_PROJECT_TIMELINE_SCHEMA` beginning with `media_dev_`, a database
 user, and a `MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE` such as
@@ -146,7 +148,8 @@ user, and a `MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE` such as
 that named schema. It does not run the project migration from production-like
 runtime composition.
 
-Mint a short-lived token with only the needed local permissions, for example:
+Only for a separate disposable preview with `MEDIA_DEV_IDENTITY_ENABLED=true`
+and `MEDIA_OIDC_REQUIRED=false`, mint a short-lived local token:
 
     node scripts/media-dev-identity-token.mjs --tenant local-tenant --subject local-owner \
       --permission media:project:dev:read --permission media:project:dev:create \
@@ -455,7 +458,7 @@ identity do not create source-owner rights or consent.
 
 ### First authorized nonhuman creative batch
 
-Use the selected packs in [ENGINEERING-DECISIONS.md](development/ENGINEERING-DECISIONS.md) and the existing [persistent local DEV stack](../deploy/local-dev/README.md). The current target is reported READY/CORE_EXECUTION. Do not recreate it, search for new assets, or treat FULL_PRODUCT=false as a blanket denial. That flag includes native lifecycle store/policy/workspace readiness; direct producer authorization is independently resolved.
+Use the selected packs in [ENGINEERING-DECISIONS.md](development/ENGINEERING-DECISIONS.md) and the existing [persistent local DEV stack](../deploy/local-dev/README.md). Verify CORE_EXECUTION readiness on the running target. Do not recreate it or treat FULL_PRODUCT=false as a blanket denial. That flag includes native lifecycle store/policy/workspace readiness; direct producer authorization is independently resolved.
 
 **First J07 owner session:**
 
