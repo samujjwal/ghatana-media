@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 
 const timestamp = '2026-11-29T12:00:00.000Z';
@@ -7,6 +8,18 @@ globalThis.fetch = async (input, init = {}) => {
   const authorization = headers.get('authorization') ?? '';
   let claims = {};
   try { claims = JSON.parse(Buffer.from(authorization.slice('Bearer '.length).split('.')[1], 'base64url').toString('utf8')); } catch {}
+  // OIDC validation here is claim-shape-only; this fixture does not verify JWT signatures.
+  const oidcConfigured = typeof process.env.MEDIA_OIDC_ISSUER === 'string';
+  const oidcIdentityValid = oidcConfigured
+    && claims.iss === process.env.MEDIA_OIDC_ISSUER
+    && (typeof claims.aud === 'string' ? claims.aud === process.env.MEDIA_OIDC_AUDIENCE
+      : Array.isArray(claims.aud) && claims.aud.includes(process.env.MEDIA_OIDC_AUDIENCE))
+    && claims.tenant_id === headers.get('x-tenant-id')
+    && typeof claims.sub === 'string'
+    && `oidc:${createHash('sha256').update(process.env.MEDIA_OIDC_ISSUER).digest('hex').slice(0, 24)}:${claims.sub}`
+      === headers.get('x-principal-id')
+    && Number.isSafeInteger(claims.exp) && claims.exp >= Math.floor(Date.now() / 1_000)
+    && Array.isArray(claims.permissions) && claims.permissions.includes('media:artifact:read');
   const request = {
     method: init.method ?? 'GET', path: url.pathname, search: url.search,
     tenant: headers.get('x-tenant-id'), principal: headers.get('x-principal-id'),
@@ -15,13 +28,14 @@ globalThis.fetch = async (input, init = {}) => {
       && claims.aud === 'ghatana-media-dev' && claims.tenant_id === headers.get('x-tenant-id')
       && claims.sub === headers.get('x-principal-id')
       && Array.isArray(claims.permissions) && claims.permissions.includes('media:artifact:read'),
+    ...(oidcConfigured ? { oidcIdentityValid } : {}),
   };
   const logPath = process.env.CLI_ARTIFACT_GET_LOG;
   if (logPath) appendFileSync(logPath, `${JSON.stringify(request)}\n`);
   const json = (body, status = 200) => new Response(JSON.stringify(body), {
     status, headers: { 'content-type': 'application/json' },
   });
-  if (!request.devOnlyIdentityValid) {
+  if (!request.devOnlyIdentityValid && !oidcIdentityValid) {
     return json({ error: { code: 'ACCESS_DENIED', message: 'artifact read denied', retryable: false },
       meta: { correlationId: 'fixture-correlation' } }, 403);
   }

@@ -62,6 +62,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class MediaDevSpeechRuntime {
     public static final String SCHEMA = "media.dev.speech-output.v1";
+    static final String SCHEMA_FIELD = "speechSchema";
     public static final String KIND_TRANSCRIPT = "LOCAL_STT_TRANSCRIPT";
     public static final String KIND_CAPTIONS = "LOCAL_STT_WEBVTT_UNREVIEWED";
     public static final String KIND_SYNTHESIS = "LOCAL_TTS_AUDIO";
@@ -818,7 +819,7 @@ public final class MediaDevSpeechRuntime {
         }
 
         Map<String, Object> shared = new LinkedHashMap<>();
-        shared.put("speechSchema", SCHEMA);
+        shared.put(SCHEMA_FIELD, SCHEMA);
         shared.put("scope", "DEV_ONLY");
         shared.put("requestId", request.requestId());
         shared.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + LocalWhisperCppSttProvider.MODEL_KEY);
@@ -999,7 +1000,7 @@ public final class MediaDevSpeechRuntime {
                         "the local model changed during synthesis; the output was discarded");
             }
             Map<String, Object> lineage = new LinkedHashMap<>();
-            lineage.put("speechSchema", SCHEMA);
+            lineage.put(SCHEMA_FIELD, SCHEMA);
             lineage.put("scope", "DEV_ONLY");
             lineage.put("kind", KIND_SYNTHESIS);
             lineage.put("requestId", request.requestId());
@@ -1191,7 +1192,7 @@ public final class MediaDevSpeechRuntime {
     /** Reopens a registered speech output for its owner; anything else is absent. */
     public Optional<SpeechOutput> reopen(String tenantId, String principalId, String artifactId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(artifact -> SCHEMA.equals(artifact.metadata().get("speechSchema")))
+                .filter(MediaDevSpeechRuntime::hasValidSpeechOutputLineage)
                 .map(artifact -> {
                     Map<String, Object> lineage = new LinkedHashMap<>();
                     for (String key : LINEAGE_KEYS) {
@@ -1199,6 +1200,91 @@ public final class MediaDevSpeechRuntime {
                     }
                     return new SpeechOutput(artifact, lineage, true);
                 });
+    }
+
+    private static boolean hasValidSpeechOutputLineage(MediaArtifact artifact) {
+        Map<String, Object> metadata = artifact.metadata();
+        if (!SCHEMA.equals(metadata.get(SCHEMA_FIELD)) || !"DEV_ONLY".equals(metadata.get("scope"))
+                || !isRequestId(metadata.get("requestId")) || !isNonBlank(metadata.get("engine"))
+                || !hasModelReference(metadata.get("model")) || !hasRuntimeReference(metadata.get("runtime"))) {
+            return false;
+        }
+        Object kind = metadata.get("kind");
+        if (KIND_SYNTHESIS.equals(kind)) return isValidSynthesisLineage(artifact, metadata);
+        if (KIND_TRANSCRIPT.equals(kind)) {
+            return "application/json".equals(artifact.contentType())
+                    && hasSourceReference(metadata.get("source"))
+                    && isNonBlank(metadata.get("language"));
+        }
+        if (KIND_CAPTIONS.equals(kind)) {
+            return "text/vtt".equals(artifact.contentType())
+                    && hasSourceReference(metadata.get("source"))
+                    && isNonBlank(metadata.get("language"))
+                    && isNonBlank(metadata.get("transcriptArtifactId"));
+        }
+        return false;
+    }
+
+    private static boolean isValidSynthesisLineage(MediaArtifact artifact, Map<String, Object> metadata) {
+        if (!"audio/wav".equals(artifact.contentType()) || !isNonBlank(metadata.get("voice"))
+                || !isNonBlank(metadata.get("locale")) || !isSha256(metadata.get("inputTextSha256"))) {
+            return false;
+        }
+        Object rate = metadata.get("speakingRate");
+        Object chars = metadata.get("inputTextChars");
+        Object audioObject = metadata.get("audio");
+        if (!(rate instanceof Number speakingRate) || !Double.isFinite(speakingRate.doubleValue())
+                || speakingRate.doubleValue() < 0.5 || speakingRate.doubleValue() > 2.0
+                || !(chars instanceof Number inputTextChars) || !Double.isFinite(inputTextChars.doubleValue())
+                || inputTextChars.doubleValue() < 1
+                || inputTextChars.doubleValue() != Math.rint(inputTextChars.doubleValue())
+                || !(audioObject instanceof Map<?, ?> audio)) {
+            return false;
+        }
+        return isNumber(audio.get("sampleRate"), 24_000)
+                && isNumber(audio.get("channels"), 1)
+                && isNumber(audio.get("bitsPerSample"), 16)
+                && audio.get("durationMillis") instanceof Number duration
+                && Double.isFinite(duration.doubleValue()) && duration.doubleValue() > 0
+                && "NOT_SUPPORTED".equals(audio.get("voiceCloning"));
+    }
+
+    private static boolean hasModelReference(Object value) {
+        return value instanceof Map<?, ?> model && isNonBlank(model.get("modelId"))
+                && isNonBlank(model.get("revision")) && isSha256(model.get("weightsSha256"))
+                && isSha256(model.get("manifestSha256")) && isNonBlank(model.get("licenseSpdx"))
+                && isNonBlank(model.get("ownerDecisionDate"));
+    }
+
+    private static boolean hasRuntimeReference(Object value) {
+        if (!(value instanceof Map<?, ?> runtime)) return false;
+        // The pin itself and its revision are optional in the manifest; a present pin still needs name and version.
+        Object revision = runtime.get("revision");
+        return runtime.isEmpty() || isNonBlank(runtime.get("name")) && isNonBlank(runtime.get("version"))
+                && (revision == null || revision instanceof String);
+    }
+
+    private static boolean hasSourceReference(Object value) {
+        return value instanceof Map<?, ?> source && isNonBlank(source.get("artifactId"))
+                && isNonBlank(source.get("artifactVersionId")) && isSha256(source.get("sha256"))
+                && isNonBlank(source.get("contentType"));
+    }
+
+    private static boolean isRequestId(Object value) {
+        return value instanceof String id && id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    }
+
+    private static boolean isNonBlank(Object value) {
+        return value instanceof String text && !text.isBlank();
+    }
+
+    private static boolean isSha256(Object value) {
+        return value instanceof String digest && digest.matches("[0-9a-f]{64}");
+    }
+
+    private static boolean isNumber(Object value, double expected) {
+        return value instanceof Number number && Double.isFinite(number.doubleValue())
+                && number.doubleValue() == expected;
     }
 
     private static String safeName(String value) {

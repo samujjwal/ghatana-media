@@ -8,9 +8,9 @@ The module does not establish that the reviewed artifact is approved. `ACCEPT` i
 
 ## Non-goals and consumers
 
-The current consumer is a host that supplies an authenticated `Actor`, an owner-issued `ReviewCaseRef`, an `AuthorizationPort`, a `ReviewStore`, and a `TextSanitizer`. This source-compatible development slice is not wired into the Media runtime or review UI.
+The engine is consumed by Media's DEV_ONLY host composition, `MediaDevReviewRuntime`. When `MEDIA_DEV_REVIEW_ENABLED=true` and the DEV_ONLY project timeline is enabled, `MediaLauncher` composes it over the PostgreSQL DEV review store and exposes `MediaDevReviewRoutes`. Studio's project timeline workspace mounts `DevProjectOutputsPanel` and `DevReviewSection` as the review UI.
 
-It does not create review cases or reviewer roles, authenticate users, decide approval, mutate rights, bind review append atomically to a project-head edit, or qualify a durable provider. `InMemoryReviewStore` is a deterministic process-local fixture/adapter and is not durable or multi-host storage.
+This wiring is DEV_ONLY. It does not establish trusted reviewer authority, owner-backed cases and rights on the target, or a genuine `HUMAN_REVIEW_APPROVAL`; a review statement or receipt does not authorize delivery or publication. The engine itself does not create reviewer roles, authenticate users, decide approval, or mutate rights. Project-backed append and canonical-head compare-and-set are supplied by the DEV_ONLY PostgreSQL host/store, not by the engine alone. `InMemoryReviewStore` remains a process-local fixture and is not durable or multi-host storage.
 
 ## Boundary, API, and configuration
 
@@ -28,7 +28,7 @@ No environment configuration or network endpoint is owned here. A production hos
 
 Required local behavior: exact immutable-version binding; role/authority-version CAS; review-case revision CAS; exact request replay; no new decision on stale material; redacted bounded disclosure; authorization recheck after storage readback; and typed fail-closed errors. These behaviors are implemented in the local engine/store contracts and focused tests.
 
-Current gaps remain outside this local module slice: authentic owner-issued case and reviewer authority, atomic CAS shared with canonical project revision, hosted runtime/UI wiring, durable PostgreSQL replay/restart evidence in this task’s focused verification, and an independent current `HUMAN_REVIEW_APPROVAL` observation. Keep `media.dev.versioned-review-and-approval` OPEN until its owner boundaries and integration acceptance are satisfied.
+The DEV_ONLY PostgreSQL host binds project-backed decisions to the canonical project head, and the launcher routes and Studio UI are wired. The `PostgresqlReviewStoreTest.projectBackedDecisionSerializesWithCanonicalProjectHeadCas` Testcontainers regression passed on 2026-12-11, confirming append serialization against canonical project-head advancement and refusal of a later stale append. Remaining gaps are target-provisioned owner cases and rights, trusted reviewer authority, genuine independent human approval, and current hosted acceptance. Keep `media.dev.versioned-review-and-approval` OPEN until those owner boundaries and acceptance evidence are satisfied.
 
 Improvement backlog: none added by this local repair. Do not implement approval mutation or invent a substitute approval schema here.
 
@@ -93,10 +93,11 @@ version and expected next case revision. Readback rejects cross-tenant/case/vers
 contiguous append revisions before disclosing the sanitized snapshot.
 
 `InMemoryReviewStore` is process-local and accepts only externally supplied case references. It does
-not mint owner review cases and is not a canonical, durable, or multi-host writer. The module is not
-wired into Media runtime, UI, a rights authority, an owner receipt service, or a production review
-workflow. The task remains in progress until those integrations and the authentic owner boundary are
-available.
+not mint owner review cases and is not a canonical, durable, or multi-host writer. The DEV_ONLY host
+composition supplies PostgreSQL persistence, launcher routes, and Studio review UI, but does not
+provide trusted reviewer authority, target-provisioned owner cases or rights, genuine owner approval
+evidence, or a production review workflow. The task remains in progress until the genuine owner boundary
+and required acceptance are available.
 
 Source references: `.product-experience/pdp-3-product-experience/journey-contracts/review-exact-version-and-recheck-changes.yaml`;
 `.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.record-version-review-decision`;

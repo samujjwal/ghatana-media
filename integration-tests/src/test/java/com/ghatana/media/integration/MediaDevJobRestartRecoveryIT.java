@@ -626,14 +626,35 @@ class MediaDevJobRestartRecoveryIT {
 
     @Test
     void killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem() throws Exception {
-        Fixture f = fixture(true, true);
+        Fixture f = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
+        Path authWorkDirectory = null;
         Process launcher = null;
         Process browser = null;
+        List<String> ownerPermissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:read",
+                "media:event:read", "media:event:checkpoint");
         try {
+            String authRun = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-job-restart-" + authRun;
+            String subject = "owner-job-restart-" + authRun;
+            authWorkDirectory = Files.createTempDirectory("media-job-restart-shared-auth-");
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, authWorkDirectory, authRun, tenant, subject,
+                    java.util.Set.of(Operation.FEED_READ.membershipScope(),
+                            Operation.CHECKPOINT_READ.membershipScope(), Operation.CHECKPOINT_ACK.membershipScope(),
+                            Operation.PROJECTION_APPLY.membershipScope()));
+            f = fixture(true, true, false, tenant, auth.principal());
+            auth.configure(f.environment);
+            installWorkspaceLifecyclePolicy(f, auth.workspace());
+
             launcher = start(f, true);
-            String owner = token(f.tenant, f.principal);
-            String otherTenantToken = token("tenant-other-" + f.run, f.principal);
-            String otherPrincipalToken = token(f.tenant, "principal-other-" + f.run);
+            String owner = auth.token(ownerPermissions, 840);
+            auth.assertExactSubmitScope(owner);
+            auth.selectWorkspaceContext(f.port, owner);
+            String otherTenantToken = auth.tokenForTenant(
+                    "tenant-other-" + f.run, auth.subject(), List.of("media:job:read"), 840);
+            String otherPrincipalToken = auth.tokenForTenant(
+                    f.tenant, "principal-other-" + f.run, List.of("media:job:read"), 840);
 
             Source a = upload(f, owner, 1), b = upload(f, owner, 2), c = upload(f, owner, 3),
                     d = upload(f, owner, 4), e = upload(f, owner, 5), refused = upload(f, owner, 6);
@@ -656,7 +677,8 @@ class MediaDevJobRestartRecoveryIT {
             unadmitted.put("canonicalTargetOperationRef", "media.operation.capability.media-deliver-transcode");
             unadmitted.put("canonicalTargetOperationVersion", 1);
             HttpResponse<String> unadmittedResponse = http(f, f.tenant, owner, "POST", "/api/v1/jobs", unadmitted.toString());
-            assertThat(unadmittedResponse.statusCode()).as(unadmittedResponse.body()).isEqualTo(400);
+            assertThat(unadmittedResponse.statusCode()).as(unadmittedResponse.body()).isEqualTo(422);
+            assertThat(unadmittedResponse.body()).contains("MEDIA_CAPABILITY_NOT_ADMITTED");
             assertThat(jobCountByRequest(f, unadmittedRequest)).isZero();
 
             try (Stream<Path> spooled = Files.list(f.spool)) {
@@ -725,10 +747,11 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(replayCancelE.path("job").path("status").asString()).isEqualTo("COMPLETED");
 
             // The Explorer page starts watching job C (committed output, process about to die) in real Chromium.
-            browser = startBrowser(f);
+            owner = auth.token(ownerPermissions, 840);
+            browser = startBrowser(f, auth.issuer());
             JsonNode ready = readBrowser(browser);
             assertThat(ready.path("ok").asBoolean()).as(ready.toString()).isTrue();
-            browserCommand(browser, Map.of("cmd", "connect", "token", token(f.tenant, f.principal)));
+            browserCommand(browser, Map.of("cmd", "connect", "token", owner));
             browserCommand(browser, Map.of("cmd", "watch", "jobId", idC));
             browserCommand(browser, Map.of("cmd", "expectObservation", "text", "RUNNING", "timeoutMs", 20000));
 
@@ -748,7 +771,7 @@ class MediaDevJobRestartRecoveryIT {
             clearGate(f);
 
             launcher = start(f, true);
-            owner = token(f.tenant, f.principal);
+            owner = auth.token(ownerPermissions, 840);
             browserCommand(browser, Map.of("cmd", "expectObservation", "text", "reachable again", "timeoutMs", 30000));
             // Restart readback is exact and idempotent while the dead owner's lease is still live: the job stays RUNNING.
             for (String id : List.of(idA, idB, idC)) {
@@ -841,7 +864,9 @@ class MediaDevJobRestartRecoveryIT {
 
             // A different tenant sees nothing: the page reports an unknown status and shows no job detail.
             browserCommand(browser, Map.of("cmd", "disconnect"));
-            browserCommand(browser, Map.of("cmd", "connect", "token", token("tenant-other-" + f.run, f.principal)));
+            browserCommand(browser, Map.of("cmd", "connect", "token", auth.tokenForTenant(
+                    "tenant-other-" + f.run, auth.subject(),
+                    List.of("media:project:dev:read", "media:job:read"), 840)));
             browserCommand(browser, Map.of("cmd", "watch", "jobId", idC));
             browserCommand(browser, Map.of("cmd", "expectWatchState", "state", "unknown"));
             JsonNode foreignView = browserCommand(browser, Map.of("cmd", "snapshot"));
@@ -853,28 +878,50 @@ class MediaDevJobRestartRecoveryIT {
             browser = null;
 
             // A clean restart reads every job back byte-identically.
-            owner = token(f.tenant, f.principal);
+            owner = auth.token(ownerPermissions, 840);
             Map<String, JsonNode> before = new LinkedHashMap<>();
             for (String id : List.of(idA, idB, idC, idD, idE)) before.put(id, get(f, owner, id));
             stop(launcher);
             launcher = start(f, true);
-            owner = token(f.tenant, f.principal);
+            owner = auth.token(ownerPermissions, 840);
             for (var entry : before.entrySet()) {
                 assertThat(get(f, owner, entry.getKey())).isEqualTo(entry.getValue());
             }
             assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
-            String peer = token(f.tenant, f.principal + "-peer");
+            String peer = auth.tokenForTenant(
+                    f.tenant, auth.subject() + "-peer", List.of("media:job:read"), 840);
             for (String hiddenId : List.of(idC, idE)) {
                 HttpResponse<String> hidden = http(f, f.tenant, peer, "GET", "/api/v1/jobs/" + hiddenId, null);
                 assertThat(hidden.statusCode()).isEqualTo(404);
                 assertThat(hidden.body()).doesNotContain(hiddenId, outShaBeforeKill, "outputVersionRefs");
             }
             assertThat(jobEventCount(f, idC, "media.job.completed")).isZero();
-            consumeAcceptedLifecycleEventAfterRestart(f, idC);
+            consumeAcceptedLifecycleEventAfterRestart(f, idC, owner);
         } finally {
-            if (browser != null) browser.destroyForcibly();
-            if (launcher != null) { launcher.destroyForcibly(); }
-            cleanup(f);
+            if (browser != null) {
+                try { browser.getOutputStream().close(); } catch (IOException ignored) { }
+                if (!browser.waitFor(30, TimeUnit.SECONDS)) {
+                    browser.destroy();
+                    if (!browser.waitFor(10, TimeUnit.SECONDS)) {
+                        browser.destroyForcibly();
+                        browser.waitFor(10, TimeUnit.SECONDS);
+                    }
+                }
+            }
+            if (launcher != null) {
+                launcher.destroyForcibly();
+                launcher.waitFor(10, TimeUnit.SECONDS);
+            }
+            try {
+                if (auth != null) auth.close();
+            } finally {
+                if (f != null) cleanup(f);
+                if (authWorkDirectory != null) {
+                    try (Stream<Path> paths = Files.walk(authWorkDirectory)) {
+                        paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+                    } catch (IOException ignored) { }
+                }
+            }
         }
     }
 
@@ -2543,7 +2590,10 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static void consumeAcceptedLifecycleEventAfterRestart(Fixture f, String jobId) throws Exception {
-        String owner = lifecycleToken(f.tenant, f.principal);
+        consumeAcceptedLifecycleEventAfterRestart(f, jobId, lifecycleToken(f.tenant, f.principal));
+    }
+
+    private static void consumeAcceptedLifecycleEventAfterRestart(Fixture f, String jobId, String owner) throws Exception {
         String projectionWorkspaceId = workspaceIdForJob(f, jobId);
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
                 f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
@@ -3547,10 +3597,11 @@ class MediaDevJobRestartRecoveryIT {
         return -1;
     }
 
-    private static Process startBrowser(Fixture f) throws Exception {
+    private static Process startBrowser(Fixture f, String oidcIssuer) throws Exception {
         ProcessBuilder builder = new ProcessBuilder("node", "apps/media-experience-explorer/test/dev-job-restart-live-browser.mjs");
         builder.directory(repoRoot().toFile());
         builder.environment().put("MEDIA_DEV_JOB_RESTART_BROWSER_HOST_PORT", Integer.toString(f.port));
+        builder.environment().put("MEDIA_DEV_JOB_RESTART_BROWSER_OIDC_ISSUER", oidcIssuer);
         builder.redirectError(ProcessBuilder.Redirect.appendTo(f.log.toFile()));
         return builder.start();
     }

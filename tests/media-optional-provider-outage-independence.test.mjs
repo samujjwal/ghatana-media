@@ -18,8 +18,8 @@ const policy = {
   providerRef: FAKE_DI.providerRef, providerVersion: FAKE_DI.providerVersion, modelRef: FAKE_DI.modelRef, modelVersion: FAKE_DI.modelVersion,
   acceptedMediaTypes: ['image/png'], acceptedLanguages: ['en-US'], timeoutMs: 1500, workerLimits: { maxPages: 1 },
 };
-const frame = { sourceArtifactId: 'artifact-1', sourceVersion: 'v1', frameId: 'f-1', timestampUs: 1, mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]), languageHint: 'en-US' };
-const content = Buffer.from('unrelated upload bytes');
+const frame = { sourceArtifactId: 'artifact-1', sourceVersion: 'v1', frameId: 'f-1', timestampUs: 1, frameWidth: 640, frameHeight: 480, roi: { x: 0, y: 0, width: 640, height: 480 }, mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]), languageHint: 'en-US' };
+const content = Buffer.from('%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const clock = () => new Date('2025-11-12T12:00:00Z');
 

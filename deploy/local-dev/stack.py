@@ -170,13 +170,13 @@ def _load_json(path: pathlib.Path) -> dict:
 
 def _run(args: list[str], *, cwd: pathlib.Path | None = None, env: dict | None = None,
          input_bytes: bytes | None = None, timeout: int = 120, check: bool = True,
-         capture: bool = True) -> subprocess.CompletedProcess:
+         capture: bool = True, pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
     try:
         result = subprocess.run(
             args, cwd=cwd, env=env, input=input_bytes,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
-            timeout=timeout, check=False,
+            timeout=timeout, check=False, pass_fds=pass_fds,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StackError(f"command unavailable or timed out: {pathlib.Path(args[0]).name}") from exc
@@ -1923,14 +1923,23 @@ def owner_target(
 
 @contextlib.contextmanager
 def _gradle_lock() -> object:
-    configured_lock_dir = os.environ.get("GHATANA_MEDIA_GRADLE_LOCK_DIR", "").strip()
-    lock_dir = (pathlib.Path(configured_lock_dir).expanduser() if configured_lock_dir
-                else pathlib.Path.home() / ".cache/ghatana-media")
+    lock_dir = _gradle_lock_directory()
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = lock_dir / "integration-tests.lock"
     with lock_path.open("a") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-        yield
+        yield stream.fileno()
+
+
+def _gradle_lock_directory() -> pathlib.Path:
+    configured_lock_dir = os.environ.get("GHATANA_MEDIA_GRADLE_LOCK_DIR", "").strip()
+    if configured_lock_dir:
+        lock_dir = pathlib.Path(configured_lock_dir)
+        if not lock_dir.is_absolute():
+            raise StackError("GHATANA_MEDIA_GRADLE_LOCK_DIR must be an absolute path")
+    else:
+        lock_dir = pathlib.Path.home() / ".cache/ghatana-media"
+    return lock_dir.resolve()
 
 
 def _is_jdk27(version_text: str) -> bool:
@@ -1957,6 +1966,108 @@ def _selector_report_path(selector: str) -> pathlib.Path:
         raise StackError("test selector is not in the local runner allowlist")
     # Gradle writes one XML report per test class, even when --tests selects one method.
     return MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+
+
+def _report_signature(path: pathlib.Path) -> tuple[int, int, int, int] | None:
+    try:
+        result = path.stat()
+    except FileNotFoundError:
+        return None
+    return (result.st_dev, result.st_ino, result.st_size, result.st_mtime_ns)
+
+
+def _validate_junit_result(xml_bytes: bytes, selector: str) -> tuple[int, int, int, int]:
+    """Validate the exact class/method selected by the local runner."""
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise StackError("focused JUnit result is unreadable") from exc
+    if root.tag not in ("testsuite", "testsuites"):
+        raise StackError("focused JUnit result has an unexpected XML root")
+
+    expected_class = TEST_SELECTORS[selector]
+    expected_method = TEST_SELECTOR_METHODS.get(selector)
+    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+    if not suites or any(suite.find("testsuite") is not None for suite in suites):
+        raise StackError("focused JUnit result has an invalid suite structure")
+    cases = [case for suite in suites for case in suite.findall("testcase")]
+    if not cases:
+        raise StackError("focused JUnit result contains no test cases")
+
+    selected = []
+    for case in cases:
+        class_name = case.attrib.get("classname")
+        if class_name != expected_class:
+            raise StackError("focused JUnit result contains an unrelated test class")
+        if expected_method is not None:
+            # Gradle's JUnit XML commonly appends () to the Java method name.
+            method_name = case.attrib.get("name", "").removesuffix("()")
+            if method_name != expected_method:
+                raise StackError("focused JUnit result does not match the selected test method")
+        selected.append(case)
+
+    failures = sum(len(case.findall("failure")) for case in selected)
+    errors = sum(len(case.findall("error")) for case in selected)
+    skipped = sum(len(case.findall("skipped")) for case in selected)
+    suite_counts = (len(selected), skipped, failures, errors)
+    for suite in suites:
+        direct_cases = suite.findall("testcase")
+        direct_failures = sum(len(case.findall("failure")) for case in direct_cases)
+        direct_errors = sum(len(case.findall("error")) for case in direct_cases)
+        direct_skipped = sum(len(case.findall("skipped")) for case in direct_cases)
+        try:
+            declared = tuple(int(suite.attrib.get(name, "0")) for name in ("tests", "skipped", "failures", "errors"))
+        except ValueError as exc:
+            raise StackError("focused JUnit suite summary is invalid") from exc
+        actual = (len(direct_cases), direct_skipped, direct_failures, direct_errors)
+        if declared != actual:
+            raise StackError("focused JUnit suite summary does not match its test cases")
+    if root.tag == "testsuites" and any(name in root.attrib for name in ("tests", "skipped", "failures", "errors")):
+        try:
+            declared = tuple(int(root.attrib.get(name, "0")) for name in ("tests", "skipped", "failures", "errors"))
+        except ValueError as exc:
+            raise StackError("focused JUnit root summary is invalid") from exc
+        if declared != suite_counts:
+            raise StackError("focused JUnit root summary does not match its test cases")
+    if skipped or failures or errors:
+        raise StackError(
+            f"focused JUnit result is not clean (tests={len(selected)}, skipped={skipped}, "
+            f"failures={failures}, errors={errors})"
+        )
+    return (len(selected), skipped, failures, errors)
+
+
+def _capture_junit_result(path: pathlib.Path, selector: str) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    try:
+        with path.open("rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            xml_bytes = stream.read()
+            after_read = os.fstat(stream.fileno())
+    except OSError as exc:
+        raise StackError(f"focused Gradle selector {selector} produced no readable JUnit XML result") from exc
+    signature = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
+    final_signature = (after_read.st_dev, after_read.st_ino, after_read.st_size, after_read.st_mtime_ns)
+    if signature != final_signature:
+        raise StackError("focused JUnit result changed while it was being captured")
+    counts = _validate_junit_result(xml_bytes, selector)
+    return signature, counts
+
+
+def _validate_junit_freshness(
+    before: tuple[int, int, int, int] | None,
+    after: tuple[int, int, int, int],
+    started_ns: int,
+    *,
+    reused: bool,
+) -> None:
+    # Gradle may legitimately retain a report for an UP-TO-DATE task. Otherwise,
+    # require an output produced during this invocation, not a leftover report.
+    if reused:
+        return
+    if before is not None and before == after:
+        raise StackError("focused Gradle selector did not replace its stale JUnit result")
+    if after[3] < started_ns:
+        raise StackError("focused Gradle selector produced a stale JUnit result")
 
 
 def _configure_render_tool_environment(env: dict[str, str]) -> None:
@@ -2009,35 +2120,27 @@ def run_test(selector: str) -> None:
     if java is None:
         raise StackError("JDK 27 is required for the exact offline integration selectors")
     env = os.environ.copy()
+    env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(_gradle_lock_directory())
     env["JAVA_HOME"] = str(java)
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
     _configure_render_tool_environment(env)
     gradle = _selector_gradle_command(selector)
     report = _selector_report_path(selector)
-    with _gradle_lock():
-        result = _run(gradle, cwd=MEDIA_ROOT, env=env, timeout=7200, capture=True, check=False)
-    if result.returncode != 0:
-        raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
-    if not report.is_file():
-        raise StackError(f"focused Gradle selector {selector} produced no JUnit XML result")
-    try:
-        root = ET.parse(report).getroot()
-    except (ET.ParseError, OSError) as exc:
-        raise StackError("focused JUnit result is unreadable") from exc
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    tests = skipped = failures = errors = 0
-    for suite in suites:
-        if suite.attrib.get("name") not in (None, TEST_SELECTORS[selector]):
-            continue
-        tests += int(suite.attrib.get("tests", "0"))
-        skipped += int(suite.attrib.get("skipped", "0"))
-        failures += int(suite.attrib.get("failures", "0"))
-        errors += int(suite.attrib.get("errors", "0"))
-    if tests < 1 or skipped or failures or errors:
-        raise StackError(f"focused JUnit result is not clean (tests={tests}, skipped={skipped}, failures={failures}, errors={errors})")
-    task_output = (result.stdout + result.stderr).decode(errors="replace")
-    outcome = "reused compatible Gradle result" if re.search(
-        r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) else "executed"
+    with _gradle_lock() as lock_fd:
+        env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(lock_fd)
+        previous_report = _report_signature(report)
+        started_ns = time.time_ns()
+        result = _run(gradle, cwd=MEDIA_ROOT, env=env, timeout=7200, capture=True,
+                      check=False, pass_fds=(lock_fd,))
+        if result.returncode != 0:
+            raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
+        task_output = (result.stdout + result.stderr).decode(errors="replace")
+        reused = re.search(
+            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+        signature, counts = _capture_junit_result(report, selector)
+        _validate_junit_freshness(previous_report, signature, started_ns, reused=reused)
+    tests, skipped, failures, errors = counts
+    outcome = "reused compatible Gradle result" if reused else "executed"
     print(f"Selector {selector}: {outcome}; JUnit tests={tests}, skipped=0, failures=0, errors=0.")
 
 

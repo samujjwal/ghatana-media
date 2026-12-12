@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevStoryboardSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
@@ -48,7 +49,7 @@ class MediaDevStoryboardFaultIT {
     }
 
     @Test
-    void refusesNarrationSubstitutionInTheGeneratedTimelineAndPreservesTheOriginalReceipt() throws Exception {
+    void refusesNarrationTimelineSubstitutionWithoutSourceUseGrantAndPreservesOriginalReceipt() throws Exception {
         try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             String video = host.upload("storyboard.mp4", "video/mp4", media.videoA());
@@ -68,7 +69,11 @@ class MediaDevStoryboardFaultIT {
             assertThat(lineage.path("annotations").path("narration").get(0).path("artifactId").asString())
                     .isEqualTo(original);
 
-            edit(host, lineage.path("projectId").asString(), lineage.path("revisionId").asString(), List.of(
+            String projectId = lineage.path("projectId").asString();
+            String revisionId = lineage.path("revisionId").asString();
+            HttpResponse<String> refusedTimelineEdit = host.owner("POST", "/dev/v1/projects/" + projectId
+                    + "/timelines/timeline-main/edits", Map.of("expectedHeadRevisionId", revisionId,
+                    "requestId", "narration-substitution-" + host.run, "edits", List.of(
                     Map.of("type", "putClip", "clip", Map.of(
                             "clipId", "nar-scene-main", "sceneId", "scene-main", "trackId", "n-scene-main",
                             "source", ref(host, alternate),
@@ -78,11 +83,11 @@ class MediaDevStoryboardFaultIT {
                                     "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
                             "storyStart", time(0, "STORY"),
                             "storyDuration", Map.of("ticks", "36000", "rateNumerator", "48000",
-                                    "rateDenominator", "1", "clock", "STORY")))));
-
-            HttpResponse<String> refused = host.owner("POST", path, render("fresh-render", 1));
-            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
-            assertThat(code(refused)).isEqualTo("STORYBOARD_PLACEMENT_CONFLICT");
+                                    "rateDenominator", "1", "clock", "STORY"))))));
+            assertThat(refusedTimelineEdit.statusCode()).as(refusedTimelineEdit.body()).isEqualTo(503);
+            assertThat(code(refusedTimelineEdit)).isEqualTo("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            assertThat(host.ownerGet("/dev/v1/projects/" + projectId, 200)
+                    .path("currentRevision").path("revisionId").asString()).isEqualTo(revisionId);
             JsonNode replay = host.ownerPost(path, render("original-render", 1), 200);
             assertThat(replay.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
             assertThat(storyboardRenderRows(host, "narration-binding", 1)).isEqualTo(1);
@@ -294,6 +299,38 @@ class MediaDevStoryboardFaultIT {
             HttpResponse<String> refused = host.owner("POST", BASE + "/m1/renders", render("m-r", 1));
             assertThat(refused.statusCode()).isEqualTo(422);
             assertThat(code(refused)).isEqualTo("STORYBOARD_NOT_RENDERABLE");
+            host.passed = true;
+        }
+    }
+
+    @Test
+    void readinessRefusesWorkspaceLessSourceBeforeContentInspectionOrRender() throws Exception {
+        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+            Media media = generate(host.work.resolve("gen"));
+            var unscoped = MediaDevUnscopedArtifactFixture.create(host.classpath, host.environment, host.services,
+                    host.tenant, host.owner, "unscoped-storyboard-source.mp4", "video/mp4", media.videoA());
+            host.attest(unscoped.artifactId(), media.videoA());
+            var stored = storedArtifact(host.postgres, host.tenant, host.owner, unscoped.artifactId());
+            String objectKey = stored.objectReference().substring(("s3://" + host.bucket + "/").length());
+            try (var s3 = MediaDevLiveFixtures.s3(host.localstack)) {
+                s3.deleteObject(request -> request.bucket(host.bucket).key(objectKey));
+            }
+
+            Map<String, Object> storyboard = board(List.of(scene("one", "One", null,
+                    shot("unscoped", 1000, asset(unscoped.artifactId(), unscoped.artifactVersionId(), 0)))), null);
+            host.ownerPost(BASE, create("unscoped-source", storyboard), 201);
+
+            JsonNode readiness = host.ownerGet(BASE + "/unscoped-source/readiness", 200);
+            assertThat(readiness.path("renderable").asBoolean()).isFalse();
+            assertThat(blockerCodes(readiness.path("blockers")))
+                    .contains("SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE@unscopedone");
+            assertThat(readiness.path("shots").get(0).path("state").asString()).isEqualTo("BLOCKED");
+
+            HttpResponse<String> render = host.owner("POST", BASE + "/unscoped-source/renders",
+                    render("unscoped-render", 1));
+            assertThat(render.statusCode()).as(render.body()).isEqualTo(503);
+            assertThat(code(render)).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(storyboardRenderRows(host, "unscoped-source", 1)).isZero();
             host.passed = true;
         }
     }

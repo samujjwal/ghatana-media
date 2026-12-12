@@ -49,6 +49,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -175,6 +176,31 @@ class SceneTextRecognitionServiceTest {
         assertThat(checks).hasValue(2);
         assertThat(calls).containsExactly("providers");
         assertThat(parseEntered.getCount()).isEqualTo(1);
+    }
+
+    @Test
+    void sourceRightsRevokedDuringParseDiscardRecognizedText() throws Exception {
+        parseGate = new CountDownLatch(1);
+        AtomicInteger checks = new AtomicInteger();
+        AtomicBoolean rightsRevoked = new AtomicBoolean();
+        SourceAuthority revokedDuringParse = check -> {
+            checks.incrementAndGet();
+            return rightsRevoked.get()
+                    ? Decision.of(SourceStatus.DENIED)
+                    : new Decision(SourceStatus.ADMITTED, check.sourceVersion(), ORIGINAL_SHA, "decision-1");
+        };
+        CompletableFuture<Outcome> pending = CompletableFuture.supplyAsync(
+                () -> service(revokedDuringParse).recognize(request("tenant-1", ORIGINAL_SHA), Cancellation.none()));
+
+        assertThat(parseEntered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(checks).hasValue(3);
+        rightsRevoked.set(true);
+        parseGate.countDown();
+
+        Outcome outcome = pending.get(5, TimeUnit.SECONDS);
+        assertRejected(outcome, Code.SOURCE_DENIED);
+        assertThat(checks).hasValue(4);
+        assertThat(calls).containsExactly("providers", "parse");
     }
 
     @Test
@@ -491,9 +517,9 @@ class SceneTextRecognitionServiceTest {
         Recognized replay = (Recognized) service.recognize(
                 request("tenant-1", ORIGINAL_SHA), Cancellation.none());
 
-        assertThat(first.rightsDecisionRef()).isEqualTo("decision-3");
-        assertThat(replay.rightsDecisionRef()).isEqualTo("decision-6");
-        assertThat(decisionRefs).hasValue(6);
+        assertThat(first.rightsDecisionRef()).isEqualTo("decision-4");
+        assertThat(replay.rightsDecisionRef()).isEqualTo("decision-8");
+        assertThat(decisionRefs).hasValue(8);
         assertThat(diOperationIds).hasSize(2);
         assertThat(diOperationIds.get(0)).isEqualTo(diOperationIds.get(1));
         assertThat(diGenerations).hasSize(2);

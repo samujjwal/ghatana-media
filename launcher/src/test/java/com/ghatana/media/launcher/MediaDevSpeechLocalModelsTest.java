@@ -257,6 +257,61 @@ class MediaDevSpeechLocalModelsTest {
     }
 
     @Test
+    void speechReadbackRejectsForgedSchemaAndCorruptedRequiredLineage() throws Exception {
+        Path storage = Files.createTempDirectory("media-dev-speech-readback-");
+        MediaRuntime runtime = runtime(storage);
+        MediaDevSpeechRuntime speech = MediaDevSpeechRuntime.compose(runtime, Map.of());
+        HttpServer server = server(runtime, speech);
+        try {
+            byte[] uploaded = "caller-owned bytes".getBytes(StandardCharsets.UTF_8);
+            Map<String, Object> uploadBody = Map.of(
+                    "tenantId", TENANT,
+                    "principalId", PRINCIPAL,
+                    "fileName", "forged.wav",
+                    "contentType", "audio/wav",
+                    "expectedSizeBytes", uploaded.length,
+                    "expectedSha256", sha(uploaded),
+                    "classification", "INTERNAL",
+                    "retention", "PT30M",
+                    "metadata", synthesisLineage());
+            HttpResponse<byte[]> forgedUpload = beginUpload(server, uploadBody, "speech-marker-forgery");
+            assertThat(forgedUpload.statusCode()).as(text(forgedUpload)).isEqualTo(400);
+            assertThat(code(forgedUpload)).isEqualTo("INVALID_REQUEST");
+
+            MediaArtifact validAudio = uploadFixture(runtime, "valid-speech-lineage", "valid.wav", "audio/wav",
+                    new byte[]{7, 8, 9}, synthesisLineage());
+            HttpResponse<byte[]> validReadback = get(server,
+                    "/dev/v1/speech/outputs/" + validAudio.artifactId(), PRINCIPAL);
+            assertThat(validReadback.statusCode()).as(text(validReadback)).isEqualTo(200);
+            @SuppressWarnings("unchecked") Map<String, Object> reopenedLineage =
+                    (Map<String, Object>) map(validReadback).get("lineage");
+            @SuppressWarnings("unchecked") Map<String, Object> reopenedRuntime =
+                    (Map<String, Object>) reopenedLineage.get("runtime");
+            assertThat(reopenedLineage).containsEntry("kind", MediaDevSpeechRuntime.KIND_SYNTHESIS)
+                    .containsEntry("voice", "af_heart");
+            assertThat(reopenedRuntime).containsEntry("name", "kokoro")
+                    .containsEntry("version", "1.0").containsEntry("revision", "");
+
+            MediaArtifact forgedImage = uploadFixture(runtime, "forged-speech-image", "forged.png", "image/png",
+                    new byte[]{1, 2, 3}, synthesisLineage());
+            assertThat(get(server, "/dev/v1/speech/outputs/" + forgedImage.artifactId(), PRINCIPAL).statusCode())
+                    .as("a non-audio artifact cannot be read back as synthesized speech")
+                    .isEqualTo(404);
+
+            Map<String, Object> corruptedLineage = new java.util.LinkedHashMap<>(synthesisLineage());
+            corruptedLineage.put("inputTextSha256", "not-a-sha256");
+            MediaArtifact corruptedAudio = uploadFixture(runtime, "corrupted-speech-lineage", "corrupted.wav",
+                    "audio/wav", new byte[]{4, 5, 6}, corruptedLineage);
+            assertThat(get(server, "/dev/v1/speech/outputs/" + corruptedAudio.artifactId(), PRINCIPAL).statusCode())
+                    .as("a WAV with malformed required text lineage is absent from speech readback")
+                    .isEqualTo(404);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void productionLikeProfilesRefuseTheDevTtsGateAndTheDefaultSttGateWithoutAnAuthority() {
         MediaRuntime runtime = runtime(Path.of(System.getProperty("java.io.tmpdir")));
         // A development profile may use a stock voice with no source artifact (mirrors the job lane) ...
@@ -352,6 +407,52 @@ class MediaDevSpeechLocalModelsTest {
                 Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
         server.start();
         return server;
+    }
+
+    private static HttpResponse<byte[]> beginUpload(HttpServer server, Map<String, Object> body, String idempotencyKey)
+            throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1/artifacts/uploads"))
+                .timeout(Duration.ofMinutes(2))
+                .header("Authorization", "Bearer " + token(PRINCIPAL, PERMISSIONS))
+                .header("X-Tenant-Id", TENANT)
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", idempotencyKey)
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
+                .build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static MediaArtifact uploadFixture(MediaRuntime runtime, String idempotencyKey, String fileName,
+                                              String contentType, byte[] bytes, Map<String, Object> metadata)
+            throws Exception {
+        var session = runtime.beginUpload(new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                TENANT, PRINCIPAL, fileName, contentType, bytes.length, sha(bytes), "INTERNAL",
+                Duration.ofMinutes(30), metadata), idempotencyKey);
+        runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, bytes);
+        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+    }
+
+    private static Map<String, Object> synthesisLineage() {
+        Map<String, Object> lineage = new java.util.LinkedHashMap<>();
+        lineage.put(MediaDevSpeechRuntime.SCHEMA_FIELD, MediaDevSpeechRuntime.SCHEMA);
+        lineage.put("scope", "DEV_ONLY");
+        lineage.put("kind", MediaDevSpeechRuntime.KIND_SYNTHESIS);
+        lineage.put("requestId", "fixture-tts-request");
+        lineage.put("engine", "kokoro/test");
+        lineage.put("model", Map.of("modelId", "kokoro-82m", "revision", "rev-1",
+                "weightsSha256", "a".repeat(64), "manifestSha256", "b".repeat(64),
+                "licenseSpdx", "Apache-2.0", "ownerDecisionDate", "2026-11-15"));
+        lineage.put("runtime", Map.of("name", "kokoro", "version", "1.0", "revision", ""));
+        lineage.put("rightsDecision", "dev-lane:no-source-artifact;stock-voice;no-cloning");
+        lineage.put("voice", "af_heart");
+        lineage.put("locale", "en");
+        lineage.put("speakingRate", 1.0);
+        lineage.put("inputTextSha256", "c".repeat(64));
+        lineage.put("inputTextChars", 18);
+        lineage.put("audio", Map.of("sampleRate", 24_000, "channels", 1, "bitsPerSample", 16,
+                "durationMillis", 1000, "voiceCloning", "NOT_SUPPORTED"));
+        return lineage;
     }
 
     private static HttpResponse<byte[]> post(HttpServer server, String path, Map<String, Object> body) throws Exception {

@@ -3,6 +3,72 @@
 // separately tested coordinate migration.
 rootProject.name = "audio-video"
 
+// Direct Gradle-distribution invocations must share the wrapper's host build
+// lock. Wrapper-driven builds pass the system property after acquiring the same
+// lock, so this holder is needed only when Gradle was launched directly.
+if (gradle.parent == null) {
+    val configuredLockDir = System.getenv("GHATANA_MEDIA_GRADLE_LOCK_DIR")?.trim()?.takeIf { it.isNotEmpty() }
+    val userHome = System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
+    val lockDir = java.nio.file.Paths.get(
+        configuredLockDir ?: java.io.File(userHome, ".cache/ghatana-media").absolutePath
+    )
+    if (!lockDir.isAbsolute) {
+        throw GradleException("GHATANA_MEDIA_GRADLE_LOCK_DIR must be an absolute path")
+    }
+    java.nio.file.Files.createDirectories(lockDir)
+    val lockFile = lockDir.resolve("integration-tests.lock")
+    val wrapperClaimsLock = System.getProperty("ghatana.media.gradle.lockHeld") == "true"
+    val lockIsAlreadyHeld = if (wrapperClaimsLock) {
+        val probe = try {
+            ProcessBuilder("flock", "--exclusive", "--nonblock", lockFile.toString(), "true").start()
+        } catch (failure: java.io.IOException) {
+            throw GradleException("Could not validate the wrapper's Media Gradle lock", failure)
+        }
+        probe.waitFor() != 0
+    } else {
+        false
+    }
+    if (!lockIsAlreadyHeld) {
+        val lockHolder = java.io.File(settingsDir, "scripts/gradle-host-lock.sh")
+        if (!lockHolder.canExecute()) {
+            throw GradleException("Media Gradle host-lock helper is unavailable")
+        }
+        val process = try {
+            ProcessBuilder(lockHolder.absolutePath, lockFile.toString())
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+                .start()
+        } catch (failure: java.io.IOException) {
+            throw GradleException("Could not start the Media Gradle host lock", failure)
+        }
+        val ready = try {
+            process.inputStream.bufferedReader(Charsets.UTF_8).readLine()
+        } catch (failure: java.io.IOException) {
+            process.toHandle().descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
+            process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            throw GradleException("Could not read the Media Gradle lock handshake", failure)
+        }
+        if (ready != "LOCKED") {
+            process.toHandle().descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
+            process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            throw GradleException("Could not acquire the Media Gradle host lock")
+        }
+        gradle.buildFinished {
+            try {
+                process.outputStream.close()
+            } catch (_: java.io.IOException) {
+                // A dead holder already released or is releasing the OS lock.
+            }
+            if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.toHandle().descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+                process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+    }
+}
+
 // Detect build mode
 val isStandaloneBuild = gradle.parent == null
 val siblingGhatanaRoot = File(rootDir.parentFile, "ghatana")

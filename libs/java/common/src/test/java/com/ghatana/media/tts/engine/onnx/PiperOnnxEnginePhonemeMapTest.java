@@ -4,11 +4,13 @@ import com.ghatana.media.common.InferenceError;
 import com.ghatana.media.common.ModelLoadingError;
 import com.ghatana.media.tts.phoneme.HeuristicPhonemeConverter;
 import com.ghatana.media.tts.phoneme.TextToPhonemeConverter;
+import com.ghatana.media.tts.api.VoiceInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -17,6 +19,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PiperOnnxEnginePhonemeMapTest {
     @TempDir Path tempDir;
+
+    @Test
+    void filtersAvailableVoicesByRequestedLanguageWithoutLoadingAModel() {
+        List<VoiceInfo> englishVoices = List.of(
+                voice("en_US-ljspeech-medium"), voice("en_US-other-medium"));
+
+        assertThat(PiperOnnxEngine.filterVoicesByLanguage(englishVoices, Locale.ENGLISH))
+                .containsExactlyElementsOf(englishVoices);
+        assertThat(PiperOnnxEngine.filterVoicesByLanguage(englishVoices, Locale.forLanguageTag("en-US")))
+                .containsExactlyElementsOf(englishVoices);
+        assertThat(PiperOnnxEngine.filterVoicesByLanguage(englishVoices, Locale.forLanguageTag("ne-NP")))
+                .isEmpty();
+        assertThatThrownBy(() -> PiperOnnxEngine.filterVoicesByLanguage(englishVoices, null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("language");
+    }
+
+    private static VoiceInfo voice(String id) {
+        return new VoiceInfo(id, id, id, Locale.ENGLISH, VoiceInfo.Gender.NEUTRAL,
+                22_050, false, 0L, 0.0f);
+    }
 
     @Test
     void readsAdjacentVoiceSidecarAndUsesModelIdsIncludingBoundaryTokens() throws Exception {

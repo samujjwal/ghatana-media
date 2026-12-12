@@ -126,15 +126,24 @@ public record MediaDevGroundedClock(String clockId, long containerStartMicros, l
     public static long ticksToMicros(long ticks, long timebaseNum, long timebaseDen) {
         BigInteger scaled = BigInteger.valueOf(ticks).multiply(BigInteger.valueOf(timebaseNum))
                 .multiply(BigInteger.valueOf(MICROS_PER_SECOND));
-        BigInteger[] qr = scaled.multiply(BigInteger.TWO).add(BigInteger.valueOf(timebaseDen))
-                .divideAndRemainder(BigInteger.valueOf(timebaseDen).multiply(BigInteger.TWO));
-        return qr[0].longValueExact();
+        return roundHalfUp(scaled, BigInteger.valueOf(timebaseDen)).longValueExact();
     }
 
     public static long microsToTicks(long micros, long timebaseNum, long timebaseDen) {
         BigInteger scaled = BigInteger.valueOf(micros).multiply(BigInteger.valueOf(timebaseDen));
         BigInteger divisor = BigInteger.valueOf(timebaseNum).multiply(BigInteger.valueOf(MICROS_PER_SECOND));
-        return scaled.multiply(BigInteger.TWO).add(divisor).divide(divisor.multiply(BigInteger.TWO)).longValueExact();
+        return roundHalfUp(scaled, divisor).longValueExact();
+    }
+
+    private static BigInteger roundHalfUp(BigInteger numerator, BigInteger denominator) {
+        if (denominator.signum() == 0) throw new ArithmeticException("rounding denominator is zero");
+        if (denominator.signum() < 0) {
+            numerator = numerator.negate();
+            denominator = denominator.negate();
+        }
+        BigInteger[] qr = numerator.abs().divideAndRemainder(denominator);
+        if (qr[1].shiftLeft(1).compareTo(denominator) >= 0) qr[0] = qr[0].add(BigInteger.ONE);
+        return numerator.signum() < 0 ? qr[0].negate() : qr[0];
     }
 
     public long containerEndMicros() { return containerStartMicros + containerDurationMicros; }

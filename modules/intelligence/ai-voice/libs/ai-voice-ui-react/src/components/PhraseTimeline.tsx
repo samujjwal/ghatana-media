@@ -61,13 +61,16 @@ export const PhraseTimeline: React.FC<PhraseTimelineProps> = ({
   const colors = useSemanticColors();
   const descriptionId = useId();
   const seekId = useId();
-  const safeDuration = Math.max(0, duration);
-  const safeCurrentTime = clamp(currentTime, 0, safeDuration || 0);
+  const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+  const safeCurrentTime = Number.isFinite(currentTime)
+    ? clamp(currentTime, 0, safeDuration)
+    : 0;
 
   const seek = useCallback(
     (time: number): void => {
-      if (safeDuration <= 0) return;
-      onSeek?.(clamp(time, 0, safeDuration));
+      if (safeDuration <= 0 || !Number.isFinite(time)) return;
+      const nextTime = clamp(time, 0, safeDuration);
+      if (Number.isFinite(nextTime)) onSeek?.(nextTime);
     },
     [onSeek, safeDuration],
   );
@@ -105,8 +108,12 @@ export const PhraseTimeline: React.FC<PhraseTimelineProps> = ({
       >
         <ol className="absolute inset-x-0 top-2 bottom-5 m-0 list-none p-0">
           {phrases.map((phrase) => {
-            const start = clamp(phrase.startTime, 0, safeDuration);
-            const end = clamp(phrase.endTime, start, safeDuration);
+            const start = Number.isNaN(phrase.startTime)
+              ? 0
+              : clamp(phrase.startTime, 0, safeDuration);
+            const end = Number.isNaN(phrase.endTime)
+              ? start
+              : clamp(phrase.endTime, start, safeDuration);
             const left = safeDuration > 0 ? (start / safeDuration) * 100 : 0;
             const width =
               safeDuration > 0 ? ((end - start) / safeDuration) * 100 : 0;

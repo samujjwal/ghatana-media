@@ -95,14 +95,23 @@ final class MediaDelegatedPlans {
         return new MediaLauncherDelegate.Call(MediaLauncherDelegate.Operation.SPEECH_TRANSCRIBE, artifactId, body,
                 view -> {
                     Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("transcript", view.path("text").asString(""));
+                    JsonNode transcriptText = view.get("text");
+                    if (transcriptText == null || !transcriptText.isString()) {
+                        throw new IllegalArgumentException("MEDIA_LAUNCHER_RESULT_INVALID");
+                    }
+                    out.put("transcript", transcriptText.asString());
                     out.put("languageDetected", body.get("language"));
-                    out.put("cueCount", view.path("cueCount").asInt(0));
+                    JsonNode cueCount = view.path("cueCount");
+                    if (!cueCount.isIntegralNumber() || !cueCount.canConvertToInt() || cueCount.intValue() < 0) {
+                        throw new IllegalArgumentException("MEDIA_LAUNCHER_RESULT_INVALID");
+                    }
+                    out.put("cueCount", cueCount.intValue());
                     out.put("sourceArtifactId", artifactId);
                     out.put("sourceArtifactVersion", version);
-                    out.put("transcriptArtifactId", view.path("transcript").path("artifact").path("artifactId").asString(""));
-                    out.put("transcriptArtifactVersion", view.path("transcript").path("artifact").path("artifactVersionId").asString(""));
-                    out.put("captionsArtifactId", view.path("captions").path("artifact").path("artifactId").asString(""));
+                    out.put("transcriptArtifactId", resultString(view, "transcript", "artifact", "artifactId"));
+                    out.put("transcriptArtifactVersion", resultString(view, "transcript", "artifact", "artifactVersionId"));
+                    out.put("captionsArtifactId", resultString(view, "captions", "artifact", "artifactId"));
+                    out.put("captionsArtifactVersion", resultString(view, "captions", "artifact", "artifactVersionId"));
                     return out;
                 });
     }
@@ -136,11 +145,19 @@ final class MediaDelegatedPlans {
         return new MediaLauncherDelegate.Call(MediaLauncherDelegate.Operation.SPEECH_SYNTHESIZE, null, body,
                 view -> {
                     Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("mediaArtifactId", view.path("artifact").path("artifactId").asString(""));
-                    out.put("mediaArtifactVersion", view.path("artifact").path("artifactVersionId").asString(""));
+                    String contentType = resultString(view, "artifact", "contentType");
+                    if (!"audio/wav".equals(contentType)) {
+                        throw new IllegalArgumentException("MEDIA_LAUNCHER_RESULT_INVALID");
+                    }
+                    JsonNode sizeBytes = view.path("artifact").path("sizeBytes");
+                    if (!sizeBytes.isIntegralNumber() || !sizeBytes.canConvertToLong() || sizeBytes.longValue() <= 0) {
+                        throw new IllegalArgumentException("MEDIA_LAUNCHER_RESULT_INVALID");
+                    }
+                    out.put("mediaArtifactId", resultString(view, "artifact", "artifactId"));
+                    out.put("mediaArtifactVersion", resultString(view, "artifact", "artifactVersionId"));
                     out.put("audioEncoding", "WAV");
-                    out.put("sizeBytes", view.path("artifact").path("sizeBytes").asLong(0));
-                    out.put("sha256", view.path("artifact").path("sha256").asString(""));
+                    out.put("sizeBytes", sizeBytes.longValue());
+                    out.put("sha256", resultString(view, "artifact", "sha256"));
                     return out;
                 });
     }
@@ -206,13 +223,21 @@ final class MediaDelegatedPlans {
 
     private static Map<String, Object> visionOutput(JsonNode view, String artifactId, String version, String role) {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("resultArtifactId", view.path("artifact").path("artifactId").asString(""));
-        out.put("resultArtifactVersion", view.path("artifact").path("artifactVersionId").asString(""));
-        out.put("resultSha256", view.path("artifact").path("sha256").asString(""));
+        out.put("resultArtifactId", resultString(view, "artifact", "artifactId"));
+        out.put("resultArtifactVersion", resultString(view, "artifact", "artifactVersionId"));
+        out.put("resultSha256", resultString(view, "artifact", "sha256"));
         out.put("resultRole", role);
         out.put("sourceArtifactId", artifactId);
         out.put("sourceArtifactVersion", version);
         return out;
+    }
+
+    /** Read a source-defined response string without Jackson's numeric-to-string coercion. */
+    private static String resultString(JsonNode root, String... path) {
+        JsonNode value = root;
+        for (String field : path) value = value.path(field);
+        if (!value.isString()) throw new IllegalArgumentException("MEDIA_LAUNCHER_RESULT_INVALID");
+        return value.asString();
     }
 
     private static boolean flag(Map<String, Object> input, String key, boolean fallback) {

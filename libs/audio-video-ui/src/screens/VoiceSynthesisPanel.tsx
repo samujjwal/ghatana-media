@@ -1,4 +1,5 @@
 import React from "react";
+import { DevContentError, sha256Hex } from "./devArtifactContent";
 import {
   describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView,
   verifyVoiceSynthesisResponse, voicesForLocale,
@@ -7,6 +8,7 @@ import {
 import { DevVerifiedContent } from "./DevVerifiedContent";
 
 export interface VoiceSynthesisPanelProps {
+  /** Keep one stable port object per host/authorization context; replace it when switching contexts. Retry IDs are scoped to this object. */
   readonly voice: DevVoiceSynthesisPort;
   readonly locked?: boolean;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
@@ -17,7 +19,9 @@ type CapabilitiesState =
   | { readonly phase: "loading" }
   | { readonly phase: "failed"; readonly failure: VoiceFailure }
   | { readonly phase: "loaded"; readonly capabilities: VoiceCapabilities };
-type Attempt = { readonly fingerprint: string; readonly requestId: string };
+type Attempt = { readonly requestId: string; readonly pending: Set<symbol>; unknown: boolean; known: boolean };
+type AttemptHistory = { currentFingerprint: string | null; readonly unresolvedByFingerprint: Map<string, Attempt> };
+type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string };
 type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string };
 type FormField = "voice" | "locale" | "text" | "rate";
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending" }
@@ -32,6 +36,22 @@ const defaultRequestId = (): string => {
 const TONE_HEADING: Readonly<Record<VoiceFailure["tone"], string>> = {
   denied: "Denied", unsupported: "Not supported", unknown: "Outcome unknown", unavailable: "Unavailable", invalid: "Not registered",
 };
+
+function settleAttempt(
+  history: AttemptHistory, fingerprint: string, attempt: Attempt, operation: symbol, outcome: "known" | "unknown",
+): void {
+  attempt.pending.delete(operation);
+  if (outcome === "known") {
+    attempt.known = true;
+    attempt.unknown = false;
+  } else if (!attempt.known) {
+    attempt.unknown = true;
+  }
+  if (attempt.pending.size === 0 && !attempt.unknown
+    && history.unresolvedByFingerprint.get(fingerprint) === attempt) {
+    history.unresolvedByFingerprint.delete(fingerprint);
+  }
+}
 
 /**
  * DEV_ONLY voice synthesis. The voices, locales, limits, licence and attribution notice are read from the host and
@@ -52,25 +72,56 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [formErrors, setFormErrors] = React.useState<Partial<Record<FormField, string>>>({});
   const [shown, setShown] = React.useState<Synthesis | null>(null);
   const [placement, setPlacement] = React.useState<Placement>({ phase: "idle" });
-  const attempt = React.useRef<Attempt | null>(null);
+  const attemptsByVoice = React.useRef(new WeakMap<DevVoiceSynthesisPort, AttemptHistory>());
+  const currentAttempt = React.useRef<ActiveAttempt | null>(null);
+  const synthesisInFlight = React.useRef<symbol | null>(null);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
   const voiceField = React.useRef<HTMLSelectElement | null>(null);
   const localeField = React.useRef<HTMLSelectElement | null>(null);
   const textField = React.useRef<HTMLTextAreaElement | null>(null);
   const rateField = React.useRef<HTMLInputElement | null>(null);
   const alive = React.useRef(true);
+  const currentVoice = React.useRef(voice);
+  const voiceGeneration = React.useRef(0);
+
+  const ownsCurrentView = React.useCallback((owner: DevVoiceSynthesisPort, generation: number): boolean =>
+    alive.current && currentVoice.current === owner && voiceGeneration.current === generation, []);
 
   React.useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
 
+  React.useLayoutEffect(() => {
+    if (currentVoice.current !== voice) {
+      const previousHistory = attemptsByVoice.current.get(currentVoice.current);
+      if (previousHistory) previousHistory.currentFingerprint = null;
+      currentVoice.current = voice;
+      currentAttempt.current = null;
+      synthesisInFlight.current = null;
+      setState({ phase: "loading" });
+      setSelectedVoice("");
+      setSelectedLocale("");
+      setText("");
+      setPending(null);
+      setOutputId("");
+      setFailure(null);
+      setFormErrors({});
+      setShown(null);
+      setPlacement({ phase: "idle" });
+    }
+    voiceGeneration.current += 1;
+    return () => { voiceGeneration.current += 1; };
+  }, [voice]);
+
   const loadCapabilities = React.useCallback(async (): Promise<void> => {
+    const owner = voice;
+    const generation = voiceGeneration.current;
     setState({ phase: "loading" });
     try {
       const response = await voice.getCapabilities();
       const capabilities = parseVoiceCapabilities(response.body);
-      if (!alive.current) return;
+      if (!ownsCurrentView(owner, generation)) return;
       setState({ phase: "loaded", capabilities });
       const locale = capabilities.verifiedLanguages.includes(selectedLocale) ? selectedLocale : capabilities.verifiedLanguages[0] ?? "";
       setSelectedLocale(locale);
@@ -78,9 +129,9 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       setSelectedVoice((current) => offered.includes(current) ? current
         : capabilities.defaultVoice && offered.includes(capabilities.defaultVoice) ? capabilities.defaultVoice : offered[0] ?? "");
     } catch (error) {
-      if (alive.current) setState({ phase: "failed", failure: describeVoiceFailure(error) });
+      if (ownsCurrentView(owner, generation)) setState({ phase: "failed", failure: describeVoiceFailure(error) });
     }
-  }, [voice]); // eslint-disable-line react-hooks/exhaustive-deps -- the selected locale is only a first-load default
+  }, [voice, ownsCurrentView]); // eslint-disable-line react-hooks/exhaustive-deps -- the selected locale is only a first-load default
   React.useEffect(() => { void loadCapabilities(); }, [loadCapabilities]);
 
   // A new result takes focus so keyboard and screen-reader users land on it.
@@ -97,7 +148,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     setSelectedVoice((current) => offered.includes(current) ? current
       : capabilities.defaultVoice && offered.includes(capabilities.defaultVoice) ? capabilities.defaultVoice : offered[0] ?? "");
   };
-  const disabled = locked || pending !== null || !usable;
+  const disabled = locked || pending !== null || placement.phase === "pending" || !usable;
   const validOutputId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(outputId.trim());
   const errorId = (field: FormField): string => scopedId(`voice-${field}-error`);
   const clearFormErrors = (...fields: FormField[]): void => {
@@ -110,7 +161,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
 
   const synthesize = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!capabilities || disabled) return;
+    if (!capabilities || disabled || synthesisInFlight.current !== null) return;
     const errors: Partial<Record<FormField, string>> = {};
     const trimmed = text.trim();
     if (!selectedVoice) errors.voice = "Choose a voice.";
@@ -126,56 +177,103 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     else if (errors.rate) rateField.current?.focus();
     if (Object.keys(errors).length > 0) return;
 
-    // The same input keeps the same request identifier, so a retry after an unknown outcome can never duplicate.
-    const fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, text]);
-    if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
-    const requestId = attempt.current.requestId;
+    // Hash the text so the retained retry key identifies the input without retaining its contents.
+    const owner = voice;
+    const generation = voiceGeneration.current;
+    const operation = Symbol("voice-synthesis");
+    synthesisInFlight.current = operation;
     setPending("synthesize"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
+    let dispatched = false;
+    let fingerprint: string | null = null;
+    let history: AttemptHistory | null = null;
+    let attempt: Attempt | null = null;
     try {
+      const textFingerprint = await sha256Hex(new TextEncoder().encode(text));
+      if (!ownsCurrentView(owner, generation)) return;
+      fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, textFingerprint]);
+      history = attemptsByVoice.current.get(owner) ?? null;
+      if (!history) {
+        history = { currentFingerprint: null, unresolvedByFingerprint: new Map() };
+        attemptsByVoice.current.set(owner, history);
+      }
+      const unresolved = history.unresolvedByFingerprint.get(fingerprint) ?? null;
+      const active = currentAttempt.current;
+      const requestId = unresolved?.requestId
+        ?? (history.currentFingerprint === fingerprint && active?.owner === owner && active.fingerprint === fingerprint
+          ? active.requestId : newRequestId());
+      currentAttempt.current = { owner, fingerprint, requestId };
+      history.currentFingerprint = fingerprint;
+      attempt = unresolved ?? { requestId, pending: new Set(), unknown: false, known: false };
       const request = { requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate };
-      const response = await voice.synthesize(request);
+      // Record the request as pending before dispatch so a host switch preserves its identity until outcome is known.
+      attempt.pending.add(operation);
+      history.unresolvedByFingerprint.set(fingerprint, attempt);
+      dispatched = true;
+      const response = await owner.synthesize(request);
       const view = await verifyVoiceSynthesisResponse(response, request);
-      if (!alive.current) return;
+      settleAttempt(history, fingerprint, attempt, operation, "known");
+      if (!ownsCurrentView(owner, generation)) return;
       setShown({ view, via: view.replayed ? "replayed" : "created", requestId });
     } catch (error) {
-      if (alive.current) { setShown(null); setFailure(describeVoiceFailure(error)); }
+      const invalidConfiguration = dispatched && error instanceof DevVoiceHostError
+        && error.code === "INVALID_CONFIGURATION" && error.status === 0;
+      const described = dispatched && !invalidConfiguration ? describeVoiceFailure(error) : null;
+      if (dispatched && history && fingerprint && attempt) {
+        settleAttempt(history, fingerprint, attempt, operation,
+          !invalidConfiguration && described?.tone === "unknown" ? "unknown" : "known");
+      }
+      if (ownsCurrentView(owner, generation)) {
+        setShown(null);
+        setFailure(described ?? {
+          code: invalidConfiguration && error instanceof DevVoiceHostError ? error.code
+            : error instanceof DevContentError ? error.code : "CONTENT_VERIFICATION_UNAVAILABLE",
+          tone: "unavailable",
+          text: `${error instanceof Error ? error.message : "The text could not be verified."} No synthesis request was sent.`,
+        });
+      }
     } finally {
-      if (alive.current) setPending(null);
+      if (synthesisInFlight.current === operation) synthesisInFlight.current = null;
+      if (ownsCurrentView(owner, generation)) setPending(null);
     }
   };
 
   const reopen = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
     if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
+    const owner = voice;
+    const generation = voiceGeneration.current;
     setPending("read"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
     try {
       const id = outputId.trim();
-      const view = parseVoiceSynthesisView(await voice.readOutput(id), id);
-      if (alive.current) setShown({ view, via: "reopened", requestId: view.requestId ?? id });
+      const view = parseVoiceSynthesisView(await owner.readOutput!(id), id);
+      if (ownsCurrentView(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id });
     } catch (error) {
-      if (alive.current) setFailure({
+      if (ownsCurrentView(owner, generation)) setFailure({
         code: error instanceof DevVoiceHostError ? error.code : "INVALID_RESPONSE",
         tone: error instanceof DevVoiceHostError && error.status === 403 ? "denied" : "unavailable",
         text: error instanceof DevVoiceHostError ? error.message : "The saved synthesis could not be read.",
       });
     } finally {
-      if (alive.current) setPending(null);
+      if (ownsCurrentView(owner, generation)) setPending(null);
     }
   };
 
   const addToTimeline = async (): Promise<void> => {
     if (!shown || !voice.addToTimeline || placement.phase === "pending") return;
+    const owner = voice;
+    const generation = voiceGeneration.current;
+    const clip = shown;
     setPlacement({ phase: "pending" });
     try {
-      const result = await voice.addToTimeline({
-        clipId: `voice-${shown.requestId}`.slice(0, 128), artifactId: shown.view.artifact.artifactId,
-        artifactVersionId: shown.view.artifact.artifactVersionId, sha256: shown.view.artifact.sha256,
-        durationMillis: shown.view.durationMillis, sampleRate: shown.view.sampleRate,
+      const result = await owner.addToTimeline!({
+        clipId: `voice-${clip.requestId}`.slice(0, 128), artifactId: clip.view.artifact.artifactId,
+        artifactVersionId: clip.view.artifact.artifactVersionId, sha256: clip.view.artifact.sha256,
+        durationMillis: clip.view.durationMillis, sampleRate: clip.view.sampleRate,
       });
-      if (alive.current) setPlacement({ phase: "placed", placement: result });
+      if (ownsCurrentView(owner, generation)) setPlacement({ phase: "placed", placement: result });
     } catch (error) {
       const described = describeVoiceFailure(error);
-      if (alive.current) setPlacement({ phase: "failed", text: `${described.code}: ${described.text}` });
+      if (ownsCurrentView(owner, generation)) setPlacement({ phase: "failed", text: `${described.code}: ${described.text}` });
     }
   };
 

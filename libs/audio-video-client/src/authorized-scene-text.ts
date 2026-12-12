@@ -35,6 +35,8 @@ export interface MediaSceneTextSourceAuthority {
   verifyCurrentSource(request: Readonly<{
     tenantId: string; principalId: string; purposeRef: string;
     sourceArtifactId: string; sourceVersion: string; frameId: string;
+    timestampUs: number; frameWidth: number; frameHeight: number;
+    roi: SceneTextSourceFrame['roi'];
     originalFrameSha256: string;
   }>): Promise<MediaSceneTextDecision>;
 }
@@ -67,6 +69,19 @@ function reject(code: MediaSceneTextAdmissionCode): never {
 }
 function validText(value: unknown): value is string {
   return typeof value === 'string' && TEXT.test(value);
+}
+function validFrameGeometry(frame: SceneTextSourceFrame): boolean {
+  const { frameWidth, frameHeight, roi } = frame;
+  if (!Number.isSafeInteger(frameWidth) || !Number.isSafeInteger(frameHeight)
+    || frameWidth <= 0 || frameHeight <= 0 || roi === null || typeof roi !== 'object') return false;
+  return [roi.x, roi.y, roi.width, roi.height].every(Number.isSafeInteger)
+    && roi.x >= 0 && roi.y >= 0 && roi.width > 0 && roi.height > 0
+    && roi.width <= frameWidth && roi.height <= frameHeight
+    && roi.x <= frameWidth - roi.width && roi.y <= frameHeight - roi.height;
+}
+function sameRoi(left: SceneTextSourceFrame['roi'], right: SceneTextSourceFrame['roi']): boolean {
+  return left !== null && typeof left === 'object' && left.x === right.x && left.y === right.y
+    && left.width === right.width && left.height === right.height;
 }
 type AdmittedSceneTextDecision = Extract<MediaSceneTextDecision, { readonly status: 'ADMITTED' }>;
 
@@ -102,7 +117,9 @@ async function currentSourceDecision(
     current = await sourceAuthority.verifyCurrentSource(Object.freeze({
       tenantId:access.tenantId,principalId:access.principalId,purposeRef:access.purposeRef,
       sourceArtifactId:frame.sourceArtifactId,sourceVersion:frame.sourceVersion,
-      frameId:frame.frameId,originalFrameSha256:access.originalFrameSha256,
+      frameId:frame.frameId,timestampUs:frame.timestampUs,
+      frameWidth:frame.frameWidth,frameHeight:frame.frameHeight,roi:frame.roi,
+      originalFrameSha256:access.originalFrameSha256,
     }));
   } catch {
     // A failed authority lookup cannot be treated as a denial or as permission.
@@ -121,7 +138,8 @@ async function currentSourceDecision(
 function validObservation(row: SceneTextObservation, frame: SceneTextSourceFrame): boolean {
   if (row === null || typeof row !== 'object' || row.sourceArtifactId !== frame.sourceArtifactId
     || row.sourceVersion !== frame.sourceVersion || row.frameId !== frame.frameId
-    || row.timestampUs !== frame.timestampUs
+    || row.timestampUs !== frame.timestampUs || row.frameWidth !== frame.frameWidth
+    || row.frameHeight !== frame.frameHeight || !sameRoi(row.roi, frame.roi)
     || typeof row.text !== 'string' || row.text.length > 8192
     || !Number.isFinite(row.confidence) || row.confidence < 0 || row.confidence > 1
     || row.boundingRegion == null) return false;
@@ -164,6 +182,7 @@ export async function recognizeAuthorizedMediaSceneText(
     || !(frame.bytes instanceof Uint8Array)
     || frame.bytes.byteLength === 0 || frame.bytes.byteLength > MAX_FRAME_BYTES
     || !Number.isSafeInteger(frame.timestampUs) || frame.timestampUs < 0
+    || !validFrameGeometry(frame)
     || !HASH.test(admittedAccess.originalFrameSha256)
     || !HASH.test(admittedAccess.croppedFrameSha256)) reject('INVALID_SOURCE');
 
@@ -171,7 +190,12 @@ export async function recognizeAuthorizedMediaSceneText(
   const copied = Uint8Array.from(frame.bytes);
   const frozenFrame: SceneTextSourceFrame = Object.freeze({
     sourceArtifactId:frame.sourceArtifactId,sourceVersion:frame.sourceVersion,
-    frameId:frame.frameId,timestampUs:frame.timestampUs,mediaType:frame.mediaType,
+    frameId:frame.frameId,timestampUs:frame.timestampUs,
+    frameWidth:frame.frameWidth,frameHeight:frame.frameHeight,
+    roi:Object.freeze({
+      x:frame.roi.x,y:frame.roi.y,width:frame.roi.width,height:frame.roi.height,
+    }),
+    mediaType:frame.mediaType,
     bytes:copied,
     ...(frame.languageHint === undefined ? {} : {languageHint:frame.languageHint}),
   });
@@ -257,6 +281,7 @@ export async function recognizeAuthorizedMediaSceneText(
   return Object.freeze(results.map(row=>Object.freeze({
     ...row,
     boundingRegion:Object.freeze({ ...row.boundingRegion }),
+    roi:Object.freeze({ ...row.roi }),
     tenantId:admittedAccess.tenantId,rightsDecisionRef:current.decisionRef,
     originalFrameSha256:admittedAccess.originalFrameSha256,
   })));

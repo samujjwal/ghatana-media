@@ -4020,3 +4020,15 @@ The canonical job owner retains request identity, admission, exclusive attempt c
 **Negative acceptance.** Reject any omitted or different profile, unknown/duplicate/missing clip control, stale or uncommitted revision, source/profile/plan digest disagreement, unsupported graph or output-grid boundary, missing/expired/revoked source rights, duplicate publication, unverified output, or stale attempt fence. For the J-18 scenario, reject a missing, changed, unregistered, or unauthorized credit-bearing `ov-1` source; never infer attribution text, authorship, or rights from metadata. Do not infer gain, color, overlay, caption, or profile defaults; do not silently round or retime; do not use the DEV composite request ledger as job finality; do not deliver; and do not claim success for an unavailable or ambiguous owner result. TEST fixtures do not establish real owner rights.
 
 **Limits.** PXD-299 defines one source-owned DEV_ONLY J-18 composition binding. PDP-1/PDP-3 independent review, runtime/transport admission, a configured private development installation, owner-issued current source rights, real authenticated project inputs, and production qualification remain open. No PXD acceptance, source-rights grant, runtime admission, or task closure is claimed.
+
+### PXD-300 — Bound the coherent job-list query
+
+**Authority:** Delegated Media product-semantic-owner authority recorded on `media.operation.job-list.v1` under `EXECUTE-MEDIA-PDP-0-3-38-TASKS`. This decision resolves the missing operation query deadline only; it does not admit the HTTP route or establish production qualification.
+
+**Source basis:** `media.operation.job-list.v1` requires one bounded tenant/principal-scoped snapshot, store-issued `readVersion`, same-observation `observedAt`, no partial list when an exact observation is unavailable, and distinct `UNKNOWN_OBSERVATION` versus `UNAVAILABLE` outcomes. The current PostgreSQL pool-acquisition timeout bounds connection acquisition only and is not the query budget.
+
+**Decision:** Bound the single PostgreSQL statement that reads the coherent job-list snapshot to 5000 ms after a pool connection is acquired. A PostgreSQL statement timeout returns `UNKNOWN_OBSERVATION` with no rows, `readVersion`, or `observedAt`. Pool acquisition keeps its existing independent timeout. This is a synchronous read budget for at most 1000 rows; it is not an execution wait or a guarantee that every valid query completes within the budget.
+
+**Negative acceptance:** Never return rows accumulated before timeout, convert timeout to an empty successful result, synthesize snapshot metadata, or classify an unestablished snapshot as `UNAVAILABLE`. Do not reuse the pool-acquisition, job-execution, or provider HTTP timeout as this operation's query budget. Storage failures unrelated to query cancellation remain `UNAVAILABLE`.
+
+**Limits:** This decision defines the query deadline and timeout outcome for the existing bounded list operation. The current v1 route remains NOT_ADMITTED for canonical production use pending qualified host identity, complete route parity, and independent runtime acceptance.

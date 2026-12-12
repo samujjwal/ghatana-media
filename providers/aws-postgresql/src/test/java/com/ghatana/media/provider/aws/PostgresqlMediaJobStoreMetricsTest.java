@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -18,6 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -162,6 +164,32 @@ class PostgresqlMediaJobStoreMetricsTest {
             assertThat(afterMutation.readVersion()).isNotEqualTo(first.readVersion());
             assertThat(afterMutation.jobs()).extracting(ProcessingJob::jobId)
                     .containsExactly("owned-newest-" + suffix);
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void listSnapshotStatementTimeoutReturnsUnknownWithoutPartialRows() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-job-list-timeout-" + suffix;
+        try (S3Client client = s3Client()) {
+            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(integrationEnvironment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore();
+             Connection blocker = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            blocker.setAutoCommit(false);
+            try (Statement lock = blocker.createStatement()) {
+                lock.execute("LOCK TABLE media_processing_jobs IN ACCESS EXCLUSIVE MODE");
+            }
+
+            var snapshot = store.listSnapshot("tenant-timeout-" + suffix, "principal-a", 100);
+            assertThat(snapshot.observed()).isFalse();
+            assertThat(snapshot.jobs()).isEmpty();
+            assertThat(snapshot.readVersion()).isNull();
+            assertThat(snapshot.observedAt()).isNull();
+            blocker.rollback();
         }
     }
 

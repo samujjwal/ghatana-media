@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { enumerateDeclarations } from "../scripts/generate-media-sdk-declaration-crosswalk.mjs";
+import { parse as parseYaml } from "yaml";
+import { buildCrosswalk, enumerateDeclarations } from "../scripts/generate-media-sdk-declaration-crosswalk.mjs";
 
 const parityPath = ".product-experience/interface-parity/operation-parity.yaml";
 const openApiPath = "contracts/openapi/media.yaml";
@@ -14,6 +15,9 @@ const protoPaths = [
 
 const parity = readFileSync(parityPath, "utf8");
 const openApi = readFileSync(openApiPath, "utf8");
+const ownerOperations = parseYaml(readFileSync(".product-experience/pdp-1-domain-data/operations.yaml", "utf8"));
+const actionRegistry = parseYaml(readFileSync(".product-experience/pdp-3-product-experience/action-registry.yaml", "utf8"));
+const operationParity = parseYaml(parity);
 const routeManifest = JSON.parse(readFileSync("config/route-manifest.json", "utf8"));
 const apiRegistry = readFileSync(".product-experience/pdp-3-product-experience/api/api-registry.yaml", "utf8");
 const protos = protoPaths.map((path) => ({ path, text: readFileSync(path, "utf8") }));
@@ -83,6 +87,48 @@ function assertExactPartition(sourceIds, partitionIds, label) {
   assert.equal(new Set(partitionIds).size, partitionIds.length, `${label} crosswalk identities are unique`);
   assert.deepEqual([...partitionIds].sort(), [...sourceIds].sort(), `${label} crosswalk covers exactly the source identities`);
 }
+
+test("top-level P1 UI action denominator matches the current action registry and typed proposal crosswalk", () => {
+  const ui = ownerOperations.sourceDenominators.uiProductActions;
+  const rootActionIds = actionRegistry.actions.map(({ id }) => id);
+  const ownerDefinedActionIds = actionRegistry.ownerDefinedActions.map(({ id }) => id);
+  const identityPopulation = ui.currentActionIdentityPopulation;
+
+  assert.equal(ownerOperations.sourceDenominators.status,
+    "observed-counts; member-to-operation-semantic-bindings-incomplete");
+  assert.match(ownerOperations.scopeStatus, /^proposal-only;/u,
+    "the P1 operation semantics remain proposal-only");
+  assert.equal(operationParity.status,
+    "source-inventory-reconciliation; no-cross-interface-bindings-owner-accepted");
+  assert.equal(ui.source, ".product-experience/pdp-3-product-experience/action-registry.yaml#/actions");
+  assert.equal(ui.count, rootActionIds.length);
+  assert.equal(identityPopulation.rootActionCount, rootActionIds.length);
+  assert.equal(identityPopulation.separatelyOwnerDefinedActionCount, ownerDefinedActionIds.length);
+  assert.equal(identityPopulation.totalIdentityCount, rootActionIds.length + ownerDefinedActionIds.length);
+  assert.deepEqual(identityPopulation.separatelyOwnerDefinedActionRefs.slice().sort(), ownerDefinedActionIds.slice().sort());
+  assert.equal(ui.historicalSnapshot.runtimeAdmission, "NOT_ADMITTED");
+  assert.deepEqual(ui.ambiguousOperationCandidates, []);
+
+  const mappedActionIds = Object.keys(ui.explicitOperationIds);
+  assertExactPartition(rootActionIds, [...mappedActionIds, ...ui.unresolvedActionIds],
+    "top-level P1 UI action");
+
+  const typedProposalRefs = Object.fromEntries(operationParity.typedUiActionDispositions.entries
+    .filter(({ operationRef }) => operationRef)
+    .map(({ identity, operationRef }) => [identity, operationRef]));
+  const exactOwnerReviewedActionSlices = Object.fromEntries(
+    Object.entries(ui.exactOwnerReviewedSliceBindings).filter(([identity]) => identity.startsWith("media.action.")),
+  );
+  const expectedTypedRefs = { ...ui.explicitOperationIds, ...exactOwnerReviewedActionSlices };
+  assert.deepEqual(typedProposalRefs, expectedTypedRefs,
+    "typed UI parity reflects top-level P1 proposal mappings with exact owner-reviewed action slices applied");
+  assert.deepEqual(operationParity.typedUiActionDispositions.operationBindingCounts, {
+    mappedProposal: mappedActionIds.length,
+    ownerDefinedIntentOnly: ownerDefinedActionIds.length,
+    ambiguous: 0,
+    unresolved: ui.unresolvedActionIds.length,
+  });
+});
 
 test("HTTP and gRPC proposal/unresolved crosswalks partition exact current source identities", () => {
   const http = surface("HTTP", "gRPC");
@@ -226,6 +272,8 @@ test("CLI crosswalk is exact and SDK registry reports exact source-pair discrepa
     .map(({ source, declaringClass, name }) => `${source}#${declaringClass}#${name}`);
   const declarationNames = new Set(declarationPairs);
   const crosswalk = JSON.parse(readFileSync(".product-experience/pdp-3-product-experience/sdk/declaration-crosswalk.v1.json", "utf8"));
+  assert.deepEqual(crosswalk, buildCrosswalk(process.cwd()),
+    "the checked-in SDK declaration crosswalk matches the current TypeScript AST and operation registry");
   const publicClassMemberIds = crosswalk.declarations
     .filter((record) => (record.kind === "classMethod" || record.kind === "classMethodSignature") && record.visibility === "public" && record.exported)
     .map((record) => record.id);

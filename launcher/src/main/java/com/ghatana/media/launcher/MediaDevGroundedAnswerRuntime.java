@@ -30,17 +30,18 @@ import java.util.Optional;
 
 /**
  * DEV_ONLY grounded cross-modal answer lane. For one exact video source version it (1) requires current PROCESSING
- * rights, (2) derives the source clock (container start_time and stream timebases) with ffprobe, (3) runs two
- * independent evidence children (speech-to-text and vision) whose results must repeat the parent's exact source
- * version, clock id, timebase and container start, (4) asks Qwen2.5-VL a question constrained to the offered evidence
- * ids, (5) validates every citation server-side and (6) registers the typed result as an immutable artifact through
- * the canonical idempotent upload path.
+ * rights, (2) derives the source clock (container start_time and stream timebases) with ffprobe, (3) requires a
+ * Document Intelligence result bound to the parent's exact source version and clock before any local model dispatch,
+ * (4) runs speech-to-text and vision children whose results repeat that binding, (5) asks Qwen2.5-VL a question
+ * constrained to the offered evidence ids, (6) validates every citation server-side and (7) registers the typed
+ * result as an immutable artifact through the canonical idempotent upload path.
  *
  * <p>Honesty rules: an uncited, unknown, un-offered or out-of-range citation is flagged and never presented as
  * grounded; a failed child is reported (typed failure by default, partial only when the caller opts in) and its
  * evidence is never invented; a child whose outcome is unknown (sidecar lost mid-run) makes the whole request
- * OUTCOME_UNKNOWN with nothing registered. The Document Intelligence child is reported UNAVAILABLE: no DI v1 gateway
- * client is wired in this launcher. Local open-model output; no quality, entailment or production claim.
+ * OUTCOME_UNKNOWN with nothing registered. The Document Intelligence child is UNAVAILABLE until an authenticated DI
+ * v1 gateway is wired in this launcher; no local OCR fallback is attempted. Local open-model output; no quality,
+ * entailment or production claim.
  *
  * @doc.type class
  * @doc.purpose DEV_ONLY grounded typed answer over exact-source STT and vision evidence with citation validation
@@ -51,6 +52,9 @@ public final class MediaDevGroundedAnswerRuntime {
     public static final String SCHEMA = "media.dev.grounded-answer.v1";
     public static final String KIND = "LOCAL_GROUNDED_ANSWER";
     static final int MAX_SOURCE_BYTES = 128 * 1024 * 1024;
+    static final int MAX_SCENE_TEXT_CHARS = 8192;
+    static final int MAX_SCENE_TEXT_ITEMS = 5000;
+    static final int MAX_CHILD_DROPPED_ITEMS = 5000;
     private static final List<String> LINEAGE_KEYS = List.of("groundedSchema", "scope", "kind", "requestId", "source",
             "question", "sourceClockId", "answerStatus", "children", "evidenceCompleteness", "models", "rightsDecision",
             "resultSha256");
@@ -58,12 +62,39 @@ public final class MediaDevGroundedAnswerRuntime {
 
     // ---- seams ----
 
-    /** Staged source: the artifact record and a private file holding its exact bytes (removed afterwards). */
-    record Source(MediaArtifact artifact, Path file) { }
+    /** Staged source and request-scoped decoded frame index (removed afterwards with the staged file tree). */
+    static final class Source {
+        private final MediaArtifact artifact;
+        private final Path file;
+        private volatile long[] framePts;
 
-    /** Derives the source clock of the staged file; a failure is a typed refusal, never a defaulted clock. */
+        Source(MediaArtifact artifact, Path file) {
+            this.artifact = Objects.requireNonNull(artifact, "artifact");
+            this.file = Objects.requireNonNull(file, "file");
+        }
+
+        MediaArtifact artifact() { return artifact; }
+        Path file() { return file; }
+
+        void bindFramePts(long[] decodedFramePts) {
+            if (decodedFramePts == null || decodedFramePts.length == 0) {
+                throw new IllegalArgumentException("decoded frame index must not be empty");
+            }
+            if (framePts != null) throw new IllegalStateException("decoded frame index is already bound");
+            framePts = decodedFramePts.clone();
+        }
+
+        long[] framePts() {
+            long[] decodedFramePts = framePts;
+            return decodedFramePts == null ? null : decodedFramePts.clone();
+        }
+    }
+
+    /** Derives the source clock and, after DI completes, decoded frame PTS values for the staged file. */
     interface Probe {
         MediaDevGroundedClock probe(Source source) throws IOException;
+        /** Returns PTS values in decoded frame ordinal order; missing PTS must fail instead of shifting ordinals. */
+        long[] framePts(Source source, MediaDevGroundedClock clock) throws IOException;
     }
 
     /** One child's attempt outcome. */
@@ -81,6 +112,9 @@ public final class MediaDevGroundedAnswerRuntime {
             items = items == null ? List.of() : List.copyOf(items);
             model = model == null ? Map.of() : model;
             reason = reason == null ? "" : reason;
+            if (droppedItems < 0 || droppedItems > MAX_CHILD_DROPPED_ITEMS) {
+                throw new IllegalArgumentException("droppedItems must be between 0 and 5000");
+            }
         }
         static ChildResult failed(String kind, ChildStatus status, String reason) {
             return new ChildResult(kind, status, null, List.of(), Map.of(), reason, 0, null);
@@ -91,6 +125,11 @@ public final class MediaDevGroundedAnswerRuntime {
     record Answered(String reply, Map<String, Object> model) { }
 
     interface Children {
+        /**
+         * Generic OCR is owned by Document Intelligence. Implementations without the admitted DI binding must return
+         * a typed UNAVAILABLE result; this required child is checked before any local speech or vision dispatch.
+         */
+        ChildResult documentIntelligence(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin);
         ChildResult speech(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin, String language);
         ChildResult vision(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin);
         Answered answer(byte[] framePng, String prompt);
@@ -210,8 +249,8 @@ public final class MediaDevGroundedAnswerRuntime {
 
     static Map<String, Object> documentIntelligenceUnavailable() {
         return Map.of("kind", "DOCUMENT_INTELLIGENCE", "status", ChildStatus.UNAVAILABLE.name(),
-                "reason", "no Document Intelligence v1 gateway client is configured in this launcher; "
-                        + "on-screen text evidence comes from the local Florence-2 region reader, not DI");
+                "reason", "no Document Intelligence v1 gateway client is configured; grounded answers fail closed "
+                        + "without local OCR fallback");
     }
 
     public GroundedResult ask(String tenantId, String principalId, AskRequest request) {
@@ -376,10 +415,77 @@ public final class MediaDevGroundedAnswerRuntime {
         }
         MediaDevGroundedClock.Pin pin = clock.pin(artifact.versionId(), artifact.sha256());
 
-        // Independent child attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
+        // Document Intelligence owns generic OCR. Resolve and bind this required child before dispatching local
+        // speech/vision models: an absent or stale DI result cannot silently fall back to reading the raw frame.
+        ChildResult documentIntelligence = attempt("DOCUMENT_INTELLIGENCE",
+                () -> children.documentIntelligence(source, clock, pin));
+        if (!"DOCUMENT_INTELLIGENCE".equals(documentIntelligence.kind())) {
+            documentIntelligence = ChildResult.failed("DOCUMENT_INTELLIGENCE", ChildStatus.FAILED,
+                    "DOCUMENT_INTELLIGENCE_CHILD_KIND_MISMATCH");
+        }
+        Map<String, Long> droppedByChild = new LinkedHashMap<>();
+        droppedByChild.put("DOCUMENT_INTELLIGENCE", (long) documentIntelligence.droppedItems());
+        if (documentIntelligence.status() == ChildStatus.COMPLETED) {
+            clock.requireBound(pin, documentIntelligence.pin(), "DOCUMENT_INTELLIGENCE");
+            boolean hasFrameTextCandidate = documentIntelligence.items().stream().anyMatch(item ->
+                    item.kind() == MediaDevGroundedEvidence.Kind.FRAME_TEXT && item.frame() != null
+                            && item.text() != null && !item.text().isBlank()
+                            && item.text().length() <= MAX_SCENE_TEXT_CHARS);
+            long[] decodedFramePts = new long[0];
+            if (hasFrameTextCandidate) {
+                try {
+                    decodedFramePts = probe.framePts(source, clock);
+                    if (decodedFramePts == null || decodedFramePts.length == 0) {
+                        throw new IOException("decoded source frame index is empty");
+                    }
+                    source.bindFramePts(decodedFramePts);
+                } catch (IOException | RuntimeException unavailable) {
+                    throw new GroundedRefusedException(422, "SOURCE_FRAME_INDEX_UNAVAILABLE",
+                            "the source video frame index is unavailable; no answer was produced");
+                }
+            }
+            List<MediaDevGroundedEvidence.Item> acceptedText = acceptedDocumentIntelligenceText(
+                    documentIntelligence, clock, decodedFramePts);
+            long totalDiDropped = (long) documentIntelligence.droppedItems()
+                    + documentIntelligence.items().size() - acceptedText.size();
+            droppedByChild.put("DOCUMENT_INTELLIGENCE", totalDiDropped);
+            documentIntelligence = new ChildResult(documentIntelligence.kind(), documentIntelligence.status(),
+                    documentIntelligence.pin(), acceptedText, documentIntelligence.model(),
+                    acceptedText.isEmpty() ? "NO_VALID_SCENE_TEXT_EVIDENCE" : documentIntelligence.reason(),
+                    (int) Math.min(MAX_CHILD_DROPPED_ITEMS, totalDiDropped), null);
+            if (acceptedText.isEmpty()) {
+                throw new GroundedRefusedException(422, "GROUNDED_NO_EVIDENCE",
+                        "Document Intelligence completed without valid on-screen text evidence; no answer was produced",
+                        Map.of("children", childViews(List.of(documentIntelligence), List.of(), droppedByChild)));
+            }
+        }
+        if (documentIntelligence.status() != ChildStatus.COMPLETED) {
+            List<ChildResult> diOnly = List.of(documentIntelligence);
+            GroundedRefusedException refused;
+            if (documentIntelligence.status() == ChildStatus.UNAVAILABLE) {
+                refused = new GroundedRefusedException(503, "GROUNDED_UNAVAILABLE",
+                        "Document Intelligence is unavailable; no local OCR fallback ran and no answer was produced",
+                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else if (documentIntelligence.status() == ChildStatus.OUTCOME_UNKNOWN) {
+                refused = new GroundedRefusedException(503, "GROUNDED_OUTCOME_UNKNOWN",
+                        "the Document Intelligence outcome is unknown; no answer was produced and the same requestId "
+                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else if (documentIntelligence.status() == ChildStatus.TIMED_OUT) {
+                refused = new GroundedRefusedException(504, "GROUNDED_TIMEOUT",
+                        "Document Intelligence exceeded its time budget; no answer was produced and the same requestId "
+                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else {
+                refused = new GroundedRefusedException(502, "GROUNDED_CHILD_FAILED",
+                        "Document Intelligence failed; no answer was produced",
+                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            }
+            throw refused;
+        }
+
+        // Independent speech/vision attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
         ChildResult speech = attempt("STT", () -> children.speech(source, clock, pin, request.language()));
         ChildResult vision = attempt("VISION", () -> children.vision(source, clock, pin));
-        List<ChildResult> results = List.of(speech, vision);
+        List<ChildResult> results = new ArrayList<>(List.of(speech, vision, documentIntelligence));
 
         // The exact source file is no longer needed after both children return. Remove it before answer generation
         // or output registration so a cleanup failure cannot follow a durable answer side effect.
@@ -388,9 +494,15 @@ public final class MediaDevGroundedAnswerRuntime {
 
         // Clock/version binding is checked before any status handling: a mismatched child is refused outright.
         List<MediaDevGroundedEvidence.Item> evidence = new ArrayList<>();
-        int droppedBoxes = 0;
+        long droppedEvidenceItems = 0;
         for (ChildResult child : results) {
-            if (child.status() != ChildStatus.COMPLETED) continue;
+            long childDroppedEvidenceItems = droppedByChild.getOrDefault(child.kind(),
+                    (long) child.droppedItems());
+            if (child.status() != ChildStatus.COMPLETED) {
+                droppedByChild.put(child.kind(), childDroppedEvidenceItems);
+                droppedEvidenceItems = Math.addExact(droppedEvidenceItems, childDroppedEvidenceItems);
+                continue;
+            }
             clock.requireBound(pin, child.pin() == null ? null : child.pin(), child.kind());
             for (MediaDevGroundedEvidence.Item item : child.items()) {
                 if (item.startMicros() > item.endMicros()
@@ -400,26 +512,28 @@ public final class MediaDevGroundedAnswerRuntime {
                             child.kind() + " child evidence time is outside the source clock");
                 }
                 if (!MediaDevGroundedEvidence.inRange(item, clock)) {
-                    droppedBoxes++;
+                    childDroppedEvidenceItems++;
                     continue;
                 }
                 evidence.add(item);
             }
-            droppedBoxes += child.droppedItems();
+            droppedByChild.put(child.kind(), childDroppedEvidenceItems);
+            droppedEvidenceItems = Math.addExact(droppedEvidenceItems, childDroppedEvidenceItems);
         }
 
         for (ChildResult child : results) {
             if (child.status() == ChildStatus.OUTCOME_UNKNOWN) {
                 throw new GroundedRefusedException(503, "GROUNDED_OUTCOME_UNKNOWN",
                         "a child outcome is unknown; nothing was registered and the same requestId may be retried",
-                        Map.of("children", childViews(results, evidence)));
+                        Map.of("children", childViews(results, evidence, droppedByChild)));
             }
         }
         for (ChildResult child : results) {
             if (child.status() == ChildStatus.TIMED_OUT) {
                 throw new GroundedRefusedException(504, "GROUNDED_TIMEOUT",
                         "a child exceeded its time budget and was abandoned; nothing was registered and the same "
-                                + "requestId may be retried", Map.of("children", childViews(results, evidence)));
+                                + "requestId may be retried", Map.of("children", childViews(results, evidence,
+                                        droppedByChild)));
             }
         }
         boolean partial = results.stream().anyMatch(child -> child.status() != ChildStatus.COMPLETED);
@@ -430,17 +544,17 @@ public final class MediaDevGroundedAnswerRuntime {
             throw new GroundedRefusedException(503, "GROUNDED_UNAVAILABLE",
                     "an evidence provider is unavailable; nothing ran for it and no answer was produced (retry, or "
                             + "set allowPartial to accept the remaining evidence)",
-                    Map.of("children", childViews(results, evidence)));
+                    Map.of("children", childViews(results, evidence, droppedByChild)));
         }
         if (partial && !request.allowPartial()) {
             throw new GroundedRefusedException(502, "GROUNDED_CHILD_FAILED",
                     "an evidence child failed; no answer was produced (retry, or set allowPartial to accept the "
-                            + "remaining evidence)", Map.of("children", childViews(results, evidence)));
+                            + "remaining evidence)", Map.of("children", childViews(results, evidence, droppedByChild)));
         }
         if (evidence.isEmpty() || vision.status() != ChildStatus.COMPLETED || vision.frameForQuestion() == null) {
             throw new GroundedRefusedException(422, "GROUNDED_NO_EVIDENCE",
                     "no evidence is available to answer from; no answer was produced",
-                    Map.of("children", childViews(results, evidence)));
+                    Map.of("children", childViews(results, evidence, droppedByChild)));
         }
 
         MediaDevGroundedEvidence.Prompt prompt = MediaDevGroundedEvidence.prompt(request.question(), evidence);
@@ -464,7 +578,7 @@ public final class MediaDevGroundedAnswerRuntime {
         sourceRef.put("artifactVersionId", artifact.versionId());
         sourceRef.put("sha256", artifact.sha256());
         sourceRef.put("contentType", artifact.contentType());
-        List<Map<String, Object>> childViews = childViews(results, evidence);
+        List<Map<String, Object>> childViews = childViews(results, evidence, droppedByChild);
         String completeness = partial ? "PARTIAL" : "COMPLETE";
 
         Map<String, Object> reply = new LinkedHashMap<>();
@@ -484,7 +598,7 @@ public final class MediaDevGroundedAnswerRuntime {
         document.put("evidence", evidence.stream().map(MediaDevGroundedEvidence.Item::view).toList());
         document.put("evidenceOffered", prompt.offeredIds());
         document.put("evidenceOmittedForPromptBudget", prompt.omitted());
-        document.put("droppedOutOfRangeItems", droppedBoxes);
+        document.put("droppedEvidenceItems", droppedEvidenceItems);
         document.put("answer", answer.view());
         document.put("answerModel", answered.model());
         document.put("modelReply", reply);
@@ -527,6 +641,64 @@ public final class MediaDevGroundedAnswerRuntime {
 
     private interface ChildCall { ChildResult call(); }
 
+    /** Retains only usable DI text regions before any local model can receive the sampled frame. */
+    private static List<MediaDevGroundedEvidence.Item> acceptedDocumentIntelligenceText(
+            ChildResult child, MediaDevGroundedClock clock, long[] decodedFramePts) {
+        List<MediaDevGroundedEvidence.Item> accepted = new ArrayList<>();
+        for (MediaDevGroundedEvidence.Item item : child.items()) {
+            if (item.kind() != MediaDevGroundedEvidence.Kind.FRAME_TEXT) continue;
+            if (accepted.size() >= MAX_SCENE_TEXT_ITEMS) continue;
+            if (item.startMicros() > item.endMicros()
+                    || item.startMicros() < clock.containerStartMicros()
+                    - MediaDevGroundedEvidence.TIME_TOLERANCE_MICROS
+                    || item.endMicros() > clock.containerEndMicros()
+                    + MediaDevGroundedEvidence.TIME_TOLERANCE_MICROS) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "DOCUMENT_INTELLIGENCE child evidence time is outside the source clock");
+            }
+            MediaDevGroundedEvidence.Frame frame = item.frame();
+            MediaDevGroundedEvidence.Box box = item.box();
+            if (frame == null) continue;
+            if (!clock.video().timebase().equals(frame.timebase())) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "DOCUMENT_INTELLIGENCE child frame declares a different video timebase");
+            }
+            final long frameMicros;
+            try {
+                // Convert on the source video timebase; the decoded-frame index check below binds this PTS to the
+                // claimed ordinal.
+                frameMicros = MediaDevGroundedClock.ticksToMicros(frame.ptsTicks(), clock.video().timebaseNum(),
+                        clock.video().timebaseDen());
+            } catch (ArithmeticException invalidPts) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "DOCUMENT_INTELLIGENCE child frame PTS cannot be represented on the source clock");
+            }
+            if (item.startMicros() != frameMicros || item.endMicros() != frameMicros) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "DOCUMENT_INTELLIGENCE child frame timestamp does not match its video PTS");
+            }
+            if (item.id() == null || item.id().isBlank() || item.text() == null || item.text().isBlank()
+                    || item.text().length() > MAX_SCENE_TEXT_CHARS
+                    || frame.width() != clock.video().width() || frame.height() != clock.video().height()
+                    || frame.frameNumber() < 0
+                    || box == null || !Double.isFinite(box.x()) || !Double.isFinite(box.y())
+                    || !Double.isFinite(box.width()) || !Double.isFinite(box.height())
+                    || box.width() <= 0 || box.height() <= 0 || !MediaDevGroundedEvidence.inRange(item, clock)) {
+                continue;
+            }
+            if (frame.frameNumber() >= decodedFramePts.length
+                    || decodedFramePts[frame.frameNumber()] != frame.ptsTicks()) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "DOCUMENT_INTELLIGENCE child frame ordinal and PTS do not match the decoded source frame index");
+            }
+            // Child evidence IDs are untrusted and may collide with STT (for example, T0). Give DI its own stable
+            // citation namespace while preserving the child-supplied text and geometry.
+            accepted.add(new MediaDevGroundedEvidence.Item("D" + accepted.size(), item.kind(), item.startMicros(),
+                    item.endMicros(), item.frame(), item.box(), item.text(), item.origin()));
+        }
+        return List.copyOf(accepted);
+    }
+
     private static ChildResult attempt(String kind, ChildCall call) {
         try {
             ChildResult result = call.call();
@@ -539,7 +711,8 @@ public final class MediaDevGroundedAnswerRuntime {
     }
 
     private static List<Map<String, Object>> childViews(List<ChildResult> results,
-                                                        List<MediaDevGroundedEvidence.Item> evidence) {
+                                                        List<MediaDevGroundedEvidence.Item> evidence,
+                                                        Map<String, Long> droppedByChild) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (ChildResult child : results) {
             Map<String, Object> view = new LinkedHashMap<>();
@@ -548,9 +721,10 @@ public final class MediaDevGroundedAnswerRuntime {
             if (!child.reason().isEmpty()) view.put("reason", child.reason());
             if (!child.model().isEmpty()) view.put("model", child.model());
             view.put("evidenceCount", child.status() == ChildStatus.COMPLETED ? child.items().size() : 0);
+            view.put("droppedEvidenceItems", droppedByChild.getOrDefault(child.kind(),
+                    (long) child.droppedItems()));
             out.add(view);
         }
-        out.add(new LinkedHashMap<>(documentIntelligenceUnavailable()));
         return out;
     }
 

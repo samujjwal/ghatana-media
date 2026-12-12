@@ -31425,6 +31425,7 @@ ownerDefinedOperationContracts:
       contractVersion: 1
       capabilityRef: media.job.list
       decisionRef: .product-experience/decision-log.md#PXD-242
+      supplementalDecisionRefs: [ .product-experience/decision-log.md#PXD-300 ]
       decisionAuthority: user-delegated-Media-product-semantic-owner-under-EXECUTE-MEDIA-PDP-0-3-38-TASKS
       sourceRefs:
         - contracts/openapi/media.yaml#/paths/~1api~1v1~1jobs/get
@@ -31466,6 +31467,10 @@ ownerDefinedOperationContracts:
                 version: { type: integer, minimum: 1, maximum: 9007199254740991 }
           observedAt: { type: string, format: date-time }
           readVersion: { type: string, minLength: 1, maxLength: 256 }
+      queryDeadline:
+        maximumDurationMs: 5000
+        scope: one coherent PostgreSQL snapshot statement after pool connection acquisition
+        timeoutOutcome: UNKNOWN_OBSERVATION
       readSemantics: Use one coherent store snapshot for the exact bounded query
         and host-attested tenant/principal. The outer readVersion is an opaque
         token issued by that store snapshot; it identifies this scoped read and
@@ -31476,7 +31481,10 @@ ownerDefinedOperationContracts:
         unavailable, return UNAVAILABLE. Return only tenant-and-owning-principal-
         scoped stored job observations. Preserve raw runtime status; ACCEPTED is
         not durable QUEUED, and status alone is not attempt or provider finality
-        evidence.
+        evidence. The snapshot statement has a 5000 ms deadline after pool
+        connection acquisition; timeout returns UNKNOWN_OBSERVATION without
+        partial jobs or synthesized metadata. Pool acquisition keeps its
+        separately configured timeout.
       errors: [ INVALID_REQUEST, ACCESS_DENIED, UNAVAILABLE, UNKNOWN_OBSERVATION ]
       implementationState: UNKNOWN
       qualificationState: NOT_EVALUATED

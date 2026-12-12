@@ -83,11 +83,23 @@ export interface DocumentIntelligenceV1Client {
   parse(input: SceneTextParseInput): Promise<SceneTextWireDocument>;
 }
 
+/** Pixel ROI in the decoded source frame, with a top-left origin. */
+export interface SceneTextRegionOfInterest {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface SceneTextSourceFrame {
   readonly sourceArtifactId: string;
   readonly sourceVersion: string;
   readonly frameId: string;
   readonly timestampUs: number;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+  /** Exact source-frame-pixel crop whose bytes are sent to Document Intelligence. */
+  readonly roi: SceneTextRegionOfInterest;
   readonly mediaType: string;
   readonly bytes: Uint8Array;
   readonly languageHint?: string;
@@ -110,6 +122,9 @@ export interface SceneTextObservation {
   readonly sourceVersion: string;
   readonly frameId: string;
   readonly timestampUs: number;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+  readonly roi: SceneTextRegionOfInterest;
   readonly protocolVersion: typeof DOCUMENT_INTELLIGENCE_PROTOCOL_V1;
   readonly workerCapabilityVersion: typeof DOCUMENT_INTELLIGENCE_WORKER_V1;
   readonly provider: SceneTextWireIdentity & { readonly modelRef: string; readonly modelVersion: string };
@@ -121,6 +136,7 @@ export interface SceneTextObservation {
   readonly text: string;
   readonly confidence: number;
   readonly languageTag?: string;
+  /** Normalized coordinates in the full source frame, after exact ROI mapping. */
   readonly boundingRegion: SceneTextWirePage["blocks"][number]["lines"][number]["boundingRegion"];
 }
 
@@ -164,6 +180,38 @@ function isValidRegion(region: SceneTextWirePage["blocks"][number]["lines"][numb
     && [region.x, region.y, region.width, region.height].every(Number.isFinite)
     && region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0
     && region.x + region.width <= 1 && region.y + region.height <= 1;
+}
+
+function isValidSourceFrameGeometry(
+  frameWidth: unknown,
+  frameHeight: unknown,
+  roi: unknown,
+): roi is SceneTextRegionOfInterest {
+  if (!Number.isSafeInteger(frameWidth) || !Number.isSafeInteger(frameHeight)
+    || (frameWidth as number) <= 0 || (frameHeight as number) <= 0
+    || roi === null || typeof roi !== "object") return false;
+  const region = roi as SceneTextRegionOfInterest;
+  return [region.x, region.y, region.width, region.height].every(Number.isSafeInteger)
+    && region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0
+    && region.width <= (frameWidth as number) && region.height <= (frameHeight as number)
+    && region.x <= (frameWidth as number) - region.width
+    && region.y <= (frameHeight as number) - region.height;
+}
+
+/** Maps DI's crop-normalized box into normalized full source-frame coordinates. */
+function toSourceFrameRegion(
+  crop: SceneTextWirePage["blocks"][number]["lines"][number]["boundingRegion"],
+  frame: Pick<SceneTextSourceFrame, "frameWidth" | "frameHeight" | "roi">,
+): SceneTextWirePage["blocks"][number]["lines"][number]["boundingRegion"] {
+  const { roi, frameWidth, frameHeight } = frame;
+  const mapped = {
+    x: (roi.x + crop.x * roi.width) / frameWidth,
+    y: (roi.y + crop.y * roi.height) / frameHeight,
+    width: crop.width * roi.width / frameWidth,
+    height: crop.height * roi.height / frameHeight,
+  };
+  if (!isValidRegion(mapped)) throw new SceneTextAdapterError("RESULT_GEOMETRY_INVALID");
+  return mapped;
 }
 
 function snapshotPolicy(policy: SceneTextAdapterPolicy): SceneTextAdapterPolicy {
@@ -240,6 +288,7 @@ export class DocumentIntelligenceSceneTextAdapter {
       || !validIdentity(frame.sourceArtifactId) || !validIdentity(frame.sourceVersion)
       || !validIdentity(frame.frameId) || !validIdentity(frame.mediaType)
       || !Number.isSafeInteger(frame.timestampUs) || frame.timestampUs < 0
+      || !isValidSourceFrameGeometry(frame.frameWidth, frame.frameHeight, frame.roi)
       || !(frame.bytes instanceof Uint8Array)) {
       throw new SceneTextAdapterError("SOURCE_IDENTITY_INVALID");
     }
@@ -261,6 +310,14 @@ export class DocumentIntelligenceSceneTextAdapter {
       sourceVersion: frame.sourceVersion,
       frameId: frame.frameId,
       timestampUs: frame.timestampUs,
+      frameWidth: frame.frameWidth,
+      frameHeight: frame.frameHeight,
+      roi: Object.freeze({
+        x: frame.roi.x,
+        y: frame.roi.y,
+        width: frame.roi.width,
+        height: frame.roi.height,
+      }),
       mediaType: frame.mediaType,
       bytes: new Uint8Array(frame.bytes),
       languageHint: frame.languageHint,
@@ -388,6 +445,9 @@ export class DocumentIntelligenceSceneTextAdapter {
           sourceVersion: source.sourceVersion,
           frameId: source.frameId,
           timestampUs: source.timestampUs,
+          frameWidth: source.frameWidth,
+          frameHeight: source.frameHeight,
+          roi: source.roi,
           protocolVersion: DOCUMENT_INTELLIGENCE_PROTOCOL_V1,
           workerCapabilityVersion: DOCUMENT_INTELLIGENCE_WORKER_V1,
           provider: { ...provenance, modelRef: provenance.modelRef, modelVersion: provenance.modelVersion },
@@ -398,7 +458,7 @@ export class DocumentIntelligenceSceneTextAdapter {
           text: line.text,
           confidence: line.confidence,
           ...(line.languageTag === undefined ? {} : { languageTag: line.languageTag }),
-          boundingRegion: line.boundingRegion,
+          boundingRegion: toSourceFrameRegion(line.boundingRegion, source),
         });
       }
     }

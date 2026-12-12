@@ -96,7 +96,7 @@ test('a class whose file does not exist is rejected', () => {
   assert.ok(errors.some((e) => e.includes('class file missing') && e.includes('MediaDevDoesNotExistIT')), errors.join('\n'));
 });
 
-test('an untagged or @Disabled class is rejected', () => {
+test('an untagged class is rejected', () => {
   const root = mkdtempSync(join(tmpdir(), 'journey-sel-'));
   try {
     const pkgDir = join(root, 'integration-tests/src/test/java/com/ghatana/media/integration');
@@ -113,6 +113,56 @@ test('an untagged or @Disabled class is rejected', () => {
     j.cpuOnly = true;
     const { errors } = check(m, root);
     assert.ok(errors.some((e) => e.includes('not @Tag("integration")')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('only class-level @Disabled blocks a class selector', () => {
+  const root = mkdtempSync(join(tmpdir(), 'journey-sel-disabled-'));
+  const pkgDir = join(root, 'integration-tests/src/test/java/com/ghatana/media/integration');
+  mkdirSync(pkgDir, { recursive: true });
+  const fqcn = 'com.ghatana.media.integration.MediaDevFixtureIT';
+
+  const validateFixture = (source) => {
+    writeFileSync(join(pkgDir, 'MediaDevFixtureIT.java'), source);
+    const m = clone(manifest);
+    m.classes = { [fqcn]: { file: 'integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFixtureIT.java' } };
+    const j = m.journeys.find((x) => x.id === 'J-01');
+    m.journeys.forEach((x) => {
+      if (x.id !== 'J-01') {
+        x.classes = [];
+        x.runnable = false;
+        x.cpuOnly = false;
+        x.selectorCount = 0;
+      }
+    });
+    j.classes = [fqcn];
+    j.selectorCount = 1;
+    j.runnable = true;
+    j.cpuOnly = true;
+    j.needsLocalModel = false;
+    j.needsChromium = false;
+    j.needsNode = false;
+    j.needsFfmpeg = false;
+    return check(m, root).errors;
+  };
+
+  try {
+    const classDisabled = validateFixture(
+      'package com.ghatana.media.integration;\n@Tag("integration")\n\n@Disabled("owner input required")\nclass MediaDevFixtureIT { @Test void active() {} }\n',
+    );
+    assert.ok(classDisabled.includes(`${fqcn}: is @Disabled, Gradle would skip it`), classDisabled.join('\n'));
+
+    const sameLineClassDisabled = validateFixture(
+      'package com.ghatana.media.integration;\n@Tag("integration") @Disabled("owner input required") class MediaDevFixtureIT { @Test void active() {} }\n',
+    );
+    assert.ok(sameLineClassDisabled.includes(`${fqcn}: is @Disabled, Gradle would skip it`), sameLineClassDisabled.join('\n'));
+
+    const methodDisabled = validateFixture(
+      'package com.ghatana.media.integration;\n@Tag("integration")\nclass MediaDevFixtureIT { @Test void active() {} @Test @Disabled("owner input required") void deferred() {} }\n',
+    );
+    assert.ok(!methodDisabled.includes(`${fqcn}: is @Disabled, Gradle would skip it`), methodDisabled.join('\n'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

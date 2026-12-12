@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -983,6 +984,285 @@ class LocalStackTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(lock_dir)}):
                 with stack._gradle_lock():
                     self.assertTrue((lock_dir / "integration-tests.lock").is_file())
+
+    def test_gradle_lock_rejects_relative_override_in_both_entrypoints(self):
+        with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": "relative-locks"}):
+            with self.assertRaisesRegex(stack.StackError, "must be an absolute path"):
+                stack._gradle_lock_directory()
+        env = os.environ.copy()
+        env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = "relative-locks"
+        result = subprocess.run(
+            [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn(b"must be an absolute path", result.stderr)
+
+    def test_junit_result_requires_exact_selected_method_and_clean_outcome(self):
+        selector = "j18-canonical"
+        test_class = stack.TEST_SELECTORS[selector]
+        test_method = stack.TEST_SELECTOR_METHODS[selector]
+        xml = (f'<testsuite tests="1" skipped="0" failures="0" errors="0">'
+               f'<testcase classname="{test_class}" name="{test_method}()" />'
+               "</testsuite>").encode()
+        self.assertEqual((1, 0, 0, 0), stack._validate_junit_result(xml, selector))
+
+        for case in (
+            f'<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="{test_class}" name="someOtherMethod()" /></testsuite>',
+            '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="unrelated.Test" name="canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart()" /></testsuite>',
+            f'<testsuite tests="1" skipped="1" failures="0" errors="0"><testcase classname="{test_class}" name="{test_method}()"><skipped /></testcase></testsuite>',
+            f'<testsuite tests="1" skipped="0" failures="1" errors="0"><testcase classname="{test_class}" name="{test_method}()"><failure /></testcase></testsuite>',
+            f'<testsuite tests="1" skipped="0" failures="0" errors="1"><testcase classname="{test_class}" name="{test_method}()"><error /></testcase></testsuite>',
+        ):
+            with self.subTest(case=case), self.assertRaises(stack.StackError):
+                stack._validate_junit_result(case.encode(), selector)
+
+    def test_junit_result_rejects_missing_cases_and_malformed_xml(self):
+        for xml in (b"<testsuite />", b"<testsuite><testcase"):
+            with self.subTest(xml=xml), self.assertRaises(stack.StackError):
+                stack._validate_junit_result(xml, "j18-canonical")
+
+    def test_junit_result_rejects_unexpected_root_and_inconsistent_summary(self):
+        test_class = stack.TEST_SELECTORS["j18-canonical"]
+        test_method = stack.TEST_SELECTOR_METHODS["j18-canonical"]
+        xmls = (
+            f'<other tests="1"><testcase classname="{test_class}" name="{test_method}()" /></other>',
+            f'<testsuite tests="2" skipped="0" failures="0" errors="0"><testcase classname="{test_class}" name="{test_method}()" /></testsuite>',
+            f'<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="{test_class}" name="{test_method}()"><failure /></testcase></testsuite>',
+            f'<testsuites tests="2" skipped="0" failures="0" errors="0"><testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="{test_class}" name="{test_method}()" /></testsuite></testsuites>',
+        )
+        for xml in xmls:
+            with self.subTest(xml=xml), self.assertRaises(stack.StackError):
+                stack._validate_junit_result(xml.encode(), "j18-canonical")
+
+    def test_junit_capture_rejects_in_place_mutation(self):
+        with tempfile.TemporaryDirectory() as root:
+            report = pathlib.Path(root) / "report.xml"
+            with self.assertRaisesRegex(stack.StackError, "no readable JUnit XML"):
+                stack._capture_junit_result(report, "j18-canonical")
+            report.write_text("<testsuite />")
+            before = mock.Mock(st_dev=1, st_ino=2, st_size=10, st_mtime_ns=3)
+            after = mock.Mock(st_dev=1, st_ino=2, st_size=11, st_mtime_ns=4)
+            with mock.patch.object(stack.os, "fstat", side_effect=[before, after]):
+                with self.assertRaisesRegex(stack.StackError, "changed while"):
+                    stack._capture_junit_result(report, "j18-canonical")
+
+    def test_junit_result_rejects_a_stale_unchanged_report(self):
+        signature = (1, 2, 3, 4)
+        with self.assertRaisesRegex(stack.StackError, "stale"):
+            stack._validate_junit_freshness(signature, signature, 4, reused=False)
+        with self.assertRaisesRegex(stack.StackError, "stale"):
+            stack._validate_junit_freshness(None, (1, 2, 3, 4), 5, reused=False)
+        stack._validate_junit_freshness(signature, signature, 5, reused=True)
+
+    def test_test_runner_keeps_host_lock_through_junit_capture_and_validation(self):
+        selector = "j18-canonical"
+        active = {"locked": False}
+        original_capture = stack._capture_junit_result
+        original_validate = stack._validate_junit_result
+
+        @contextlib.contextmanager
+        def lock():
+            active["locked"] = True
+            try:
+                yield 93
+            finally:
+                active["locked"] = False
+
+        def capture(*args, **kwargs):
+            self.assertTrue(active["locked"], "JUnit capture must remain under the Gradle host lock")
+            return original_capture(*args, **kwargs)
+
+        def validate(*args, **kwargs):
+            self.assertTrue(active["locked"], "JUnit validation must remain under the Gradle host lock")
+            return original_validate(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as root:
+            root_path = pathlib.Path(root)
+            report = root_path / "integration-tests/build/test-results/test" / f"TEST-{stack.TEST_SELECTORS[selector]}.xml"
+            report.parent.mkdir(parents=True)
+            xml = (
+                f'<testsuite tests="1" skipped="0" failures="0" errors="0">'
+                f'<testcase classname="{stack.TEST_SELECTORS[selector]}" '
+                f'name="{stack.TEST_SELECTOR_METHODS[selector]}()" /></testsuite>'
+            )
+
+            def run(command, **kwargs):
+                if command[-1:] == ["-version"]:
+                    return subprocess.CompletedProcess(command, 0, b"", b'openjdk version "27.0.1"')
+                self.assertEqual("93", kwargs["env"]["GHATANA_MEDIA_GRADLE_LOCK_FD"])
+                self.assertEqual((93,), kwargs["pass_fds"])
+                report.write_text(xml)
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+
+            with (
+                mock.patch.object(stack, "MEDIA_ROOT", root_path),
+                mock.patch.object(stack, "_gradle_lock", side_effect=lock),
+                mock.patch.object(stack, "_capture_junit_result", side_effect=capture),
+                mock.patch.object(stack, "_validate_junit_result", side_effect=validate),
+                mock.patch.object(stack, "_run", side_effect=run),
+            ):
+                stack.run_test(selector)
+        self.assertFalse(active["locked"])
+
+    def test_gradle_wrapper_serializes_direct_builds_on_the_shared_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = pathlib.Path(root)
+            java_home = root_path / "jdk"
+            java_bin = java_home / "bin" / "java"
+            java_bin.parent.mkdir(parents=True)
+            events = root_path / "events.txt"
+            java_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib, sys, time\n"
+                f"events = pathlib.Path({str(events)!r})\n"
+                "with events.open('a') as out: out.write('start\\n')\n"
+                "time.sleep(0.2)\n"
+                "with events.open('a') as out: out.write('end\\n')\n"
+            )
+            java_bin.chmod(0o755)
+            env = os.environ.copy()
+            env["JAVA_HOME"] = str(java_home)
+            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(root_path / "locks")
+            first = subprocess.Popen(
+                [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            second = subprocess.Popen(
+                [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            first_output = first.communicate(timeout=10)
+            second_output = second.communicate(timeout=10)
+            self.assertEqual(0, first.returncode, first_output)
+            self.assertEqual(0, second.returncode, second_output)
+            self.assertEqual(["start", "end", "start", "end"], events.read_text().splitlines())
+
+            inherited_env = env.copy()
+            with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(root_path / "locks")}):
+                with stack._gradle_lock() as lock_fd:
+                    inherited_env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(lock_fd)
+                    inherited = subprocess.run(
+                        [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
+                        env=inherited_env, pass_fds=(lock_fd,), stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, timeout=10,
+                    )
+            self.assertEqual(0, inherited.returncode, (inherited.stdout, inherited.stderr))
+            self.assertEqual(["start", "end", "start", "end", "start", "end"], events.read_text().splitlines())
+
+    def test_settings_lock_serializes_raw_gradle_and_clean_wrapper_invocations(self):
+        settings = (stack.MEDIA_ROOT / "settings.gradle.kts").read_text()
+        self.assertIn("scripts/gradle-host-lock.sh", settings)
+        self.assertIn('System.getProperty("ghatana.media.gradle.lockHeld")', settings)
+        self.assertIn('ProcessBuilder("flock", "--exclusive", "--nonblock"', settings)
+        self.assertIn("-Dghatana.media.gradle.lockHeld=true", (stack.MEDIA_ROOT / "gradlew").read_text())
+
+        with tempfile.TemporaryDirectory() as root:
+            root_path = pathlib.Path(root)
+            lock_file = root_path / "locks" / "integration-tests.lock"
+            lock_file.parent.mkdir()
+            fake_bin = root_path / "bin"
+            fake_bin.mkdir()
+            flock_probe = fake_bin / "flock"
+            attempted_lock = root_path / "clean-attempted-lock"
+            flock_probe.write_text(
+                "#!/bin/sh\n"
+                f"printf attempted > {str(attempted_lock)!r}\n"
+                "exec /usr/bin/flock \"$@\"\n"
+            )
+            flock_probe.chmod(0o755)
+            java_home = root_path / "jdk"
+            java_bin = java_home / "bin" / "java"
+            java_bin.parent.mkdir(parents=True)
+            launched = root_path / "gradle-clean-started"
+            java_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib\n"
+                f"pathlib.Path({str(launched)!r}).write_text('started')\n"
+            )
+            java_bin.chmod(0o755)
+            env = os.environ.copy()
+            env["JAVA_HOME"] = str(java_home)
+            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(lock_file.parent)
+            env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+
+            processes = []
+            raw_gradle = clean = None
+            try:
+                raw_gradle = subprocess.Popen(
+                    [str(stack.MEDIA_ROOT / "scripts/gradle-host-lock.sh"), str(lock_file)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                processes.append(raw_gradle)
+                self.assertEqual(b"LOCKED\n", raw_gradle.stdout.readline())
+                clean = subprocess.Popen(
+                    [str(stack.MEDIA_ROOT / "gradlew"), "clean"], cwd=stack.MEDIA_ROOT,
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                processes.append(clean)
+                deadline = time.monotonic() + 10
+                while not attempted_lock.exists() and time.monotonic() < deadline:
+                    if clean.poll() is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(attempted_lock.exists(), "clean must reach the shared lock before this assertion")
+                self.assertFalse(launched.exists(), "clean must not reach Gradle while the shared lock is held")
+
+                raw_gradle.stdin.close()
+                raw_gradle.stdin = None
+                raw_output = raw_gradle.communicate(timeout=10)
+                clean_output = clean.communicate(timeout=10)
+                self.assertEqual(0, raw_gradle.returncode, raw_output)
+                self.assertEqual(0, clean.returncode, clean_output)
+                self.assertTrue(launched.is_file())
+            finally:
+                if raw_gradle is not None and raw_gradle.stdin is not None:
+                    raw_gradle.stdin.close()
+                    raw_gradle.stdin = None
+                for process in processes:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate(timeout=5)
+
+    def test_gradle_wrapper_rejects_unlocked_inherited_fd_when_lock_is_held(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = pathlib.Path(root)
+            lock_dir = root_path / "locks"
+            lock_file = lock_dir / "integration-tests.lock"
+            java_home = root_path / "jdk"
+            java_bin = java_home / "bin" / "java"
+            java_bin.parent.mkdir(parents=True)
+            launched = root_path / "java-launched"
+            java_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib\n"
+                f"pathlib.Path({str(launched)!r}).write_text('unexpected')\n"
+            )
+            java_bin.chmod(0o755)
+            env = os.environ.copy()
+            env["JAVA_HOME"] = str(java_home)
+            env["GHATANA_MEDIA_GRADLE_LOCK_DIR"] = str(lock_dir)
+
+            with mock.patch.dict(os.environ, {"GHATANA_MEDIA_GRADLE_LOCK_DIR": str(lock_dir)}):
+                with stack._gradle_lock():
+                    unlocked_fd = os.open(lock_file, os.O_RDWR)
+                    try:
+                        env["GHATANA_MEDIA_GRADLE_LOCK_FD"] = str(unlocked_fd)
+                        result = subprocess.run(
+                            [str(stack.MEDIA_ROOT / "gradlew"), "--version"], cwd=stack.MEDIA_ROOT,
+                            env=env, pass_fds=(unlocked_fd,), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=10,
+                        )
+                    finally:
+                        os.close(unlocked_fd)
+
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn(b"not held or cannot be acquired", result.stderr)
+            self.assertFalse(launched.exists())
 
     def test_selector_runner_uses_the_focused_runtime_integration_closure(self):
         command = stack._selector_gradle_command("j13")

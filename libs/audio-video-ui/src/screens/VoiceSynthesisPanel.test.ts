@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import React from "react";
 import { createHash, webcrypto } from "node:crypto";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceSynthesisPanel } from "./VoiceSynthesisPanel";
 import {
   DevVoiceHostError, describeVoiceFailure, parseVoiceCapabilities, parseVoiceSynthesisView,
   type DevVoiceHostResponse, type DevVoiceSynthesisPort, type DevVoiceSynthesisRequest,
+  type DevVoiceTimelinePlacement,
 } from "./devVoiceSynthesis";
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto));
@@ -33,7 +34,7 @@ const synthBody = (over: {
   schema: "media.dev.speech-output.v1", scope: "DEV_ONLY", outputId: "art-1", replayed: over.replayed ?? false,
   note: "DEV_ONLY synthesized speech",
   artifact: { artifactId: "art-1", artifactVersionId: "av1_test_voice", contentType: "audio/wav", sizeBytes: 100000, sha256: SHA },
-  lineage: { kind: "LOCAL_TTS_AUDIO", requestId: over.request?.requestId ?? "voice-fixed",
+  lineage: { speechSchema: "media.dev.speech-output.v1", scope: "DEV_ONLY", kind: "LOCAL_TTS_AUDIO", requestId: over.request?.requestId ?? "voice-fixed",
     voice: over.request?.voice ?? "am_michael", locale: over.request?.locale ?? "en",
     speakingRate: over.request?.speakingRate ?? 1,
     inputTextSha256: createHash("sha256").update(over.request?.text ?? "", "utf8").digest("hex"),
@@ -53,6 +54,11 @@ function fakePort(over: Partial<DevVoiceSynthesisPort> = {}, caps: unknown = cap
 }
 const asPort = (port: FakePort): DevVoiceSynthesisPort => port as unknown as DevVoiceSynthesisPort;
 const ids = (): (() => string) => { let n = 0; return () => `voice-req-${++n}`; };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => { resolve = accept; });
+  return { promise, resolve };
+}
 
 async function mounted(port: FakePort, locked = false) {
   render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port), locked, newRequestId: ids() }));
@@ -176,6 +182,297 @@ describe("VoiceSynthesisPanel", () => {
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
   });
 
+  it("ignores late capabilities from the previous host after a port change", async () => {
+    const oldCapabilities = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({ getCapabilities: vi.fn(() => oldCapabilities.promise) });
+    const newHost = fakePort({}, capabilitiesBody({
+      modelId: "replacement-host-model", voices: ["ne_voice"], defaultVoice: "ne_voice", verifiedLanguages: ["ne"],
+    }));
+    const requestId = ids();
+    const view = render(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(oldHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(oldHost.getCapabilities).toHaveBeenCalledTimes(1));
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(newHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(options("Voice")).toEqual(["ne_voice"]));
+    expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("replacement-host-model");
+
+    oldCapabilities.resolve({ status: 200, body: capabilitiesBody({
+      modelId: "stale-old-host-model", voices: ["old_voice"], defaultVoice: "old_voice", verifiedLanguages: ["en"],
+    }) });
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    expect(options("Voice")).toEqual(["ne_voice"]);
+  });
+
+  it("does not dispatch after a host switch while the old input digest is pending", async () => {
+    const oldDigest = deferred<ArrayBuffer>();
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest").mockImplementationOnce(() => oldDigest.promise);
+    const oldHost = fakePort();
+    const newSynthesis = deferred<DevVoiceHostResponse>();
+    const newHost = fakePort({ synthesize: vi.fn(() => newSynthesis.promise) }, capabilitiesBody({
+      modelId: "replacement-host-model", voices: ["ne_voice"], defaultVoice: "ne_voice", verifiedLanguages: ["ne"],
+    }));
+    const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(oldHost) }));
+    try {
+      await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+      const oldInput = "Old host request awaiting its digest.";
+      type(oldInput);
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+      expect(oldHost.synthesize).not.toHaveBeenCalled();
+
+      view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(newHost) }));
+      await waitFor(() => expect(options("Voice")).toEqual(["ne_voice"]));
+      expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("replacement-host-model");
+      expect((screen.getByLabelText("Text to speak") as HTMLTextAreaElement).value).toBe("");
+
+      type("Current host request.");
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      await waitFor(() => expect(newHost.synthesize).toHaveBeenCalledTimes(1));
+      const newRequest = newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest;
+      const oldDigestBytes = createHash("sha256").update(oldInput, "utf8").digest();
+      await act(async () => {
+        oldDigest.resolve(new Uint8Array(oldDigestBytes).buffer);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(oldHost.synthesize).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("replacement-host-model");
+      expect((screen.getByRole("button", { name: "Synthesizing…" }) as HTMLButtonElement).disabled).toBe(true);
+
+      newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+      await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it("clears previous host result and ignores late synthesis and finally updates", async () => {
+    const oldSynthesis = deferred<DevVoiceHostResponse>();
+    const newSynthesis = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({ synthesize: vi.fn(() => oldSynthesis.promise) });
+    const newHost = fakePort({ synthesize: vi.fn(() => newSynthesis.promise) }, capabilitiesBody({ modelId: "replacement-host-model" }));
+    const requestId = ids();
+    const view = render(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(oldHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+
+    type("Same request on a new host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(oldHost.synthesize).toHaveBeenCalledTimes(1));
+    const oldRequest = oldHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest;
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(newHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    type("Same request on a new host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(newHost.synthesize).toHaveBeenCalledTimes(1));
+    const newRequest = newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest;
+    expect(newRequest.requestId).not.toBe(oldRequest.requestId);
+
+    oldSynthesis.resolve({ status: 201, body: synthBody({ request: oldRequest }) });
+    await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+  });
+
+  it("hides an already shown clip and placement immediately when the host changes", async () => {
+    const replacementCapabilities = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({
+      addToTimeline: vi.fn(async (request: { clipId: string }) => ({
+        projectId: "old-project", timelineId: "old-timeline", revisionId: "old-revision",
+        clipId: request.clipId, trackId: "old-track",
+      })),
+      readOutput: vi.fn(() => ok(200, synthBody())),
+    });
+    const newHost = fakePort({
+      getCapabilities: vi.fn(() => replacementCapabilities.promise),
+      readOutput: vi.fn(() => ok(200, synthBody())),
+    });
+    const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(oldHost) }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+
+    type("Old host clip.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Add to timeline" }));
+    await waitFor(() => expect(document.querySelector('[data-timeline-status="placed"]')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(newHost) }));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    expect((screen.getByLabelText("Text to speak") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByLabelText("Synthesis artifact ID") as HTMLInputElement).value).toBe("");
+    expect(document.querySelector("[data-failure-code]")).toBeNull();
+    expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("Reading the admitted voices and locales");
+
+    replacementCapabilities.resolve({ status: 200, body: capabilitiesBody({ modelId: "replacement-host-model" }) });
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+  });
+
+  it("keeps each host's retry request identifier separate across A-to-B-to-A switching", async () => {
+    const newHostSynthesis = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({
+      synthesize: vi.fn()
+        .mockRejectedValueOnce(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "not observed"))
+        .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request }))),
+    });
+    const newHost = fakePort({ synthesize: vi.fn(() => newHostSynthesis.promise) },
+      capabilitiesBody({ modelId: "replacement-host-model" }));
+    const requestId = ids();
+    const view = render(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(oldHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+
+    type("Retry on the original host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    const originalRequestId = (oldHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(newHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    type("Retry on the original host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(newHost.synthesize).toHaveBeenCalledTimes(1));
+    const newHostRequestId = (newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
+    expect(newHostRequestId).not.toBe(originalRequestId);
+
+    newHostSynthesis.resolve({
+      status: 201, body: synthBody({ request: newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest }),
+    });
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(oldHost), newRequestId: requestId,
+    }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("hexgrad/Kokoro-82M"));
+    type("Retry on the original host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(oldHost.synthesize).toHaveBeenCalledTimes(2));
+    expect((oldHost.synthesize.mock.calls[1]![0] as DevVoiceSynthesisRequest).requestId)
+      .toBe(originalRequestId);
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+  });
+
+  it("ignores a reopened result and its finally update after switching hosts", async () => {
+    const oldRead = deferred<DevVoiceHostResponse>();
+    const newSynthesis = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({ readOutput: vi.fn(() => oldRead.promise) });
+    const newHost = fakePort({
+      synthesize: vi.fn(() => newSynthesis.promise), readOutput: vi.fn(() => ok(200, synthBody())),
+    }, capabilitiesBody({ modelId: "replacement-host-model" }));
+    const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(oldHost) }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reopen synthesis" }));
+    await waitFor(() => expect(oldHost.readOutput).toHaveBeenCalledWith("art-1"));
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(newHost) }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    expect((screen.getByLabelText("Synthesis artifact ID") as HTMLInputElement).value).toBe("");
+
+    type("Current host synthesis.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(newHost.synthesize).toHaveBeenCalledTimes(1));
+    const newRequest = newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest;
+    oldRead.resolve({ status: 200, body: synthBody({ request: { ...newRequest, requestId: "old-host-request" } }) });
+    await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+  });
+
+  it("blocks synthesis during timeline placement and ignores a placement completed after host change", async () => {
+    const oldPlacement = deferred<DevVoiceTimelinePlacement>();
+    const newSynthesis = deferred<DevVoiceHostResponse>();
+    const oldHost = fakePort({ addToTimeline: vi.fn(() => oldPlacement.promise) });
+    const newHost = fakePort({
+      synthesize: vi.fn(() => newSynthesis.promise),
+      addToTimeline: vi.fn(async (request: { clipId: string }) => ({
+        projectId: "new-project", timelineId: "new-timeline", revisionId: "new-revision",
+        clipId: request.clipId, trackId: "new-track",
+      })),
+    }, capabilitiesBody({ modelId: "replacement-host-model" }));
+    const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(oldHost) }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+
+    type("Original host clip.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Add to timeline" }));
+    await waitFor(() => expect(oldHost.addToTimeline).toHaveBeenCalledTimes(1));
+    const synthesisForm = document.querySelector("form[aria-describedby]")!;
+    expect((screen.getByRole("button", { name: "Synthesize" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(synthesisForm);
+    expect(oldHost.synthesize).toHaveBeenCalledTimes(1);
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(newHost) }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+
+    type("Replacement host clip.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(newHost.synthesize).toHaveBeenCalledTimes(1));
+    const newRequest = newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest;
+    oldPlacement.resolve({ projectId: "old-project", timelineId: "old-timeline", revisionId: "old-revision",
+      clipId: "old-clip", trackId: "old-track" });
+    await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    expect(document.querySelector("[data-timeline-status]")!.textContent)
+      .toContain("Places this exact version as an audio clip");
+    expect(document.querySelector("[data-timeline-status]")!.textContent).not.toContain("old-project");
+  });
+
+  it("clears failure and form validation state when the host changes", async () => {
+    const oldHost = fakePort({
+      synthesize: vi.fn(() => Promise.reject(new DevVoiceHostError("RIGHTS_DECISION_REVOKED", 403, "revoked"))),
+      readOutput: vi.fn(() => ok(200, synthBody())),
+    });
+    const newHost = fakePort({ readOutput: vi.fn(() => ok(200, synthBody())) },
+      capabilitiesBody({ modelId: "replacement-host-model" }));
+    const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(oldHost) }));
+    await waitFor(() => expect(options("Voice")).toEqual(["af_heart", "am_michael"]));
+    type("Denied on old host.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-code="RIGHTS_DECISION_REVOKED"]')).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText(/Speaking rate/u), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    expect(document.querySelector(".voice-errors")!.textContent).toContain("Speaking rate must be a number");
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+
+    view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(newHost) }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("replacement-host-model"));
+    expect(document.querySelector("[data-failure-code]")).toBeNull();
+    expect(document.querySelector("[aria-invalid='true']")).toBeNull();
+    expect((screen.getByLabelText("Synthesis artifact ID") as HTMLInputElement).value).toBe("");
+  });
+
   it("reuses the same request identifier for an unchanged retry after an unknown outcome", async () => {
     const synthesize = vi.fn()
       .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended")))
@@ -194,6 +491,122 @@ describe("VoiceSynthesisPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
     expect(synthesize.mock.calls[2]![0].requestId).not.toBe(synthesize.mock.calls[0]![0].requestId);
+  });
+
+  it("retains the unknown request identifier when another input is dispatched in between", async () => {
+    const synthesize = vi.fn()
+      .mockRejectedValueOnce(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended"))
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })))
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
+    const port = fakePort({ synthesize });
+    await mounted(port);
+
+    type("Original uncertain input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    const originalRequestId = (synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
+
+    type("A different input dispatched in between.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    const differentRequestId = (synthesize.mock.calls[1]![0] as DevVoiceSynthesisRequest).requestId;
+    expect(differentRequestId).not.toBe(originalRequestId);
+
+    type("Original uncertain input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
+    expect((synthesize.mock.calls[2]![0] as DevVoiceSynthesisRequest).requestId).toBe(originalRequestId);
+  });
+
+  it("allocates a fresh identifier when returning to an earlier successful input", async () => {
+    const synthesize = vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
+    const port = fakePort({ synthesize });
+    await mounted(port);
+
+    type("First successful input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    const firstId = (synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
+
+    type("Second successful input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+
+    type("First successful input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
+    const returnedId = (synthesize.mock.calls[2]![0] as DevVoiceSynthesisRequest).requestId;
+    expect(returnedId).not.toBe(firstId);
+  });
+
+  it("blocks duplicate submissions while the text fingerprint digest is pending", async () => {
+    const digestPending = deferred<ArrayBuffer>();
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest").mockImplementationOnce(() => digestPending.promise);
+    const port = fakePort();
+    try {
+      await mounted(port);
+      const input = "Wait for the text fingerprint.";
+      type(input);
+      const form = document.querySelector("form[aria-describedby]")!;
+      act(() => {
+        fireEvent.submit(form);
+        fireEvent.submit(form);
+      });
+
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+      expect(port.synthesize).not.toHaveBeenCalled();
+      const digestBytes = createHash("sha256").update(input, "utf8").digest();
+      digestPending.resolve(new Uint8Array(digestBytes).buffer);
+      await waitFor(() => expect(port.synthesize).toHaveBeenCalledTimes(1));
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it("reports a fingerprint failure as unavailable before any synthesis request is sent", async () => {
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest")
+      .mockRejectedValueOnce(new Error("SHA-256 operation failed"));
+    const port = fakePort();
+    try {
+      await mounted(port);
+      type("Cannot verify before dispatch.");
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      await waitFor(() => expect(document.querySelector('[data-failure-code="CONTENT_VERIFICATION_UNAVAILABLE"]'))
+        .toBeTruthy());
+      const failure = document.querySelector('[data-failure-code="CONTENT_VERIFICATION_UNAVAILABLE"]')!;
+      expect(failure.getAttribute("data-failure-tone")).toBe("unavailable");
+      expect(failure.textContent).toContain("No synthesis request was sent.");
+      expect(port.synthesize).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it("treats status-zero INVALID_CONFIGURATION as a no-request preflight failure", async () => {
+    const synthesize = vi.fn()
+      .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("INVALID_CONFIGURATION", 0, "Bearer token is missing.")))
+      .mockImplementation((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
+    const port = fakePort({ synthesize });
+    await mounted(port);
+
+    type("Preflight rejected input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-code="INVALID_CONFIGURATION"]')).toBeTruthy());
+    const failure = document.querySelector('[data-failure-code="INVALID_CONFIGURATION"]')!;
+    expect(failure.getAttribute("data-failure-tone")).toBe("unavailable");
+    expect(failure.textContent).toContain("No synthesis request was sent.");
+    expect(failure.getAttribute("data-failure-tone")).not.toBe("unknown");
+    const rejectedRequestId = (synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
+
+    type("A different input succeeds.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+
+    type("Preflight rejected input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
+    expect((synthesize.mock.calls[2]![0] as DevVoiceSynthesisRequest).requestId).not.toBe(rejectedRequestId);
   });
 
   it.each([
@@ -291,6 +704,26 @@ describe("VoiceSynthesisPanel", () => {
     expect(document.querySelector("[data-timeline-status]")!.textContent).toContain("no project timeline");
   });
 
+  it("announces a missing source version when timeline placement fails", async () => {
+    const message = "The exact source version was not found.";
+    const addToTimeline = vi.fn(async () => {
+      throw new DevVoiceHostError("SOURCE_VERSION_NOT_FOUND", 404, message);
+    });
+    await mounted(fakePort({ addToTimeline }));
+    type("Place the exact source version.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add to timeline" }));
+    await waitFor(() => expect(document.querySelector('[data-timeline-status="failed"]')).toBeTruthy());
+    const status = document.querySelector('[data-timeline-status="failed"]')!;
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toContain("SOURCE_VERSION_NOT_FOUND");
+    expect(status.textContent).toContain(message);
+    expect(status.textContent).toContain("Nothing was registered.");
+  });
+
   it("is operable by keyboard order and exposes named controls, live regions and a labelled region", async () => {
     await mounted(fakePort());
     const region = screen.getByRole("region", { name: "Voice synthesis" });
@@ -347,6 +780,53 @@ describe("devVoiceSynthesis parsing", () => {
     const mismatched = synthBody() as { artifact: { artifactVersionId: string } };
     mismatched.artifact.artifactVersionId = `sha256:${"c".repeat(64)}`;
     expect(() => parseVoiceSynthesisView({ status: 201, body: mismatched })).toThrow(DevVoiceHostError);
+  });
+
+  it.each([
+    ["non-mono audio", { sampleRate: 24000, channels: 2, bitsPerSample: 16, durationMillis: 2500, voiceCloning: "NOT_SUPPORTED" }],
+    ["non-16-bit audio", { sampleRate: 24000, channels: 1, bitsPerSample: 24, durationMillis: 2500, voiceCloning: "NOT_SUPPORTED" }],
+    ["a non-contract sample rate", { sampleRate: 16000, channels: 1, bitsPerSample: 16, durationMillis: 2500, voiceCloning: "NOT_SUPPORTED" }],
+    ["a cloning-capable output", { sampleRate: 24000, channels: 1, bitsPerSample: 16, durationMillis: 2500, voiceCloning: "SUPPORTED" }],
+  ])("rejects %s receipt metadata", (_description, audio) => {
+    expect(() => parseVoiceSynthesisView({ status: 201, body: synthBody({ lineage: { audio } }) }))
+      .toThrow(DevVoiceHostError);
+  });
+
+  it("requires matching response and lineage schema scope", () => {
+    const topLevel = synthBody() as { schema: string };
+    topLevel.schema = "media.dev.speech-output.v2";
+    expect(() => parseVoiceSynthesisView({ status: 201, body: topLevel })).toThrow(DevVoiceHostError);
+    expect(() => parseVoiceSynthesisView({ status: 201, body: synthBody({
+      lineage: { speechSchema: "media.dev.speech-output.v2" },
+    }) })).toThrow(DevVoiceHostError);
+    expect(() => parseVoiceSynthesisView({ status: 201, body: synthBody({ lineage: { scope: "PROD" } }) }))
+      .toThrow(DevVoiceHostError);
+  });
+
+  it("requires valid request and locale lineage on reopened outputs", () => {
+    const missingRequestId = synthBody() as { lineage: Record<string, unknown> };
+    delete missingRequestId.lineage.requestId;
+    expect(() => parseVoiceSynthesisView({ status: 200, body: missingRequestId }, "art-1"))
+      .toThrow(DevVoiceHostError);
+
+    expect(() => parseVoiceSynthesisView({ status: 200, body: synthBody({
+      lineage: { requestId: "invalid request id" },
+    }) }, "art-1")).toThrow(DevVoiceHostError);
+
+    const missingLocale = synthBody() as { lineage: Record<string, unknown> };
+    delete missingLocale.lineage.locale;
+    expect(() => parseVoiceSynthesisView({ status: 200, body: missingLocale }, "art-1"))
+      .toThrow(DevVoiceHostError);
+    expect(() => parseVoiceSynthesisView({ status: 200, body: synthBody({
+      lineage: { locale: "   " },
+    }) }, "art-1")).toThrow(DevVoiceHostError);
+  });
+
+  it.each([undefined, 0, -1, 1.5, "100000"])("rejects invalid registered output size %s", (sizeBytes) => {
+    const body = synthBody() as { artifact: Record<string, unknown> };
+    if (sizeBytes === undefined) delete body.artifact.sizeBytes;
+    else body.artifact.sizeBytes = sizeBytes;
+    expect(() => parseVoiceSynthesisView({ status: 200, body }, "art-1")).toThrow(DevVoiceHostError);
   });
 
   it("describes an unobserved outcome as unknown, never as success", () => {

@@ -68,6 +68,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -91,6 +92,18 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static final String LEGACY_REQUEST_IDENTITY_SCOPE = "TENANT_REQUEST";
     private static final String CANONICAL_RENDER_REQUEST_IDENTITY_SCOPE = "TENANT_PRINCIPAL";
     private static final int REQUEST_IDENTITY_VERSION = 1;
+    private static final int JOB_LIST_QUERY_DEADLINE_MS = 5_000;
+    private static final String JOB_LIST_SNAPSHOT_SQL =
+            "WITH observation AS MATERIALIZED ("
+                    + "SELECT txid_current_snapshot()::text AS read_snapshot, clock_timestamp() AS observed_at), "
+                    + "scoped_jobs AS MATERIALIZED (SELECT job_id,request_id,principal_id,artifact_id,job_type,"
+                    + "provider_id,status,created_at,started_at,completed_at,result_json,failure_code,version,"
+                    + "expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) "
+                    + "AS job_fingerprint,canonical_target_operation_ref,canonical_target_operation_version,"
+                    + "render_submission_snapshot FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? "
+                    + "ORDER BY created_at DESC,job_id LIMIT ?) "
+                    + "SELECT observation.read_snapshot,observation.observed_at,scoped_jobs.* FROM observation "
+                    + "LEFT JOIN scoped_jobs ON TRUE ORDER BY scoped_jobs.created_at DESC,scoped_jobs.job_id";
     private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
     private static final String UNKNOWN_RENDER_RECONCILIATION_OWNER_PREFIX = "media-recorder-render-reconcile-";
     private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
@@ -916,18 +929,29 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             connection.setAutoCommit(false);
             try {
-                String snapshotId;
-                Instant observedAt;
-                try (PreparedStatement metadata = connection.prepareStatement(
-                        "SELECT txid_current_snapshot()::text AS read_snapshot, clock_timestamp() AS observed_at");
-                     ResultSet result = metadata.executeQuery()) {
-                    if (!result.next()) {
-                        connection.rollback();
-                        return JobListSnapshot.unknown();
+                try (Statement timeout = connection.createStatement()) {
+                    timeout.execute("SET LOCAL statement_timeout = '" + JOB_LIST_QUERY_DEADLINE_MS + "ms'");
+                }
+                String snapshotId = null;
+                Instant observedAt = null;
+                List<ProcessingJob> values = new ArrayList<>();
+                try (PreparedStatement statement = connection.prepareStatement(JOB_LIST_SNAPSHOT_SQL)) {
+                    statement.setString(1, tenantId);
+                    statement.setString(2, principalId);
+                    statement.setInt(3, limit);
+                    try (ResultSet result = statement.executeQuery()) {
+                        while (result.next()) {
+                            if (snapshotId == null) {
+                                snapshotId = result.getString("read_snapshot");
+                                Timestamp timestamp = result.getTimestamp("observed_at");
+                                observedAt = timestamp == null ? null : timestamp.toInstant();
+                            }
+                            String jobId = result.getString("job_id");
+                            if (jobId != null) values.add(withholdUnverifiedJ18Projection(
+                                    read(tenantId, jobId, result),
+                                    result.getString("render_submission_snapshot")));
+                        }
                     }
-                    snapshotId = result.getString("read_snapshot");
-                    Timestamp timestamp = result.getTimestamp("observed_at");
-                    observedAt = timestamp == null ? null : timestamp.toInstant();
                 }
                 if (snapshotId == null || snapshotId.isBlank() || observedAt == null) {
                     connection.rollback();
@@ -945,37 +969,29 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     connection.rollback();
                     return JobListSnapshot.unknown();
                 }
-
-                List<ProcessingJob> values = new ArrayList<>();
-                try (PreparedStatement statement = connection.prepareStatement(
-                        "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
-                                + "completed_at,result_json,failure_code,version,expected_artifact_version,"
-                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
-                                + "canonical_target_operation_ref,canonical_target_operation_version,"
-                                + "render_submission_snapshot "
-                                + "FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? "
-                                + "ORDER BY created_at DESC,job_id LIMIT ?")) {
-                    statement.setString(1, tenantId);
-                    statement.setString(2, principalId);
-                    statement.setInt(3, limit);
-                    try (ResultSet result = statement.executeQuery()) {
-                        while (result.next()) values.add(withholdUnverifiedJ18Projection(
-                                read(tenantId, result.getString("job_id"), result),
-                                result.getString("render_submission_snapshot")));
-                    }
-                }
                 connection.commit();
                 return new JobListSnapshot(values, readVersion, observedAt);
             } catch (Exception failure) {
                 rollback(connection, failure);
+                if (isJobListQueryCanceled(failure)) return JobListSnapshot.unknown();
                 if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
                 if (failure instanceof SQLException sqlFailure) throw sqlFailure;
                 throw new SQLException("Media job-list snapshot failed", failure);
             }
         } catch (Exception failure) {
             if (failure instanceof MediaJobListUnavailableException unavailable) throw unavailable;
+            if (isJobListQueryCanceled(failure)) return JobListSnapshot.unknown();
             throw new MediaJobListUnavailableException("Unable to read a coherent Media job-list snapshot", failure);
         }
+    }
+
+    private static boolean isJobListQueryCanceled(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sqlFailure && "57014".equals(sqlFailure.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

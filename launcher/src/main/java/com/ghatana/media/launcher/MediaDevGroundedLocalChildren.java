@@ -14,7 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +80,20 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     "ffprobe could not read the source");
         }
         return MediaDevGroundedClock.parse(result.stdout(), source.artifact().sha256());
+    }
+
+    // ---- Document Intelligence child ----
+
+    /**
+     * No authenticated Document Intelligence v1 gateway is composed in this launcher yet. Keep the OCR boundary
+     * explicit and fail closed before local STT/Vision or the frame-based answerer can run.
+     */
+    @Override
+    public MediaDevGroundedAnswerRuntime.ChildResult documentIntelligence(
+            MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock,
+            MediaDevGroundedClock.Pin pin) {
+        return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "DOCUMENT_INTELLIGENCE_NOT_CONFIGURED");
     }
 
     // ---- speech child ----
@@ -162,10 +175,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                                                            MediaDevGroundedClock clock,
                                                            MediaDevGroundedClock.Pin pin) {
         try {
-            long[] ptsList = framePts(source, clock);
-            if (ptsList.length == 0) {
+            long[] ptsList = source.framePts();
+            if (ptsList == null || ptsList.length == 0) {
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("VISION",
-                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "NO_DECODABLE_VIDEO_FRAMES");
+                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
             }
             int samples = Math.min(FRAME_SAMPLES, ptsList.length);
             List<Integer> chosen = new ArrayList<>();
@@ -250,23 +263,29 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         return value instanceof Number number ? number.doubleValue() : Double.NaN;
     }
 
-    /** Decoded frame PTS values (video stream ticks) in presentation order. */
-    private long[] framePts(MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock)
+    /** Decoded frame PTS values (video stream ticks) in decoded ordinal order. */
+    @Override
+    public long[] framePts(MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock)
             throws IOException {
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
-                "-select_streams", "v:0", "-show_entries", "frame=pts", "-of", "csv=p=0", source.file().toString()),
+                "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=pts", "-of", "csv=p=0",
+                source.file().toString()),
                 source.file().getParent(), Map.of(), FFMPEG_TIMEOUT, MAX_FRAME_INDEX_BYTES, 8192,
                 BoundedProcessRunner.CancellationToken.NEVER, source.file(), Long.MAX_VALUE);
         if (!result.succeeded()) throw new IOException("frame index unavailable");
         List<Long> pts = new ArrayList<>();
         for (String line : new String(result.stdout(), StandardCharsets.US_ASCII).split("\\R")) {
-            String trimmed = line.strip().replace(",", "");
-            if (trimmed.isEmpty() || trimmed.equals("N/A")) continue;
-            pts.add(Long.parseLong(trimmed));
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("N/A")) {
+                throw new IOException("frame index contains a frame without PTS");
+            }
+            try {
+                pts.add(Long.parseLong(trimmed));
+            } catch (NumberFormatException invalidPts) {
+                throw new IOException("frame index contains an invalid PTS", invalidPts);
+            }
         }
-        long[] sorted = pts.stream().mapToLong(Long::longValue).toArray();
-        Arrays.sort(sorted);
-        return sorted;
+        return pts.stream().mapToLong(Long::longValue).toArray();
     }
 
     private byte[] extractFrame(MediaDevGroundedAnswerRuntime.Source source, int frameNumber) throws IOException {

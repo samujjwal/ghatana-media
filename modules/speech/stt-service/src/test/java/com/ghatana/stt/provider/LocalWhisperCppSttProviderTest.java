@@ -1,11 +1,19 @@
 package com.ghatana.stt.provider;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission.Reason;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.media.runtime.localmodel.LocalModelManifest;
 import com.ghatana.stt.local.LocalSpeechTestSupport;
@@ -15,6 +23,8 @@ import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -98,6 +108,35 @@ class LocalWhisperCppSttProviderTest {
                 StandardOpenOption.APPEND);
         assertThat(provider.ready()).isFalse();
         assertThat(provider.speechToTextProfile()).isEmpty();
+
+        byte[] source = LocalSpeechTestSupport.tinyWav16k();
+        String digest = LocalSpeechTestSupport.sha(source);
+        var artifact = new MediaArtifact("tenant-a", "principal-a", "artifact-a", "source.wav", "audio/wav",
+                source.length, digest, "local://source", "CONFIDENTIAL", Instant.now(),
+                Instant.now().plusSeconds(60), Map.of());
+        var request = new ProcessingJobRequest("request-a", "tenant-a", "principal-a", "correlation-a",
+                "artifact-a", artifact.version().value(), JobType.SPEECH_TO_TEXT, provider.providerId(),
+                Map.of("languageIntent", Map.of("languageTag", "en")));
+        Instant now = Instant.now();
+        var authorization = new MediaSourceAuthorizationContracts.Evidence("rights", "decision", "tenant-a",
+                "principal-a", "owner-a", "artifact-a", artifact.version(), digest, "speech_to_text",
+                "transcription", provider.providerId(), provider.providerVersion(), ProcessingBoundary.LOCAL,
+                "local", ProviderDataRetention.NONE, Set.of("speech_to_text"), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "rights-1", "policy-1", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "source-clock-1", 0, now, now.plusSeconds(60));
+        AtomicInteger sourceReads = new AtomicInteger();
+        var context = new ProcessingContext(request, artifact, new Cancellation(), null, (target, maxBytes) -> {
+            sourceReads.incrementAndGet();
+            target.write(source);
+            return new ArtifactContentReadReceipt(artifact.version(), digest, source.length);
+        }, authorization);
+
+        assertThatThrownBy(() -> provider.processAttempt(context, null).join())
+                .hasMessageContaining("local whisper.cpp profile is no longer verified");
+        assertThat(sourceReads).hasValue(0);
+        provider.close();
     }
 
     @Test

@@ -103,20 +103,29 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     }
 
     String token(List<String> permissions) {
+        return tokenForTenant(tenant, subject, permissions);
+    }
+
+    String token(List<String> permissions, long validitySeconds) {
+        return tokenForTenant(tenant, subject, permissions, validitySeconds);
+    }
+
+    String tokenForTenant(String tokenTenant, String tokenSubject, List<String> permissions) {
+        return tokenForTenant(tokenTenant, tokenSubject, permissions, 300);
+    }
+
+    String tokenForTenant(
+            String tokenTenant, String tokenSubject, List<String> permissions, long validitySeconds) {
         try {
-            return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant, subject, permissions);
+            return MediaDevProjectTimelineRestartIT.issueOidcToken(
+                    signingKey, issuer, tokenTenant, tokenSubject, permissions, validitySeconds);
         } catch (Exception failure) {
             throw new IllegalStateException("Could not issue isolated OIDC test token", failure);
         }
     }
 
     String otherOwnerToken(String otherSubject, List<String> permissions) {
-        try {
-            return MediaDevProjectTimelineRestartIT.issueOidcToken(
-                    signingKey, issuer, tenant, otherSubject, permissions);
-        } catch (Exception failure) {
-            throw new IllegalStateException("Could not issue isolated OIDC test token", failure);
-        }
+        return tokenForTenant(tenant, otherSubject, permissions);
     }
 
     void configure(Map<String, String> environment) {

@@ -77,3 +77,32 @@ test("voice timeline mutations preserve bounded request identities across retrie
   assert.equal((addToTimeline.match(/requestId: timelineEditId/gu) ?? []).length, 2);
   assert.doesNotMatch(addToTimeline, /randomId\(/u, "a retry must not mint a fresh project/timeline ID");
 });
+
+test("J-04 live browser waits on the accessible byte-verification status", async () => {
+  const browser = await read("test/dev-voice-synthesis-live-browser.mjs");
+  assert.match(browser, /const VERIFIED_BYTES_STATUS = \/bytes verified against the registered version\/iu;/u);
+  assert.match(browser, /const DOWNLOADED_BYTES_STATUS = \/bytes verified against the registered version\.\*saved \.\+\\\.wav\/iu;/u);
+  assert.equal((browser.match(/getByText\(VERIFIED_BYTES_STATUS\)\.waitFor/gu) ?? []).length, 2,
+    "initial and reopened playback wait for the registered-version status");
+  assert.match(browser, /const downloadStatus = result\.getByText\(DOWNLOADED_BYTES_STATUS\);\s*await downloadStatus\.waitFor/u,
+    "download waits until the accessible status confirms a saved WAV");
+});
+
+test("J-04 live browser verifies denied timeline attachment has no effect", async () => {
+  const browser = await read("test/dev-voice-synthesis-live-browser.mjs");
+  const denial = browser.slice(browser.indexOf("async function assertTimelineAttachDenied"), browser.indexOf("\nconst appRoot"));
+  assert.match(browser, /async function waitForTimelineTerminalStatus\(page\)[\s\S]*?return phase === "placed" \|\| phase === "failed";/u,
+    "the helper waits for either terminal placement outcome");
+  assert.match(denial, /const \{ phase, statusText \} = await waitForTimelineTerminalStatus\(page\);\s*assert\.equal\(phase, "failed", `timeline attachment should fail closed: \$\{statusText\}`\);/u,
+    "the denied attach is observed as a terminal failure");
+  assert.match(denial, /assert\.equal\(body\.error\?\.code, "SOURCE_USE_AUTHORITY_UNAVAILABLE"\);/u,
+    "the host reports that current source authority is unavailable");
+  assert.match(denial, /assert\.match\(statusText, \/OUTCOME_UNKNOWN\/u,/u,
+    "the accessible status does not claim a retryable mutation outcome");
+  assert.match(denial, /assert\.deepEqual\(timeline\.graph\.clips, \[\], "the denied source attachment commits no timeline clip"\);/u,
+    "readback confirms denial left the timeline empty");
+  assert.match(browser, /expectedAuthorityErrors\.length, 2, "both timeline attempts receive the expected source-authority 503"/u,
+    "only the two expected authority refusals are allowed in browser console output");
+  assert.doesNotMatch(browser, /data-timeline-status=['"]placed['"]/u,
+    "the browser test must observe terminal status instead of waiting only for success");
+});

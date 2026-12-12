@@ -53,6 +53,78 @@ describe('session-local caption draft (J-03)', () => {
     await expect(code(() => s.write({ draftId: snap.draftId, expectedDraftRevision: 0, ...parent, segmentId: 'seg-1', edit: { editKind: 'TEXT_CORRECTION', text: 'x' } }))).resolves.toBe('DRAFT_REVISION_CONFLICT');
   });
 
+  it('public snapshots and reads are deeply immutable, preserving revisioned history', () => {
+    const s = session();
+    const input = segments({
+      uncertaintyObservations: ['uncertainty-v1'],
+      evidenceRefs: ['evidence-v1'],
+      timing: { tag: 'PROVIDER_TIME_UNQUALIFIED', start: 1, end: 2, declaredUnit: 'ms' },
+    });
+    const segmentExtra = { nested: { value: 'segment-extra' } };
+    const timingExtra = { nested: { value: 'timing-extra' } };
+    const untypedInput = input as unknown as Array<Record<string, unknown>>;
+    untypedInput[0].runtimeExtra = segmentExtra;
+    untypedInput[0].timing = {
+      tag: 'PROVIDER_TIME_UNQUALIFIED', start: 1, end: 2, declaredUnit: 'ms', runtimeExtra: timingExtra,
+    };
+    const initial = init(s, untypedInput as unknown as CaptionSegment[]);
+    const assertImmutable = (snapshot: typeof initial) => {
+      const segment = snapshot.segments[0];
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      expect(Object.isFrozen(snapshot.segments)).toBe(true);
+      expect(Object.isFrozen(segment)).toBe(true);
+      expect(Object.isFrozen(segment.timing)).toBe(true);
+      expect(Object.isFrozen(segment.uncertaintyObservations)).toBe(true);
+      expect(Object.isFrozen(segment.evidenceRefs)).toBe(true);
+      expect(segment).not.toHaveProperty('runtimeExtra');
+      expect(segment.timing).not.toHaveProperty('runtimeExtra');
+      expect(Reflect.set(segment, 'text', 'tampered')).toBe(false);
+      expect(Reflect.set(segment.timing, 'tag', 'SOURCE_TICKS')).toBe(false);
+      expect(Reflect.set(segment.uncertaintyObservations!, 0, 'tampered')).toBe(false);
+      expect(Reflect.set(segment.evidenceRefs!, 0, 'tampered')).toBe(false);
+    };
+
+    assertImmutable(initial);
+    input[0].text = 'mutated input';
+    input[0].timing = { tag: 'NOT_SUPPLIED' };
+    Reflect.set(input[0].uncertaintyObservations!, 0, 'mutated input');
+    Reflect.set(input[0].evidenceRefs!, 0, 'mutated input');
+    segmentExtra.nested.value = 'mutated input';
+    timingExtra.nested.value = 'mutated input';
+    const initialRead = s.read(initial.draftId);
+    expect(initialRead.draftRevision).toBe(0);
+    expect(initialRead.segments[0]).toMatchObject({
+      text: 'hello', timing: { tag: 'PROVIDER_TIME_UNQUALIFIED', start: 1, end: 2, declaredUnit: 'ms' },
+      uncertaintyObservations: ['uncertainty-v1'], evidenceRefs: ['evidence-v1'],
+    });
+    expect(initialRead.segments[0]).not.toHaveProperty('runtimeExtra');
+    expect(initialRead.segments[0].timing).not.toHaveProperty('runtimeExtra');
+
+    const updated = s.write({
+      draftId: initial.draftId, expectedDraftRevision: 0, ...parent,
+      segmentId: 'seg-1', edit: { editKind: 'TEXT_CORRECTION', text: 'HELLO' },
+    });
+    assertImmutable(updated);
+    const read = s.read(initial.draftId);
+    assertImmutable(read);
+    expect(read.draftRevision).toBe(1);
+    expect(read.segments[0]).toMatchObject({ text: 'HELLO', origin: 'USER_EDITED' });
+
+    const undone = s.undo({ draftId: initial.draftId, expectedDraftRevision: 1 });
+    assertImmutable(undone);
+    expect(undone.draftRevision).toBe(2);
+    expect(undone.sourceArtifactId).toBe(parent.sourceArtifactId);
+    expect(undone.sourceArtifactVersionId).toBe(parent.sourceArtifactVersionId);
+    expect(undone.parentVersionKind).toBe(parent.parentVersionKind);
+    expect(undone.parentVersionId).toBe(parent.parentVersionId);
+    expect(undone.segments[0]).toMatchObject({
+      text: 'hello', origin: 'RECOGNIZED',
+      timing: { tag: 'PROVIDER_TIME_UNQUALIFIED', start: 1, end: 2, declaredUnit: 'ms' },
+      uncertaintyObservations: ['uncertainty-v1'], evidenceRefs: ['evidence-v1'],
+    });
+    expect(s.read(initial.draftId).draftRevision).toBe(2);
+  });
+
   it('TIMING_ALIGNMENT requires authoritative clock and valid range; marks only the target', async () => {
     const s = session();
     const snap = init(s);

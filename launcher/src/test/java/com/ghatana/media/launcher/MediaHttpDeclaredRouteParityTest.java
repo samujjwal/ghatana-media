@@ -281,6 +281,53 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void canonicalRenderSubmitReturnsSourceUnavailableWithoutJobOrAttempt() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-render-submit-owner-unavailable-");
+        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        var jobWriteEffects = new AtomicInteger();
+        Set<String> writeMethods = Set.of("create", "createRenderJob", "createTranscodeJob", "update",
+                "updateWithCancellationRequestIntent", "claim", "startAttempt", "startRenderAttempt",
+                "activateTranscodeReservation", "markTranscodeEffectStarted", "markRenderDispatched",
+                "recordProviderReceipt", "commitRecorderRenderFinalOutcome");
+        MediaJobStore durableJobs = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if ("durable".equals(method.getName())) return true;
+                    if (writeMethods.contains(method.getName())) jobWriteEffects.incrementAndGet();
+                    try {
+                        return method.invoke(jobs, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var providerEffects = new AtomicInteger();
+        MediaRuntime runtime = org.mockito.Mockito.spy(new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 4_096, 2_048, 4_096,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")), durableJobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(providerEffects)),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider())));
+        // This selector isolates HTTP result mapping; native-lifecycle readiness is covered by its own route tests.
+        org.mockito.Mockito.doReturn(true).when(runtime).ready();
+        try {
+            String body = MediaCanonicalJobSubmitRequestTest.validCanonicalRenderRequestJson(TENANT);
+            ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
+                    null, body, Map.of("Content-Type", "application/json"));
+
+            assertThat(response.status()).as(response.body()).isEqualTo(422);
+            assertThat(response.body()).contains("REJECTED", "SOURCE_UNAVAILABLE", "render-intent:one");
+            assertThat(response.responseHeaders().getFirst("Location")).isNull();
+            assertThat(response.responseHeaders().getFirst("Retry-After")).isNull();
+            assertThat(jobs.list(TENANT, 100)).isEmpty();
+            assertThat(jobWriteEffects).hasValue(0);
+            assertThat(providerEffects).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void submitProcessingJobRequiresApplicationJsonBeforeRuntimeEffects() throws Exception {
         var root = Files.createTempDirectory("media-job-submit-content-type-");
         var jobs = new LocalMediaRuntimeSupport.JobStore();
@@ -365,9 +412,11 @@ class MediaHttpDeclaredRouteParityTest {
     void nativeLifecycleOperationsStayUnavailableUntilTrustedWorkspaceContextIsBound() throws Exception {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
+            RSAKey signingKey = OidcTestSupport.rsa("media-native-lifecycle-workspace-binding");
             HttpHandler handler = new MediaSecurityFilter(
-                    new MediaHttpHandler(fixture.runtime()), "test", jwtEnvironment(), CLOCK);
-            String token = signedJwt(nativeLifecyclePermissions());
+                    new MediaHttpHandler(fixture.runtime()), "test", oidcEnvironment(), CLOCK,
+                    nativeLifecycleOidcVerifier(signingKey));
+            String token = signedOidcJwt(nativeLifecyclePermissions(), signingKey);
             ExchangeResult feed = request(handler, "GET", "/api/v1/lifecycle-events?limit=7",
                     false, token, "", Map.of());
             ExchangeResult checkpoint = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint",
@@ -518,7 +567,7 @@ class MediaHttpDeclaredRouteParityTest {
                                 .withCanonicalProjectListAuthorities(
                                         new MediaSharedWorkspaceMembership(new LifecycleAllowedGateway(CLOCK), CLOCK),
                                         new MediaSharedProjectListPolicy(null, CLOCK), CLOCK),
-                        "production", jwtEnvironment(), CLOCK, oidcVerifier);
+                        "production", oidcEnvironment(), CLOCK, oidcVerifier);
                 Map<String, String> forgedIdentityHeaders = Map.of(
                         "X-Tenant-Id", TENANT,
                         "X-Principal-Id", "forged-principal");
@@ -933,23 +982,35 @@ class MediaHttpDeclaredRouteParityTest {
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
         when(administration.list(TENANT, PRINCIPAL, 100)).thenReturn(List.of());
-        when(administration.find(TENANT, PRINCIPAL, "consent-a")).thenReturn(java.util.Optional.empty());
+        var consent = new MediaConsentAdministration.ConsentRecord(
+                TENANT, "consent-a", PRINCIPAL, Set.of("transcription"), Set.of("us-east-1"),
+                true, false, Instant.parse("2026-11-05T19:00:00Z"), Instant.parse("2026-11-05T19:30:00Z"),
+                Instant.parse("2026-11-05T19:45:00Z"), 2);
+        when(administration.find(TENANT, PRINCIPAL, "consent-a"))
+                .thenReturn(java.util.Optional.of(consent));
+        when(administration.find(TENANT, PRINCIPAL, "consent-missing"))
+                .thenReturn(java.util.Optional.empty());
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             ExchangeResult listed = request(handler, "GET", "/api/v1/consents", true, null, "",
                     Map.of("X-Principal-Id", "forged-principal"));
             ExchangeResult read = request(handler, "GET", "/api/v1/consents/consent-a", true, null, "",
                     Map.of("X-Principal-Id", "forged-principal"));
+            ExchangeResult missing = request(handler, "GET", "/api/v1/consents/consent-missing", true);
             ExchangeResult revoked = request(handler, "DELETE", "/api/v1/consents/consent-a", true, null, "",
                     Map.of("X-Principal-Id", "forged-principal", "X-Correlation-Id", "correlation-a"));
 
             assertThat(listed.status()).as(listed.body()).isEqualTo(200);
-            assertThat(read.status()).as(read.body()).isEqualTo(404);
+            assertThat(read.status()).as(read.body()).isEqualTo(200);
+            assertThat(read.body()).isEqualTo(new tools.jackson.databind.ObjectMapper().writeValueAsString(consent));
+            assertThat(read.body()).doesNotContain("observedAt", "readVersion", "activeAt");
+            assertThat(missing.status()).as(missing.body()).isEqualTo(404);
             assertThat(revoked.status()).as(revoked.body()).isEqualTo(422);
             assertThat(revoked.body()).contains(
                     "CONSENT_REVOKE_REJECT_BEFORE_EFFECT", "REJECT_BEFORE_EFFECT", "NO_EFFECT");
             org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 100);
             org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-a");
+            org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-missing");
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
                     org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
                     org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
@@ -1836,7 +1897,18 @@ class MediaHttpDeclaredRouteParityTest {
 
     private static Map<String, String> jwtEnvironment() {
         return Map.of(
+                OidcConfig.REQUIRED, "false",
+                "MEDIA_JWT_HMAC_SECRET_REFERENCE", "secret:env:JWT_SECRET",
+                "MEDIA_JWT_ISSUER", "https://issuer.example",
+                "MEDIA_JWT_AUDIENCE", "ghatana-runtime",
+                "JWT_SECRET", JWT_SECRET);
+    }
+
+    private static Map<String, String> oidcEnvironment() {
+        return Map.of(
                 OidcConfig.REQUIRED, "true",
+                OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE,
                 "MEDIA_JWT_HMAC_SECRET_REFERENCE", "secret:env:JWT_SECRET",
                 "MEDIA_JWT_ISSUER", "https://issuer.example",
                 "MEDIA_JWT_AUDIENCE", "ghatana-runtime",

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
@@ -24,17 +25,26 @@ const pinnedChromium = browserManifest.browsers.find(({ name }) => name === "chr
 assert.equal(playwrightCore.version, "1.63.0");
 assert.equal(pinnedChromium?.revision, "1243");
 assert.equal(pinnedChromium?.browserVersion, "153.0.8010.12");
-const chromiumBinary = chromium.executablePath();
-assert.ok(chromiumBinary.includes("chromium-1243/"), `unexpected pinned Chromium path: ${chromiumBinary}`);
+const chromiumOverride = process.env.MEDIA_DEV_JOB_RESTART_CHROMIUM_EXECUTABLE?.trim() || null;
+const chromiumOverrideVersion = process.env.MEDIA_DEV_JOB_RESTART_CHROMIUM_VERSION?.trim() || null;
+assert.equal(Boolean(chromiumOverride), Boolean(chromiumOverrideVersion),
+  "set both the browser executable override and its expected version");
+const chromiumBinary = chromiumOverride ?? chromium.executablePath();
+if (!chromiumOverride) {
+  assert.ok(chromiumBinary.includes("chromium-1243/"), `unexpected pinned Chromium path: ${chromiumBinary}`);
+}
 const chromiumVersion = await promisify(execFileCallback)(chromiumBinary, ["--version"]);
-assert.ok(chromiumVersion.stdout.includes("153.0.8010.12"), chromiumVersion.stdout);
+const expectedChromiumVersion = chromiumOverrideVersion ?? pinnedChromium.browserVersion;
+assert.ok(chromiumVersion.stdout.includes(expectedChromiumVersion),
+  `expected Chromium ${expectedChromiumVersion}, got ${chromiumVersion.stdout}`);
 const hostPort = Number(required("MEDIA_DEV_JOB_RESTART_BROWSER_HOST_PORT"));
 assert.ok(Number.isSafeInteger(hostPort) && hostPort > 0 && hostPort < 65536);
+const oidcIssuer = required("MEDIA_DEV_JOB_RESTART_BROWSER_OIDC_ISSUER");
 const vitePort = await freePort();
 const viteEntry = resolve(appRoot, "node_modules/vite/bin/vite.js");
 const vite = spawn(process.execPath, [viteEntry, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
-  env: viteEnvironment(hostPort),
+  env: viteEnvironment(hostPort, vitePort, oidcIssuer),
   stdio: ["ignore", "pipe", "pipe"],
 });
 let viteLog = "";
@@ -50,8 +60,10 @@ try {
     await delay(250);
   }
   assert.equal(ready, true, `Vite did not serve job recovery page: ${viteLog}`);
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, ...(chromiumOverride ? { executablePath: chromiumBinary } : {}) });
   const page = await browser.newPage();
+  let activeTestAccessToken = "";
+  await installOidcMock(page, oidcIssuer, () => activeTestAccessToken);
   const errors = [];
   const mutations = [];
   const diagnostics = [];
@@ -71,10 +83,10 @@ try {
     const command = JSON.parse(line);
     try {
       if (command.cmd === "connect") {
-        await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(command.token);
-        await page.getByLabel("Short-lived DEV_ONLY bearer token").press("Enter");
+        activeTestAccessToken = command.token;
+        await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
         await waitForConnection(page, "DEV_ONLY host");
-        assert.equal(await page.locator("#dev-token").inputValue(), "");
+        assert.equal(await page.locator("#dev-token").count(), 0);
         reply({ ok: true, event: "connected" });
       } else if (command.cmd === "watch") {
         await page.getByLabel("Job ID").fill(command.jobId);
@@ -133,7 +145,7 @@ try {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
         reply({ ok: true, event: "snapshot", observed, detail, status, storage, overflow, mutations: mutations.length, errors: [...errors] });
       } else if (command.cmd === "disconnect") {
-        await page.getByRole("button", { name: "Forget token" }).click();
+        await page.getByRole("button", { name: "Disconnect and clear local identity" }).click();
         reply({ ok: true, event: "disconnected" });
       } else if (command.cmd === "close") {
         reply({ ok: true, event: "closing" });
@@ -160,10 +172,10 @@ process.exit(0);
 
 function required(name) { const value = process.env[name]?.trim(); if (!value) throw new Error(`${name} is required`); return value; }
 async function waitForConnection(page, label) {
-  await page.waitForFunction(() => {
+  await page.waitForFunction((expected) => {
     const value = document.querySelector("#connection-status")?.textContent ?? "";
-    return !value.includes("Validating") && value !== "Not connected.";
-  });
+    return value.includes(expected);
+  }, label, { timeout: 30_000 });
   const current = await page.locator("#connection-status").innerText();
   assert.ok(current.includes(label), `connection failed: ${current}`);
 }
@@ -174,12 +186,60 @@ function collectDisclosedJobFields(value, matches) {
     collectDisclosedJobFields(child, matches);
   }
 }
-function viteEnvironment(port) {
+async function installOidcMock(page, issuer, accessToken) {
+  let expectedCodeChallenge = "";
+  let expectedRedirectUri = "";
+  await page.route(`${issuer}/.well-known/openid-configuration`, (route) => route.fulfill({
+    contentType: "application/json",
+    headers: { "access-control-allow-origin": "*" },
+    json: {
+      issuer,
+      authorization_endpoint: `${issuer}/authorize`,
+      token_endpoint: `${issuer}/token`,
+    },
+  }));
+  await page.route(`${issuer}/authorize**`, (route) => {
+    const authorization = new URL(route.request().url());
+    assert.equal(authorization.searchParams.get("response_type"), "code");
+    assert.equal(authorization.searchParams.get("client_id"), "media-job-recovery-browser-test");
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    expectedCodeChallenge = authorization.searchParams.get("code_challenge") ?? "";
+    assert.match(expectedCodeChallenge, /^[A-Za-z0-9_-]{43}$/u);
+    expectedRedirectUri = authorization.searchParams.get("redirect_uri") ?? "";
+    assert.ok(expectedRedirectUri.endsWith("/dev-job-recovery.html"));
+    const callback = new URL(expectedRedirectUri);
+    callback.searchParams.set("code", "browser-test-code");
+    callback.searchParams.set("state", authorization.searchParams.get("state"));
+    return route.fulfill({ status: 302, headers: {
+      location: callback.toString(),
+      "access-control-allow-origin": "*",
+    } });
+  });
+  await page.route(`${issuer}/token`, (route) => {
+    const form = new URLSearchParams(route.request().postData() ?? "");
+    const verifier = form.get("code_verifier") ?? "";
+    const expectedChallenge = createHash("sha256").update(verifier).digest("base64url");
+    assert.equal(form.get("grant_type"), "authorization_code");
+    assert.equal(form.get("client_id"), "media-job-recovery-browser-test");
+    assert.equal(form.get("code"), "browser-test-code");
+    assert.match(verifier, /^[A-Za-z0-9_-]{43}$/u);
+    assert.equal(expectedChallenge, expectedCodeChallenge,
+      "authorization challenge matches the token exchange verifier");
+    assert.equal(form.get("redirect_uri"), expectedRedirectUri);
+    return route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: { access_token: accessToken(), token_type: "Bearer", expires_in: 830 },
+    });
+  });
+}
+function viteEnvironment(port, vitePort, oidcIssuer) {
   const environment = Object.fromEntries(
     ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"]
       .flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]),
   );
   environment.MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT = String(port);
+  environment.VITE_MEDIA_OIDC_ISSUER = oidcIssuer;
+  environment.VITE_MEDIA_OIDC_CLIENT_ID = "media-job-recovery-browser-test";
   return environment;
 }
 async function freePort() {

@@ -172,6 +172,31 @@ describe("CaptionCorrectionEditor", () => {
     expect(ids[0]).toBe(ids[1]);
   });
 
+  it("retains an unknown draft request identity across another draft's known conflict", async () => {
+    const correctCaption = vi.fn()
+      .mockImplementationOnce(() => fail(0, "OUTCOME_UNKNOWN"))
+      .mockImplementationOnce(() => fail(409, "CAPTION_VERSION_CONFLICT"))
+      .mockImplementationOnce(() => ok(200, correctedView({ replayed: true })));
+    const captions = port({ correctCaption });
+    mount(captions);
+    await open();
+
+    fireEvent.change(screen.getByLabelText("Cue 1 text"), { target: { value: "And so, my fellow Americans," } });
+    fireEvent.click(screen.getByRole("button", { name: "Save as new caption version" }));
+    await waitFor(() => expect(document.getElementById("caption-outcome")!.textContent).toContain("OUTCOME UNKNOWN"));
+    const uncertainRequestId = (correctCaption.mock.calls[0]![0] as { requestId: string }).requestId;
+
+    fireEvent.change(screen.getByLabelText("Cue 1 text"), { target: { value: "A different draft." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save as new caption version" }));
+    await waitFor(() => expect(document.getElementById("caption-outcome")!.getAttribute("data-outcome-code"))
+      .toBe("CAPTION_VERSION_CONFLICT"));
+
+    fireEvent.change(screen.getByLabelText("Cue 1 text"), { target: { value: "And so, my fellow Americans," } });
+    fireEvent.click(screen.getByRole("button", { name: "Save as new caption version" }));
+    await waitFor(() => expect(status()).toContain("Replayed (HTTP 200)"));
+    expect((correctCaption.mock.calls[2]![0] as { requestId: string }).requestId).toBe(uncertainRequestId);
+  });
+
   it.each([
     { lineage: { ...(correctedView().lineage as Record<string, unknown>), requestId: "another-request" } },
     { cues: [{ startMillis: 0, endMillis: 2000, text: "A different correction" }] },

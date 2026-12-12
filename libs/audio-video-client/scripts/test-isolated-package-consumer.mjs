@@ -227,7 +227,8 @@ async function verifyInstalledConsumer(zodVersion) {
     });
     await assert.rejects(diAdapter.recognizeFrame('fixture-operation', {
       sourceArtifactId: 'fixture-source', sourceVersion: 'v1', frameId: 'frame-1',
-      timestampUs: 0, mediaType: 'image/png', languageHint: 'en', bytes: new Uint8Array([1]),
+      timestampUs: 0, frameWidth: 640, frameHeight: 480, roi: { x: 0, y: 0, width: 640, height: 480 },
+      mediaType: 'image/png', languageHint: 'en', bytes: new Uint8Array([1]),
     }), (error) => error instanceof SceneTextAdapterError && error.code === 'PROVIDER_NOT_ADMITTED');
     assert.equal(parseCalled, false, 'non-admitted DI provider must not dispatch parse');
 
@@ -259,7 +260,8 @@ async function verifyInstalledConsumer(zodVersion) {
     });
     await assert.rejects(rejectingDiAdapter.recognizeFrame('fixture-operation', {
       sourceArtifactId: 'fixture-source', sourceVersion: 'v1', frameId: 'frame-1',
-      timestampUs: 0, mediaType: 'image/png', languageHint: 'en', bytes: new Uint8Array([1]),
+      timestampUs: 0, frameWidth: 640, frameHeight: 480, roi: { x: 0, y: 0, width: 640, height: 480 },
+      mediaType: 'image/png', languageHint: 'en', bytes: new Uint8Array([1]),
     }), (error) => error instanceof SceneTextAdapterError && error.code === 'OUTCOME_UNKNOWN'
       && error.message === 'Scene-text adapter rejected the operation: OUTCOME_UNKNOWN'
       && !error.message.includes('sensitive provider timeout detail'));

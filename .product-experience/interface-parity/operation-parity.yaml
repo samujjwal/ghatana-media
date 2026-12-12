@@ -1735,6 +1735,7 @@ typedHttpCanonicalAdapterAssessments:
           principalId,
           correlationId,
           artifactId,
+          expectedArtifactVersion,
           jobType,
           providerHint,
           parameters,
@@ -2440,7 +2441,7 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract declares command effect and exact PDP-1
         actionRef; owner semantics remain proposal-only
-      operationRef: media.operation.artifact-ingest
+      operationRef: media.operation-slice.begin-upload
     - identity: media.action.resume-artifact-upload
       type: DOMAIN_COMMAND
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.resume-artifact-upload]
@@ -2452,7 +2453,7 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract declares command effect and exact PDP-1
         actionRef; owner semantics remain proposal-only
-      operationRef: media.operation.artifact-ingest
+      operationRef: media.operation-slice.inspect-upload
     - identity: media.action.inspect-artifact
       type: DOMAIN_QUERY
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.inspect-artifact]
@@ -2464,7 +2465,7 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract declares an exact-object read or
         outcome-inspection effect with no-write finality
-      operationRef: media.operation.artifact-ingest
+      operationRef: media.operation-slice.inspect-artifact
     - identity: media.action.attach-source-asset
       type: DOMAIN_COMMAND
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.attach-source-asset]
@@ -5040,6 +5041,12 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "403"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "409"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []

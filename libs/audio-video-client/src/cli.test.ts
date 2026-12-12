@@ -1316,6 +1316,54 @@ describe('ghatanamedia-api-dev local-development executable', () => {
     }
   });
 
+  it('allows configured OIDC identity preflight for exact-version artifact get', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-artifact-get-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    // The claim-only test token and fetch fixture do not verify a JWT signature.
+    const bearer = createOidcToken({ sub: subject, permissions: ['media:artifact:read'] });
+    try {
+      const result = await invokeDev([
+        'artifact', 'get', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', principal,
+        '--request-json', JSON.stringify({ artifactId: 'artifact-a', artifactVersionId: 'av1_cli_fixture_1' }),
+      ], bearer, {
+        MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+        MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+        CLI_ARTIFACT_GET_LOG: requestLogPath,
+      }, artifactGetFetchFixture);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout)).toEqual({
+        schemaVersion: 'media.cli-result.v1',
+        commandId: 'media.cli.local-development.artifact.get',
+        result: {
+          operationRef: 'media.operation-slice.inspect-artifact-version',
+          outcome: 'SUCCEEDED',
+          observedAt: '2026-11-29T12:00:00.000Z',
+          outputs: [
+            { artifactType: 'authorized-artifact-version-summary', payload: {
+              artifactId: 'artifact-a', versionId: 'av1_cli_fixture_1',
+              declaredMediaType: 'audio/wav', declaredByteLength: 42,
+            } },
+            { artifactType: 'integrity-and-lifecycle-disposition', payload: { value: {
+              integrityDisposition: 'UNKNOWN', lifecycleDisposition: 'UNKNOWN',
+            } } },
+          ],
+        },
+      });
+      expect(result.stdout + result.stderr).not.toContain(bearer);
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toEqual([{
+        method: 'GET', path: '/dev/v1/artifacts/artifact-a/metadata', search: '?versionId=av1_cli_fixture_1',
+        tenant: 'tenant-a', principal, authorizationPresent: true, body: null,
+        devOnlyIdentityValid: false, oidcIdentityValid: true,
+      }]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('uploads one open file through authenticated canonical routes and binds completion to readback', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'media-cli-upload-source-free-'));
     const requestLogPath = join(directory, 'requests.jsonl');
@@ -2097,7 +2145,7 @@ describe('ghatanamedia-api-dev local-development executable', () => {
     }
   });
 
-  it('keeps the OIDC preflight scoped to loopback artifact upload, artifact inspect, and job get', async () => {
+  it('rejects standalone OIDC job submit before fetch', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-command-scope-'));
     const requestLogPath = join(directory, 'requests.jsonl');
     const subject = 'owner-subject-a';
@@ -2116,6 +2164,92 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       expect(result.status).toBe(3);
       expect(JSON.parse(result.stderr)).toMatchObject({
         code: 'LOCAL_DEV_IDENTITY_REJECTED', commandId: 'media.cli.local-development.job.submit',
+      });
+      await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('allows shape-checked OIDC batch identity through preflight and preserves a typed FORBIDDEN response', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-batch-forbidden-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const batchPath = join(directory, 'batch.json');
+    const subject = 'owner-subject-a';
+    const principal = oidcPrincipalId(subject);
+    const requestId = 'batch-submit-a';
+    const bearer = createOidcToken({ sub: subject });
+    const batchBytes = JSON.stringify({
+      schemaVersion: 'media.dev.batch.v1',
+      items: [{
+        id: 'submit-a', command: 'job submit',
+        options: { artifact: 'artifact-a', 'request-id': requestId, 'job-type': 'TRANSCODE', 'await-finality-ms': 1000 },
+      }],
+    });
+    const confirmation = `sha256:${createHash('sha256').update(batchBytes).digest('hex')}`;
+    try {
+      await writeFile(batchPath, batchBytes);
+      const result = await invokeDev([
+        'batch', 'run', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', principal,
+        '--file', batchPath, '--confirm-sha256', confirmation,
+      ], bearer, fixtureEnvironment('forbidden', requestLogPath, {
+        GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+        GHATANA_MEDIA_CLI_TEST_JOB: JSON.stringify(canonicalJob({
+          principalId: principal, artifactId: 'artifact-a', requestId,
+        })),
+        MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+        MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+      }), fetchFixture);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe('');
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        commandId: 'media.cli.local-development.batch.run',
+        items: [{ id: 'submit-a', status: 'ERROR', finality: null, error: { code: 'FORBIDDEN' } }],
+      });
+      expect(result.stdout + result.stderr).not.toContain(bearer);
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: 'POST', path: '/api/v1/jobs', tenant: 'tenant-a', principal, bearerMatches: true,
+        request: { artifactId: 'artifact-a', requestId },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects mismatched OIDC batch identity before fetch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-batch-mismatch-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const batchPath = join(directory, 'batch.json');
+    const bearer = createOidcToken({ sub: 'owner-subject-a' });
+    const principal = oidcPrincipalId('owner-subject-b');
+    const batchBytes = JSON.stringify({
+      schemaVersion: 'media.dev.batch.v1',
+      items: [{
+        id: 'submit-a', command: 'job submit',
+        options: { artifact: 'artifact-a', 'request-id': 'batch-submit-a', 'job-type': 'TRANSCODE', 'await-finality-ms': 1000 },
+      }],
+    });
+    const confirmation = `sha256:${createHash('sha256').update(batchBytes).digest('hex')}`;
+    try {
+      await writeFile(batchPath, batchBytes);
+      const result = await invokeDev([
+        'batch', 'run', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', principal,
+        '--file', batchPath, '--confirm-sha256', confirmation,
+      ], bearer, fixtureEnvironment('forbidden', requestLogPath, {
+        GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: bearer,
+        GHATANA_MEDIA_CLI_TEST_JOB: JSON.stringify(canonicalJob({ principalId: principal })),
+        MEDIA_OIDC_ISSUER: mediaOidcIssuer,
+        MEDIA_OIDC_AUDIENCE: mediaOidcAudience,
+      }), fetchFixture);
+
+      expect(result.status).toBe(3);
+      expect(result.stdout).toBe('');
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        code: 'LOCAL_DEV_IDENTITY_REJECTED', commandId: 'media.cli.local-development.batch.run',
       });
       await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {

@@ -41,6 +41,7 @@ export type {
   SceneTextAdapterErrorCode,
   SceneTextAdapterPolicy,
   SceneTextObservation,
+  SceneTextRegionOfInterest,
   SceneTextSourceFrame,
 } from './scene-text-adapter.js';
 export { CaptionDraftError, CaptionDraftSession, timingAvailability } from './caption-draft.js';

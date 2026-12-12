@@ -180,7 +180,16 @@ public final class PiperOnnxEngine implements TtsEngine {
 
     @Override
     public List<VoiceInfo> getAvailableVoices(Locale language) {
-        return getAvailableVoices();
+        Objects.requireNonNull(language, "language");
+        return filterVoicesByLanguage(getAvailableVoices(), language);
+    }
+
+    static List<VoiceInfo> filterVoicesByLanguage(List<VoiceInfo> voices, Locale language) {
+        Objects.requireNonNull(voices, "voices");
+        Objects.requireNonNull(language, "language");
+        return voices.stream()
+                .filter(voice -> voice.language().getLanguage().equals(language.getLanguage()))
+                .toList();
     }
 
     @Override

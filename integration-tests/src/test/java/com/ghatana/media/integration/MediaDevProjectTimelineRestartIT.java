@@ -1753,9 +1753,16 @@ class MediaDevProjectTimelineRestartIT {
 
     static String issueOidcToken(
             RSAKey key, String issuer, String tenant, String subject, List<String> permissions) throws Exception {
+        return issueOidcToken(key, issuer, tenant, subject, permissions, 300);
+    }
+
+    static String issueOidcToken(
+            RSAKey key, String issuer, String tenant, String subject, List<String> permissions,
+            long validitySeconds) throws Exception {
+        if (validitySeconds <= 0) throw new IllegalArgumentException("OIDC test-token lifetime must be positive");
         Instant now = Instant.now();
         JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
-                .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(300)))
+                .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(validitySeconds)))
                 .notBeforeTime(java.util.Date.from(now.minusSeconds(1)))
                 .claim("typ", "Bearer").claim("tenant_id", tenant).claim("tenantId", tenant)
                 .claim("media_tenant", List.of(tenant)).claim("purpose", "workspace-membership")

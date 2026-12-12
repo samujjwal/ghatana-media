@@ -67,6 +67,9 @@ class MediaDevVoiceSynthesisJourneyIT {
         String childClasspath = System.getProperty("media.child.classpath", "");
         assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
         Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+        // These synthetic DEV_ONLY journeys need core execution; host authorization/lifecycle readiness is separate.
+        // MediaRuntimeConfig permits this only in profile=dev and keeps fullProductReady false.
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
         environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
@@ -166,7 +169,7 @@ class MediaDevVoiceSynthesisJourneyIT {
     }
 
     @Test
-    void stockVoiceAudioPersistsWhileProjectRenderFailsClosedWithoutWorkspaceSourceAuthority() throws Exception {
+    void stockVoiceAudioPersistsWhileTimelineAttachmentFailsClosedWithoutWorkspaceSourceAuthority() throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
         requireRealToolchain(speech);
         Host host = host("journey", speech);
@@ -209,6 +212,7 @@ class MediaDevVoiceSynthesisJourneyIT {
 
             // 3. The registered bytes are independently decoded: codec, duration, sample rate, non-silence.
             StoredArtifact stored = storedArtifact(POSTGRES, tenant, owner, audioId);
+            assertThat(audioVersion).as("timeline uses the exact registered speech version").isEqualTo(stored.versionId());
             byte[] wav = s3Bytes(LOCALSTACK, host.bucket(), stored);
             assertThat(sha256(wav)).isEqualTo(audioSha);
             JsonNode wavProbe = probe(wav, "wav");
@@ -263,10 +267,8 @@ class MediaDevVoiceSynthesisJourneyIT {
             assertThat(reused.statusCode()).as(reused.body()).isEqualTo(409);
             assertThat(errorCode(reused)).isEqualTo("SPEECH_REQUEST_ID_REUSED");
 
-            // 5. Place the exact version on a project timeline AUDIO track; render remains blocked until the
-            //    required workspace/project/revision-scoped source-use authority is bound.
-            byte[] png = solidPng(0xff2060c0);
-            String pngId = upload(port, tenant, owner, token, "j04-still", "still.png", "image/png", png);
+            // 5. The readiness-only fixture has no exact-version source-use grant. Timeline attachment must fail
+            //    closed and leave the project revision and timeline unchanged.
             String workspaceId = get(port, tenant, token, "/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode created = post(port, tenant, token, "/dev/v1/projects", Map.of(
                     "selectedAuthorizedWorkspaceId", workspaceId, "title", "J-04 voice journey", "requestId", "j04-project-" + requestId), 201);
@@ -276,32 +278,31 @@ class MediaDevVoiceSynthesisJourneyIT {
                     "timelineId", "timeline-main", "requestId", "j04-timeline-create-" + requestId), 201)
                     .path("revision").path("revisionId").asString();
             long ticks = ticksFor(reportedMillis);
-            String revisionId = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+            Map<String, Object> voiceClip = Map.of(
+                    "clipId", "clip-voice", "sceneId", "scene-main", "trackId", "audio-voice",
+                    "source", Map.of("artifactId", audioId, "artifactVersionId", audioVersion),
+                    "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(ticks, "SOURCE_PRESENTATION"),
+                    "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"));
+            Map<String, Object> timelineEdit = Map.of(
                     "expectedHeadRevisionId", head, "requestId", "j04-timeline-edit-" + requestId + "-" + head,
                     "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
-                            Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
-                            Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-main", "trackId", "video-main",
-                                    "source", Map.of("artifactId", pngId, "artifactVersionId", storedArtifact(POSTGRES, tenant, owner, pngId).versionId()),
-                                    "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
-                                    "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))),
-                            Map.of("type", "addTrack", "trackId", "audio-voice", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 1),
-                            Map.of("type", "putClip", "clip", Map.of("clipId", "clip-voice", "sceneId", "scene-main", "trackId", "audio-voice",
-                                    "source", Map.of("artifactId", audioId, "artifactVersionId", audioVersion),
-                                    "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(ticks, "SOURCE_PRESENTATION"),
-                                    "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))))), 201)
-                    .path("revision").path("revisionId").asString();
-            HttpResponse<String> renderBlocked = send(port, tenant, token, "POST",
-                    "/dev/v1/projects/" + projectId + "/renders", JSON.writeValueAsString(Map.of(
-                            "requestId", "j04-render-" + requestId, "revisionId", revisionId,
-                            "timelineId", "timeline-main", "width", 32, "height", 24,
-                            "framesPerSecond", 10, "format", "mp4")));
-            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
-            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+                            Map.of("type", "addTrack", "trackId", "audio-voice", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 0),
+                            Map.of("type", "putClip", "clip", voiceClip)));
+            HttpResponse<String> attachDenied = send(port, tenant, token, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", JSON.writeValueAsString(timelineEdit));
+            assertThat(attachDenied.statusCode()).as(attachDenied.body()).isEqualTo(404);
+            assertThat(errorCode(attachDenied)).isEqualTo("SOURCE_VERSION_NOT_FOUND");
+            JsonNode projectAfterDeniedAttach = get(port, tenant, token, "/dev/v1/projects/" + projectId, 200);
+            assertThat(projectAfterDeniedAttach.path("currentRevision").path("revisionId").asString()).isEqualTo(head);
+            assertThat(projectAfterDeniedAttach.path("currentRevision").path("timelines").get(0)
+                    .path("graph").path("clips")).as("denied attachment commits no clip").isEmpty();
+            assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav"))
+                    .as("denied attachment does not register another WAV").isEqualTo(wavCount);
             assertThat(countArtifacts(POSTGRES, tenant, owner, "video/mp4"))
-                    .as("blocked project render registered no MP4").isZero();
+                    .as("denied attachment does not register an MP4").isZero();
 
-            // 6. Restart: the synthesized audio artifact reads back; project render remains blocked.
+            // 6. Restart: the synthesized audio reads back while the denied source attachment remains absent.
             stopLauncher(launcher);
             launcher = startLauncher(host.classpath(), host.environment(), host.log());
             awaitReady(launcher, port);
@@ -339,10 +340,10 @@ class MediaDevVoiceSynthesisJourneyIT {
             // Source artifacts for the reference inputs: clearly synthetic stand-ins (a tone and a plain image).
             byte[] referenceWav = toneWav(24_000, 1);
             String referenceId = upload(port, tenant, owner, token, "j04-ref-voice", "TEST-reference-voice.wav", "audio/wav", referenceWav);
-            String referenceVersion = "sha256:" + sha256(referenceWav);
+            String referenceVersion = storedArtifact(POSTGRES, tenant, owner, referenceId).versionId();
             byte[] likenessPng = solidPng(0xff884422);
             String likenessId = upload(port, tenant, owner, token, "j04-ref-likeness", "TEST-likeness.png", "image/png", likenessPng);
-            String likenessVersion = "sha256:" + sha256(likenessPng);
+            String likenessVersion = storedArtifact(POSTGRES, tenant, owner, likenessId).versionId();
             int wavBefore = countArtifacts(POSTGRES, tenant, owner, "audio/wav");
 
             // A. Locale outside the manifest's verified languages: typed denial, no effect.

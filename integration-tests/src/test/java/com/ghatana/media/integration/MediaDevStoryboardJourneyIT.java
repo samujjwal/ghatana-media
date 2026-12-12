@@ -43,7 +43,10 @@ class MediaDevStoryboardJourneyIT {
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
-    static final Map<String, String> ENV = Map.of("MEDIA_DEV_REVIEW_ENABLED", "true", "MEDIA_DEV_STORYBOARD_ENABLED", "true");
+    static final Map<String, String> ENV = Map.of(
+            "MEDIA_DEV_REVIEW_ENABLED", "true",
+            "MEDIA_DEV_STORYBOARD_ENABLED", "true",
+            "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
 
     /** The storyboard the journey renders: intro (animation, stored A), middle (stored B, animation; narrated), outro. */
     static List<Map<String, Object>> scenes(Host host, String a, String b, String narration,

@@ -2007,6 +2007,10 @@ public final class MediaHttpHandler implements HttpHandler {
         if (!principalId.equals(request.principalId())) {
             throw new SecurityException("Upload principal does not match authenticated principal");
         }
+        Map<String, Object> sanitizedMetadata = MediaMetadataSanitizer.sanitize(request.metadata());
+        if (sanitizedMetadata.containsKey(MediaDevSpeechRuntime.SCHEMA_FIELD)) {
+            throw new IllegalArgumentException("speechSchema metadata is server-owned");
+        }
         UploadRequest sanitized = new UploadRequest(
                 request.tenantId(),
                 principalId,
@@ -2016,7 +2020,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.expectedSha256(),
                 request.classification(),
                 request.retention(),
-                MediaMetadataSanitizer.sanitize(request.metadata()));
+                sanitizedMetadata);
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
         String originCorrelationId = optionalCorrelationHeader(exchange);
         String workspaceId = requireSelectedWorkspaceProducerAuthority(
@@ -2120,9 +2124,12 @@ public final class MediaHttpHandler implements HttpHandler {
             workspaceId = requireSelectedWorkspaceProducerAuthority(
                     exchange, tenantId, principalId, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
         } else {
+            // Use the exact version when it is present, but retain the owned current artifact for
+            // workspace authorization when the requested digest is stale. Runtime.submit owns the
+            // typed stale-version rejection; this preflight must not turn it into INVALID_REQUEST.
             MediaArtifact source = request.requestedArtifactVersion()
-                    .map(version -> runtime.artifact(tenantId, principalId, request.artifactId(), version))
-                    .orElseGet(() -> runtime.artifact(tenantId, principalId, request.artifactId()))
+                    .flatMap(version -> runtime.artifact(tenantId, principalId, request.artifactId(), version))
+                    .or(() -> runtime.artifact(tenantId, principalId, request.artifactId()))
                     .orElseThrow(() -> new IllegalArgumentException("Media artifact not found or source version is stale"));
             String sourceWorkspace = runtime.artifactWorkspaceId(
                             tenantId, principalId, source.artifactId(), source.versionId())

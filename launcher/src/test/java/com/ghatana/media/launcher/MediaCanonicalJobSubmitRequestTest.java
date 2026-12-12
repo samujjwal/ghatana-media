@@ -612,6 +612,13 @@ class MediaCanonicalJobSubmitRequestTest {
         return parse(request, "tenant-a");
     }
 
+    static String validCanonicalRenderRequestJson(String tenantId) throws Exception {
+        Map<String, Object> request = requestShape(tenantId);
+        Map<String, Object> snapshot = object(object(request, "directRequestFields"), "sourceSnapshot");
+        snapshot.put("snapshotDigest", canonicalDigestWithoutDigestField(snapshot));
+        return JSON.writeValueAsString(request);
+    }
+
     private static AuthenticatedPrincipal authenticatedPrincipal() {
         return new AuthenticatedPrincipal("tenant-a", "principal-a",
                 Instant.parse("2026-12-01T00:00:00Z"), AssuranceSource.LOCAL_UNVERIFIED);
@@ -657,13 +664,17 @@ class MediaCanonicalJobSubmitRequestTest {
     }
 
     private static Map<String, Object> requestShape() {
+        return requestShape("tenant-a");
+    }
+
+    private static Map<String, Object> requestShape(String tenantId) {
         String planFingerprint = digest("a");
         String effectDigest = digest("b");
         String sourceDigest = digest("c");
         String configurationDigest = digest("d");
         String profileRef = "media.render-profile.final.v1";
-        Map<String, Object> sourceVersion = artifactVersionRef("tenant-a", "artifact-one", "version-one");
-        Map<String, Object> planIdentity = map("tenantId", "tenant-a", "planId", "plan-one");
+        Map<String, Object> sourceVersion = artifactVersionRef(tenantId, "artifact-one", "version-one");
+        Map<String, Object> planIdentity = map("tenantId", tenantId, "planId", "plan-one");
         Map<String, Object> profile = map(
                 "profileRef", profileRef,
                 "profileVersion", "1.0.0",
@@ -689,7 +700,7 @@ class MediaCanonicalJobSubmitRequestTest {
                         "projectBacked", true,
                         "projectRevisionRef", map(
                                 "objectType", "media.domain.project-revision",
-                                "identity", map("tenantId", "tenant-a", "projectId", "project-one",
+                                "identity", map("tenantId", tenantId, "projectId", "project-one",
                                         "revisionId", "revision-one"))),
                 "renderProfileRef", profileRef,
                 "destinationOptions", new ArrayList<>());

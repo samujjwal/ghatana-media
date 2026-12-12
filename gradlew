@@ -88,9 +88,6 @@ APP_BASE_NAME=${0##*/}
 # Discard cd standard output in case $CDPATH is set (https://github.com/gradle/gradle/issues/25036)
 APP_HOME=$( cd -P "${APP_HOME:-./}" > /dev/null && printf '%s\n' "$PWD" ) || exit
 
-# Use the maximum available, or set MAX_FD != -1 to use that value.
-MAX_FD=maximum
-
 warn () {
     echo "$*"
 } >&2
@@ -101,6 +98,49 @@ die () {
     echo
     exit 1
 } >&2
+
+[ -d "/proc/$$/fd" ] || die "Media Gradle host locking requires Linux /proc"
+command -v flock >/dev/null 2>&1 || die "Media Gradle host locking requires the flock utility"
+readlink -f / >/dev/null 2>&1 || die "Media Gradle host locking requires GNU readlink -f"
+
+# Serialize every wrapper-driven Gradle build against the local selector runner.
+# The selector runner passes its already-held descriptor so it can keep the same
+# critical section through JUnit report capture and validation.
+GRADLE_LOCK_DIR=${GHATANA_MEDIA_GRADLE_LOCK_DIR:-$HOME/.cache/ghatana-media}
+case $GRADLE_LOCK_DIR in
+  /* ) : ;;
+  * ) die "GHATANA_MEDIA_GRADLE_LOCK_DIR must be an absolute path" ;;
+esac
+( umask 077; mkdir -p "$GRADLE_LOCK_DIR" ) || die "Media Gradle lock directory could not be created"
+GRADLE_LOCK_DIR=$( readlink -f "$GRADLE_LOCK_DIR" 2>/dev/null ) || die "Media Gradle lock directory could not be resolved"
+GRADLE_LOCK_FILE=$GRADLE_LOCK_DIR/integration-tests.lock
+GRADLE_LOCK_FD=${GHATANA_MEDIA_GRADLE_LOCK_FD:-}
+if [ -n "$GRADLE_LOCK_FD" ]; then
+    case $GRADLE_LOCK_FD in
+      *[!0-9]* ) die "Invalid inherited Media Gradle lock descriptor" ;;
+    esac
+    [ -e "/proc/$$/fd/$GRADLE_LOCK_FD" ] || die "Inherited Media Gradle lock descriptor is unavailable"
+    expected_lock=$( readlink -f "$GRADLE_LOCK_FILE" 2>/dev/null ) || die "Media Gradle lock path is unavailable"
+    actual_lock=$( readlink "/proc/$$/fd/$GRADLE_LOCK_FD" 2>/dev/null ) || die "Inherited Media Gradle lock descriptor is unreadable"
+    [ "$actual_lock" = "$expected_lock" ] || die "Inherited Media Gradle lock descriptor does not match this host lock"
+
+    flock -x -n "$GRADLE_LOCK_FD" || die "Inherited Media Gradle lock descriptor is not held or cannot be acquired"
+    unset GHATANA_MEDIA_GRADLE_LOCK_FD
+    set -- -Dghatana.media.gradle.lockHeld=true "$@"
+else
+    lock_fd=9
+    while [ -e "/proc/$$/fd/$lock_fd" ]; do
+        lock_fd=$((lock_fd - 1))
+        [ "$lock_fd" -ge 3 ] || die "No descriptor is available for the Media Gradle host lock"
+    done
+    eval "exec ${lock_fd}>>\"\$GRADLE_LOCK_FILE\"" || die "Media Gradle lock file could not be opened"
+    flock -x "$lock_fd" || die "Media Gradle host lock could not be acquired"
+    GHATANA_MEDIA_GRADLE_LOCK_FD=$lock_fd "$APP_HOME/gradlew" "$@"
+    exit $?
+fi
+
+# Use the maximum available, or set MAX_FD != -1 to use that value.
+MAX_FD=maximum
 
 # OS specific support (must be 'true' or 'false').
 cygwin=false

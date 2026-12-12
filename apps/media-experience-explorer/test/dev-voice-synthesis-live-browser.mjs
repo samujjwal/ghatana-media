@@ -8,6 +8,48 @@ import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+const VERIFIED_BYTES_STATUS = /bytes verified against the registered version/iu;
+const DOWNLOADED_BYTES_STATUS = /bytes verified against the registered version.*saved .+\.wav/iu;
+
+async function waitForTimelineTerminalStatus(page) {
+  const status = page.locator("[data-timeline-status]");
+  await page.waitForFunction(() => {
+    const current = document.querySelector("[data-timeline-status]");
+    const phase = current?.getAttribute("data-timeline-status");
+    return phase === "placed" || phase === "failed";
+  }, null, { timeout: 30_000 });
+  const phase = await status.getAttribute("data-timeline-status");
+  const statusText = (await status.textContent())?.trim() ?? "";
+  return { phase, statusText };
+}
+
+async function assertTimelineAttachDenied(page, baseUrl, token) {
+  const editResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith("/timelines/timeline-main/edits"), { timeout: 30_000 });
+  await page.getByRole("button", { name: "Add to timeline" }).click();
+  const editResponse = await editResponsePromise;
+  const body = await editResponse.json();
+  assert.equal(editResponse.status(), 503, JSON.stringify(body));
+  assert.equal(body.error?.code, "SOURCE_USE_AUTHORITY_UNAVAILABLE");
+  const { phase, statusText } = await waitForTimelineTerminalStatus(page);
+  assert.equal(phase, "failed", `timeline attachment should fail closed: ${statusText}`);
+  assert.match(statusText, /OUTCOME_UNKNOWN/u, "a retryable 503 mutation is surfaced as unconfirmed");
+
+  const projectMatch = /\/dev\/v1\/projects\/([^/]+)\/timelines\/timeline-main\/edits$/u
+    .exec(new URL(editResponse.url()).pathname);
+  assert.ok(projectMatch, `edit response URL names its project: ${editResponse.url()}`);
+  const projectId = decodeURIComponent(projectMatch[1]);
+  const projectResponse = await fetch(`${baseUrl}/dev/v1/projects/${encodeURIComponent(projectId)}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const project = await projectResponse.json();
+  assert.equal(projectResponse.status, 200, JSON.stringify(project));
+  const timeline = project.currentRevision?.timelines?.find((entry) => entry.graph?.timelineId === "timeline-main");
+  assert.ok(timeline, "the idempotent project/timeline setup remains readable");
+  assert.deepEqual(timeline.graph.clips, [], "the denied source attachment commits no timeline clip");
+  return projectId;
+}
+
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_VOICE_BROWSER_TOKEN");
@@ -180,7 +222,7 @@ try {
 
   // 4. Verified playback: the bytes are hashed before the audio element is created; it loads and advances.
   await result.getByRole("button", { name: /^Preview WAV/u }).click();
-  await result.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+  await result.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
   assert.ok((await result.textContent()).includes(first.artifact.sha256), "verified message carries the registered sha256");
   const audio = result.locator("audio[data-verified-preview='wav']");
   await audio.waitFor({ timeout: 10_000 });
@@ -206,18 +248,14 @@ try {
   const downloading = page.waitForEvent("download");
   await result.getByRole("button", { name: /^Download WAV/u }).click();
   const download = await downloading;
+  const downloadStatus = result.getByText(DOWNLOADED_BYTES_STATUS);
+  await downloadStatus.waitFor({ timeout: 30_000 });
+  assert.ok((await downloadStatus.textContent()).includes(first.artifact.sha256), "download status carries the registered sha256");
   assert.equal(download.suggestedFilename(), `${first.artifact.artifactId}.wav`);
   assert.equal(sha256Of(await readFile(await download.path())), first.artifact.sha256);
 
-  // 5. Add to timeline (first placement creates the project with one AUDIO track).
-  await page.getByRole("button", { name: "Add to timeline" }).click();
-  const placedStatus = page.locator("[data-timeline-status='placed']");
-  await placedStatus.waitFor({ timeout: 30_000 });
-  const placedText = await placedStatus.textContent();
-  const projectMatch = /project (\S+) \(revision (\S+)\)/u.exec(placedText);
-  assert.ok(projectMatch, `placement text names project and revision: ${placedText}`);
-  const projectId = projectMatch[1];
-  const firstRevision = projectMatch[2].replace(/\)$/u, "");
+  // 5. The readiness-only fixture has no exact-version source-use authority: attachment must fail closed.
+  const projectId = await assertTimelineAttachDenied(page, baseUrl, token);
 
   // 6. Second synthesis by KEYBOARD ONLY: Tab order Voice, Locale, Text, Rate, Synthesize.
   await page.getByLabel("Voice", { exact: true }).focus();
@@ -250,12 +288,29 @@ try {
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Add to timeline");
+  const secondEditResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith("/timelines/timeline-main/edits"), { timeout: 30_000 });
   await page.keyboard.press("Enter");
-  await page.locator("[data-timeline-status='placed']").waitFor({ timeout: 30_000 });
-  const secondText = await page.locator("[data-timeline-status='placed']").textContent();
-  assert.ok(secondText.includes(`project ${projectId} `), "the second clip lands in the same project");
-  const secondRevision = /revision (\S+)\)/u.exec(secondText)[1];
-  assert.notEqual(secondRevision, firstRevision, "a second clip is a new revision");
+  const secondEditResponse = await secondEditResponsePromise;
+  const secondEditBody = await secondEditResponse.json();
+  assert.equal(secondEditResponse.status(), 503, JSON.stringify(secondEditBody));
+  assert.equal(secondEditBody.error?.code, "SOURCE_USE_AUTHORITY_UNAVAILABLE");
+  const secondPlacement = await waitForTimelineTerminalStatus(page);
+  assert.equal(secondPlacement.phase, "failed", `keyboard attachment should fail closed: ${secondPlacement.statusText}`);
+  assert.match(secondPlacement.statusText, /OUTCOME_UNKNOWN/u, "the retryable 503 is not presented as a confirmed failure");
+  const secondProjectMatch = /\/dev\/v1\/projects\/([^/]+)\/timelines\/timeline-main\/edits$/u
+    .exec(new URL(secondEditResponse.url()).pathname);
+  assert.ok(secondProjectMatch);
+  assert.equal(decodeURIComponent(secondProjectMatch[1]), projectId, "retry reuses the same empty project");
+  const projectAfterSecondDenialResponse = await fetch(`${baseUrl}/dev/v1/projects/${encodeURIComponent(projectId)}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const projectAfterSecondDenial = await projectAfterSecondDenialResponse.json();
+  assert.equal(projectAfterSecondDenialResponse.status, 200, JSON.stringify(projectAfterSecondDenial));
+  const timelineAfterSecondDenial = projectAfterSecondDenial.currentRevision?.timelines?.find(
+    (entry) => entry.graph?.timelineId === "timeline-main");
+  assert.ok(timelineAfterSecondDenial);
+  assert.deepEqual(timelineAfterSecondDenial.graph.clips, [], "keyboard retry also commits no unauthorized clip");
 
   // 7. Responsive: a phone viewport has no horizontal scroll and keeps comfortable touch targets.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -267,7 +322,10 @@ try {
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
-  assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
+  const expectedAuthorityErrors = consoleErrors.filter((message) => /503 \(Service Unavailable\)/u.test(message));
+  assert.equal(expectedAuthorityErrors.length, 2, "both timeline attempts receive the expected source-authority 503");
+  assert.deepEqual(consoleErrors.filter((message) => !/503 \(Service Unavailable\)/u.test(message)), [],
+    `no unexpected browser console errors: ${JSON.stringify(consoleErrors)}`);
   const synthBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/speech/syntheses").map((entry) => JSON.parse(entry.body));
   assert.equal(synthBodies.length, 2);
   assert.ok(synthBodies.every((body) => body.locale === "en" && typeof body.requestId === "string" && body.voiceReference === undefined));
@@ -294,7 +352,7 @@ try {
   const saved = reopenedPage.locator("[data-synthesis-result]");
   await saved.getByText("Reopened the stored clip.", { exact: true }).waitFor({ timeout: 15_000 });
   await saved.getByRole("button", { name: /^Preview WAV/u }).click();
-  await saved.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+  await saved.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
   await saved.locator("audio[data-verified-preview='wav']").evaluate(async (audio) => { audio.muted = true; await audio.play(); });
   await reopenedPage.waitForFunction(() => document.querySelector("audio[data-verified-preview='wav']")?.currentTime > 0.1);
   await reopenedPage.getByLabel("Synthesis artifact ID").fill("missing-voice-output");
@@ -305,7 +363,7 @@ try {
   await reopenedPage.close();
 
   process.stdout.write(`${JSON.stringify({
-    event: "synthesized", projectId, firstRevision, secondRevision,
+    event: "synthesized", projectId, timelineAttach: "SOURCE_USE_AUTHORITY_UNAVAILABLE",
     clips: [
       { artifactId: first.artifact.artifactId, artifactVersionId: first.artifact.artifactVersionId, sha256: first.artifact.sha256, voice: "am_michael", durationMillis: reported, requestId: synthBodies[0].requestId },
       { artifactId: second.artifact.artifactId, artifactVersionId: second.artifact.artifactVersionId, sha256: second.artifact.sha256, voice: "af_heart", durationMillis: second.lineage.audio.durationMillis, requestId: synthBodies[1].requestId },

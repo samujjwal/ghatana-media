@@ -106,7 +106,7 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       const src = readFileSync(abs, 'utf8');
       if (!new RegExp(`\\bclass\\s+${simple}\\b`).test(src)) err(`${fqcn}: no class declaration in ${info.file}`);
       if (!/@Tag\("integration"\)/.test(src)) err(`${fqcn}: not @Tag("integration"), Gradle would skip it`);
-      if (/@Disabled\b/.test(src)) err(`${fqcn}: is @Disabled, Gradle would skip it`);
+      if (isClassDisabled(src, simple)) err(`${fqcn}: is @Disabled, Gradle would skip it`);
       if (!new RegExp(`\\b${simple}\\b`).test(evidence)) {
         err(`${id}: ${simple} is listed but ${id} evidence in ${task?.id ?? '(none)'} does not mention it`);
       }
@@ -153,6 +153,30 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
   selectors.set('all', [...all].sort());
 
   return { errors, journeys: byId, selectors };
+}
+
+function isClassDisabled(source, simpleName) {
+  const declaration = new RegExp(`\\bclass\\s+${simpleName}\\b`).exec(source);
+  if (!declaration) return false;
+  const declarationLineStart = source.lastIndexOf('\n', declaration.index - 1) + 1;
+  const declarationLinePrefix = source.slice(declarationLineStart, declaration.index);
+  if (hasDisabledAnnotation(declarationLinePrefix)) return true;
+  const precedingLines = source.slice(0, declarationLineStart).split(/\r?\n/u);
+  for (let index = precedingLines.length - 1; index >= 0; index--) {
+    const line = precedingLines[index].trim();
+    if (!line || line.startsWith('//') || line.startsWith('/*') || line.startsWith('*') || line.endsWith('*/')) continue;
+    if (line.startsWith('@')) {
+      if (hasDisabledAnnotation(line)) return true;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+function hasDisabledAnnotation(annotationChain) {
+  const withoutStrings = annotationChain.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu, '');
+  return /@Disabled\b/u.test(withoutStrings);
 }
 
 /** Gradle --tests arguments, one selector per class. */

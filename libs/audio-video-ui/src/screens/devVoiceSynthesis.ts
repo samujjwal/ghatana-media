@@ -145,7 +145,8 @@ export interface VoiceSynthesisView {
 export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expectedOutputId?: string): VoiceSynthesisView {
   const bad = (): never => { throw new DevVoiceHostError("INVALID_RESPONSE", response.status, "The host returned an invalid synthesis view."); };
   const body = response.body;
-  if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
+  if (!isRecord(body) || body.schema !== "media.dev.speech-output.v1" || body.scope !== "DEV_ONLY"
+    || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
   const artifact = body.artifact;
   const lineage = body.lineage;
   const audio = isRecord(lineage.audio) ? lineage.audio : null;
@@ -154,23 +155,31 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expected
   const sha = str(artifact.sha256);
   const contentType = str(artifact.contentType);
   const voice = str(lineage.voice);
+  const locale = str(lineage.locale);
+  const requestId = str(lineage.requestId);
+  const sizeBytes = finite(artifact.sizeBytes);
   const durationMillis = audio ? finite(audio.durationMillis) : null;
   const sampleRate = audio ? finite(audio.sampleRate) : null;
-  if (!artifactId || !version || !sha || !contentType || !voice || durationMillis === null || durationMillis <= 0
-    || sampleRate === null || sampleRate <= 0 || lineage.kind !== "LOCAL_TTS_AUDIO"
+  if (!artifactId || !version || !sha || !contentType || !voice || !locale || locale.trim().length === 0
+    || !requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(requestId)
+    || sizeBytes === null || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0
+    || durationMillis === null || durationMillis <= 0
+    || sampleRate !== 24_000 || !audio || audio.channels !== 1 || audio.bitsPerSample !== 16
+    || audio.voiceCloning !== "NOT_SUPPORTED" || lineage.speechSchema !== "media.dev.speech-output.v1"
+    || lineage.scope !== "DEV_ONLY" || lineage.kind !== "LOCAL_TTS_AUDIO"
     || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(version) || /^(?:sha256:)?[0-9a-f]{64}$/u.test(version)
     || !/^[0-9a-f]{64}$/u.test(sha) || contentType !== "audio/wav" || body.outputId !== artifactId
     || (expectedOutputId !== undefined && expectedOutputId !== artifactId)) return bad();
   return {
     outputId: artifactId,
     replayed: body.replayed === true,
-    artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(artifact.sizeBytes), sha256: sha },
+    artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes, sha256: sha },
     voice,
-    locale: str(lineage.locale),
+    locale,
     sampleRate,
     durationMillis,
     voiceCloning: audio ? str(audio.voiceCloning) : null,
-    requestId: str(lineage.requestId),
+    requestId,
     note: str(body.note),
   };
 }

@@ -100,6 +100,7 @@ test("job-list readVersion and observedAt bind one coherent bounded store snapsh
   );
   assert.ok(operation, "job-list is an owner-defined query");
   assert.equal(operation.decisionRef, ".product-experience/decision-log.md#PXD-242");
+  assert.deepEqual(operation.supplementalDecisionRefs, [".product-experience/decision-log.md#PXD-300"]);
   assert.match(operation.readSemantics, /one coherent store snapshot for the exact bounded query/u);
   assert.match(operation.readSemantics, /host-attested tenant\/principal/u);
   assert.match(operation.readSemantics, /readVersion is an opaque token issued by that store snapshot/u);
@@ -107,4 +108,7 @@ test("job-list readVersion and observedAt bind one coherent bounded store snapsh
   assert.match(operation.readSemantics, /observedAt is server-generated for the same query observation/u);
   assert.match(operation.readSemantics, /UNKNOWN_OBSERVATION with no partial job list/u);
   assert.match(operation.readSemantics, /store is unavailable, return UNAVAILABLE/u);
+  assert.equal(operation.queryDeadline.maximumDurationMs, 5000);
+  assert.equal(operation.queryDeadline.timeoutOutcome, "UNKNOWN_OBSERVATION");
+  assert.match(operation.queryDeadline.scope, /after pool connection acquisition/u);
 });

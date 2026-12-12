@@ -14,14 +14,26 @@ export interface MediaStudioProjectWorkspaceProps {
   readonly accessToken: string | null;
   readonly tenantId: string | null;
   readonly principalId: string | null;
+  readonly projectReadbackBinding: MediaStudioProjectReadbackBinding;
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
   readonly onRevisionObserved: (project: DevProject, revision: DevProjectRevision) => void;
   readonly onAccessDenied: (project: DevProject) => void;
 }
 
+/** Identifies the authenticated caller and exact project whose owner readback populated this workspace. */
+export interface MediaStudioProjectReadbackBinding {
+  readonly client: DevProjectTimelineWorkspacePort;
+  readonly accessToken: string | null;
+  readonly tenantId: string | null;
+  readonly principalId: string | null;
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly ownerPrincipalId: string;
+}
+
 /** Composes the authenticated host's exact project readback with the existing DEV_ONLY timeline editor. */
-export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, principalId, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
+export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [accessDenied, setAccessDenied] = React.useState(false);
@@ -40,6 +52,13 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
     () => createMediaStudioDevProjectOutputsPort(accessToken, tenantId, principalId, fetch),
     [accessToken, tenantId, principalId],
   );
+  const hasCurrentProjectReadback = projectReadbackBinding.client === client
+    && projectReadbackBinding.accessToken === accessToken
+    && projectReadbackBinding.tenantId === tenantId
+    && projectReadbackBinding.principalId === principalId
+    && projectReadbackBinding.projectId === project.projectId
+    && projectReadbackBinding.workspaceId === project.workspaceId
+    && projectReadbackBinding.ownerPrincipalId === project.ownerPrincipalId;
 
   const refreshProjectHead = async (): Promise<void> => {
     if (refreshing) return;
@@ -82,7 +101,9 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
   };
 
   return <section aria-label="Selected project workspace">
-    {accessDenied
+    {!hasCurrentProjectReadback
+      ? <p role="status" aria-live="polite">Project data is hidden until the current caller confirms this project with a fresh owner readback.</p>
+      : accessDenied
       ? <p role="status" aria-live="polite">Current project access was denied. Cached project data is hidden.</p>
       : <>
         <header className="media-studio-project-workspace-header">

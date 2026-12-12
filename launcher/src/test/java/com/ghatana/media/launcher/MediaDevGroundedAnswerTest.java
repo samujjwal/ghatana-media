@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -48,8 +49,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Grounded-answer lane: clock derivation and binding, evidence prompt and citation validation (pure), and the fault
  * suite through the real HTTP host with the real canonical artifact store, rights port and registrar. The children
  * here are FIXTURE children (declared as such): these tests prove the parent's refusal, binding, validation and
- * no-effect behavior against controlled child results, not model output. The real STT/Vision/Qwen path runs in
- * {@code MediaDevGroundedAnswerRestartIT}.
+ * no-effect behavior against controlled child results, not model output. The process IT verifies that an unconfigured
+ * DI child refuses across restart; a positive external DI journey remains open.
  */
 class MediaDevGroundedAnswerTest {
     private static final String TENANT = "tenant-local";
@@ -114,9 +115,22 @@ class MediaDevGroundedAnswerTest {
         assertThat(MediaDevGroundedClock.ticksToMicros(70968, 1, 24000)).isEqualTo(2_957_000L);
         assertThat(MediaDevGroundedClock.ticksToMicros(1, 1, 3)).isEqualTo(333_333L);
         assertThat(MediaDevGroundedClock.ticksToMicros(2, 1, 3)).isEqualTo(666_667L);
+        assertThat(MediaDevGroundedClock.ticksToMicros(-1, 1, 90_000)).isEqualTo(-11L);
         assertThat(MediaDevGroundedClock.microsToTicks(2_957_000L, 1, 24000)).isEqualTo(70968L);
+        assertThat(MediaDevGroundedClock.microsToTicks(-1, 1, 500_000)).isEqualTo(-1L);
         assertThat(MediaDevGroundedClock.microsToTicks(MediaDevGroundedClock.ticksToMicros(5120, 1, 10240), 1, 10240))
                 .isEqualTo(5120L);
+    }
+
+    @Test
+    void childResultRejectsDroppedItemCountOutsideContractBound() {
+        for (int dropped : List.of(-1, MediaDevGroundedAnswerRuntime.MAX_CHILD_DROPPED_ITEMS + 1)) {
+            assertThatThrownBy(() -> new MediaDevGroundedAnswerRuntime.ChildResult("STT",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, null, List.of(), Map.of(), "fixture", dropped,
+                    null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("droppedItems must be between 0 and 5000");
+        }
     }
 
     @Test
@@ -249,14 +263,24 @@ class MediaDevGroundedAnswerTest {
             List<Map<String, Object>> evidence = castList(document.get("evidence"));
             Map<String, Object> t0 = evidence.stream().filter(e -> "T0".equals(e.get("evidenceId"))).findFirst()
                     .orElseThrow();
+            Map<String, Object> screenText = evidence.stream().filter(e -> "D0".equals(e.get("evidenceId")))
+                    .findFirst().orElseThrow();
+            assertThat(screenText).containsEntry("evidenceId", "D0").containsEntry("kind", "FRAME_TEXT")
+                    .containsEntry("origin", "fixture-document-intelligence");
             // Transcript time is on the container clock: audio stream start (3 s) + segment time (0.5 s).
-            assertThat(t0).containsEntry("startMicros", 3_500_000).containsEntry("kind", "TRANSCRIPT_SEGMENT");
+            assertThat(t0).containsEntry("evidenceId", "T0").containsEntry("startMicros", 3_500_000)
+                    .containsEntry("kind", "TRANSCRIPT_SEGMENT");
             Map<String, Object> sourceClock = castMap(document.get("sourceClock"));
             assertThat(sourceClock).containsEntry("containerStartMicros", 0);
             assertThat(castMap(sourceClock.get("audio"))).containsEntry("timebase", "1/48000");
             assertThat(castList(document.get("children")).stream().map(c -> c.get("kind")).toList())
                     .containsExactly("STT", "VISION", "DOCUMENT_INTELLIGENCE");
-            assertThat(castList(document.get("children")).get(2)).containsEntry("status", "UNAVAILABLE");
+            List<Map<String, Object>> children = castList(document.get("children"));
+            assertThat(children.get(1)).containsEntry("droppedEvidenceItems", 1);
+            assertThat(children.get(2)).containsEntry("status", "COMPLETED")
+                    .containsEntry("droppedEvidenceItems", 0);
+            assertThat(document).containsEntry("droppedEvidenceItems", 1);
+            assertThat(f.frameIndexCalls.get()).isEqualTo(1);
             assertThat(castMap(view.get("lineage"))).containsEntry("answerStatus", "GROUNDED")
                     .containsEntry("sourceClockId", sourceClock.get("clockId"));
             assertThat(f.registrations.get()).isEqualTo(1);
@@ -365,7 +389,8 @@ class MediaDevGroundedAnswerTest {
                 assertThat(refused.statusCode()).as(entry.getKey().name()).isEqualTo(entry.getValue());
                 assertThat(new String(refused.body())).contains(entry.getKey() == Verdict.UNAVAILABLE
                         ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_" + entry.getKey().name());
-                assertThat(f.children.speechCalls.get() + f.children.visionCalls.get() + f.children.answerCalls.get())
+                assertThat(f.children.documentIntelligenceCalls.get() + f.children.speechCalls.get()
+                        + f.children.visionCalls.get() + f.children.answerCalls.get())
                         .isZero();
                 assertThat(f.registrations.get()).isZero();
             } finally {
@@ -406,6 +431,13 @@ class MediaDevGroundedAnswerTest {
                 new Case("vision-stale-version", (c, p) -> c.overrideVision(new MediaDevGroundedClock.Pin(
                         "sha256:" + "cd".repeat(32), p.sourceSha256(), p.clockId(), p.containerStartMicros(), 1,
                         1_000_000L)), "STALE_CHILD_SOURCE_VERSION"),
+                new Case("document-intelligence-stale-version", (c, p) -> c.overrideDocumentIntelligence(
+                        new MediaDevGroundedClock.Pin("sha256:" + "cd".repeat(32), p.sourceSha256(), p.clockId(),
+                                p.containerStartMicros(), 1, 1_000_000L)), "STALE_CHILD_SOURCE_VERSION"),
+                new Case("document-intelligence-wrong-clock", (c, p) -> c.overrideDocumentIntelligence(
+                        new MediaDevGroundedClock.Pin(p.sourceArtifactVersionId(), p.sourceSha256(),
+                                "container-clock:someone-else", p.containerStartMicros(), 1, 1_000_000L)),
+                        "SOURCE_CLOCK_MISMATCH"),
                 new Case("stt-no-pin", (c, p) -> c.overrideStt(null), "SOURCE_CLOCK_MISMATCH"),
                 new Case("stt-time-outside-the-clock", (c, p) -> c.sttSegmentStartMicros = 500_000_000L,
                         "SOURCE_CLOCK_MISMATCH"));
@@ -417,10 +449,208 @@ class MediaDevGroundedAnswerTest {
                 assertThat(refused.statusCode()).as(scenario.name() + new String(refused.body())).isEqualTo(409);
                 assertThat(new String(refused.body())).contains(scenario.code());
                 assertThat(f.registrations.get()).as(scenario.name()).isZero();
-                assertThat(f.children.answerCalls.get()).as("no model is asked once binding fails").isZero();
+                if (scenario.name().startsWith("document-intelligence-")) {
+                    assertThat(f.children.speechCalls.get() + f.children.visionCalls.get()
+                            + f.children.answerCalls.get())
+                            .as("no local model is dispatched once DI binding fails").isZero();
+                } else {
+                    assertThat(f.children.answerCalls.get()).as("no answer model is called after child binding fails")
+                            .isZero();
+                }
+                assertStagedSourceWasRemoved(f);
             } finally {
                 f.close();
             }
+        }
+    }
+
+    @Test
+    void missingDocumentIntelligenceIsTypedUnavailableEvenWhenPartialIsAllowed() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.documentIntelligenceStatus = MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE;
+
+            HttpResponse<byte[]> refused = f.ask("di-unavailable-partial", true);
+
+            assertThat(refused.statusCode()).as(new String(refused.body())).isEqualTo(503);
+            assertThat(new String(refused.body())).contains("GROUNDED_UNAVAILABLE", "DOCUMENT_INTELLIGENCE",
+                    "UNAVAILABLE", "no local OCR fallback");
+            assertThat(f.children.documentIntelligenceCalls.get()).isEqualTo(1);
+            assertThat(f.children.speechCalls.get()).as("STT is not dispatched without DI").isZero();
+            assertThat(f.children.visionCalls.get()).as("Vision is not dispatched without DI").isZero();
+            assertThat(f.children.answerCalls.get()).as("the frame is never sent to the answerer without DI").isZero();
+            assertThat(f.frameIndexCalls.get()).as("no frame-index ffprobe runs when DI is unavailable").isZero();
+            assertThat(f.registrations.get()).isZero();
+            assertStagedSourceWasRemoved(f);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void completedDocumentIntelligenceWithoutAcceptedTextRefusesBeforeLocalModels() throws Exception {
+        Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+        Frame wrongDimensions = new Frame(0, "1/90000", 1280, 720, 0);
+        Frame negativeOrdinal = new Frame(0, "1/90000", 640, 360, -1);
+        List<Map.Entry<String, List<Item>>> scenarios = List.of(
+                Map.entry("empty", List.of()),
+                Map.entry("all-dropped", List.of(new Item("F0.BAD", Kind.FRAME_TEXT, 0, 0, frame,
+                        new Box(600, 10, 100, 40), "outside-frame", "fixture-document-intelligence"))),
+                Map.entry("wrong-dimensions", List.of(new Item("F0.DIM", Kind.FRAME_TEXT, 0, 0, wrongDimensions,
+                        new Box(40, 40, 300, 50), "wrong-frame-size", "fixture-document-intelligence"))),
+                Map.entry("negative-frame-ordinal", List.of(new Item("F0.ORD", Kind.FRAME_TEXT, 0, 0,
+                        negativeOrdinal, new Box(40, 40, 300, 50), "invalid-frame-ordinal",
+                        "fixture-document-intelligence"))),
+                Map.entry("all-overlong", List.of(new Item("F0.LONG", Kind.FRAME_TEXT, 0, 0, frame,
+                        new Box(40, 40, 300, 50), "x".repeat(MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_CHARS + 1),
+                        "fixture-document-intelligence"))));
+        for (Map.Entry<String, List<Item>> scenario : scenarios) {
+            Fixture f = new Fixture(Verdict.ADMITTED);
+            try {
+                f.children.documentIntelligenceItems = scenario.getValue();
+
+                HttpResponse<byte[]> refused = f.ask("di-no-text-" + scenario.getKey(), false);
+
+                assertThat(refused.statusCode()).as(scenario.getKey() + new String(refused.body())).isEqualTo(422);
+                assertThat(new String(refused.body())).contains("GROUNDED_NO_EVIDENCE",
+                        "NO_VALID_SCENE_TEXT_EVIDENCE", "DOCUMENT_INTELLIGENCE");
+                Map<String, Object> error = castMap(map(refused).get("error"));
+                List<Map<String, Object>> children = castList(castMap(error.get("details")).get("children"));
+                int expectedDropped = scenario.getValue().isEmpty() ? 0 : 1;
+                assertThat(children.getFirst()).containsEntry("droppedEvidenceItems", expectedDropped);
+                assertThat(f.frameIndexCalls.get()).isEqualTo(scenario.getKey().equals("empty")
+                        || scenario.getKey().equals("all-overlong") ? 0 : 1);
+                assertThat(f.children.documentIntelligenceCalls.get()).isEqualTo(1);
+                assertThat(f.children.speechCalls.get()).as("STT is not dispatched without accepted DI text").isZero();
+                assertThat(f.children.visionCalls.get()).as("Vision is not dispatched without accepted DI text")
+                        .isZero();
+                assertThat(f.children.answerCalls.get()).as("no raw frame reaches the answerer without DI text")
+                        .isZero();
+                assertThat(f.registrations.get()).isZero();
+                assertStagedSourceWasRemoved(f);
+            } finally {
+                f.close();
+            }
+        }
+    }
+
+    @Test
+    void documentIntelligenceFrameTimestampAndTimebaseMustMatchSourceBeforeLocalModels() throws Exception {
+        Frame wrongPts = new Frame(9_000, "1/90000", 640, 360, 0);
+        Frame wrongTimebase = new Frame(0, "1/1000", 640, 360, 0);
+        Frame validFrame = new Frame(0, "1/90000", 640, 360, 0);
+        List<Map.Entry<String, Item>> scenarios = List.of(
+                Map.entry("wrong-pts", new Item("F0.PTS", Kind.FRAME_TEXT, 0, 0, wrongPts,
+                        new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence")),
+                Map.entry("inconsistent-start-end", new Item("F0.RANGE", Kind.FRAME_TEXT, 0, 1, validFrame,
+                        new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence")),
+                Map.entry("wrong-timebase", new Item("F0.TB", Kind.FRAME_TEXT, 0, 0, wrongTimebase,
+                        new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence")));
+        for (Map.Entry<String, Item> scenario : scenarios) {
+            Fixture f = new Fixture(Verdict.ADMITTED);
+            try {
+                f.children.documentIntelligenceItems = List.of(scenario.getValue());
+
+                HttpResponse<byte[]> refused = f.ask("di-frame-clock-" + scenario.getKey(), false);
+
+                assertThat(refused.statusCode()).as(scenario.getKey() + new String(refused.body())).isEqualTo(409);
+                assertThat(new String(refused.body())).contains("SOURCE_CLOCK_MISMATCH");
+                assertThat(f.children.documentIntelligenceCalls.get()).isEqualTo(1);
+                assertThat(f.children.speechCalls.get()).as("STT is not dispatched on DI frame clock mismatch")
+                        .isZero();
+                assertThat(f.children.visionCalls.get()).as("Vision is not dispatched on DI frame clock mismatch")
+                        .isZero();
+                assertThat(f.children.answerCalls.get()).isZero();
+                assertThat(f.registrations.get()).isZero();
+                assertStagedSourceWasRemoved(f);
+            } finally {
+                f.close();
+            }
+        }
+    }
+
+    @Test
+    void documentIntelligenceFrameMustNameAnOrdinalWithTheSameDecodedPts() throws Exception {
+        Frame unlistedPts = new Frame(9_000, "1/90000", 640, 360, 0);
+        Frame wrongOrdinal = new Frame(0, "1/90000", 640, 360, 1);
+        List<Map.Entry<String, Item>> scenarios = List.of(
+                Map.entry("internally-consistent-unlisted-pts", new Item("T0", Kind.FRAME_TEXT, 100_000, 100_000,
+                        unlistedPts, new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence")),
+                Map.entry("wrong-ordinal", new Item("T0", Kind.FRAME_TEXT, 0, 0, wrongOrdinal,
+                        new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence")));
+        for (Map.Entry<String, Item> scenario : scenarios) {
+            Fixture f = new Fixture(Verdict.ADMITTED);
+            try {
+                f.children.documentIntelligenceItems = List.of(scenario.getValue());
+
+                HttpResponse<byte[]> refused = f.ask("di-frame-membership-" + scenario.getKey(), false);
+
+                assertThat(refused.statusCode()).as(scenario.getKey() + new String(refused.body())).isEqualTo(409);
+                assertThat(new String(refused.body())).contains("SOURCE_CLOCK_MISMATCH");
+                assertThat(f.frameIndexCalls.get()).isEqualTo(1);
+                assertThat(f.children.speechCalls.get()).isZero();
+                assertThat(f.children.visionCalls.get()).isZero();
+                assertThat(f.children.answerCalls.get()).isZero();
+                assertThat(f.registrations.get()).isZero();
+                assertStagedSourceWasRemoved(f);
+            } finally {
+                f.close();
+            }
+        }
+    }
+
+    @Test
+    void unavailableSourceFrameIndexRefusesBeforeLocalModels() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.indexedFramePts = new long[0];
+
+            HttpResponse<byte[]> refused = f.ask("empty-source-frame-index", false);
+
+            assertThat(refused.statusCode()).as(new String(refused.body())).isEqualTo(422);
+            assertThat(new String(refused.body())).contains("SOURCE_FRAME_INDEX_UNAVAILABLE");
+            assertThat(f.frameIndexCalls.get()).isEqualTo(1);
+            assertThat(f.children.speechCalls.get()).isZero();
+            assertThat(f.children.visionCalls.get()).isZero();
+            assertThat(f.children.answerCalls.get()).isZero();
+            assertThat(f.registrations.get()).isZero();
+            assertStagedSourceWasRemoved(f);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void documentIntelligenceRowsAreCappedAndRawIdsCannotCollideWithTranscriptIds() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+            List<Item> items = new ArrayList<>();
+            for (int i = 0; i <= MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS; i++) {
+                items.add(new Item("T0", Kind.FRAME_TEXT, 0, 0, frame, new Box(40, 40, 300, 50), "GHATANA",
+                        "fixture-document-intelligence"));
+            }
+            f.children.documentIntelligenceItems = items;
+            f.children.reply = "{\"claims\":[{\"text\":\"The speech says hello\",\"evidence\":[\"T0\"]},"
+                    + "{\"text\":\"The screen text is visible\",\"evidence\":[\"D0\"]}]}";
+
+            HttpResponse<byte[]> created = f.ask("di-item-cap", false);
+
+            assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
+            Map<String, Object> document = castMap(map(created).get("document"));
+            List<Map<String, Object>> evidence = castList(document.get("evidence"));
+            List<String> ids = evidence.stream().map(item -> (String) item.get("evidenceId")).toList();
+            assertThat(ids).hasSize(MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS + 2)
+                    .doesNotHaveDuplicates()
+                    .contains("T0", "D0", "D4999");
+            List<Map<String, Object>> children = castList(document.get("children"));
+            assertThat(children.get(2)).containsEntry("evidenceCount",
+                    MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS)
+                    .containsEntry("droppedEvidenceItems", 1);
+            assertThat(document).containsEntry("droppedEvidenceItems", 2);
+            assertThat(f.registrations.get()).isEqualTo(1);
+        } finally {
+            f.close();
         }
     }
 
@@ -603,24 +833,53 @@ class MediaDevGroundedAnswerTest {
         return new Item(id, Kind.TRANSCRIPT_SEGMENT, startMicros, startMicros + 500_000L, null, null, text, "fixture");
     }
 
-    /** FIXTURE children: controlled child results; the real path is covered by the real-process IT. */
+    /** FIXTURE children: controlled child results; external DI inference is not simulated as journey evidence. */
     private static final class FixtureChildren implements MediaDevGroundedAnswerRuntime.Children {
+        final AtomicInteger documentIntelligenceCalls = new AtomicInteger();
         final AtomicInteger speechCalls = new AtomicInteger();
         final AtomicInteger visionCalls = new AtomicInteger();
         final AtomicInteger answerCalls = new AtomicInteger();
+        MediaDevGroundedAnswerRuntime.ChildStatus documentIntelligenceStatus =
+                MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED;
         MediaDevGroundedAnswerRuntime.ChildStatus sttStatus = MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED;
         MediaDevGroundedAnswerRuntime.ChildStatus visionStatus = MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED;
+        MediaDevGroundedClock.Pin documentIntelligencePin;
         MediaDevGroundedClock.Pin sttPin;
         MediaDevGroundedClock.Pin visionPin;
+        boolean documentIntelligenceOverridden;
         boolean sttOverridden;
         boolean visionOverridden;
+        List<Item> documentIntelligenceItems;
+        void overrideDocumentIntelligence(MediaDevGroundedClock.Pin pin) {
+            documentIntelligencePin = pin;
+            documentIntelligenceOverridden = true;
+        }
         void overrideStt(MediaDevGroundedClock.Pin pin) { sttPin = pin; sttOverridden = true; }
         void overrideVision(MediaDevGroundedClock.Pin pin) { visionPin = pin; visionOverridden = true; }
         long sttSegmentStartMicros = 3_500_000L;
         Runnable afterVision = () -> { };
         RuntimeException answerFailure;
         String reply = "{\"claims\":[{\"text\":\"The speaker greets the viewer\",\"evidence\":[\"T0\"]},"
-                + "{\"text\":\"The screen shows GHATANA\",\"evidence\":[\"F0.S0\",\"F0\"]}]}";
+                + "{\"text\":\"The screen shows GHATANA\",\"evidence\":[\"D0\",\"F0\"]}]}";
+
+        @Override public MediaDevGroundedAnswerRuntime.ChildResult documentIntelligence(
+                MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock,
+                MediaDevGroundedClock.Pin pin) {
+            documentIntelligenceCalls.incrementAndGet();
+            if (!documentIntelligenceOverridden) documentIntelligencePin = pin;
+            if (documentIntelligenceStatus != MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED) {
+                return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                        documentIntelligenceStatus, "FIXTURE_" + documentIntelligenceStatus);
+            }
+            Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+            List<Item> items = documentIntelligenceItems == null
+                    ? List.of(new Item("T0", Kind.FRAME_TEXT, 0, 0, frame,
+                            new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence"))
+                    : documentIntelligenceItems;
+            return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
+                    documentIntelligenceStatus, documentIntelligencePin, items,
+                    Map.of("id", "fixture-document-intelligence"), "", 0, null);
+        }
 
         @Override public MediaDevGroundedAnswerRuntime.ChildResult speech(MediaDevGroundedAnswerRuntime.Source source,
                 MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin, String language) {
@@ -646,8 +905,6 @@ class MediaDevGroundedAnswerTest {
                 Frame frame = new Frame(0, "1/90000", 640, 360, 0);
                 return new MediaDevGroundedAnswerRuntime.ChildResult("VISION", visionStatus, visionPin, List.of(
                         new Item("F0", Kind.FRAME, 0, 0, frame, null, "a title card", "fixture-vision"),
-                        new Item("F0.S0", Kind.FRAME_TEXT, 0, 0, frame, new Box(40, 120, 300, 90), "GHATANA",
-                                "fixture-vision"),
                         new Item("F0.O0", Kind.FRAME_OBJECT, 0, 0, frame, new Box(500, 300, 400, 100),
                                 "a box that leaves the frame", "fixture-vision")),
                         Map.of("id", "fixture-vision"), "", 0, new byte[] {1});
@@ -672,11 +929,13 @@ class MediaDevGroundedAnswerTest {
         final FixtureChildren children = new FixtureChildren();
         final AtomicReference<Verdict> verdict;
         final AtomicInteger registrations = new AtomicInteger();
+        final AtomicInteger frameIndexCalls = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicBoolean failRegistration = new java.util.concurrent.atomic.AtomicBoolean();
         final AtomicReference<String> question = new AtomicReference<>("What does the speaker say and what is on screen?");
         final AtomicReference<Path> stagedSourceFile = new AtomicReference<>();
         final AtomicReference<byte[]> observedSourceBytes = new AtomicReference<>();
         volatile RuntimeException probeFailure;
+        volatile long[] indexedFramePts = {0};
         final MediaArtifact source;
 
         Fixture(Verdict initial) throws Exception {
@@ -695,11 +954,20 @@ class MediaDevGroundedAnswerTest {
                 registrations.incrementAndGet();
                 return canonical.register(context, upload, key, bytes);
             };
-            MediaDevGroundedAnswerRuntime.Probe probe = s -> {
-                stagedSourceFile.set(s.file());
-                observedSourceBytes.set(Files.readAllBytes(s.file()));
-                if (probeFailure != null) throw probeFailure;
-                return fixtureClock();
+            MediaDevGroundedAnswerRuntime.Probe probe = new MediaDevGroundedAnswerRuntime.Probe() {
+                @Override public MediaDevGroundedClock probe(MediaDevGroundedAnswerRuntime.Source s)
+                        throws IOException {
+                    stagedSourceFile.set(s.file());
+                    observedSourceBytes.set(Files.readAllBytes(s.file()));
+                    if (probeFailure != null) throw probeFailure;
+                    return fixtureClock();
+                }
+
+                @Override public long[] framePts(MediaDevGroundedAnswerRuntime.Source s,
+                                                 MediaDevGroundedClock clock) {
+                    frameIndexCalls.incrementAndGet();
+                    return indexedFramePts == null ? null : indexedFramePts.clone();
+                }
             };
             // A replay registers the same idempotent request again: count only first registrations.
             MediaDevProjectRenderRuntime.OutputRegistrar counting = (context, upload, key, bytes) -> {

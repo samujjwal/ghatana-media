@@ -52,7 +52,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
-    void explorerSynthesizesAndPlaysStockVoiceWhileProjectRenderFailsClosedWithoutWorkspaceSourceAuthority()
+    void explorerSynthesizesAndPlaysStockVoiceWhileTimelineAttachmentFailsClosedWithoutSourceAuthority()
             throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
         assumeTrue(LocalKokoroTtsProvider.fromEnvironment(speech).ready(),
@@ -77,6 +77,9 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // This synthetic DEV_ONLY browser journey needs core execution; full-product readiness stays independent.
+            // MediaRuntimeConfig permits isolated execution only in profile=dev.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
@@ -114,6 +117,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
             assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
             assertThat(event.path("event").asString()).isEqualTo("synthesized");
+            assertThat(event.path("timelineAttach").asString()).isEqualTo("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             assertThat(event.path("playbackSeconds").asDouble()).as("the browser audio element advanced").isGreaterThan(0.2);
 
             stopLauncher(launcher);
@@ -122,7 +126,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             token = issueDevToken(tenant, principal);
             HttpClient readback = HttpClient.newHttpClient();
 
-            // Every exact clip from the UI is downloadable and independently decodes after restart.
+            // Both exact synthesized outputs are downloadable and independently decode after restart.
             String projectId = event.path("projectId").asString();
             JsonNode clips = event.path("clips");
             assertThat(clips).hasSize(2);
@@ -157,47 +161,11 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             }
             assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).isEqualTo(2);
 
-            // The UI-built timeline holds the exact synthesized versions on one AUDIO track.
+            // The readiness-only fixture provides no source-use authority, so neither clip may be attached.
             JsonNode project = get(port, tenant, token, "/dev/v1/projects/" + projectId, 200);
-            String head = project.path("currentRevision").path("revisionId").asString();
-            assertThat(head).isEqualTo(event.path("secondRevision").asString());
             JsonNode graph = project.path("currentRevision").path("timelines").get(0).path("graph");
-            assertThat(graph.path("tracks")).hasSize(1);
-            assertThat(graph.path("tracks").get(0).toString()).contains("AUDIO").contains("audio-voice");
-            assertThat(graph.path("clips")).hasSize(2);
-            for (int i = 0; i < 2; i++) {
-                JsonNode clip = graph.path("clips").get(i);
-                JsonNode expected = clips.get(i);
-                assertThat(clip.path("source").path("artifactId").asString()).isEqualTo(expected.path("artifactId").asString());
-                assertThat(clip.path("source").path("artifactVersionId").asString()).isEqualTo(expected.path("artifactVersionId").asString());
-                assertThat(clip.path("clipId").asString()).isEqualTo("voice-" + expected.path("requestId").asString());
-            }
-
-            // Render the UI-built timeline: keep the first clip (mono clips are not mixed), add a still for the MP4.
-            String secondClipId = "voice-" + clips.get(1).path("requestId").asString();
-            byte[] png = solidPng(0xff2060c0);
-            String pngId = upload(port, tenant, principal, token, "j04-ui-still", "still.png", "image/png", png);
-            String pngVersion = storedArtifact(POSTGRES, tenant, principal, pngId).versionId();
-            long ticks = ticksFor(clips.get(0).path("durationMillis").asLong());
-            String revisionId = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
-                    "requestId", "j04-ui-timeline-edit-" + run,
-                    "expectedHeadRevisionId", head, "edits", List.of(
-                            Map.of("type", "removeClip", "clipId", secondClipId),
-                            Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-voice", "trackKind", "VIDEO", "order", 1),
-                            Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-voice", "trackId", "video-main",
-                                    "source", Map.of("artifactId", pngId, "artifactVersionId", pngVersion),
-                                    "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
-                                    "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))))), 201)
-                    .path("revision").path("revisionId").asString();
-            int videoCountBeforeRender = countArtifacts(POSTGRES, tenant, principal, "video/mp4");
-            var renderBlocked = send(port, tenant, token, "POST", "/dev/v1/projects/" + projectId + "/renders",
-                    JSON.writeValueAsString(Map.of("requestId", "j04-ui-render-" + run, "revisionId", revisionId,
-                            "timelineId", "timeline-main", "width", 32, "height", 24,
-                            "framesPerSecond", 10, "format", "mp4")));
-            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
-            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
-            assertThat(countArtifacts(POSTGRES, tenant, principal, "video/mp4"))
-                    .as("blocked project render registered no MP4").isEqualTo(videoCountBeforeRender);
+            assertThat(graph.path("clips")).as("unauthorized timeline attachment commits no clips").isEmpty();
+            assertThat(countArtifacts(POSTGRES, tenant, principal, "video/mp4")).isZero();
             browser = null;
             passed = true;
         } finally {

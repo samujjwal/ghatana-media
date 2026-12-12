@@ -36,6 +36,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -404,6 +405,20 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         List<Blocker> blockers = new ArrayList<>();
         List<Map<String, Object>> shotViews = new ArrayList<>();
         Map<String, Long> narrationSamples = new LinkedHashMap<>();
+        Map<String, Optional<String>> sourceWorkspaceCache = new HashMap<>();
+        String ownerWorkspaceId;
+        try {
+            ownerWorkspaceId = projects.workspaceId(tenantId, principalId);
+            if (ownerWorkspaceId == null || ownerWorkspaceId.isBlank() || !ownerWorkspaceId.equals(ownerWorkspaceId.strip())) {
+                ownerWorkspaceId = null;
+            }
+        } catch (RuntimeException unavailable) {
+            ownerWorkspaceId = null;
+        }
+        if (ownerWorkspaceId == null) {
+            blockers.add(new Blocker("WORKSPACE_AUTHORITY_UNAVAILABLE", "$", null, null,
+                    "the owner's workspace could not be established; no source bytes were inspected", Map.of()));
+        }
         if (composite == null) {
             blockers.add(new Blocker("RENDERER_UNAVAILABLE", "$", null, null,
                     "the composite renderer is not configured on this launcher; nothing can be rendered", Map.of()));
@@ -429,7 +444,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         for (MediaDevStoryboardSpec.Scene scene : sb.scenes()) {
             if (scene.narration() != null) {
                 List<Blocker> reasons = new ArrayList<>();
-                narration(tenantId, principalId, scene, reasons, narrationSamples);
+                narration(tenantId, principalId, ownerWorkspaceId, sourceWorkspaceCache, scene, reasons, narrationSamples);
                 blockers.addAll(reasons);
             }
             for (Shot shot : scene.shots()) {
@@ -442,8 +457,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     case PLACEHOLDER -> reasons.add(new Blocker("PLACEHOLDER_NOT_RENDERABLE", shot.path() + ".source", scene.sceneId(),
                             shot.shotId(), "a placeholder is an authored intent; it has no source to render",
                             Map.of("note", shot.note())));
-                    case ASSET -> asset(tenantId, principalId, scene, shot, reasons);
-                    case ANIMATION -> animationShot(tenantId, principalId, scene, shot, anchor, reasons);
+                    case ASSET -> asset(tenantId, principalId, ownerWorkspaceId, sourceWorkspaceCache, scene, shot, reasons);
+                    case ANIMATION -> animationShot(tenantId, principalId, ownerWorkspaceId, sourceWorkspaceCache,
+                            scene, shot, anchor, reasons);
                 }
                 blockers.addAll(reasons);
                 Map<String, Object> view = new LinkedHashMap<>();
@@ -457,11 +473,44 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 shotViews.add(view);
             }
         }
-        if (sb.captions() != null) captions(tenantId, principalId, sb, blockers);
+        if (sb.captions() != null) captions(tenantId, principalId, ownerWorkspaceId, sourceWorkspaceCache, sb, blockers);
         return new Readiness(blockers.isEmpty(), List.copyOf(blockers), shotViews, narrationSamples);
     }
 
-    private void asset(String tenantId, String principalId, MediaDevStoryboardSpec.Scene scene, Shot shot,
+    private Optional<String> sourceWorkspace(String tenantId, String principalId, MediaArtifact artifact,
+                                             Map<String, Optional<String>> cache) {
+        String key = artifact.artifactId() + "\u0000" + artifact.versionId();
+        return cache.computeIfAbsent(key, ignored -> {
+            try {
+                Optional<String> workspace = runtime.artifactWorkspaceId(tenantId, principalId,
+                        artifact.artifactId(), artifact.versionId());
+                return workspace == null ? Optional.empty()
+                        : workspace.filter(value -> !value.isBlank() && value.equals(value.strip()));
+            } catch (RuntimeException unavailable) {
+                return Optional.empty();
+            }
+        });
+    }
+
+    private boolean sourceWorkspaceMatches(String tenantId, String principalId, String ownerWorkspaceId,
+                                           Map<String, Optional<String>> cache, MediaArtifact artifact,
+                                           String path, String sceneId, String shotId, String missingCode,
+                                           String missingMessage, List<Blocker> reasons) {
+        Optional<String> sourceWorkspace = sourceWorkspace(tenantId, principalId, artifact, cache);
+        if (ownerWorkspaceId != null && sourceWorkspace.filter(ownerWorkspaceId::equals).isPresent()) return true;
+        if (sourceWorkspace.isEmpty() || ownerWorkspaceId == null) {
+            reasons.add(new Blocker("SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE", path, sceneId, shotId,
+                    "the exact source workspace could not be verified; source bytes were not inspected",
+                    Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId())));
+        } else {
+            reasons.add(new Blocker(missingCode, path, sceneId, shotId, missingMessage,
+                    Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId())));
+        }
+        return false;
+    }
+
+    private void asset(String tenantId, String principalId, String ownerWorkspaceId,
+                       Map<String, Optional<String>> workspaceCache, MediaDevStoryboardSpec.Scene scene, Shot shot,
                        List<Blocker> reasons) {
         String path = shot.path() + ".source";
         MediaArtifact artifact;
@@ -478,6 +527,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     Map.of("contentType", artifact.contentType())));
             return;
         }
+        if (!sourceWorkspaceMatches(tenantId, principalId, ownerWorkspaceId, workspaceCache, artifact,
+                path, scene.sceneId(), shot.shotId(), "ASSET_UNAVAILABLE",
+                "the exact asset version is not available in the owner's workspace", reasons)) return;
         rights(tenantId, principalId, artifact, "RIGHTS", path, scene.sceneId(), shot.shotId(), reasons);
         if (composite == null || !reasons.isEmpty()) return;
         try {
@@ -498,8 +550,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         }
     }
 
-    private void animationShot(String tenantId, String principalId, MediaDevStoryboardSpec.Scene scene, Shot shot,
-                               Blocker anchor, List<Blocker> reasons) {
+    private void animationShot(String tenantId, String principalId, String ownerWorkspaceId,
+                               Map<String, Optional<String>> workspaceCache,
+                               MediaDevStoryboardSpec.Scene scene, Shot shot, Blocker anchor, List<Blocker> reasons) {
         String path = shot.path() + ".source";
         if (animation == null) {
             reasons.add(new Blocker("ANIMATION_RENDERER_UNAVAILABLE", path, scene.sceneId(), shot.shotId(),
@@ -516,6 +569,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 String assetPath = path + ".spec.assets[" + i + "]";
                 try {
                     MediaArtifact artifact = support.exact(tenantId, principalId, id, version);
+                    if (!sourceWorkspaceMatches(tenantId, principalId, ownerWorkspaceId, workspaceCache, artifact,
+                            assetPath, scene.sceneId(), shot.shotId(), "ANIMATION_ASSET_UNAVAILABLE",
+                            "the animation image version is not available in the owner's workspace", reasons)) continue;
                     rights(tenantId, principalId, artifact, "RIGHTS", assetPath, scene.sceneId(), shot.shotId(), reasons);
                 } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) {
                     reasons.add(new Blocker("ANIMATION_ASSET_UNAVAILABLE", assetPath, scene.sceneId(), shot.shotId(),
@@ -526,8 +582,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         }
     }
 
-    private void narration(String tenantId, String principalId, MediaDevStoryboardSpec.Scene scene, List<Blocker> reasons,
-                           Map<String, Long> narrationSamples) {
+    private void narration(String tenantId, String principalId, String ownerWorkspaceId,
+                           Map<String, Optional<String>> workspaceCache, MediaDevStoryboardSpec.Scene scene,
+                           List<Blocker> reasons, Map<String, Long> narrationSamples) {
         String path = scene.path() + ".narration";
         MediaArtifact artifact;
         try {
@@ -544,6 +601,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     "narration must be an audio artifact version", Map.of("contentType", artifact.contentType())));
             return;
         }
+        if (!sourceWorkspaceMatches(tenantId, principalId, ownerWorkspaceId, workspaceCache, artifact,
+                path, scene.sceneId(), null, "NARRATION_UNAVAILABLE",
+                "the exact narration version is not available in the owner's workspace", reasons)) return;
         int before = reasons.size();
         rights(tenantId, principalId, artifact, "RIGHTS", path, scene.sceneId(), null, reasons);
         if (reasons.size() > before || composite == null) return;
@@ -581,7 +641,8 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         }
     }
 
-    private void captions(String tenantId, String principalId, Storyboard sb, List<Blocker> blockers) {
+    private void captions(String tenantId, String principalId, String ownerWorkspaceId,
+                          Map<String, Optional<String>> workspaceCache, Storyboard sb, List<Blocker> blockers) {
         try {
             MediaArtifact artifact = support.exact(tenantId, principalId, sb.captions().artifactId(),
                     sb.captions().artifactVersionId());
@@ -590,6 +651,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                         "captions must be a text/vtt artifact version", Map.of("contentType", artifact.contentType())));
                 return;
             }
+            if (!sourceWorkspaceMatches(tenantId, principalId, ownerWorkspaceId, workspaceCache, artifact,
+                    "$.captions", null, null, "CAPTIONS_UNAVAILABLE",
+                    "the exact caption version is not available in the owner's workspace", blockers)) return;
             rights(tenantId, principalId, artifact, "RIGHTS", "$.captions", null, null, blockers);
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) {
             blockers.add(new Blocker("CAPTIONS_UNAVAILABLE", "$.captions", null, null,
@@ -672,12 +736,17 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         Readiness readiness = readiness(tenantId, principalId, head);
         if (!readiness.renderable()) {
             boolean rights = readiness.blockers().stream().anyMatch(Blocker::rights);
+            boolean workspaceUnavailable = readiness.blockers().stream().anyMatch(blocker ->
+                    "WORKSPACE_AUTHORITY_UNAVAILABLE".equals(blocker.code())
+                            || "SOURCE_WORKSPACE_AUTHORITY_UNAVAILABLE".equals(blocker.code()));
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("blockers", readiness.blockers().stream().map(Blocker::view).toList());
             details.put("storyboardVersion", number);
-            throw new SpeechRefusedException(rights ? 403 : 422,
-                    rights ? "STORYBOARD_RIGHTS_DENIED" : "STORYBOARD_NOT_RENDERABLE",
-                    rights ? "source rights do not admit this render; nothing was rendered"
+            throw new SpeechRefusedException(workspaceUnavailable ? 503 : rights ? 403 : 422,
+                    workspaceUnavailable ? "WORKSPACE_AUTHORITY_UNAVAILABLE"
+                            : rights ? "STORYBOARD_RIGHTS_DENIED" : "STORYBOARD_NOT_RENDERABLE",
+                    workspaceUnavailable ? "current source workspace authority is unavailable; nothing was rendered"
+                            : rights ? "source rights do not admit this render; nothing was rendered"
                             : "the storyboard has shots that cannot render; nothing was rendered", details);
         }
         String fingerprint = hash("render", id, number, head.artifact().versionId());

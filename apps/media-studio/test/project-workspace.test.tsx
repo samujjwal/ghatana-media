@@ -25,6 +25,22 @@ const revision: DevProjectRevision = {
 
 afterEach(cleanup);
 
+function bindProjectReadback(
+  client: DevProjectTimelineWorkspacePort,
+  boundProject: DevProject = project,
+  caller: { readonly accessToken: string | null; readonly tenantId: string | null; readonly principalId: string | null } = {
+    accessToken: null, tenantId: null, principalId: null,
+  },
+) {
+  return {
+    client,
+    ...caller,
+    projectId: boundProject.projectId,
+    workspaceId: boundProject.workspaceId,
+    ownerPrincipalId: boundProject.ownerPrincipalId,
+  };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -47,6 +63,7 @@ describe("Media Studio selected project workspace", () => {
     };
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      projectReadbackBinding={bindProjectReadback(client)}
       project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
 
     expect(screen.queryAllByRole("main")).toHaveLength(0);
@@ -79,6 +96,7 @@ describe("Media Studio selected project workspace", () => {
     const onRevisionObserved = vi.fn();
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      projectReadbackBinding={bindProjectReadback(client)}
       project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
@@ -122,7 +140,8 @@ describe("Media Studio selected project workspace", () => {
       revisionId: nextProject.headRevisionId,
     };
     const { rerender } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
-      tenantId={null} principalId={null} project={project} revision={revision}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client)}
+      project={project} revision={revision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
     onRevisionObserved.mockClear();
 
@@ -132,7 +151,8 @@ describe("Media Studio selected project workspace", () => {
     expect(pendingRefresh.getAttribute("aria-busy")).toBe("true");
     expect(pendingRefresh.hasAttribute("disabled")).toBe(true);
     rerender(<MediaStudioProjectWorkspace client={client} accessToken={null}
-      tenantId={null} principalId={null} project={nextProject} revision={nextRevision}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client, nextProject)}
+      project={nextProject} revision={nextRevision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
     onRevisionObserved.mockClear();
     await act(async () => {
@@ -161,7 +181,8 @@ describe("Media Studio selected project workspace", () => {
     const onRevisionObserved = vi.fn();
     const onAccessDenied = vi.fn();
     const { unmount } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
-      tenantId={null} principalId={null} project={project} revision={revision}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client)}
+      project={project} revision={revision}
       onRevisionObserved={onRevisionObserved} onAccessDenied={onAccessDenied} />);
     onRevisionObserved.mockClear();
 
@@ -191,6 +212,7 @@ describe("Media Studio selected project workspace", () => {
     const onRevisionObserved = vi.fn();
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      projectReadbackBinding={bindProjectReadback(client)}
       project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
     onRevisionObserved.mockClear();
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
@@ -215,6 +237,7 @@ describe("Media Studio selected project workspace", () => {
     const onAccessDenied = vi.fn();
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      projectReadbackBinding={bindProjectReadback(client)}
       project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={onAccessDenied} />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
@@ -228,5 +251,63 @@ describe("Media Studio selected project workspace", () => {
     expect(within(workspace).queryByText("Read back exact revision:")).toBeNull();
     expect(within(workspace).queryByTestId("readback-revision-id")).toBeNull();
     expect(within(workspace).queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
+  });
+
+  it("hides cached project data and timeline actions after the caller client changes until a fresh readback is bound", () => {
+    const originalClient: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const nextClient: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const oldCaller = { accessToken: "token-a", tenantId: "tenant-a", principalId: "principal-a" };
+    const nextCaller = { accessToken: "token-b", tenantId: "tenant-b", principalId: "principal-b" };
+    const { rerender } = render(<MediaStudioProjectWorkspace client={originalClient} {...oldCaller}
+      projectReadbackBinding={bindProjectReadback(originalClient, project, oldCaller)}
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+
+    rerender(<MediaStudioProjectWorkspace client={nextClient} {...nextCaller}
+      projectReadbackBinding={bindProjectReadback(originalClient, project, oldCaller)}
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+
+    expect(screen.getByRole("status").textContent)
+      .toBe("Project data is hidden until the current caller confirms this project with a fresh owner readback.");
+    expect(screen.queryByRole("heading", { name: "First cut" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
+    expect(nextClient.getProject).not.toHaveBeenCalled();
+    expect(nextClient.createTimeline).not.toHaveBeenCalled();
+    expect(nextClient.editTimeline).not.toHaveBeenCalled();
+
+    const nextProject: DevProject = {
+      ...project,
+      tenantId: nextCaller.tenantId,
+      workspaceId: "workspace-b",
+      ownerPrincipalId: nextCaller.principalId,
+      projectId: "project-b",
+      title: "Second cut",
+      headRevisionId: "revision-b",
+    };
+    const nextRevision: DevProjectRevision = {
+      ...revision,
+      tenantId: nextProject.tenantId,
+      projectId: nextProject.projectId,
+      revisionId: nextProject.headRevisionId,
+    };
+    rerender(<MediaStudioProjectWorkspace client={nextClient} {...nextCaller}
+      projectReadbackBinding={bindProjectReadback(nextClient, nextProject, nextCaller)}
+      project={nextProject} revision={nextRevision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: "Second cut" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Project timeline workspace" })).toBeTruthy();
   });
 });

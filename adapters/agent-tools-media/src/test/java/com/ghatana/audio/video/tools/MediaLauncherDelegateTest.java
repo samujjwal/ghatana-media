@@ -136,6 +136,15 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
                 .handle(e, contract(e), new AuthenticatedPrincipal(TENANT, USER, NOW)));
     }
 
+    private void assertUnknownResult(String tool, String invocationId, Map<String, Object> input) {
+        InMemory ledger = new InMemory();
+        ToolExecutionEnvelope envelope = envelope(tool, invocationId, input);
+        assertThatThrownBy(() -> run(binder(ledger), envelope))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(ledger.find(invocationId).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+    }
+
     private static final class InMemory implements MediaToolExecutionBinder.InvocationLedger {
         final Map<String, MediaToolExecutionBinder.LogicalAction> rows = new java.util.concurrent.ConcurrentHashMap<>();
         @Override public Optional<MediaToolExecutionBinder.LogicalAction> find(String id) { return Optional.ofNullable(rows.get(id)); }
@@ -165,7 +174,8 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
     void positiveCallSendsTheUsersCredentialAndAnInvocationDerivedRequestId() {
         grant("g-1", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
         postBody.set("{\"text\":\"hello\",\"cueCount\":1,\"replayed\":false,\"transcript\":{\"artifact\":{\"artifactId\":\"t1\","
-                + "\"artifactVersionId\":\"v1\"}},\"captions\":{\"artifact\":{\"artifactId\":\"c1\"}}}");
+                + "\"artifactVersionId\":\"v1\"}},\"captions\":{\"artifact\":{\"artifactId\":\"c1\","
+                + "\"artifactVersionId\":\"cv1\"}}}");
         ToolExecutionEnvelope e = envelope("av.speech-to-text", "inv-1", sttInput("a1"));
         ToolExecutionResult result = run(binder(new InMemory()), e);
 
@@ -177,9 +187,185 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
     }
 
     @Test
+    void successfulHttpStatusWithoutTheRequiredArtifactReceiptStaysUnknown() {
+        grant("g-stt", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        postBody.set("{\"text\":\"hello\",\"cueCount\":1}");
+        InMemory sttLedger = new InMemory();
+        ToolExecutionEnvelope stt = envelope("av.speech-to-text", "inv-invalid-stt-result", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(sttLedger), stt))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(sttLedger.find(stt.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        grant("g-tts", "av.text-to-speech", "speech.synthesize", Set.of());
+        postBody.set("{\"artifact\":{\"artifactId\":\"audio-1\",\"contentType\":\"audio/wav\","
+                + "\"sizeBytes\":12,\"sha256\":\""
+                + "a".repeat(64) + "\"}}");
+        InMemory ttsLedger = new InMemory();
+        ToolExecutionEnvelope tts = envelope("av.text-to-speech", "inv-invalid-tts-result",
+                Map.of("text", "hello", "audioEncoding", "WAV", "storeAsArtifact", true));
+        assertThatThrownBy(() -> run(binder(ttsLedger), tts))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(ttsLedger.find(tts.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"artifact\":{\"artifactId\":\"audio-2\",\"artifactVersionId\":\"audio-v2\","
+                + "\"contentType\":\"audio/wav\","
+                + "\"sizeBytes\":12.5,\"sha256\":\"" + "c".repeat(64) + "\"}}");
+        InMemory fractionalSizeLedger = new InMemory();
+        ToolExecutionEnvelope fractionalSize = envelope("av.text-to-speech", "inv-fractional-tts-size",
+                Map.of("text", "hello", "audioEncoding", "WAV", "storeAsArtifact", true));
+        assertThatThrownBy(() -> run(binder(fractionalSizeLedger), fractionalSize))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(fractionalSizeLedger.find(fractionalSize.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"artifact\":{\"artifactId\":\"audio-3\",\"artifactVersionId\":\"audio-v3\","
+                + "\"contentType\":\"application/octet-stream\",\"sizeBytes\":12,\"sha256\":\""
+                + "d".repeat(64) + "\"}}");
+        InMemory wrongContentTypeLedger = new InMemory();
+        ToolExecutionEnvelope wrongContentType = envelope("av.text-to-speech", "inv-wrong-tts-content-type",
+                Map.of("text", "hello", "audioEncoding", "WAV", "storeAsArtifact", true));
+        assertThatThrownBy(() -> run(binder(wrongContentTypeLedger), wrongContentType))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(wrongContentTypeLedger.find(wrongContentType.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        grant("g-vision", "av.vision-analysis", "vision.analyze", Set.of("a1"));
+        postBody.set("{\"artifact\":{\"artifactId\":\"vision-1\",\"artifactVersionId\":\"v1\"}}");
+        InMemory visionLedger = new InMemory();
+        ToolExecutionEnvelope vision = envelope("av.vision-analysis", "inv-invalid-vision-result",
+                Map.of("mediaSource", Map.of("mediaArtifactId", "a1"),
+                        "analysisTypes", List.of("OBJECT_DETECTION"), "sourceArtifactVersion", VERSION));
+        assertThatThrownBy(() -> run(binder(visionLedger), vision))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(visionLedger.find(vision.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+        assertThat(seen).hasSize(5).allMatch(request -> request.startsWith("POST "));
+
+        postBody.set("{\"artifact\":{\"artifactId\":\"audio-1\",\"artifactVersionId\":\"audio-v1\","
+                + "\"contentType\":\"audio/wav\","
+                + "\"sizeBytes\":12,\"sha256\":\"" + "a".repeat(64) + "\"}}");
+        assertThat(run(binder(new InMemory()), envelope("av.text-to-speech", "inv-valid-tts-result",
+                Map.of("text", "hello", "audioEncoding", "WAV", "storeAsArtifact", true))).status())
+                .isEqualTo(ToolExecutionStatus.SUCCESS);
+
+        postBody.set("{\"artifact\":{\"artifactId\":\"vision-1\",\"artifactVersionId\":\"vision-v1\","
+                + "\"sha256\":\"" + "b".repeat(64) + "\"}}");
+        assertThat(run(binder(new InMemory()), envelope("av.vision-analysis", "inv-valid-vision-result",
+                Map.of("mediaSource", Map.of("mediaArtifactId", "a1"),
+                        "analysisTypes", List.of("OBJECT_DETECTION"), "sourceArtifactVersion", VERSION))).status())
+                .isEqualTo(ToolExecutionStatus.SUCCESS);
+    }
+
+    @Test
+    void transcriptCueCountMustBePresentIntegralAndNonnegativeButMayBeZero() {
+        grant("g-stt-cue", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        String receipt = "\"transcript\":{\"artifact\":{\"artifactId\":\"t1\",\"artifactVersionId\":\"v1\"}},"
+                + "\"captions\":{\"artifact\":{\"artifactId\":\"c1\",\"artifactVersionId\":\"cv1\"}}";
+        String receiptWithoutCaptionsVersion = "\"transcript\":{\"artifact\":{\"artifactId\":\"t1\","
+                + "\"artifactVersionId\":\"v1\"}},\"captions\":{\"artifact\":{\"artifactId\":\"c1\"}}";
+
+        postBody.set("{\"text\":\"hello\"," + receipt + "}");
+        InMemory missingLedger = new InMemory();
+        ToolExecutionEnvelope missing = envelope("av.speech-to-text", "inv-missing-cue-count", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(missingLedger), missing))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(missingLedger.find(missing.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"text\":\"hello\",\"cueCount\":1.5," + receipt + "}");
+        InMemory malformedLedger = new InMemory();
+        ToolExecutionEnvelope malformed = envelope("av.speech-to-text", "inv-fractional-cue-count", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(malformedLedger), malformed))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(malformedLedger.find(malformed.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"cueCount\":1," + receipt + "}");
+        InMemory missingTextLedger = new InMemory();
+        ToolExecutionEnvelope missingText = envelope("av.speech-to-text", "inv-missing-text", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(missingTextLedger), missingText))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(missingTextLedger.find(missingText.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"text\":7,\"cueCount\":1," + receipt + "}");
+        InMemory wrongTypeTextLedger = new InMemory();
+        ToolExecutionEnvelope wrongTypeText = envelope("av.speech-to-text", "inv-wrong-type-text", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(wrongTypeTextLedger), wrongTypeText))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(wrongTypeTextLedger.find(wrongTypeText.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"text\":\"hello\",\"cueCount\":1," + receiptWithoutCaptionsVersion + "}");
+        InMemory missingCaptionsVersionLedger = new InMemory();
+        ToolExecutionEnvelope missingCaptionsVersion = envelope(
+                "av.speech-to-text", "inv-missing-captions-version", sttInput("a1"));
+        assertThatThrownBy(() -> run(binder(missingCaptionsVersionLedger), missingCaptionsVersion))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(missingCaptionsVersionLedger.find(missingCaptionsVersion.invocationId()).orElseThrow().outcome())
+                .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+
+        postBody.set("{\"text\":\"\",\"cueCount\":0," + receipt + "}");
+        assertThat(run(binder(new InMemory()), envelope("av.speech-to-text", "inv-zero-cue-count", sttInput("a1")))
+                .status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+    }
+
+    @Test
+    void numericArtifactReceiptFieldsDoNotBecomeSuccessfulStringReferences() {
+        grant("g-stt-strings", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        String stt = "{\"text\":\"hello\",\"cueCount\":1,\"transcript\":{\"artifact\":{"
+                + "\"artifactId\":\"t1\",\"artifactVersionId\":\"v1\"}},\"captions\":{\"artifact\":{"
+                + "\"artifactId\":\"c1\",\"artifactVersionId\":\"cv1\"}}}";
+        String[] malformedStt = {
+                stt.replace("\"artifactId\":\"t1\"", "\"artifactId\":12"),
+                stt.replace("\"artifactVersionId\":\"v1\"", "\"artifactVersionId\":12"),
+                stt.replace("\"artifactId\":\"c1\"", "\"artifactId\":12"),
+                stt.replace("\"artifactVersionId\":\"cv1\"", "\"artifactVersionId\":12")
+        };
+        for (int i = 0; i < malformedStt.length; i++) {
+            postBody.set(malformedStt[i]);
+            assertUnknownResult("av.speech-to-text", "inv-numeric-stt-ref-" + i, sttInput("a1"));
+        }
+
+        grant("g-tts-strings", "av.text-to-speech", "speech.synthesize", Set.of());
+        String tts = "{\"artifact\":{\"artifactId\":\"audio-1\",\"artifactVersionId\":\"audio-v1\","
+                + "\"contentType\":\"audio/wav\","
+                + "\"sizeBytes\":12,\"sha256\":\"" + "a".repeat(64) + "\"}}";
+        String[] malformedTts = {
+                tts.replace("\"artifactId\":\"audio-1\"", "\"artifactId\":12"),
+                tts.replace("\"artifactVersionId\":\"audio-v1\"", "\"artifactVersionId\":12"),
+                tts.replace("\"sha256\":\"" + "a".repeat(64) + "\"", "\"sha256\":" + "7".repeat(64))
+        };
+        for (int i = 0; i < malformedTts.length; i++) {
+            postBody.set(malformedTts[i]);
+            assertUnknownResult("av.text-to-speech", "inv-numeric-tts-ref-" + i,
+                    Map.of("text", "hello", "audioEncoding", "WAV", "storeAsArtifact", true));
+        }
+
+        grant("g-vision-strings", "av.vision-analysis", "vision.analyze", Set.of("a1"));
+        String vision = "{\"artifact\":{\"artifactId\":\"vision-1\",\"artifactVersionId\":\"vision-v1\","
+                + "\"sha256\":\"" + "b".repeat(64) + "\"}}";
+        String[] malformedVision = {
+                vision.replace("\"artifactId\":\"vision-1\"", "\"artifactId\":12"),
+                vision.replace("\"artifactVersionId\":\"vision-v1\"", "\"artifactVersionId\":12"),
+                vision.replace("\"sha256\":\"" + "b".repeat(64) + "\"", "\"sha256\":" + "7".repeat(64))
+        };
+        Map<String, Object> visionInput = Map.of("mediaSource", Map.of("mediaArtifactId", "a1"),
+                "analysisTypes", List.of("OBJECT_DETECTION"), "sourceArtifactVersion", VERSION);
+        for (int i = 0; i < malformedVision.length; i++) {
+            postBody.set(malformedVision[i]);
+            assertUnknownResult("av.vision-analysis", "inv-numeric-vision-ref-" + i, visionInput);
+        }
+    }
+
+    @Test
     void duplicateInvocationRechecksTheLauncherAndReturnsTheRecordedResultOnlyWhileAdmitted() {
         grant("g-1", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
-        postBody.set("{\"text\":\"hello\",\"cueCount\":1}");
+        postBody.set("{\"text\":\"hello\",\"cueCount\":1,\"transcript\":{\"artifact\":{\"artifactId\":\"t1\","
+                + "\"artifactVersionId\":\"v1\"}},\"captions\":{\"artifact\":{\"artifactId\":\"c1\","
+                + "\"artifactVersionId\":\"cv1\"}}}");
         InMemory ledger = new InMemory();
         ToolExecutionEnvelope e = envelope("av.speech-to-text", "inv-dup", sttInput("a1"));
         ToolExecutionResult first = run(binder(ledger), e);
@@ -312,7 +498,9 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
         assertThat(seen).noneMatch(request -> request.startsWith("POST"));
         outcome.set(requestOutcome("COMPLETED", "speech.transcribe", "@requestId@"));
         postStatus.set(new int[]{200});
-        postBody.set("{\"text\":\"hello\",\"cueCount\":1,\"replayed\":true}");
+        postBody.set("{\"text\":\"hello\",\"cueCount\":1,\"replayed\":true,"
+                + "\"transcript\":{\"artifact\":{\"artifactId\":\"t1\",\"artifactVersionId\":\"v1\"}},"
+                + "\"captions\":{\"artifact\":{\"artifactId\":\"c1\",\"artifactVersionId\":\"cv1\"}}}");
         ToolExecutionResult reconciled = run(binder(ledger), e);
         assertThat(reconciled.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
         assertThat(ledger.find("inv-amb").orElseThrow().outcome()).isEqualTo(MediaToolExecutionBinder.LogicalOutcome.SUCCESS);

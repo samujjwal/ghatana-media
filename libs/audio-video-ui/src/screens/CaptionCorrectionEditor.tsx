@@ -51,6 +51,8 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
   const [lookupError, setLookupError] = React.useState("");
   const nextKey = React.useRef(1);
   const attempt = React.useRef<Attempt | null>(null);
+  // Keep only retryable outcomes across input changes; known outcomes retain only the active attempt semantics.
+  const unresolvedAttempts = React.useRef(new Map<string, Attempt>());
   const textRefs = React.useRef(new Map<number, HTMLTextAreaElement>());
   const busy = pending !== null;
   const disabled = locked || busy;
@@ -99,8 +101,8 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
   const save = async (): Promise<void> => {
     if (!base || !canSave) return;
     const fingerprint = `${base.captionId}|${base.artifactVersionId}|${JSON.stringify(draftToCues(draft))}`;
-    const current = attempt.current && attempt.current.fingerprint === fingerprint
-      ? attempt.current : { fingerprint, requestId: newRequestId() };
+    const current = attempt.current?.fingerprint === fingerprint ? attempt.current
+      : unresolvedAttempts.current.get(fingerprint) ?? { fingerprint, requestId: newRequestId() };
     attempt.current = current;
     setPending("save");
     setOutcome(null);
@@ -115,6 +117,7 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
         throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not descend from the edited version.");
       }
       if ((response.status === 200) !== view.replayed) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Status and replay flag disagree.");
+      unresolvedAttempts.current.delete(fingerprint);
       adopt(view);
       setCaptionIdInput(view.captionId);
       setMessage(view.replayed
@@ -122,6 +125,8 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
         : `Saved (HTTP 201) as new version ${view.captionId} (correction ${view.correctionNumber}); the version you edited is unchanged. It is not reviewed yet.`);
     } catch (error) {
       const described = describeCaptionFailure(asHost(error));
+      if (described.retrySameRequest) unresolvedAttempts.current.set(fingerprint, current);
+      else unresolvedAttempts.current.delete(fingerprint);
       if (described.discardRequest) attempt.current = null;
       setOutcome(described);
       setMessage(described.tone === "unknown" ? "The save outcome is unknown." : "Nothing was saved.");

@@ -297,6 +297,7 @@ public final class MediaLauncherDelegate {
         if (status == 200 || status == 201) {
             JsonNode view = JSON.readTree(response.body());
             Map<String, Object> output = new LinkedHashMap<>(call.outputMapper().apply(view));
+            validateOutput(call.operation(), output);
             output.put("operation", call.operation().lane());
             output.put("requestId", requestId(envelope));
             output.put("replayed", view.path("replayed").asBoolean(false));
@@ -320,6 +321,46 @@ public final class MediaLauncherDelegate {
         }
         // 408/429/5xx and everything else: the launcher may or may not have done the work.
         throw new IOException("MEDIA_LAUNCHER_OUTCOME_AMBIGUOUS_" + status);
+    }
+
+    /** A successful HTTP status is not a durable tool result without its exact registered artifact receipt. */
+    private static void validateOutput(Operation operation, Map<String, Object> output) throws IOException {
+        switch (operation) {
+            case SPEECH_TRANSCRIBE -> {
+                requireText(output, "transcriptArtifactId");
+                requireText(output, "transcriptArtifactVersion");
+                requireText(output, "captionsArtifactId");
+                requireText(output, "captionsArtifactVersion");
+                Object cueCount = output.get("cueCount");
+                if (!(cueCount instanceof Number count) || count.longValue() < 0) invalidResult();
+            }
+            case SPEECH_SYNTHESIZE -> {
+                requireText(output, "mediaArtifactId");
+                requireText(output, "mediaArtifactVersion");
+                requireDigest(output, "sha256");
+                Object sizeBytes = output.get("sizeBytes");
+                if (!(sizeBytes instanceof Number size) || size.longValue() <= 0) invalidResult();
+            }
+            case VISION_ANALYZE, VISION_TRACK -> {
+                requireText(output, "resultArtifactId");
+                requireText(output, "resultArtifactVersion");
+                requireDigest(output, "resultSha256");
+            }
+        }
+    }
+
+    private static void requireText(Map<String, Object> output, String key) throws IOException {
+        if (!(output.get(key) instanceof String value) || value.isBlank()) invalidResult();
+    }
+
+    private static void requireDigest(Map<String, Object> output, String key) throws IOException {
+        if (!(output.get(key) instanceof String value) || !value.matches("[0-9a-fA-F]{64}")) invalidResult();
+    }
+
+    private static void invalidResult() throws IOException {
+        // A 2xx response may follow a real effect. Keep the invocation UNKNOWN for read-only reconciliation;
+        // never replace a missing artifact receipt with a fabricated successful tool result.
+        throw new IOException("MEDIA_LAUNCHER_RESULT_INVALID");
     }
 
     private HttpResponse<String> send(MediaDelegationGrant grant, String token, String method, String path,

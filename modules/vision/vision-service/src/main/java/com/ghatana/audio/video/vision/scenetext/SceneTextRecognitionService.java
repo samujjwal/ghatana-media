@@ -413,17 +413,16 @@ public final class SceneTextRecognitionService {
                 // the remote operation did not start or finish.
                 return Rejected.of(Code.UNKNOWN_OUTCOME);
             }
-            if (cancellation.isCancelled()) {
-                try {
-                    return di.cancel(diOperationId, reservedGeneration)
-                            ? Rejected.of(Code.CANCELLED) : Rejected.of(Code.UNKNOWN_OUTCOME);
-                } catch (RuntimeException ambiguousCancel) {
-                    return Rejected.of(Code.UNKNOWN_OUTCOME);
-                }
-            }
+            if (cancellation.isCancelled()) return cancelAfterDispatch(di, diOperationId, reservedGeneration);
             if (parsed == null) return Rejected.of(Code.RESPONSE_INVALID);
+            // The source or its external-processing rights may change while DI is working.
+            // Never disclose a completed result against the pre-dispatch decision snapshot.
+            Decision resultDecision = verifySource(request);
+            if (cancellation.isCancelled()) return cancelAfterDispatch(di, diOperationId, reservedGeneration);
+            Code resultSourceProblem = sourceProblem(request, resultDecision);
+            if (resultSourceProblem != null) return Rejected.of(resultSourceProblem);
             try {
-                return map(request, finalDecision, resolved, parsed, diOperationId);
+                return map(request, resultDecision, resolved, parsed, diOperationId);
             } catch (RuntimeException malformedResponse) {
                 // A public port implementation may return malformed DTOs even when its
                 // transport parser is defensive. Keep malformed output typed at this seam.
@@ -439,6 +438,15 @@ public final class SceneTextRecognitionService {
                 case INVALID_RESPONSE -> Rejected.of(Code.RESPONSE_INVALID);
                 case SOURCE_TOO_LARGE -> Rejected.of(Code.INVALID_REQUEST);
             };
+        }
+    }
+
+    private static Outcome cancelAfterDispatch(DocumentIntelligenceV1 di, String operationId, String generation) {
+        try {
+            return di.cancel(operationId, generation)
+                    ? Rejected.of(Code.CANCELLED) : Rejected.of(Code.UNKNOWN_OUTCOME);
+        } catch (RuntimeException ambiguousCancel) {
+            return Rejected.of(Code.UNKNOWN_OUTCOME);
         }
     }
 

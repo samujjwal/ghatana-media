@@ -223,7 +223,7 @@ class MediaJobReconciliationReadTest {
                 "provider-1", JobStatus.ACCEPTED, Instant.EPOCH.plusSeconds(3), null, null, Map.of(), "", 1));
         jobs.create(new ProcessingJob(
                 "owned-latest", "request-owned-latest", "tenant-a", "principal-a", "artifact-1", JobType.VISION,
-                "provider-1", JobStatus.ACCEPTED, Instant.EPOCH.plusSeconds(2), null, null, Map.of(), "", 2));
+                "provider-1", JobStatus.OUTCOME_UNKNOWN, Instant.EPOCH.plusSeconds(2), null, null, Map.of(), "", 2));
         jobs.create(new ProcessingJob(
                 "owned-older", "request-owned-older", "tenant-a", "principal-a", "artifact-1", JobType.VISION,
                 "provider-1", JobStatus.ACCEPTED, Instant.EPOCH.plusSeconds(1), null, null, Map.of(), "", 1));
@@ -240,6 +240,7 @@ class MediaJobReconciliationReadTest {
             assertThat(response.body()).contains("\"jobId\":\"owned-latest\"", "\"readVersion\":\"",
                     "\"observedAt\":\"")
                     .contains("\"requestId\":\"request-owned-latest\"", "\"principalId\":\"principal-a\"")
+                    .contains("\"status\":\"OUTCOME_UNKNOWN\"")
                     .doesNotContain("foreign-latest", "owned-older");
         } finally {
             runtime.close();

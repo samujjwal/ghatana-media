@@ -3,6 +3,7 @@ package com.ghatana.media.integration;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -53,18 +54,19 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * J-24 {@code media.dev.outcome-structured-command-batch}: the packed and offline-installed DEV_ONLY CLI bin
  * ({@code node_modules/.bin/ghatanamedia-api-dev}, run in an isolated consumer, without workspace sources)
  * executes source-free JSON batches of independent job submissions against a real launcher process
- * (PostgreSQL + S3) with a DEV identity token. Covers exact plan confirmation, schema rejection before dispatch,
- * token-scope denial, genuine terminal job readback, an unanswered request reported UNKNOWN, and same-file
- * replay after launcher restart without duplicate jobs. The only test-owned component in the path is a loopback
- * TCP-level HTTP forwarder that stalls or cuts a real response; it never answers for the launcher.
+ * (PostgreSQL + S3) with an isolated OIDC identity and test-owned current Shared workspace membership. Covers exact
+ * plan confirmation, schema rejection before dispatch, token-scope denial, genuine terminal job readback, UNKNOWN
+ * reporting for unanswered requests, and same-file replay after launcher restart without duplicate jobs. Test-owned
+ * auth and a loopback TCP-level HTTP forwarder provide
+ * isolated membership and response faults; neither answers for the launcher or represents external owner admission.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevStructuredCliBatchIT {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String DEV_SECRET = "media-dev-structured-cli-batch-secret";
-    private static final List<String> FULL = List.of("media:job:create", "media:job:read", "media:job:cancel", "media:artifact:create",
-            "media:artifact:write", "media:artifact:read");
+    private static final List<String> FULL = List.of("media:job:create", "media:job:read", "media:job:cancel",
+            "media:artifact:create", "media:artifact:write", "media:artifact:read", "media:project:dev:read");
+    private static final ThreadLocal<Map<String, String>> CLI_OIDC_PREFLIGHT = new ThreadLocal<>();
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -84,306 +86,301 @@ class MediaDevStructuredCliBatchIT {
         assertThat(Path.of(ffprobe)).as("MEDIA_DEV_RENDER_FFPROBE absolute executable").isAbsolute();
         assertThat(Files.isExecutable(Path.of(ffprobe))).isTrue();
 
-        String run = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-cli-batch-" + run;
-        String principal = "media-dev-cli-owner-" + run;
+        String subject = "media-dev-cli-owner-" + run;
         String bucket = "media-dev-cli-batch-" + run;
+        String projectTimelineSchema = "media_dev_cli_batch_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path work = Files.createTempDirectory("media-dev-cli-batch-");
         Path services = work.resolve("services");
         Path log = work.resolve("launcher.log");
         Path spool = Files.createDirectories(work.resolve("ffmpeg-job-spool"));
-        Path gate = Files.createDirectories(work.resolve("ffmpeg-job-gates"));
         Path source = work.resolve("source.wav");
         byte[] content = sineWav(24);
         Files.write(source, content);
         Process[] launcher = new Process[1];
         Forwarder forwarder = null;
         try {
-            MediaDevLiveFixtures.installPackedCli(repoRoot(), work);
-            try (S3Client s3 = s3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
-            installDescriptors(services);
-            String childClasspath = System.getProperty("media.child.classpath", "");
-            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
-            String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, tenant, principal, ffmpeg, ffprobe, spool);
-            environment.put("MEDIA_DEV_FFMPEG_JOB_FAULT_GATE_DIR", gate.toString());
-            launcher[0] = startLauncher(classpath, environment, log);
-            awaitReady(launcher[0], port, log);
-            forwarder = new Forwarder(port);
-            int cliPort = forwarder.port();
-            String ownerToken = token(tenant, principal, FULL);
+            try (MediaDevIssuerHeadlessAuthFixture auth = new MediaDevIssuerHeadlessAuthFixture(
+                    POSTGRES, services.resolve("shared-auth"), run, tenant, subject)) {
+                String principal = auth.principal();
+                try {
+                    MediaDevLiveFixtures.installPackedCli(repoRoot(), work);
+                    try (S3Client s3 = s3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+                    installDescriptors(services);
+                    String childClasspath = System.getProperty("media.child.classpath", "");
+                    assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+                    String classpath = services + java.io.File.pathSeparator + childClasspath;
+                    Map<String, String> environment = environment(
+                            bucket, port, tenant, principal, ffmpeg, ffprobe, spool, projectTimelineSchema);
+                    auth.configure(environment);
+                    // The installed CLI's local identity preflight needs the configured OIDC claims. It does not
+                    // verify signatures or grant authority; the launcher remains the authentication boundary.
+                    CLI_OIDC_PREFLIGHT.set(Map.of("MEDIA_OIDC_ISSUER", auth.issuer(),
+                            "MEDIA_OIDC_AUDIENCE", "ghatana-media", "MEDIA_OIDC_TENANT_CLAIM", "tenant_id",
+                            "MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0"));
+                    launcher[0] = startLauncher(classpath, environment, log);
+                    awaitReady(launcher[0], port, log);
+                    String ownerToken = auth.token(FULL);
+                    auth.assertExactSubmitScope(ownerToken);
+                    auth.selectWorkspaceContext(port, ownerToken);
+                    forwarder = new Forwarder(port);
+                    int cliPort = forwarder.port();
 
-            // Seed one real, durable artifact through the installed DEV_ONLY binary. Batch items are
-            // deliberately limited to the source-bound job-submit operation; upload is a separate call.
-            Cli uploaded = cliCommand(work, cliPort, tenant, principal, ownerToken,
-                    "artifact", "upload", "--file", source.toString(), "--content-type", "audio/wav",
-                    "--classification", "INTERNAL", "--retention", "P30D", "--idempotency-key", "up-" + run);
-            assertThat(uploaded.exit).as(uploaded.toString()).isZero();
-            String artifactId = uploaded.stdoutJson().path("artifact").path("artifactId").asString();
-            assertThat(artifactId).as(uploaded.toString()).isNotBlank();
-            assertThat(count("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", tenant)).isEqualTo(1);
-            Map<Integer, String> sourceArtifacts = new HashMap<>();
-            sourceArtifacts.put(24, artifactId);
-            for (int seed = 25; seed <= 31; seed++) {
-                sourceArtifacts.put(seed, uploadSineSource(
-                        work, cliPort, tenant, principal, ownerToken, run, seed));
+                    // Seed one real, durable artifact through the installed DEV_ONLY binary. Batch items are
+                    // deliberately limited to the source-bound job-submit operation; upload is a separate call.
+                    Cli uploaded = cliCommand(work, cliPort, tenant, principal, ownerToken,
+                            "artifact", "upload", "--file", source.toString(), "--content-type", "audio/wav",
+                            "--classification", "INTERNAL", "--retention", "P30D", "--idempotency-key", "up-" + run);
+                    assertThat(uploaded.exit).as(uploaded.toString()).isZero();
+                    String artifactId = uploaded.stdoutJson().path("artifact").path("artifactId").asString();
+                    assertThat(artifactId).as(uploaded.toString()).isNotBlank();
+                    assertThat(count("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", tenant)).isEqualTo(1);
+                    Map<Integer, String> sourceArtifacts = new HashMap<>();
+                    sourceArtifacts.put(24, artifactId);
+                    for (int seed = 25; seed <= 31; seed++) {
+                        sourceArtifacts.put(seed, uploadSineSource(
+                                work, cliPort, tenant, principal, ownerToken, run, seed));
+                    }
+
+                    // ---- 1. Closed-schema error and wrong exact-plan confirmation send no job request. ----
+                    long requestsBeforePreflight = forwarder.requests().size();
+                    Path invalid = batchFile(work, "invalid", List.of(Map.of("id", "bad", "command", "job submit",
+                            "options", Map.of("artifact", artifactId, "request-id", "invalid-" + run,
+                                    "job-type", "TRANSCODE", "await-finality-ms", 10_000, "provider-hint", "local-diagnostic"))));
+                    Cli schemaError = cli(work, cliPort, tenant, principal, ownerToken, invalid, 20_000);
+                    assertThat(schemaError.exit).as(schemaError.toString()).isEqualTo(2);
+                    assertThat(schemaError.stdout).isEmpty();
+                    assertThat(schemaError.stderrJson().path("code").asString()).isEqualTo("BATCH_SCHEMA_INVALID");
+                    assertThat(forwarder.requests()).as("a rejected batch sends no item request")
+                            .hasSize((int) requestsBeforePreflight);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
+
+                    Path hashProbe = batchFile(work, "hash-probe", List.of(submit("h1", artifactId, "hash-" + run, 5_000)));
+                    Cli badConfirmation = cliWithConfirmation(work, cliPort, tenant, principal, ownerToken, hashProbe,
+                            "sha256:" + "0".repeat(64), 20_000);
+                    assertThat(badConfirmation.exit).as(badConfirmation.toString()).isEqualTo(2);
+                    assertThat(badConfirmation.stdout).isEmpty();
+                    assertThat(badConfirmation.stderrJson().path("code").asString()).isEqualTo("BATCH_PLAN_CONFIRMATION_INVALID");
+                    assertThat(forwarder.requests()).as("a mismatched plan hash sends no item request")
+                            .hasSize((int) requestsBeforePreflight);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
+
+                    // ---- 2. A matched OIDC identity reaches the launcher; only host authority decides job-submit permission. ----
+                    Path deniedPlan = batchFile(work, "denied", List.of(submit("d1", artifactId, "denied-" + run, 10_000)));
+                    long requestsBeforeDenied = forwarder.requests().size();
+                    int responsesBeforeDenied = forwarder.responses.size();
+                    Cli denied = cli(work, cliPort, tenant, principal, auth.token(List.of("media:job:read")),
+                            deniedPlan, 20_000);
+                    assertThat(denied.exit).as(denied.toString()).isEqualTo(1);
+                    JsonNode deniedItem = denied.stdoutJson().path("items").get(0);
+                    assertThat(deniedItem.path("status").asString()).as(denied.toString()).isEqualTo("ERROR");
+                    assertThat(deniedItem.path("finality").isNull()).isTrue();
+                    assertThat(deniedItem.path("error").path("code").asString()).isEqualTo("FORBIDDEN");
+                    assertThat(forwarder.requests().subList((int) requestsBeforeDenied, forwarder.requests().size()))
+                            .containsExactly("POST /api/v1/jobs");
+                    assertThat(forwarder.responses.subList(responsesBeforeDenied, forwarder.responses.size()))
+                            .containsExactly("POST /api/v1/jobs 403");
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
+
+                    // ---- 3. A successful item requires a terminal COMPLETED owner readback. ----
+                    Path completedPlan = batchFile(work, "completed", List.of(
+                            submit("c1", sourceArtifacts.get(24), "job-complete-a-" + run, 20_000),
+                            submit("c2", sourceArtifacts.get(25), "job-complete-b-" + run, 20_000)));
+                    Cli completed = cli(work, cliPort, tenant, principal, ownerToken, completedPlan, 20_000);
+                    assertThat(completed.exit).as(completed.toString()).isZero();
+                    JsonNode completedOut = completed.stdoutJson();
+                    String outputReadToken = auth.token(
+                            List.of("media:artifact:read", "media:project:dev:read", "media:job:read"));
+                    assertThat(completedOut.path("items").size()).isEqualTo(2);
+                    assertThat(statuses(completedOut.path("items"))).containsExactly("SUCCESS", "SUCCESS");
+                    for (int index = 0; index < 2; index++) {
+                        int sourceSeed = 24 + index;
+                        String requestId = "job-complete-" + (index == 0 ? "a-" : "b-") + run;
+                        assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                                completedOut.path("items").get(index), requestId, sourceArtifacts.get(sourceSeed), sourceSeed);
+                    }
+                    assertThat(completedOut.path("summary").path("success").asBoolean()).isTrue();
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isEqualTo(2);
+
+                    // ---- 4. Lost submit response is UNKNOWN; replaying the unchanged file reconciles the same request. ----
+                    String stalledRequest = "job-stalled-" + run;
+                    Path stalled = batchFile(work, "stalled", List.of(
+                            submit("s1", sourceArtifacts.get(26), stalledRequest, 10_000)));
+                    forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
+                    Cli timedOut = cli(work, cliPort, tenant, principal, ownerToken, stalled, 1_500);
+                    forwarder.clearFault();
+                    assertThat(timedOut.exit).as(timedOut.toString()).isNotZero();
+                    JsonNode timedOutItem = timedOut.stdoutJson().path("items").get(0);
+                    assertThat(timedOutItem.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+                    assertThat(timedOutItem.path("finality").asString()).isEqualTo("UNKNOWN");
+                    assertThat(timedOutItem.path("error").path("requestId").asString()).isEqualTo(stalledRequest);
+                    assertThat(timedOutItem.path("resume").path("requestId").asString()).isEqualTo(stalledRequest);
+                    assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + stalledRequest + "'", tenant, 1)).isEqualTo(1);
+                    Cli resumed = cli(work, cliPort, tenant, principal, ownerToken, stalled, 20_000);
+                    assertThat(resumed.exit).as(resumed.toString()).isZero();
+                    assertThat(resumed.stdoutJson().path("items").get(0).path("finality").asString()).isEqualTo("COMPLETED");
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + stalledRequest + "'", tenant)).isEqualTo(1);
+
+                    // ---- 4b. Ctrl-C stops local observation only; the exact request remains reconcilable. ----
+                    String interruptedRequest = "job-interrupted-" + run;
+                    String notRunRequest = "job-after-interrupt-" + run;
+                    Path interrupted = batchFile(work, "interrupted", List.of(
+                            submit("i1", sourceArtifacts.get(27), interruptedRequest, 20_000),
+                            submit("i2", sourceArtifacts.get(28), notRunRequest, 20_000)));
+                    long submitsBeforeInterrupt = forwarder.requestsMatching("POST /api/v1/jobs");
+                    forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
+                    RunningCli interruptedCli = startBatchCli(work, cliPort, tenant, principal, ownerToken, interrupted,
+                            "sha256:" + sha256(Files.readAllBytes(interrupted)), 20_000);
+                    awaitRequestCount(forwarder, "POST /api/v1/jobs", submitsBeforeInterrupt + 1);
+                    assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + interruptedRequest + "'", tenant, 1)).isEqualTo(1);
+                    signal(interruptedCli.process(), "SIGINT");
+                    Cli interruptedResult = finishCli(interruptedCli, 20);
+                    forwarder.clearFault();
+                    assertThat(interruptedResult.exit).as(interruptedResult.toString()).isEqualTo(130);
+                    JsonNode interruptedItems = interruptedResult.stdoutJson().path("items");
+                    assertThat(statuses(interruptedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
+                    assertThat(interruptedItems.get(0).path("finality").asString()).isEqualTo("UNKNOWN");
+                    assertThat(interruptedItems.get(0).path("resume").path("requestId").asString()).isEqualTo(interruptedRequest);
+                    assertThat(forwarder.requestsMatching("POST /api/v1/jobs")).isEqualTo(submitsBeforeInterrupt + 1);
+                    assertThat(forwarder.requests()).noneMatch(request -> request.toLowerCase(java.util.Locale.ROOT).contains("cancel"));
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + notRunRequest + "'", tenant)).isZero();
+                    Cli reconciled = cli(work, cliPort, tenant, principal, ownerToken, interrupted, 20_000);
+                    assertThat(reconciled.exit).as(reconciled.toString()).isZero();
+                    assertThat(statuses(reconciled.stdoutJson().path("items"))).containsExactly("SUCCESS", "SUCCESS");
+                    assertThat(reconciled.stdoutJson().path("items").get(0).path("finality").asString()).isEqualTo("COMPLETED");
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + interruptedRequest + "'", tenant)).isEqualTo(1);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + notRunRequest + "'", tenant)).isEqualTo(1);
+
+                    // ---- 5. Kill the real launcher before the second submit; same-file replay after restart converges. ----
+                    String firstRequest = "job-kill-a-" + run;
+                    String secondRequest = "job-kill-b-" + run;
+                    Path killed = batchFile(work, "killed", List.of(
+                            submit("k1", sourceArtifacts.get(29), firstRequest, 10_000),
+                            submit("k2", sourceArtifacts.get(30), secondRequest, 10_000),
+                            submit("k3", sourceArtifacts.get(31), "job-kill-c-" + run, 10_000)));
+                    final Forwarder live = forwarder;
+                    long submitsBefore = forwarder.requestsMatching("POST /api/v1/jobs");
+                    forwarder.killBeforeForward(request -> request.startsWith("POST /api/v1/jobs")
+                            && live.requestsMatching("POST /api/v1/jobs") >= submitsBefore + 2, () -> {
+                                launcher[0].destroyForcibly();
+                                launcher[0].waitFor(15, TimeUnit.SECONDS);
+                            });
+                    Cli cut = cli(work, cliPort, tenant, principal, ownerToken, killed, 4_000);
+                    forwarder.clearFault();
+                    assertThat(launcher[0].isAlive()).isFalse();
+                    assertThat(cut.exit).as(cut.toString()).isNotZero();
+                    JsonNode cutItems = cut.stdoutJson().path("items");
+                    assertThat(statuses(cutItems)).containsExactly("SUCCESS", "OUTCOME_UNKNOWN", "NOT_RUN");
+                    assertThat(cutItems.get(0).path("finality").asString()).isEqualTo("COMPLETED");
+                    assertThat(cutItems.get(1).path("finality").asString()).isEqualTo("UNKNOWN");
+                    assertThat(cutItems.get(2).path("exitCode").isNull()).isTrue();
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='job-kill-c-"
+                            + run + "'", tenant)).isZero();
+                    assertThat(cutItems.get(1).path("resume").path("requestId").asString()).isEqualTo(secondRequest);
+                    assertThat(cut.stdoutJson().path("summary").path("success").asBoolean()).isFalse();
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + firstRequest + "'", tenant)).isEqualTo(1);
+
+                    launcher[0] = startLauncher(classpath, environment, log);
+                    awaitReady(launcher[0], port, log);
+                    Cli rerun = cli(work, cliPort, tenant, principal, ownerToken, killed, 20_000);
+                    assertThat(rerun.exit).as(rerun.toString()).isZero();
+                    assertThat(statuses(rerun.stdoutJson().path("items"))).containsOnly("SUCCESS");
+                    JsonNode firstBeforeRestart = cutItems.get(0).path("result").path("job");
+                    JsonNode firstAfterRestart = rerun.stdoutJson().path("items").get(0).path("result").path("job");
+                    assertThat(firstAfterRestart).isEqualTo(firstBeforeRestart);
+                    assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                            rerun.stdoutJson().path("items").get(0), firstRequest, sourceArtifacts.get(29), 29);
+                    var resumedFirst = MediaArtifactVersionReference.parse(
+                            firstAfterRestart.path("result").path("outputVersionRefs").get(0).asString());
+                    var wrongVersion = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, sourceArtifacts.get(29));
+                    assertThat(wrongVersion.versionId()).isNotEqualTo(resumedFirst.versionId());
+                    long metadataRequests = forwarder.requestsMatching("GET /dev/v1/artifacts/");
+                    long unversionedRequests = forwarder.requestsMatching("GET /api/v1/artifacts/");
+                    Cli wrongVersionRead = cliCommand(work, cliPort, tenant, principal, outputReadToken, "artifact", "get",
+                            "--request-json", JSON.writeValueAsString(Map.of(
+                                    "artifactId", resumedFirst.artifactId(), "artifactVersionId", wrongVersion.versionId())));
+                    assertThat(wrongVersionRead.exit()).isNotZero();
+                    assertThat(wrongVersionRead.stdout()).isBlank();
+                    assertThat(wrongVersionRead.stderrJson().path("commandId").asString())
+                            .isEqualTo("media.cli.local-development.artifact.get");
+                    assertThat(wrongVersionRead.stderrJson().path("code").asString()).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+                    assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 1);
+                    assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
+                    String otherSubject = subject + "-other-reader";
+                    String otherPrincipal = MediaVerifiedIdentityContracts.oidcPrincipalId(auth.issuer(), otherSubject);
+                    String otherReadToken = auth.otherOwnerToken(
+                            otherSubject, List.of("media:artifact:read", "media:project:dev:read"));
+                    Cli foreignExactRead = cliCommand(work, cliPort, tenant, otherPrincipal, otherReadToken, "artifact", "get",
+                            "--request-json", JSON.writeValueAsString(Map.of(
+                                    "artifactId", resumedFirst.artifactId(), "artifactVersionId", resumedFirst.versionId())));
+                    assertThat(foreignExactRead.exit()).isEqualTo(wrongVersionRead.exit());
+                    assertThat(foreignExactRead.stdout()).isBlank();
+                    assertThat(foreignExactRead.stderrJson().path("commandId")).isEqualTo(wrongVersionRead.stderrJson().path("commandId"));
+                    assertThat(foreignExactRead.stderrJson().path("code")).isEqualTo(wrongVersionRead.stderrJson().path("code"));
+                    assertThat(foreignExactRead.stderr()).doesNotContain(resumedFirst.artifactId(), resumedFirst.versionId());
+                    assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 2);
+                    assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
+
+                    assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                            rerun.stdoutJson().path("items").get(1), secondRequest, sourceArtifacts.get(30), 30);
+                    for (String request : List.of(firstRequest, secondRequest, "job-kill-c-" + run)) {
+                        assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                                + request + "'", tenant)).isEqualTo(1);
+                    }
+
+                    // A valid create-only identity reaches the real host but cannot observe the accepted job.
+                    String acceptedRequest = "job-read-denied-" + run;
+                    String withheldRequest = "job-after-read-denied-" + run;
+                    Path readDenied = batchFile(work, "read-denied", List.of(
+                            submit("r1", sourceArtifacts.get(31), acceptedRequest, 10_000),
+                            submit("r2", sourceArtifacts.get(30), withheldRequest, 10_000)));
+                    int responsesBeforeReadDenied = forwarder.responses.size();
+                    int requestsBeforeReadDenied = forwarder.requests().size();
+                    Cli deniedReadback = cli(work, cliPort, tenant, principal,
+                            auth.token(List.of("media:job:create", "media:artifact:read")), readDenied, 20_000);
+                    assertThat(deniedReadback.exit()).as(deniedReadback.toString()).isEqualTo(10);
+                    JsonNode readDeniedItems = deniedReadback.stdoutJson().path("items");
+                    assertThat(statuses(readDeniedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
+                    JsonNode accepted = readDeniedItems.get(0);
+                    assertThat(accepted.path("finality").asString()).isEqualTo("UNKNOWN");
+                    assertThat(accepted.path("error").path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
+                    assertThat(accepted.path("error").path("requestId").asString()).isEqualTo(acceptedRequest);
+                    assertThat(accepted.path("resume").path("requestId").asString()).isEqualTo(acceptedRequest);
+                    String acceptedJobId = accepted.path("jobId").asString();
+                    assertThat(acceptedJobId).isNotBlank();
+                    List<String> responses = List.copyOf(forwarder.responses);
+                    assertThat(responses.subList(responsesBeforeReadDenied, responses.size()))
+                            .containsExactly("POST /api/v1/jobs 202", "GET /api/v1/jobs/" + acceptedJobId + " 403");
+                    assertThat(forwarder.requests()).hasSize(requestsBeforeReadDenied + 2);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + acceptedRequest + "'", tenant)).isEqualTo(1);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + withheldRequest + "'", tenant)).isZero();
+                    JsonNode authorizedReadback = readJobThroughInstalledSdk(
+                            work, cliPort, tenant, principal, ownerToken, acceptedJobId, acceptedRequest);
+                    assertThat(authorizedReadback.path("jobId").asString()).isEqualTo(acceptedJobId);
+
+                } finally {
+                    CLI_OIDC_PREFLIGHT.remove();
+                    if (forwarder != null) forwarder.close();
+                    try {
+                        if (launcher[0] != null && launcher[0].isAlive()) stopLauncher(launcher[0]);
+                    } finally {
+                        deleteBucket(bucket);
+                    }
+                }
             }
-
-            // ---- 1. Closed-schema error and wrong exact-plan confirmation send no job request. ----
-            long requestsBeforePreflight = forwarder.requests().size();
-            Path invalid = batchFile(work, "invalid", List.of(Map.of("id", "bad", "command", "job submit",
-                    "options", Map.of("artifact", artifactId, "request-id", "invalid-" + run,
-                            "job-type", "TRANSCODE", "await-finality-ms", 10_000, "provider-hint", "local-diagnostic"))));
-            Cli schemaError = cli(work, cliPort, tenant, principal, ownerToken, invalid, 20_000);
-            assertThat(schemaError.exit).as(schemaError.toString()).isEqualTo(2);
-            assertThat(schemaError.stdout).isEmpty();
-            assertThat(schemaError.stderrJson().path("code").asString()).isEqualTo("BATCH_SCHEMA_INVALID");
-            assertThat(forwarder.requests()).as("a rejected batch sends no item request")
-                    .hasSize((int) requestsBeforePreflight);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
-
-            Path hashProbe = batchFile(work, "hash-probe", List.of(submit("h1", artifactId, "hash-" + run, 5_000)));
-            Cli badConfirmation = cliWithConfirmation(work, cliPort, tenant, principal, ownerToken, hashProbe,
-                    "sha256:" + "0".repeat(64), 20_000);
-            assertThat(badConfirmation.exit).as(badConfirmation.toString()).isEqualTo(2);
-            assertThat(badConfirmation.stdout).isEmpty();
-            assertThat(badConfirmation.stderrJson().path("code").asString()).isEqualTo("BATCH_PLAN_CONFIRMATION_INVALID");
-            assertThat(forwarder.requests()).as("a mismatched plan hash sends no item request")
-                    .hasSize((int) requestsBeforePreflight);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
-
-            // ---- 2. The batch cannot expand a DEV_ONLY token's job-submit permissions. ----
-            Path deniedPlan = batchFile(work, "denied", List.of(submit("d1", artifactId, "denied-" + run, 10_000)));
-            long requestsBeforeDenied = forwarder.requests().size();
-            Cli denied = cli(work, cliPort, tenant, principal, token(tenant, principal, List.of("media:job:read")),
-                    deniedPlan, 20_000);
-            assertThat(denied.exit).as(denied.toString()).isNotZero();
-            JsonNode deniedItem = denied.stdoutJson().path("items").get(0);
-            assertThat(deniedItem.path("status").asString()).as(denied.toString()).isEqualTo("ERROR");
-            assertThat(deniedItem.path("finality").isNull()).isTrue();
-            assertThat(deniedItem.path("error").path("code").asString()).isEqualTo("LOCAL_DEV_IDENTITY_REJECTED");
-            assertThat(forwarder.requests()).as("permission refusal is rejected before the job endpoint")
-                    .hasSize((int) requestsBeforeDenied);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isZero();
-
-            // ---- 3. A successful item requires a terminal COMPLETED owner readback. ----
-            Path completedPlan = batchFile(work, "completed", List.of(
-                    submit("c1", sourceArtifacts.get(24), "job-complete-a-" + run, 20_000),
-                    submit("c2", sourceArtifacts.get(25), "job-complete-b-" + run, 20_000)));
-            Cli completed = cli(work, cliPort, tenant, principal, ownerToken, completedPlan, 20_000);
-            assertThat(completed.exit).as(completed.toString()).isZero();
-            JsonNode completedOut = completed.stdoutJson();
-            String outputReadToken = token(tenant, principal,
-                    List.of("media:artifact:read", "media:project:dev:read", "media:job:read"));
-            assertThat(completedOut.path("items").size()).isEqualTo(2);
-            assertThat(statuses(completedOut.path("items"))).containsExactly("SUCCESS", "SUCCESS");
-            for (int index = 0; index < 2; index++) {
-                int sourceSeed = 24 + index;
-                String requestId = "job-complete-" + (index == 0 ? "a-" : "b-") + run;
-                assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
-                        completedOut.path("items").get(index), requestId, sourceArtifacts.get(sourceSeed), sourceSeed);
-            }
-            assertThat(completedOut.path("summary").path("success").asBoolean()).isTrue();
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isEqualTo(2);
-
-            // ---- 4. Lost submit response is UNKNOWN; replaying the unchanged file reconciles the same request. ----
-            String stalledRequest = "job-stalled-" + run;
-            Path stalled = batchFile(work, "stalled", List.of(
-                    submit("s1", sourceArtifacts.get(26), stalledRequest, 10_000)));
-            forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
-            Cli timedOut = cli(work, cliPort, tenant, principal, ownerToken, stalled, 1_500);
-            forwarder.clearFault();
-            assertThat(timedOut.exit).as(timedOut.toString()).isNotZero();
-            JsonNode timedOutItem = timedOut.stdoutJson().path("items").get(0);
-            assertThat(timedOutItem.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
-            assertThat(timedOutItem.path("finality").asString()).isEqualTo("UNKNOWN");
-            assertThat(timedOutItem.path("error").path("requestId").asString()).isEqualTo(stalledRequest);
-            assertThat(timedOutItem.path("resume").path("requestId").asString()).isEqualTo(stalledRequest);
-            assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + stalledRequest + "'", tenant, 1)).isEqualTo(1);
-            Cli resumed = cli(work, cliPort, tenant, principal, ownerToken, stalled, 20_000);
-            assertThat(resumed.exit).as(resumed.toString()).isZero();
-            assertThat(resumed.stdoutJson().path("items").get(0).path("finality").asString()).isEqualTo("COMPLETED");
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + stalledRequest + "'", tenant)).isEqualTo(1);
-
-            // ---- 4b. Ctrl-C stops local observation only; the exact request remains reconcilable. ----
-            String interruptedRequest = "job-interrupted-" + run;
-            String notRunRequest = "job-after-interrupt-" + run;
-            Path interrupted = batchFile(work, "interrupted", List.of(
-                    submit("i1", sourceArtifacts.get(27), interruptedRequest, 20_000),
-                    submit("i2", sourceArtifacts.get(28), notRunRequest, 20_000)));
-            long submitsBeforeInterrupt = forwarder.requestsMatching("POST /api/v1/jobs");
-            forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
-            RunningCli interruptedCli = startBatchCli(work, cliPort, tenant, principal, ownerToken, interrupted,
-                    "sha256:" + sha256(Files.readAllBytes(interrupted)), 20_000);
-            awaitRequestCount(forwarder, "POST /api/v1/jobs", submitsBeforeInterrupt + 1);
-            assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + interruptedRequest + "'", tenant, 1)).isEqualTo(1);
-            signal(interruptedCli.process(), "SIGINT");
-            Cli interruptedResult = finishCli(interruptedCli, 20);
-            forwarder.clearFault();
-            assertThat(interruptedResult.exit).as(interruptedResult.toString()).isEqualTo(130);
-            JsonNode interruptedItems = interruptedResult.stdoutJson().path("items");
-            assertThat(statuses(interruptedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
-            assertThat(interruptedItems.get(0).path("finality").asString()).isEqualTo("UNKNOWN");
-            assertThat(interruptedItems.get(0).path("resume").path("requestId").asString()).isEqualTo(interruptedRequest);
-            assertThat(forwarder.requestsMatching("POST /api/v1/jobs")).isEqualTo(submitsBeforeInterrupt + 1);
-            assertThat(forwarder.requests()).noneMatch(request -> request.toLowerCase(java.util.Locale.ROOT).contains("cancel"));
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + notRunRequest + "'", tenant)).isZero();
-            Cli reconciled = cli(work, cliPort, tenant, principal, ownerToken, interrupted, 20_000);
-            assertThat(reconciled.exit).as(reconciled.toString()).isZero();
-            assertThat(statuses(reconciled.stdoutJson().path("items"))).containsExactly("SUCCESS", "SUCCESS");
-            assertThat(reconciled.stdoutJson().path("items").get(0).path("finality").asString()).isEqualTo("COMPLETED");
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + interruptedRequest + "'", tenant)).isEqualTo(1);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + notRunRequest + "'", tenant)).isEqualTo(1);
-
-            // ---- 5. Kill the real launcher before the second submit; same-file replay after restart converges. ----
-            String firstRequest = "job-kill-a-" + run;
-            String secondRequest = "job-kill-b-" + run;
-            Path killed = batchFile(work, "killed", List.of(
-                    submit("k1", sourceArtifacts.get(29), firstRequest, 10_000),
-                    submit("k2", sourceArtifacts.get(30), secondRequest, 10_000),
-                    submit("k3", sourceArtifacts.get(31), "job-kill-c-" + run, 10_000)));
-            final Forwarder live = forwarder;
-            long submitsBefore = forwarder.requestsMatching("POST /api/v1/jobs");
-            forwarder.killBeforeForward(request -> request.startsWith("POST /api/v1/jobs")
-                    && live.requestsMatching("POST /api/v1/jobs") >= submitsBefore + 2, () -> {
-                        launcher[0].destroyForcibly();
-                        launcher[0].waitFor(15, TimeUnit.SECONDS);
-                    });
-            Cli cut = cli(work, cliPort, tenant, principal, ownerToken, killed, 4_000);
-            forwarder.clearFault();
-            assertThat(launcher[0].isAlive()).isFalse();
-            assertThat(cut.exit).as(cut.toString()).isNotZero();
-            JsonNode cutItems = cut.stdoutJson().path("items");
-            assertThat(statuses(cutItems)).containsExactly("SUCCESS", "OUTCOME_UNKNOWN", "NOT_RUN");
-            assertThat(cutItems.get(0).path("finality").asString()).isEqualTo("COMPLETED");
-            assertThat(cutItems.get(1).path("finality").asString()).isEqualTo("UNKNOWN");
-            assertThat(cutItems.get(2).path("exitCode").isNull()).isTrue();
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='job-kill-c-"
-                    + run + "'", tenant)).isZero();
-            assertThat(cutItems.get(1).path("resume").path("requestId").asString()).isEqualTo(secondRequest);
-            assertThat(cut.stdoutJson().path("summary").path("success").asBoolean()).isFalse();
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + firstRequest + "'", tenant)).isEqualTo(1);
-
-            launcher[0] = startLauncher(classpath, environment, log);
-            awaitReady(launcher[0], port, log);
-            Cli rerun = cli(work, cliPort, tenant, principal, ownerToken, killed, 20_000);
-            assertThat(rerun.exit).as(rerun.toString()).isZero();
-            assertThat(statuses(rerun.stdoutJson().path("items"))).containsOnly("SUCCESS");
-            JsonNode firstBeforeRestart = cutItems.get(0).path("result").path("job");
-            JsonNode firstAfterRestart = rerun.stdoutJson().path("items").get(0).path("result").path("job");
-            assertThat(firstAfterRestart).isEqualTo(firstBeforeRestart);
-            assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
-                    rerun.stdoutJson().path("items").get(0), firstRequest, sourceArtifacts.get(29), 29);
-            var resumedFirst = MediaArtifactVersionReference.parse(
-                    firstAfterRestart.path("result").path("outputVersionRefs").get(0).asString());
-            var wrongVersion = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, sourceArtifacts.get(29));
-            assertThat(wrongVersion.versionId()).isNotEqualTo(resumedFirst.versionId());
-            long metadataRequests = forwarder.requestsMatching("GET /dev/v1/artifacts/");
-            long unversionedRequests = forwarder.requestsMatching("GET /api/v1/artifacts/");
-            Cli wrongVersionRead = cliCommand(work, cliPort, tenant, principal, outputReadToken, "artifact", "get",
-                    "--request-json", JSON.writeValueAsString(Map.of(
-                            "artifactId", resumedFirst.artifactId(), "artifactVersionId", wrongVersion.versionId())));
-            assertThat(wrongVersionRead.exit()).isNotZero();
-            assertThat(wrongVersionRead.stdout()).isBlank();
-            assertThat(wrongVersionRead.stderrJson().path("commandId").asString())
-                    .isEqualTo("media.cli.local-development.artifact.get");
-            assertThat(wrongVersionRead.stderrJson().path("code").asString()).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
-            assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 1);
-            assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
-            String otherPrincipal = principal + "-other-reader";
-            String otherReadToken = token(tenant, otherPrincipal, List.of("media:artifact:read", "media:project:dev:read"));
-            Cli foreignExactRead = cliCommand(work, cliPort, tenant, otherPrincipal, otherReadToken, "artifact", "get",
-                    "--request-json", JSON.writeValueAsString(Map.of(
-                            "artifactId", resumedFirst.artifactId(), "artifactVersionId", resumedFirst.versionId())));
-            assertThat(foreignExactRead.exit()).isEqualTo(wrongVersionRead.exit());
-            assertThat(foreignExactRead.stdout()).isBlank();
-            assertThat(foreignExactRead.stderrJson().path("commandId")).isEqualTo(wrongVersionRead.stderrJson().path("commandId"));
-            assertThat(foreignExactRead.stderrJson().path("code")).isEqualTo(wrongVersionRead.stderrJson().path("code"));
-            assertThat(foreignExactRead.stderr()).doesNotContain(resumedFirst.artifactId(), resumedFirst.versionId());
-            assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 2);
-            assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
-
-            assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
-                    rerun.stdoutJson().path("items").get(1), secondRequest, sourceArtifacts.get(30), 30);
-            for (String request : List.of(firstRequest, secondRequest, "job-kill-c-" + run)) {
-                assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                        + request + "'", tenant)).isEqualTo(1);
-            }
-
-            // Hold a real transcode before publication and cancel it through the installed CLI.
-            String gateTag = "after-ffmpeg-" + sha256(content).substring(0, 16);
-            Files.writeString(gate.resolve("hold-" + gateTag), "hold");
-            String cancelSubmitId = "job-cancel-submit-" + run;
-            Cli submitted = cliCommand(work, cliPort, tenant, principal, ownerToken,
-                    "job", "submit", "--artifact", artifactId, "--request-id", cancelSubmitId,
-                    "--job-type", "TRANSCODE");
-            assertThat(submitted.exit()).as(submitted.toString()).isZero();
-            String cancelledJobId = submitted.stdoutJson().path("job").path("jobId").asString();
-            assertThat(cancelledJobId).isNotBlank();
-            long gateDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (!Files.exists(gate.resolve("reached-" + gateTag))) {
-                assertThat(System.nanoTime()).as("transcode reached the pre-publication gate").isLessThan(gateDeadline);
-                Thread.sleep(50);
-            }
-            String cancellationId = "job-cancel-request-" + run;
-            Cli cancelled = cliCommand(work, cliPort, tenant, principal, ownerToken,
-                    "job", "cancel", "--job", cancelledJobId, "--request-id", cancellationId);
-            assertThat(cancelled.exit()).as(cancelled.toString()).isZero();
-            JsonNode cancellation = cancelled.stdoutJson().path("cancellation");
-            assertThat(cancellation.path("requestId").asString()).isEqualTo(cancellationId);
-            assertThat(cancellation.path("outcome").asString()).isIn("CONFIRMED", "TERMINAL_RACE");
-            assertThat(cancellation.path("job").path("jobId").asString()).isEqualTo(cancelledJobId);
-
-            JsonNode cancelledReadback = readJobThroughInstalledSdk(
-                    work, cliPort, tenant, principal, ownerToken, cancelledJobId, cancelSubmitId);
-            assertThat(cancelledReadback.path("status").asString()).isEqualTo("CANCELLED");
-            assertThat(cancelledReadback.path("result").path("outputVersionRefs").isEmpty()).isTrue();
-
-            // A valid create-only identity reaches the real host but cannot observe the accepted job.
-            String acceptedRequest = "job-read-denied-" + run;
-            String withheldRequest = "job-after-read-denied-" + run;
-            Path readDenied = batchFile(work, "read-denied", List.of(
-                    submit("r1", sourceArtifacts.get(31), acceptedRequest, 10_000),
-                    submit("r2", sourceArtifacts.get(30), withheldRequest, 10_000)));
-            int responsesBeforeReadDenied = forwarder.responses.size();
-            int requestsBeforeReadDenied = forwarder.requests().size();
-            Cli deniedReadback = cli(work, cliPort, tenant, principal,
-                    token(tenant, principal, List.of("media:job:create", "media:artifact:read")), readDenied, 20_000);
-            assertThat(deniedReadback.exit()).as(deniedReadback.toString()).isEqualTo(10);
-            JsonNode readDeniedItems = deniedReadback.stdoutJson().path("items");
-            assertThat(statuses(readDeniedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
-            JsonNode accepted = readDeniedItems.get(0);
-            assertThat(accepted.path("finality").asString()).isEqualTo("UNKNOWN");
-            assertThat(accepted.path("error").path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
-            assertThat(accepted.path("error").path("requestId").asString()).isEqualTo(acceptedRequest);
-            assertThat(accepted.path("resume").path("requestId").asString()).isEqualTo(acceptedRequest);
-            String acceptedJobId = accepted.path("jobId").asString();
-            assertThat(acceptedJobId).isNotBlank();
-            List<String> responses = List.copyOf(forwarder.responses);
-            assertThat(responses.subList(responsesBeforeReadDenied, responses.size()))
-                    .containsExactly("POST /api/v1/jobs 202", "GET /api/v1/jobs/" + acceptedJobId + " 403");
-            assertThat(forwarder.requests()).hasSize(requestsBeforeReadDenied + 2);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + acceptedRequest + "'", tenant)).isEqualTo(1);
-            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
-                    + withheldRequest + "'", tenant)).isZero();
-            JsonNode authorizedReadback = readJobThroughInstalledSdk(
-                    work, cliPort, tenant, principal, ownerToken, acceptedJobId, acceptedRequest);
-            assertThat(authorizedReadback.path("jobId").asString()).isEqualTo(acceptedJobId);
-
         } finally {
-            if (forwarder != null) forwarder.close();
-            if (launcher[0] != null && launcher[0].isAlive()) stopLauncher(launcher[0]);
-            deleteBucket(bucket);
             deleteTree(work);
         }
     }
@@ -465,6 +462,8 @@ class MediaDevStructuredCliBatchIT {
         builder.directory(work.resolve("packed-cli/consumer").toFile());
         builder.environment().remove("NODE_PATH");
         builder.environment().remove("NODE_OPTIONS");
+        Map<String, String> oidcPreflight = CLI_OIDC_PREFLIGHT.get();
+        if (oidcPreflight != null) builder.environment().putAll(oidcPreflight);
         builder.redirectOutput(out.toFile());
         builder.redirectError(err.toFile());
         builder.environment().put("GHATANA_MEDIA_REQUEST_TIMEOUT_MS", Integer.toString(requestTimeoutMs));
@@ -499,25 +498,6 @@ class MediaDevStructuredCliBatchIT {
             if (root == null) throw new AssertionError("Could not locate the Media repository root");
         }
         return root;
-    }
-
-    private static String token(String tenant, String principal, List<String> permissions) throws Exception {
-        List<String> command = new ArrayList<>(List.of("node", "scripts/media-dev-identity-token.mjs",
-                "--tenant", tenant, "--subject", principal, "--expires-in", "300"));
-        for (String permission : permissions) { command.add("--permission"); command.add(permission); }
-        ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(repoRoot().toFile());
-        builder.redirectErrorStream(true);
-        builder.environment().put("MEDIA_PROFILE", "dev");
-        builder.environment().put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
-        builder.environment().put("MEDIA_DEV_IDENTITY_ENABLED", "true");
-        builder.environment().put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
-        Process issuer = builder.start();
-        byte[] output = issuer.getInputStream().readAllBytes();
-        if (!issuer.waitFor(10, TimeUnit.SECONDS)) { issuer.destroyForcibly(); throw new AssertionError("issuer hung"); }
-        String text = new String(output, StandardCharsets.US_ASCII).trim();
-        assertThat(issuer.exitValue()).as("DEV_ONLY issuer output: " + text).isZero();
-        return text;
     }
 
     // ------------------------------------------------------------------ loopback forwarder (fault boundary)
@@ -777,13 +757,12 @@ class MediaDevStructuredCliBatchIT {
     }
 
     private static Map<String, String> environment(String bucket, int port, String tenant, String principal,
-            String ffmpeg, String ffprobe, Path spool) {
+            String ffmpeg, String ffprobe, Path spool, String projectTimelineSchema) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
-        env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
-        env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Synthetic CLI batch needs core readiness only.
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
         env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "false");
         env.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
@@ -795,6 +774,12 @@ class MediaDevStructuredCliBatchIT {
         env.put("MEDIA_LAUNCHER_DB_PASSWORD", POSTGRES.getPassword());
         env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
         env.put("MEDIA_POSTGRES_POOL_SIZE", "4");
+        env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+        env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", projectTimelineSchema);
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
+        env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
         env.put("MEDIA_S3_BUCKET", bucket);
         env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
         env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());

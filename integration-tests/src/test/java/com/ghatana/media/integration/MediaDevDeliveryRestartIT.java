@@ -28,6 +28,7 @@ import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -62,6 +63,7 @@ class MediaDevDeliveryRestartIT {
         String tenant = "tenant-dev-delivery-" + run;
         String principal = "media-dev-owner-" + run;
         String bucket = "media-dev-delivery-" + run;
+        String schema = "media_dev_delivery_restart_" + run.substring(0, 31);
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-delivery-services-");
@@ -74,7 +76,7 @@ class MediaDevDeliveryRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, destination);
+            Map<String, String> environment = environment(bucket, port, destination, schema);
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -82,6 +84,8 @@ class MediaDevDeliveryRestartIT {
             byte[] content = noisePng(); // a real PNG so canonical format verification admits it
             String artifactId = upload(port, tenant, token, run, content);
             String versionId = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
+            String reviewer = "test-principal-reviewer-" + run;
+            reviewExactVersion(port, tenant, token, issueDevToken(tenant, reviewer), reviewer, artifactId, versionId);
 
             // Rights and consent: the uploader states EXTERNAL_DELIVERY rights for the exact version and a different
             // (clearly synthetic TEST) principal confirms; without it the export below would be refused.
@@ -259,13 +263,14 @@ class MediaDevDeliveryRestartIT {
         return output;
     }
 
-    private static Map<String, String> environment(String bucket, int port, Path destination) {
+    private static Map<String, String> environment(String bucket, int port, Path destination, String schema) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
         env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
         env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
@@ -284,9 +289,41 @@ class MediaDevDeliveryRestartIT {
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
         env.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+        env.put("MEDIA_DEV_REVIEW_ENABLED", "true");
         env.put("MEDIA_DELIVERY_DEV_ENABLED", "true");
         env.put("MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString());
+        env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+        env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
+        env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
         return env;
+    }
+
+    private static void reviewExactVersion(int port, String tenant, String ownerToken, String reviewerToken,
+            String reviewer, String artifactId, String versionId) throws Exception {
+        HttpResponse<String> created = send(port, tenant, ownerToken, "POST", "/dev/v1/reviews",
+                JSON.writeValueAsString(Map.of("subject", Map.of("kind", "ARTIFACT_VERSION", "artifactId", artifactId,
+                        "artifactVersionId", versionId))));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        String caseId = JSON.readTree(created.body()).path("reviewCaseId").asString();
+        assertThat(caseId).isNotBlank();
+        String path = "/dev/v1/reviews/" + caseId;
+        HttpResponse<String> assigned = send(port, tenant, ownerToken, "POST", path + "/assignments",
+                JSON.writeValueAsString(Map.of("requestId", "assign-" + artifactId, "expectedCaseRevision", 0,
+                        "reviewerPrincipalId", reviewer, "scopes", List.of("APPROVAL"),
+                        "expiresAt", java.time.Instant.now().plusSeconds(1200).toString())));
+        assertThat(assigned.statusCode()).as(assigned.body()).isEqualTo(201);
+        HttpResponse<String> current = send(port, tenant, reviewerToken, "GET", path, null);
+        assertThat(current.statusCode()).as(current.body()).isEqualTo(200);
+        long revision = JSON.readTree(current.body()).path("caseRevision").asLong();
+        HttpResponse<String> decided = send(port, tenant, reviewerToken, "POST", path + "/decisions",
+                JSON.writeValueAsString(Map.of("requestId", "review-" + artifactId, "expectedCaseRevision", revision,
+                        "decision", "ACCEPT", "scope", "APPROVAL",
+                        "reason", "TEST: exact synthetic delivery restart fixture version", "confirmed", true)));
+        assertThat(decided.statusCode()).as(decided.body()).isEqualTo(201);
+        assertThat(JSON.readTree(decided.body()).path("establishesApproval").asBoolean()).isFalse();
     }
 
     private static void installDescriptors(Path root) throws Exception {

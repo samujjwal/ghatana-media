@@ -120,10 +120,18 @@ try {
   const consoleErrors = [];
   const failedRequests = [];
   const apiRequests = [];
+  let expectedLostFrameConsoleError = false;
+  let lostFrameConsoleErrorCount = 0;
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("requestfailed", (request) => failedRequests.push(`${request.method()} ${new URL(request.url()).pathname} ${request.failure()?.errorText}`));
   // Deliberate typed refusals (410/403/404) and the deliberately offline window are logged by Chromium as failed loads.
   page.on("console", (message) => {
+    if (message.type() === "error" && expectedLostFrameConsoleError
+        && message.text() === "Failed to load resource: net::ERR_FAILED") {
+      expectedLostFrameConsoleError = false;
+      lostFrameConsoleErrorCount += 1;
+      return;
+    }
     if (message.type() === "error" && !/status of (410|403|404|409)/u.test(message.text()) && !/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|Failed to fetch/u.test(message.text())) consoleErrors.push(message.text());
   });
   page.on("request", (request) => {
@@ -167,11 +175,82 @@ try {
   assert.equal(opened.status, 201, JSON.stringify(opened.body));
   const sessionId = opened.body.sessionId;
   await page.waitForFunction(() => Number(document.querySelector("[data-acked]")?.textContent) >= 50, null, { timeout: 30_000 });
+
+  // 3a. Commit one frame batch at the host, then drop its HTTP response. The page must
+  // read the same session's ACK cursor and resume from the exact next frame.
+  const sessionPath = `/dev/v1/live-sessions/${sessionId}`;
+  const droppedResponseErrorsBefore = await number("[data-network-errors]");
+  let lostResponseDropped = false;
+  let lostBatchFirstSequence;
+  let lostBatchAckedThrough;
+  const frameBytes = 24 + 2 * opened.body.format.samplesPerFrame;
+  const lostBatchSequences = [];
+  const framePostCounts = new Map();
+  const postSequencesAfterLostResponse = [];
+  const frameSequences = (body) => {
+    assert.ok(body && body.length > 0, "a frame post has a body");
+    assert.equal(body.length % frameBytes, 0, "a frame post contains whole frames");
+    return Array.from({ length: body.length / frameBytes }, (_, index) => body.readBigUInt64BE(index * frameBytes));
+  };
+  const observeFramePosts = (request) => {
+    if (request.method() !== "POST" || new URL(request.url()).pathname !== `${sessionPath}/frames`) return;
+    for (const sequence of frameSequences(request.postDataBuffer())) {
+      framePostCounts.set(sequence, (framePostCounts.get(sequence) ?? 0) + 1);
+      if (lostResponseDropped) postSequencesAfterLostResponse.push(sequence);
+    }
+  };
+  page.on("request", observeFramePosts);
+  const sessionReadbackAfterLoss = page.waitForResponse((response) => lostResponseDropped
+    && response.request().method() === "GET" && new URL(response.url()).pathname === sessionPath,
+  { timeout: 30_000 });
+  const resumedFramesAfterLoss = page.waitForRequest((request) => {
+    if (!lostResponseDropped || request.method() !== "POST"
+        || new URL(request.url()).pathname !== `${sessionPath}/frames`) return false;
+    const body = request.postDataBuffer();
+    return body !== null && frameSequences(body)[0] === BigInt(lostBatchAckedThrough + 1);
+  }, { timeout: 30_000 });
+  await page.route("**/dev/v1/live-sessions/*/frames", async (route) => {
+    const body = route.request().postDataBuffer();
+    const sequences = frameSequences(body);
+    lostBatchFirstSequence = Number(body.readBigUInt64BE(0));
+    lostBatchSequences.push(...sequences);
+
+    const committed = await route.fetch();
+    const committedBody = await committed.text();
+    assert.equal(committed.status(), 200, committedBody);
+    const receipt = JSON.parse(committedBody);
+    assert.equal(receipt.accepted, sequences.length);
+    lostBatchAckedThrough = receipt.session.ackedThroughSequence;
+    assert.equal(lostBatchAckedThrough, lostBatchFirstSequence + sequences.length - 1,
+      "the host committed the complete intercepted batch before its response was dropped");
+
+    lostResponseDropped = true;
+    expectedLostFrameConsoleError = true;
+    await route.abort("failed");
+  }, { times: 1 });
+  await page.waitForFunction((before) => Number(document.querySelector("[data-network-errors]")?.textContent) > before,
+    droppedResponseErrorsBefore, { timeout: 30_000 });
+  const readbackAfterLoss = await (await sessionReadbackAfterLoss).json();
+  assert.equal(readbackAfterLoss.sessionId, sessionId);
+  assert.equal(readbackAfterLoss.ackedThroughSequence, lostBatchAckedThrough);
+  const resumedAfterLoss = await resumedFramesAfterLoss;
+  assert.equal(frameSequences(resumedAfterLoss.postDataBuffer())[0], BigInt(readbackAfterLoss.ackedThroughSequence + 1));
+  await page.waitForFunction((ack) => Number(document.querySelector("[data-acked]")?.textContent) > ack,
+    lostBatchAckedThrough, { timeout: 30_000 });
+  assert.equal(lostFrameConsoleErrorCount, 1, "the injected lost response produces exactly one expected Chromium load error");
+  assert.equal(expectedLostFrameConsoleError, false, "no expected dropped-response console error remains unobserved");
+  assert.ok(postSequencesAfterLostResponse.every((sequence) => sequence > BigInt(lostBatchAckedThrough)),
+    "no frame at or below the committed ACK is posted again after the response is lost");
+  for (const sequence of lostBatchSequences) {
+    assert.equal(framePostCounts.get(sequence), 1, `committed frame ${sequence} was posted exactly once`);
+  }
+  page.off("request", observeFramePosts);
+
+  // 3b. A separate offline window exercises reconnect after the active transport drops.
   const ackedBeforeCut = await number("[data-acked]");
   await context.setOffline(true);
   await delay(1_800);
   await page.waitForFunction(() => Number(document.querySelector("[data-network-errors]")?.textContent) > 0);
-  const sessionPath = `/dev/v1/live-sessions/${sessionId}`;
   let readback;
   let resumedSequence;
   const observeReadback = (response) => {
@@ -213,6 +292,8 @@ try {
   assert.equal(stored.state, "COMPLETED");
   await page.locator("#live-result:not([hidden])").waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => /^yes/u.test(document.querySelector("[data-verified]")?.textContent ?? ""), null, { timeout: 30_000 });
+  const capturedFrames = await number("[data-captured]");
+  assert.equal(stored.outputs.frameCount, capturedFrames, "every captured full frame is present in the stored WAV");
   assert.match(await page.locator("[data-verified]").textContent(),
     /^yes \(\d+ full-frame samples\); \d+ trailing samples omitted \(fixed 960-sample frame limit\)$/u,
     "the browser reports exactly how many captured tail samples were omitted");
@@ -292,7 +373,7 @@ try {
   assert.ok(!kept.includes(token), "token must never be persisted");
   process.stdout.write(`${JSON.stringify({
     event: "live", sessionId, wavId: stored.outputs.wav.artifactId, wavSha256: stored.outputs.wav.sha256, indexId: stored.outputs.ptsIndex.artifactId,
-    frames: stored.outputs.frameCount, sentPcmSha256: sentSha, networkErrorsSurvived: networkErrors, revokedSessionId: voice.body.sessionId,
+    frames: stored.outputs.frameCount, capturedFrames, sentPcmSha256: sentSha, networkErrorsSurvived: networkErrors, revokedSessionId: voice.body.sessionId,
     revokedAfterMs, abortedSessionId: aborted.body.sessionId,
   })}\n`);
 } finally {

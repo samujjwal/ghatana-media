@@ -27,6 +27,9 @@ const frame: SceneTextSourceFrame = {
   sourceVersion: 'v3',
   frameId: 'frame-7',
   timestampUs: 123456,
+  frameWidth: 1600,
+  frameHeight: 800,
+  roi: { x: 400, y: 200, width: 800, height: 400 },
   mediaType: 'image/png',
   bytes: new Uint8Array([1, 2, 3]),
   languageHint: 'en',
@@ -94,7 +97,7 @@ function diClient(result: SceneTextWireDocument = parsed) {
         ready: true,
       }],
     })),
-    parse: vi.fn(async () => result),
+    parse: vi.fn(async (_input: Parameters<DocumentIntelligenceV1Client['parse']>[0]) => result),
   } satisfies DocumentIntelligenceV1Client;
 }
 
@@ -107,11 +110,15 @@ describe('Media source admission through sole DI v1 OCR provider (fixture only)'
       sourceVersion: 'v3',
       frameId: 'frame-7',
       timestampUs: 123456,
+      frameWidth: 1600,
+      frameHeight: 800,
+      roi: { x: 400, y: 200, width: 800, height: 400 },
       tenantId: 'tenant-1',
       rightsDecisionRef: 'decision-1',
       originalFrameSha256: originalSha,
       text: 'EXIT',
       confidence: 0.9,
+      boundingRegion: { x: 0.3, y: 0.35, width: 0.15, height: 0.05 },
     }]);
     expect(di.providers).toHaveBeenCalledTimes(1);
     expect(di.parse).toHaveBeenCalledWith(expect.objectContaining({
@@ -120,6 +127,38 @@ describe('Media source admission through sole DI v1 OCR provider (fixture only)'
       providerRef: policy.providerRef,
       bytes: frame.bytes,
     }));
+    const parseInput = vi.mocked(di.parse).mock.calls[0]![0];
+    expect(parseInput).not.toHaveProperty('frameWidth');
+    expect(parseInput).not.toHaveProperty('frameHeight');
+    expect(parseInput).not.toHaveProperty('roi');
+  });
+
+  it('binds changed frame time, dimensions, and exact ROI while mapping the same crop to its new source frame', async () => {
+    const source = authorized();
+    const di = diClient();
+    const changedFrame = {
+      ...frame,
+      timestampUs: 987654,
+      frameWidth: 2000,
+      frameHeight: 1000,
+      roi: { x: 800, y: 100, width: 400, height: 200 },
+    };
+
+    const output = await recognizeAuthorizedMediaSceneText(
+      source, di, policy, 'op-1', changedFrame, await admission());
+
+    expect(output).toMatchObject([{
+      frameId: 'frame-7', timestampUs: 987654,
+      frameWidth: 2000, frameHeight: 1000,
+      roi: { x: 800, y: 100, width: 400, height: 200 },
+      boundingRegion: { x: 0.42, y: 0.14, width: 0.06, height: 0.02 },
+    }]);
+    expect(source.verifyCurrentSource).toHaveBeenCalledWith(expect.objectContaining({
+      frameId: 'frame-7', timestampUs: 987654,
+      frameWidth: 2000, frameHeight: 1000,
+      roi: { x: 800, y: 100, width: 400, height: 200 },
+    }));
+    expect(di.parse).toHaveBeenCalledTimes(1);
   });
 
   it('detaches returned geometry from mutable DI response objects', async () => {
@@ -129,8 +168,10 @@ describe('Media source admission through sole DI v1 OCR provider (fixture only)'
       authorized(), diClient(response), policy, 'op-1', frame, await admission());
 
     Reflect.set(sourceRegion, 'x', 0.95);
-    expect(output[0]!.boundingRegion.x).toBe(0.1);
+    expect(output[0]!.boundingRegion.x).toBe(0.3);
     expect(Object.isFrozen(output[0]!.boundingRegion)).toBe(true);
+    expect(output[0]!.roi).toEqual(frame.roi);
+    expect(Object.isFrozen(output[0]!.roi)).toBe(true);
   });
 
   it('snapshots the caller-owned access scope before asynchronous digest verification', async () => {
@@ -156,6 +197,8 @@ describe('Media source admission through sole DI v1 OCR provider (fixture only)'
       expect(source.verifyCurrentSource).toHaveBeenCalledWith({
         tenantId: 'tenant-1', principalId: 'principal-1', purposeRef: 'caption',
         sourceArtifactId: 'artifact-1', sourceVersion: 'v3', frameId: 'frame-7',
+        timestampUs: 123456, frameWidth: 1600, frameHeight: 800,
+        roi: { x: 400, y: 200, width: 800, height: 400 },
         originalFrameSha256: originalSha,
       });
       expect(observations[0]).toMatchObject({ tenantId: 'tenant-1', originalFrameSha256: originalSha });
@@ -163,6 +206,53 @@ describe('Media source admission through sole DI v1 OCR provider (fixture only)'
     } finally {
       digest.mockRestore();
     }
+  });
+
+  it('snapshots source dimensions, exact ROI, and frame time before asynchronous digest verification', async () => {
+    const mutableFrame = { ...frame, roi: { ...frame.roi }, bytes: new Uint8Array(frame.bytes) };
+    const source = authorized();
+    const di = diClient();
+    const access = await admission();
+    let resolveDigest!: (digest: ArrayBuffer) => void;
+    const digestResult = new Promise<ArrayBuffer>(resolve => { resolveDigest = resolve; });
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementation(() => digestResult);
+
+    try {
+      const result = recognizeAuthorizedMediaSceneText(
+        source, di, policy, 'op-1', mutableFrame, access);
+      expect(digest).toHaveBeenCalledTimes(1);
+      mutableFrame.timestampUs = 654321;
+      mutableFrame.frameWidth = 2000;
+      mutableFrame.roi.x = 800;
+      mutableFrame.roi.width = 400;
+      resolveDigest(await originalDigest('SHA-256', new Uint8Array(frame.bytes).buffer));
+
+      const observations = await result;
+      expect(observations[0]).toMatchObject({
+        timestampUs: 123456, frameWidth: 1600, frameHeight: 800,
+        roi: { x: 400, y: 200, width: 800, height: 400 },
+        boundingRegion: { x: 0.3, y: 0.35, width: 0.15, height: 0.05 },
+      });
+      expect(source.verifyCurrentSource).toHaveBeenCalledWith(expect.objectContaining({
+        timestampUs: 123456, frameWidth: 1600, frameHeight: 800,
+        roi: { x: 400, y: 200, width: 800, height: 400 },
+      }));
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('rejects invalid source-frame ROI bounds before authority or DI access', async () => {
+    const source = authorized();
+    const di = diClient();
+    await expect(recognizeAuthorizedMediaSceneText(
+      source, di, policy, 'op-1',
+      { ...frame, roi: { x: 1200, y: 200, width: 800, height: 400 } }, await admission()))
+      .rejects.toMatchObject({ code: 'INVALID_SOURCE' });
+    expect(source.verifyCurrentSource).not.toHaveBeenCalled();
+    expect(di.providers).not.toHaveBeenCalled();
+    expect(di.parse).not.toHaveBeenCalled();
   });
 
   it('snapshots the provider/model policy before asynchronous digest verification', async () => {

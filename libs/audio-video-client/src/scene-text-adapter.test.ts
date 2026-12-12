@@ -23,7 +23,9 @@ const policy: SceneTextAdapterPolicy = {
 };
 const frame: SceneTextSourceFrame = {
   sourceArtifactId: 'artifact-7', sourceVersion: 'v3', frameId: 'frame-12',
-  timestampUs: 2_345_678, mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]), languageHint: 'en-US',
+  timestampUs: 2_345_678, frameWidth: 1600, frameHeight: 800,
+  roi: { x: 400, y: 200, width: 800, height: 400 },
+  mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]), languageHint: 'en-US',
 };
 
 function catalog(overrides: Partial<SceneTextProviderCatalog> = {}): SceneTextProviderCatalog {
@@ -96,11 +98,17 @@ describe('DocumentIntelligenceSceneTextAdapter', () => {
       workerCapabilityVersion: DOCUMENT_INTELLIGENCE_WORKER_V1,
       provider: { providerRef: 'di.ocr.en', providerVersion: '2.4.1', modelRef: 'model.scene-text.en', modelVersion: '2026.09.2' },
       pageNumber: 1, wireOrdinal: 0, blockId: 'b-1', lineId: 'l-1', text: 'Exit 42', confidence: 0.98,
+      frameWidth: 1600, frameHeight: 800, roi: { x: 400, y: 200, width: 800, height: 400 },
+      boundingRegion: { x: 0.3, y: 0.35, width: 0.2, height: 0.05 },
     });
     expect(di.parse).toHaveBeenCalledWith(expect.objectContaining({
       operationId: 'op-scene-text', providerRef: 'di.ocr.en', mediaType: 'image/png',
       languageHint: 'en-US', timeoutMs: 3000, limits: { maxPages: 1, maxRegions: 50 }, bytes: frame.bytes,
     }));
+    const parseInput = vi.mocked(di.parse).mock.calls[0]![0];
+    expect(parseInput).not.toHaveProperty('frameWidth');
+    expect(parseInput).not.toHaveProperty('frameHeight');
+    expect(parseInput).not.toHaveProperty('roi');
   });
 
   it('accepts the existing 5,000-observation Media result ceiling', async () => {
@@ -422,17 +430,36 @@ describe('DocumentIntelligenceSceneTextAdapter', () => {
     const deferredCatalog = new Promise<SceneTextProviderCatalog>((resolve) => { finishCatalog = resolve; });
     const di = client();
     di.providers = vi.fn(async () => deferredCatalog);
-    const mutableFrame = { ...frame, bytes: new Uint8Array([1, 2, 3]) };
+    const mutableFrame = { ...frame, roi: { ...frame.roi }, bytes: new Uint8Array([1, 2, 3]) };
     const pending = new DocumentIntelligenceSceneTextAdapter(di, policy).recognizeFrame('op-scene-text', mutableFrame);
     mutableFrame.sourceArtifactId = 'attacker-change';
     mutableFrame.sourceVersion = 'attacker-version';
     mutableFrame.timestampUs = 99;
+    mutableFrame.frameWidth = 2000;
+    mutableFrame.roi.x = 900;
     mutableFrame.bytes[0] = 99;
     finishCatalog(catalog());
 
     const result = await pending;
-    expect(result[0]).toMatchObject({ sourceArtifactId: 'artifact-7', sourceVersion: 'v3', timestampUs: 2_345_678 });
+    expect(result[0]).toMatchObject({
+      sourceArtifactId: 'artifact-7', sourceVersion: 'v3', timestampUs: 2_345_678,
+      frameWidth: 1600, frameHeight: 800, roi: { x: 400, y: 200, width: 800, height: 400 },
+      boundingRegion: { x: 0.3, y: 0.35, width: 0.2, height: 0.05 },
+    });
+    expect(Object.isFrozen(result[0]!.roi)).toBe(true);
     expect(di.parse).toHaveBeenCalledWith(expect.objectContaining({ bytes: new Uint8Array([1, 2, 3]) }));
+  });
+
+  it('rejects invalid source-frame dimensions and out-of-frame ROI before provider lookup', async () => {
+    const di = client();
+    await expectCode(new DocumentIntelligenceSceneTextAdapter(di, policy), 'SOURCE_IDENTITY_INVALID', {
+      ...frame, frameWidth: 0,
+    });
+    await expectCode(new DocumentIntelligenceSceneTextAdapter(di, policy), 'SOURCE_IDENTITY_INVALID', {
+      ...frame, roi: { x: 1000, y: 200, width: 800, height: 400 },
+    });
+    expect(di.providers).not.toHaveBeenCalled();
+    expect(di.parse).not.toHaveBeenCalled();
   });
 
   it('rejects invalid normalized geometry and absent/out-of-range confidence', async () => {

@@ -83,7 +83,11 @@ const REQUEST_ID_PATTERN = /^[\x21-\x7e]{1,255}$/u;
 const DEV_ONLY_ISSUER = 'urn:ghatana:media:dev-only';
 const DEV_ONLY_AUDIENCE = 'ghatana-media-dev';
 const MEDIA_OIDC_AUDIENCES: ReadonlySet<string> = new Set(['ghatana-media']);
-const MEDIA_OIDC_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set(['artifact upload', 'artifact inspect', 'job get']);
+// OIDC preflight only checks bounded local claim shape; the Media host verifies
+// signatures and current route authority. Batch items still reach that host gate.
+const MEDIA_OIDC_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set([
+  'artifact upload', 'artifact inspect', 'artifact get', 'job get', 'batch run',
+]);
 const MAX_OIDC_TOKEN_CHARS = 16_384;
 const MAX_OIDC_AUDIENCE_COUNT = 8;
 const MAX_OIDC_CLOCK_SKEW_SECONDS = 120;
@@ -371,8 +375,8 @@ function hasLocalDevelopmentIdentityClaims(
       'job submit': ['media:job:create'],
       'job cancel': ['media:job:cancel'],
       'job reconcile-recovered-outcome': ['media:job:reconcile'],
-      // Batch identity is checked here; the existing job-submit path checks the
-      // operation-specific permission before each item's first host request.
+      // DEV batch items retain the job-submit permission check. OIDC batch items
+      // are forwarded under the batch identity check; the host decides authority.
       'batch run': [],
       'project render': ['media:project:dev:write', 'media:artifact:read', 'media:artifact:create'],
       'project render-get': ['media:project:dev:read'],
@@ -858,7 +862,7 @@ async function dispatchBatchItem(
   process.stdout.write = ((chunk: unknown) => { stdout += String(chunk); return true; }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: unknown) => { stderr += String(chunk); return true; }) as typeof process.stderr.write;
   try {
-    await run([...item.command.split(' '), ...common, ...item.flags], token, 'local-development', signal);
+    await run([...item.command.split(' '), ...common, ...item.flags], token, 'local-development', signal, true);
     return { exitCode: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     process.stdout.write = realOut;
@@ -1011,7 +1015,13 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
   }
 }
 
-async function run(argv: readonly string[], token: string | undefined, channel: CliChannel, signal?: AbortSignal): Promise<void> {
+async function run(
+  argv: readonly string[],
+  token: string | undefined,
+  channel: CliChannel,
+  signal?: AbortSignal,
+  fromBatchRun = false,
+): Promise<void> {
   const command = `${argv[0] ?? ''} ${argv[1] ?? ''}`;
   if (channel === 'local-development' && command === 'batch run') {
     await runBatchCommand(argv, token);
@@ -1078,7 +1088,11 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
     writeError('INVALID_CONFIGURATION', 'GHATANA_MEDIA_BEARER_TOKEN is not a valid bearer credential.', {}, 2, args.command, commandIds);
     return;
   }
-  if (channel === 'local-development' && !hasLocalIdentityClaims(bearerToken, args.tenant, args.principal, args.command)) {
+  const batchScopedOidcSubmit = fromBatchRun && args.command === 'job submit'
+    && hasConfiguredOidcIdentityClaims(bearerToken, args.tenant, args.principal);
+  if (channel === 'local-development'
+    && !hasLocalIdentityClaims(bearerToken, args.tenant, args.principal, args.command)
+    && !batchScopedOidcSubmit) {
     writeError(
       'LOCAL_DEV_IDENTITY_REJECTED',
       'The local-development CLI requires a current DEV_ONLY identity or configured OIDC identity matching tenant and principal.',

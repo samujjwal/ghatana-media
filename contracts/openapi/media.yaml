@@ -599,6 +599,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
@@ -663,6 +664,8 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/jobs
       x-ghatana-operationId: listMediaJobs
+      x-ghatana-query-deadline-ms: 5000
+      x-ghatana-query-deadline-scope: coherent PostgreSQL snapshot statement after pool acquisition
       x-ghatana-security:
         {
           sensitivity: SENSITIVE,
@@ -2175,6 +2178,10 @@ components:
         principalId: { type: string }
         correlationId: { type: string }
         artifactId: { type: string }
+        expectedArtifactVersion:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: Optional legacy digest pin. A stale owned source digest is rejected with HTTP 409 and MEDIA_SOURCE_VERSION_STALE.
         jobType:
           {
             type: string,

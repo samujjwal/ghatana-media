@@ -45,7 +45,9 @@ class MediaCaptionRuntimeTest {
 
     private static SourceRecord record(String tenantId, String artifactId, String version, String principal,
                                        boolean revoked, boolean expired, java.util.Set<String> operations) {
-        return new SourceRecord(tenantId, artifactId, version, "a".repeat(64), principal, principal,
+        String digest = version != null && version.matches("sha256:[0-9a-f]{64}")
+                ? version.substring("sha256:".length()) : "a".repeat(64);
+        return new SourceRecord(tenantId, artifactId, version, digest, principal, principal,
                 com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", operations, Set.of("captions"), Set.of("local"),

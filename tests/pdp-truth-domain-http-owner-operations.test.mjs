@@ -53,13 +53,15 @@ test("new consent, job-list, and stream-inspection operations are exact typed ow
   assert.equal(jobList.resultSchema.properties.jobs.items.additionalProperties, false);
   assert.match(jobList.readSemantics, /ACCEPTED is not durable QUEUED/u);
   assert.match(jobList.readSemantics, /status alone is not attempt or provider finality evidence/u);
+  assert.equal(api.paths["/api/v1/jobs"].get["x-ghatana-query-deadline-ms"], 5000);
+  assert.match(api.paths["/api/v1/jobs"].get["x-ghatana-query-deadline-scope"], /after pool acquisition/u);
 
   const stream = get(ids[4]);
   assert.equal(stream.operationKind, "QUERY");
   const streamMachine = states.stateMachines.find(({ machineId }) => machineId === "media-stream-session");
   const exactStateRefs = streamMachine.stateDefinitions.map(({ id }) => `.product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/${id}`);
   assert.deepEqual(stream.resultSchema.properties.observation.oneOf[1].properties.canonicalStateRef.enum.sort(), exactStateRefs.sort());
-  assert.match(stream.readSemantics, /Read does not connect, reconnect, close, or acknowledge a frame/u);
+  assert.match(stream.readSemantics, /Read does not connect, reconnect, close, acknowledge a frame/u);
   for (const contract of [grant, list, inspect, jobList, stream]) {
     assert.equal(contract.implementationState, "UNKNOWN");
     assert.equal(contract.qualificationState, "NOT_EVALUATED");
@@ -78,6 +80,8 @@ test("HTTP route candidates are kept separate from incomplete transport projecti
   assert.match(byId.get(ids[0]).sourceAdapterBoundary, /request body has no requestId/u);
   assert.match(byId.get(ids[1]).sourceAdapterBoundary, /has no readVersion\/currentness envelope/u);
   assert.match(byId.get(ids[2]).sourceAdapterBoundary, /does not prove read-version or observedAt/u);
-  assert.match(byId.get(ids[3]).sourceAdapterBoundary, /do not establish a complete closed stored projection/u);
-  assert.match(byId.get(ids[4]).sourceAdapterBoundary, /open-ended and carries no canonical state authority\/currentness tuple/u);
+  assert.match(byId.get(ids[3]).sourceAdapterBoundary,
+    /SDK now validates tenant\/principal scope and projects each broader ProcessingJob into the exact closed five-field owner record/u);
+  assert.match(byId.get(ids[4]).sourceAdapterBoundary,
+    /open-ended \/api\/v1 response remains legacy observation only and is not equivalent to this owner query/u);
 });

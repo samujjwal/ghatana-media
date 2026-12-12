@@ -292,6 +292,7 @@ class PostgresqlReviewStoreTest {
                     });
                     assertThat(commitEntered.await(10, TimeUnit.SECONDS)).isTrue();
                     assertThat(awaitCanonicalHeadCasBlocked(schema)).isTrue();
+                    releaseAppend.countDown();
 
                     var receipt = append.get(10, TimeUnit.SECONDS);
                     var committedRevision = commit.get(10, TimeUnit.SECONDS);
