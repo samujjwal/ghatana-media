@@ -341,6 +341,14 @@ function validateAdapterSet(records) {
       const projectedBodyFields = Object.keys(record.sourceProjection.body ?? {});
       assert.deepEqual(projectedBodyFields.sort(), Object.keys(sourceRequest.properties ?? {}).sort(), `${record.identity}: every legacy request field needs a named projection or rejection`);
     }
+    if (record.identity === "submitMediaJob") {
+      assert.deepEqual(record.sourceProjection.body.expectedArtifactVersion, {
+        canonical: null,
+        disposition: "REJECT_LEGACY_DIGEST_WITHOUT_EXACT_ARTIFACT_VERSION_BINDING",
+      }, "the legacy digest pin has no exact canonical artifact-version field");
+      assert.ok(record.rejectBeforeEffect.includes("unmapped-expectedArtifactVersion-digest"),
+        "the legacy digest pin is rejected before canonical effect");
+    }
     assert.ok((record.rejectBeforeEffect ?? record.rejectBeforeRead)?.length > 0, `${record.identity}: missing fail-closed projection rules`);
     assert.ok(record.legacyResultProjection?.disposition);
     const unrepresentable = record.legacyResultProjection?.canonicalRequiredButUnrepresentable;

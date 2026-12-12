@@ -375,11 +375,12 @@ records:
         principalId: { canonical: trustedContext.principalId, disposition: ASSERT_AND_COMPARE_ONLY }
         correlationId: { canonical: null, disposition: REJECT_SOURCE_IDENTITY_WITHOUT_TYPED_RESOLUTION }
         artifactId: { canonical: null, disposition: REJECT_SOURCE_ARTIFACT_ID_WITHOUT_EXACT_TYPED_INPUT_BINDING }
+        expectedArtifactVersion: { canonical: null, disposition: REJECT_LEGACY_DIGEST_WITHOUT_EXACT_ARTIFACT_VERSION_BINDING }
         jobType: { canonical: ownerRequest.capabilityRef, disposition: EXPLICIT_FINITE_MAP_REQUIRED }
         parameters: { canonical: ownerRequest.typedInputs, disposition: LEAF_SCHEMA_REQUIRED }
         providerHint: { canonical: null, disposition: REJECT_PROVIDER_HINT_WITHOUT_ADMITTED_PROFILE }
         governanceContext: { canonical: null, disposition: HOST_AUTHORITY_CONTEXT_REQUIRED_OUTSIDE_BODY }
-    rejectBeforeEffect: [tenant-or-principal-mismatch, missing-immutable-artifact-version, no-exact-jobType-to-capability-map, missing-leaf-typed-input-schema, no-profile-version-or-admission, unsupported-parameters, missing-current-rights-and-consent, no-durable-dispatch-intent]
+    rejectBeforeEffect: [tenant-or-principal-mismatch, missing-immutable-artifact-version, unmapped-expectedArtifactVersion-digest, no-exact-jobType-to-capability-map, missing-leaf-typed-input-schema, no-profile-version-or-admission, unsupported-parameters, missing-current-rights-and-consent, no-durable-dispatch-intent]
     legacyResultProjection:
       disposition: LEGACY_JOB_REGISTRATION_OBSERVATION_ONLY
       sourceFields: [jobId, requestId, tenantId, principalId, artifactId, jobType, providerId, status, createdAt, version, requestFingerprint]

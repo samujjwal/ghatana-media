@@ -69,7 +69,6 @@ const materialWireGaps = new Map([
   ["grantMediaConsent", ["canonical-requestId-required-for-owner-idempotency-but-absent-from-http-grant-request", "authorityRef-and-observedAt-required-by-owner-result-are-absent-from-http-record"]],
   ["listMediaConsents", ["observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-list-response"]],
   ["getMediaConsent", ["observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-record-response"]],
-  ["listMediaJobs", ["observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-job-list-response"]],
   ["getMediaStream", ["observedAt-and-readVersion-and-authority-evidence-required-by-owner-query-are-absent-from-open-http-session-schema"]],
 ]);
 
@@ -89,12 +88,15 @@ function materialAssessmentIsValid(rows) {
     if (ownerDefinedOperationIdentities.has(record.identity)) {
       const canonical = operationRecords().find(({ id }) => id === record.canonicalOperationRef);
       const gapText = (record.missingSemantics ?? []).join(" ");
-      if (!canonical || materialWireGaps.get(record.identity).some((gap) => !gapText.includes(gap))) return false;
+      if (!canonical || (materialWireGaps.get(record.identity) ?? []).some((gap) => !gapText.includes(gap))) return false;
       const wireFields = new Set([...(record.requestFields ?? []), ...(record.responseFields ?? []), ...(record.pathFields ?? [])]);
       if (record.identity === "grantMediaConsent") {
         if (!canonical.requestSchema?.required?.includes("requestId") || wireFields.has("requestId")) return false;
         if (!canonical.resultSchema?.required?.includes("authorityRef") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
         if (wireFields.has("authorityRef") || wireFields.has("observedAt")) return false;
+      } else if (record.identity === "listMediaJobs") {
+        if (!canonical.resultSchema?.required?.includes("readVersion") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
+        if (!wireFields.has("readVersion") || !wireFields.has("observedAt")) return false;
       } else {
         if (!canonical.resultSchema?.required?.includes("readVersion") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
         if (wireFields.has("readVersion") || wireFields.has("observedAt")) return false;
@@ -175,6 +177,10 @@ test("adapter assessment rejects omission, wrong route, invented operation, and 
   const falseConsent = structuredClone(contracts.records);
   falseConsent.find(({ identity }) => identity === "revokeMediaConsent").missingRequestSemantics = [];
   assert.equal(materialAssessmentIsValid(falseConsent), false, "explicit authority/scope inputs cannot disappear from the adapter assessment");
+  const missingJobListObservation = structuredClone(contracts.records);
+  missingJobListObservation.find(({ identity }) => identity === "listMediaJobs").responseFields = ["jobs[]"];
+  assert.equal(materialAssessmentIsValid(missingJobListObservation), false,
+    "the source mapping must retain the exact observedAt and readVersion fields in the current job-list response");
   const wrongStreamResponseSchema = structuredClone(contracts.records);
   wrongStreamResponseSchema.find(({ identity }) => identity === "getMediaStream").responseSchemaRef = "contracts/openapi/media.yaml#/components/schemas/StreamSessionRegistration";
   assert.equal(materialAssessmentIsValid(wrongStreamResponseSchema), false, "stream inspection must bind the exact GET 200 OpenAPI response schema");
