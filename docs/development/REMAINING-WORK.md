@@ -1,6 +1,6 @@
 # Ghatana Media — remaining feature implementation and owner decisions
 
-**Current owner readback (2026-12-09):** [Engineering decisions](ENGINEERING-DECISIONS.md) separate the legacy upload model from the actual runtime enum, align the runtime stream type, authorize independent task starts, and preserve history pending qualified archival. [The structured register](remaining-work.json) reconciles **38 VERIFIED / 64 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 38 engineering tasks and 26 real journey tasks. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
+**Current readback (2026-12-11):** [The structured register](remaining-work.json) records **49 VERIFIED / 53 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 29 engineering tasks and 24 real journeys. The versioned review engine meets its original functional acceptance; J21 still needs an assigned human reviewer and a genuine decision. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
 
 > **Progress routing:** `remaining-work.json` is the live task/status authority. Read the selected task row; its `progress` is the current delta and next blocker, while `verificationEvidence` holds reusable test results. The dated implementation notes below are historical context and do not trigger repeat audits or tests without a material input change.
 
