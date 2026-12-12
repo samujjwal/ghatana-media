@@ -62,9 +62,9 @@ The Media runtime image is local and includes pinned Alpine FFmpeg and Socat pac
 
 PostgreSQL and the Silo console are not published. PostgreSQL, Keycloak and Silo use target-named persistent volumes. `down` stops containers and networking while retaining those volumes.
 
-## Run focused offline checks
+## Run focused managed checks
 
-Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an interprocess Gradle lock, the existing source composite and `--offline`; it checks the selected JUnit report for at least one test and zero skips, failures or errors.
+Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an interprocess Gradle lock, the existing source composite, and checks the selected JUnit report for at least one test and zero skips, failures or errors. It is offline by default. If a declared plugin or dependency is missing from the local cache, add `--online` to a fixed `gradle` operation or test selector to resolve only the dependencies declared by that build; run the verification offline after the cache is populated. This does not permit arbitrary Gradle tasks.
 
 The runner locks the Media and sibling checkout directories themselves in canonical order, including symlinked siblings. It waits for the single-use Gradle process and orphaned writers, then validates the exact JUnit report before unlocking. An interrupt or timeout can therefore take longer than the client timeout. Do not forcibly kill the supervising worker while writers remain.
 
@@ -79,7 +79,19 @@ python3 deploy/local-dev/stack.py test j13
 python3 deploy/local-dev/stack.py test source-rights
 python3 deploy/local-dev/stack.py test events
 python3 deploy/local-dev/stack.py test workload-delegation
+python3 deploy/local-dev/stack.py test http-contract-parity
+python3 deploy/local-dev/stack.py test http-declared-route-parity
+python3 deploy/local-dev/stack.py test postgres-consent-authority
+python3 deploy/local-dev/stack.py test storyboard-planner
+python3 deploy/local-dev/stack.py test storyboard-http
+python3 deploy/local-dev/stack.py test postgres-storyboard-authority
+python3 deploy/local-dev/stack.py test storyboard-render
+python3 deploy/local-dev/stack.py test timeline-contracts
 ```
+
+`storyboard-render` exercises the existing J-09 PostgreSQL/S3/FFmpeg renderer and its source-rights, no-fake-readiness, stale-edit, replay, and restart fault paths with isolated test fixtures. It does not grant DEV source rights or admit the persisted ScenePlan renderer.
+
+For an uncached declared dependency, append `--online` to that exact selector, for example `python3 deploy/local-dev/stack.py test http-contract-parity --online`; the same managed checkout lock and JUnit freshness checks still apply.
 
 The workload-delegation selector exercises durable Shared authority across revocation, restart, and replay.
 

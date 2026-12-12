@@ -359,7 +359,11 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "422":
+          description: CONSENT_REQUEST_ID_REQUIRED; an Idempotency-Key or matching body requestId is required before any consent effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: DELETE /api/v1/consents/{consentId}
       x-ghatana-operationId: revokeMediaConsent

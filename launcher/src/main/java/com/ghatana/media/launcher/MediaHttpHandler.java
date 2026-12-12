@@ -4955,7 +4955,8 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private static Set<String> requiredStringSet(Object value, String field) {
         if (!(value instanceof List<?> items)) throw new IllegalArgumentException(field + " must be an array");
-        if (items.isEmpty() || items.size() > ("purposes".equals(field) ? 64 : 128)) {
+        boolean emptyAllowed = "allowedRegions".equals(field);
+        if ((!emptyAllowed && items.isEmpty()) || items.size() > ("purposes".equals(field) ? 64 : 128)) {
             throw new IllegalArgumentException(field + " has an invalid item count");
         }
         java.util.LinkedHashSet<String> normalized = new java.util.LinkedHashSet<>();

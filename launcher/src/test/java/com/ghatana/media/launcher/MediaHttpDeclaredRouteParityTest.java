@@ -2,6 +2,8 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.governance.PolicyAuditSink;
+import com.ghatana.governance.PolicyDecisionRecord;
 import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
 import com.ghatana.media.launcher.oidc.OidcConfig;
 import com.ghatana.media.launcher.oidc.OidcJwksCache;
@@ -35,6 +37,8 @@ import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
+import com.ghatana.media.runtime.internal.MediaPolicyAuditSinkHealth;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -49,12 +53,15 @@ import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -956,6 +963,7 @@ class MediaHttpDeclaredRouteParityTest {
 
             ExchangeResult result = request(handler, "POST", "/api/v1/consents", true, null,
                     grantBody, Map.of(
+                            "Content-Type", "application/json",
                             "X-Principal-Id", "forged-principal",
                             "X-Tenant-Id", "forged-tenant"));
 
@@ -964,6 +972,148 @@ class MediaHttpDeclaredRouteParityTest {
             org.mockito.Mockito.verifyNoInteractions(administration);
         } finally {
             runtime.close();
+        }
+    }
+
+    @Test
+    void consentGrantUsesVerifiedActorCurrentPolicyAndReturnsTheDurableReceiptOnReplay() throws Exception {
+        var root = Files.createTempDirectory("media-http-consent-grant-policy-");
+        var audit = new RecordingPolicyAuditSink();
+        var policy = consentGrantPolicy(root, audit);
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), null, null,
+                Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), policy);
+        assertThat(policy.ready()).isTrue();
+        assertThat(runtime.sharedPolicyRuntime()).isSameAs(policy);
+        var verifiedActor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, Instant.now(), AssuranceSource.OIDC_VERIFIED);
+        assertThat(verifiedActor.idpVerified()).isTrue();
+        MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
+        when(administration.ready()).thenReturn(true);
+        AtomicInteger grantCalls = new AtomicInteger();
+        AtomicReference<MediaConsentAdministration.ConsentRecord> storedRecord = new AtomicReference<>();
+        when(administration.grant(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> {
+                    MediaConsentAdministration.GrantRequest grant = invocation.getArgument(0);
+                    boolean replayed = grantCalls.getAndIncrement() > 0;
+                    var record = new MediaConsentAdministration.ConsentRecord(
+                            grant.tenantId(), "consent-created", grant.principalId(), grant.purposes(),
+                            grant.allowedRegions(), grant.externalProcessingAllowed(),
+                            grant.biometricProcessingAllowed(), CLOCK.instant(), grant.expiresAt(), null, 1);
+                    storedRecord.set(record);
+                    return new MediaConsentAdministration.ConsentMutationResult(record, grant.requestId(),
+                            grant.payloadFingerprint(), "receipt:" + grant.requestId(), grant.authorityRef(),
+                            CLOCK.instant(), replayed);
+                });
+        when(administration.inspect(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(invocation -> new MediaConsentAdministration.ConsentObservation<>(
+                        Optional.ofNullable(storedRecord.get()), "consent-read-v1", CLOCK.instant()));
+        AtomicInteger revokeCalls = new AtomicInteger();
+        when(administration.revoke(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> {
+                    MediaConsentAdministration.RevokeRequest revoke = invocation.getArgument(0);
+                    boolean replayed = revokeCalls.getAndIncrement() > 0;
+                    var revoked = new MediaConsentAdministration.ConsentRecord(
+                            revoke.tenantId(), revoke.consentId(), revoke.principalId(),
+                            revoke.expectedRecord().purposes(), revoke.expectedRecord().allowedRegions(),
+                            revoke.expectedRecord().externalProcessingAllowed(),
+                            revoke.expectedRecord().biometricProcessingAllowed(),
+                            revoke.expectedRecord().grantedAt(), revoke.expectedRecord().expiresAt(),
+                            CLOCK.instant(), revoke.expectedVersion() + 1);
+                    storedRecord.set(revoked);
+                    return Optional.of(new MediaConsentAdministration.ConsentMutationResult(
+                            revoked, revoke.requestId(), revoke.payloadFingerprint(),
+                            "receipt:" + revoke.requestId(), revoke.authorityRef(), CLOCK.instant(), replayed));
+                });
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
+            String grantBody = "{\"requestId\":\"grant-route-1\",\"purposes\":[\"transcription\"],"
+                    + "\"allowedRegions\":[],\"externalProcessingAllowed\":false,"
+                    + "\"biometricProcessingAllowed\":false}";
+            Map<String, String> headers = Map.of(
+                    "Content-Type", "application/json",
+                    "Idempotency-Key", "grant-route-1",
+                    "X-Correlation-Id", "grant-trace-1",
+                    "X-Tenant-Id", "forged-tenant",
+                    "X-Principal-Id", "forged-principal");
+
+            ExchangeResult created = request(handler, "POST", "/api/v1/consents", true, null, grantBody,
+                    headers, AssuranceSource.OIDC_VERIFIED);
+            assertThat(created.status()).as(created.body()).isEqualTo(201);
+            assertThat(created.responseHeaders().getFirst("Cache-Control")).isEqualTo("private, no-store");
+            assertThat(created.responseHeaders().getFirst("ETag")).isEqualTo("\"1\"");
+            assertThat(created.responseHeaders().getFirst("X-Media-Consent-Receipt"))
+                    .isEqualTo("receipt:grant-route-1");
+            assertThat(created.responseHeaders().getFirst("Idempotency-Replayed")).isEqualTo("false");
+            assertThat(created.body()).contains("\"tenantId\":\"" + TENANT + "\"",
+                    "\"principalId\":\"" + PRINCIPAL + "\"", "\"outcome\":\"GRANT_RECORDED\"")
+                    .doesNotContain("forged-tenant", "forged-principal");
+
+            ExchangeResult replay = request(handler, "POST", "/api/v1/consents", true, null, grantBody,
+                    headers, AssuranceSource.OIDC_VERIFIED);
+            assertThat(replay.status()).as(replay.body()).isEqualTo(201);
+            assertThat(replay.responseHeaders().getFirst("X-Media-Consent-Receipt"))
+                    .isEqualTo("receipt:grant-route-1");
+            assertThat(replay.responseHeaders().getFirst("Idempotency-Replayed")).isEqualTo("true");
+            assertThat(grantCalls).hasValue(2);
+            assertThat(audit.decisions).hasSize(2).allSatisfy(decision -> {
+                assertThat(decision.outcome()).isEqualTo(com.ghatana.governance.PolicyDecisionOutcome.ALLOW);
+                Map<?, ?> attributes = decision.context().attributes();
+                assertThat(attributes.get("actorPrincipalId")).isEqualTo(PRINCIPAL);
+                assertThat(attributes.get("policyTargetType")).isEqualTo("MEDIA_CONSENT");
+                assertThat(attributes.get("policyTargetId")).isEqualTo("media.principal/" + PRINCIPAL);
+                assertThat(attributes.get("requestId")).isEqualTo("grant-route-1");
+            });
+
+            Map<String, String> revokeHeaders = Map.of(
+                    "Idempotency-Key", "revoke-route-1",
+                    "If-Match", "\"1\"",
+                    "X-Correlation-Id", "revoke-trace-1",
+                    "X-Tenant-Id", "forged-tenant",
+                    "X-Principal-Id", "forged-principal");
+            ExchangeResult revoked = request(handler, "DELETE", "/api/v1/consents/consent-created", true,
+                    null, "", revokeHeaders, AssuranceSource.OIDC_VERIFIED);
+            assertThat(revoked.status()).as(revoked.body()).isEqualTo(200);
+            assertThat(revoked.responseHeaders().getFirst("Cache-Control")).isEqualTo("private, no-store");
+            assertThat(revoked.responseHeaders().getFirst("ETag")).isEqualTo("\"2\"");
+            assertThat(revoked.responseHeaders().getFirst("X-Media-Consent-Receipt"))
+                    .isEqualTo("receipt:revoke-route-1");
+            assertThat(revoked.responseHeaders().getFirst("Idempotency-Replayed")).isEqualTo("false");
+            assertThat(revoked.body()).contains("\"tenantId\":\"" + TENANT + "\"",
+                    "\"principalId\":\"" + PRINCIPAL + "\"", "\"outcome\":\"CONSENT_REVOKED\"",
+                    "\"version\":2", "\"revokedAt\"")
+                    .doesNotContain("forged-tenant", "forged-principal");
+
+            ExchangeResult revokeReplay = request(handler, "DELETE", "/api/v1/consents/consent-created", true,
+                    null, "", revokeHeaders, AssuranceSource.OIDC_VERIFIED);
+            assertThat(revokeReplay.status()).as(revokeReplay.body()).isEqualTo(200);
+            assertThat(revokeReplay.responseHeaders().getFirst("ETag")).isEqualTo("\"2\"");
+            assertThat(revokeReplay.responseHeaders().getFirst("X-Media-Consent-Receipt"))
+                    .isEqualTo("receipt:revoke-route-1");
+            assertThat(revokeReplay.responseHeaders().getFirst("Idempotency-Replayed")).isEqualTo("true");
+            assertThat(revokeCalls).hasValue(2);
+            assertThat(audit.decisions).hasSize(4).allSatisfy(decision ->
+                    assertThat(decision.outcome()).isEqualTo(com.ghatana.governance.PolicyDecisionOutcome.ALLOW));
+            assertThat(audit.decisions.subList(2, 4)).allSatisfy(decision -> {
+                Map<?, ?> attributes = decision.context().attributes();
+                assertThat(attributes.get("operation")).isEqualTo(MediaConsentAdministration.REVOKE_OPERATION);
+                assertThat(attributes.get("actorPrincipalId")).isEqualTo(PRINCIPAL);
+                assertThat(attributes.get("policyTargetType")).isEqualTo("MEDIA_CONSENT");
+                assertThat(attributes.get("policyTargetId")).isEqualTo("media.consent/consent-created");
+                assertThat(attributes.get("requestId")).isEqualTo("revoke-route-1");
+            });
+        } finally {
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
         }
     }
 
@@ -1851,6 +2001,73 @@ class MediaHttpDeclaredRouteParityTest {
                 Map.of("streamSessionId", aggregateRef, "streamKind", "VIDEO", "streamState", "OPEN"));
     }
 
+    private static MediaSharedPolicyRuntime consentGrantPolicy(Path directory, RecordingPolicyAuditSink audit)
+            throws Exception {
+        Map<String, Object> rule = Map.of(
+                "id", "verified-consent-owner-grant",
+                "name", "verified consent owner grant",
+                "priority", 1,
+                "applicableActionClasses", List.of("WRITE_IRREVERSIBLE"),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(TENANT),
+                "decision", "ALLOW",
+                "conditions", Map.ofEntries(
+                        Map.entry("actorPrincipalId", PRINCIPAL),
+                        Map.entry("operation", MediaConsentAdministration.GRANT_OPERATION),
+                        Map.entry("policyTargetType", "MEDIA_CONSENT"),
+                        Map.entry("policyTargetId", "media.principal/" + PRINCIPAL),
+                        Map.entry("permission", "media:consent:create"),
+                        Map.entry("requestId", "grant-route-1"),
+                        Map.entry("requestFingerprint", MediaConsentAdministration.grantFingerprint(
+                                Set.of("transcription"), Set.of(), false, false, null)),
+                        Map.entry("purposeSet", "1:13:transcription"),
+                        Map.entry("regionSet", "0:"),
+                        Map.entry("externalProcessingAllowed", "false"),
+                        Map.entry("biometricProcessingAllowed", "false"),
+                        Map.entry("expiresAt", "<never>")),
+                "enabled", true);
+        var revokeRecord = new MediaConsentAdministration.ConsentRecord(
+                TENANT, "consent-created", PRINCIPAL, Set.of("transcription"), Set.of(),
+                false, false, CLOCK.instant(), null, null, 1);
+        Map<String, Object> revokeRule = Map.of(
+                "id", "verified-consent-owner-revoke",
+                "name", "verified consent owner revoke",
+                "priority", 1,
+                "applicableActionClasses", List.of("WRITE_IRREVERSIBLE"),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(TENANT),
+                "decision", "ALLOW",
+                "conditions", Map.ofEntries(
+                        Map.entry("actorPrincipalId", PRINCIPAL),
+                        Map.entry("operation", MediaConsentAdministration.REVOKE_OPERATION),
+                        Map.entry("policyTargetType", "MEDIA_CONSENT"),
+                        Map.entry("policyTargetId", MediaConsentAdministration.consentRef(revokeRecord)),
+                        Map.entry("permission", "media:consent:revoke"),
+                        Map.entry("requestId", "revoke-route-1"),
+                        Map.entry("requestFingerprint", MediaConsentAdministration.revokeFingerprint(
+                                revokeRecord.consentId(), revokeRecord.version(), revokeRecord)),
+                        Map.entry("consentRef", MediaConsentAdministration.consentRef(revokeRecord)),
+                        Map.entry("consentVersion", Long.toString(revokeRecord.version())),
+                        Map.entry("purposeSet", "1:13:transcription"),
+                        Map.entry("regionSet", "0:"),
+                        Map.entry("externalProcessingAllowed", "false"),
+                        Map.entry("biometricProcessingAllowed", "false"),
+                        Map.entry("grantedAt", revokeRecord.grantedAt().toString()),
+                        Map.entry("expiresAt", "<never>")),
+                "enabled", true);
+        Path snapshot = directory.resolve("consent-policy.json");
+        byte[] bytes = new tools.jackson.databind.ObjectMapper().writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-owner-policy",
+                "version", "media-consent-test-v1",
+                "rules", List.of(rule, revokeRule)));
+        Files.write(snapshot, bytes);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        return MediaSharedPolicyRuntime.compose(Map.of(
+                MediaSharedPolicyRuntime.SNAPSHOT_PATH_ENV, snapshot.toAbsolutePath().toString(),
+                MediaSharedPolicyRuntime.SNAPSHOT_SHA256_ENV, digest), List.of(audit)).orElseThrow();
+    }
+
     private static ExchangeResult request(
             HttpHandler handler, String method, String path, boolean authenticated) throws Exception {
         return request(handler, method, path, authenticated, null);
@@ -1864,6 +2081,13 @@ class MediaHttpDeclaredRouteParityTest {
     private static ExchangeResult request(
             HttpHandler handler, String method, String path, boolean authenticated, String bearerToken,
             String body, Map<String, ?> extraHeaders) throws Exception {
+        return request(handler, method, path, authenticated, bearerToken, body, extraHeaders,
+                AssuranceSource.UNSPECIFIED);
+    }
+
+    private static ExchangeResult request(
+            HttpHandler handler, String method, String path, boolean authenticated, String bearerToken,
+            String body, Map<String, ?> extraHeaders, AssuranceSource assurance) throws Exception {
         HttpExchange exchange = mock(HttpExchange.class);
         Headers requestHeaders = new Headers();
         requestHeaders.set("X-Tenant-Id", TENANT);
@@ -1893,8 +2117,10 @@ class MediaHttpDeclaredRouteParityTest {
         when(exchange.getResponseHeaders()).thenReturn(responseHeaders);
         when(exchange.getResponseBody()).thenReturn(responseBody);
         if (authenticated) {
+            Instant authenticatedAt = assurance.idpVerified() ? Instant.now() : CLOCK.instant();
             attributes.put(MediaSecurityFilter.AUTHENTICATED_PRINCIPAL_ATTRIBUTE,
-                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, CLOCK.instant()));
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            TENANT, PRINCIPAL, authenticatedAt, assurance));
         }
         doAnswer(invocation -> {
             status.set(invocation.getArgument(0));
@@ -1975,6 +2201,17 @@ class MediaHttpDeclaredRouteParityTest {
     private static String oidcPrincipalId() {
         return com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
                 OidcTestSupport.ISSUER, PRINCIPAL);
+    }
+
+    private static final class RecordingPolicyAuditSink
+            implements PolicyAuditSink, MediaPolicyAuditSinkHealth, AutoCloseable {
+        private final List<PolicyDecisionRecord> decisions = new java.util.concurrent.CopyOnWriteArrayList<>();
+        @Override public java.util.concurrent.CompletionStage<Void> record(PolicyDecisionRecord decision) {
+            decisions.add(decision);
+            return CompletableFuture.completedFuture(null);
+        }
+        @Override public boolean auditReady() { return true; }
+        @Override public void close() { }
     }
 
     private record ExchangeResult(Integer status, String body, Headers responseHeaders) { }

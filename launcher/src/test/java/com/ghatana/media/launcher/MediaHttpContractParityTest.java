@@ -302,7 +302,20 @@ class MediaHttpContractParityTest {
                 .as("consent revoke returns its exact durable owner result")
                 .isTrue();
         assertThat(consentRevoke.path("requestBody").path("required").asBoolean()).isFalse();
-        assertThat(consentRevoke.path("parameters").toString()).contains("If-Match", "Idempotency-Key");
+        boolean hasIfMatchHeader = false;
+        boolean hasIdempotencyKeyHeader = false;
+        for (JsonNode parameter : consentRevoke.path("parameters")) {
+            String parameterName = parameter.path("name").asText();
+            if (parameterName.isBlank() && parameter.hasNonNull("$ref")) {
+                String reference = parameter.path("$ref").asText();
+                if (reference.startsWith("#/")) parameterName = openApi.at(reference.substring(1)).path("name").asText();
+            }
+            hasIfMatchHeader |= "If-Match".equals(parameterName);
+            hasIdempotencyKeyHeader |= "Idempotency-Key".equals(parameterName);
+        }
+        assertThat(hasIfMatchHeader && hasIdempotencyKeyHeader)
+                .as("consent revoke declares both exact-version and replay-identity headers")
+                .isTrue();
         boolean hasConsentRevokeQuery = false;
         for (JsonNode parameter : consentRevoke.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {

@@ -73,6 +73,28 @@ TEST_SELECTORS = {
     "job-recovery": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
     "j18-canonical": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
     "dubbing-stale-alignment": "com.ghatana.media.production.dubbing.DubbingOrchestratorTest",
+    "http-contract-parity": "com.ghatana.media.launcher.MediaHttpContractParityTest",
+    "http-declared-route-parity": "com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest",
+    "postgres-consent-authority": "com.ghatana.media.provider.aws.PostgresqlMediaConsentAuthorityTest",
+    "storyboard-http": "com.ghatana.media.launcher.MediaDevProjectTimelineHttpTest",
+    "storyboard-planner": "com.ghatana.media.production.timeline.StoryboardPlannerTest",
+    "postgres-storyboard-authority": "com.ghatana.media.provider.aws.PostgresqlStoryboardPlanAuthorityTest",
+    "storyboard-render": "com.ghatana.media.integration.MediaDevStoryboardFaultIT",
+    "timeline-contracts": "com.ghatana.media.runtime.MediaProjectTimelineContractsTest",
+}
+TEST_SELECTOR_MODULES = {
+    "http-contract-parity": "launcher",
+    "http-declared-route-parity": "launcher",
+    "postgres-consent-authority": "providers:aws-postgresql",
+    "storyboard-http": "launcher",
+    "storyboard-planner": "modules:production:timeline",
+    "postgres-storyboard-authority": "providers:aws-postgresql",
+    "storyboard-render": "integration-tests",
+    "timeline-contracts": "runtime-contracts",
+}
+FULL_COMPOSITE_TEST_SELECTORS = {
+    "dubbing-stale-alignment", "postgres-consent-authority", "postgres-storyboard-authority", "storyboard-render",
+    "storyboard-planner",
 }
 TEST_SELECTOR_METHODS = {
     "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
@@ -1989,21 +2011,27 @@ def _is_jdk27(version_text: str) -> bool:
 
 
 def _selector_module(selector: str) -> str:
-    return "modules:production:dubbing" if selector == "dubbing-stale-alignment" else "integration-tests"
+    return TEST_SELECTOR_MODULES.get(
+        selector, "modules:production:dubbing" if selector == "dubbing-stale-alignment" else "integration-tests")
 
 
-def _selector_gradle_command(selector: str) -> list[str]:
+def _selector_gradle_command(selector: str, *, offline: bool = True) -> list[str]:
     if selector not in TEST_SELECTORS:
         raise StackError("test selector is not in the local runner allowlist")
     test_filter = TEST_SELECTORS[selector]
     method = TEST_SELECTOR_METHODS.get(selector)
     if method is not None:
         test_filter = f"{test_filter}.{method}"
-    profile = (["-Pghatana.media.compositeScope=FULL"] if selector == "dubbing-stale-alignment" else
-               ["-Pghatana.media.compositeScope=FOCUSED", "-Pghatana.media.focusedModules=runtime-integration"])
+    if selector in FULL_COMPOSITE_TEST_SELECTORS:
+        profile = ["-Pghatana.media.compositeScope=FULL"]
+    else:
+        focused_module = "launcher" if selector in TEST_SELECTOR_MODULES else "runtime-integration"
+        profile = ["-Pghatana.media.compositeScope=FOCUSED",
+                   f"-Pghatana.media.focusedModules={focused_module}"]
+    offline_args = ["--offline"] if offline else []
     return [
         "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
-        *profile, f":services:media:{_selector_module(selector)}:test", "--tests", test_filter, "--offline",
+        *profile, f":services:media:{_selector_module(selector)}:test", "--tests", test_filter, *offline_args,
     ]
 
 
@@ -2216,22 +2244,23 @@ GRADLE_OPERATIONS = {
 }
 
 
-def run_gradle(operation: str, shared_root: pathlib.Path) -> None:
+def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = True) -> None:
     module, task = GRADLE_OPERATIONS[operation]
     env = _gradle_environment()
     if shared_root.resolve() != (MEDIA_ROOT.parent / "ghatana-shared").resolve():
         raise StackError("managed builds require the Shared checkout used by the Media composite")
+    offline_args = ["--offline"] if offline else []
     with _gradle_lock():
         if operation == "install":
-            _execute_gradle(["./gradlew", ":shared-services:auth-gateway:installDist", "--offline"],
+            _execute_gradle(["./gradlew", ":shared-services:auth-gateway:installDist", *offline_args],
                             shared_root, env)
         _execute_gradle(["./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
                          "-Pghatana.media.compositeScope=FOCUSED",
-                         f"-Pghatana.media.focusedModules={module}", task, "--offline"], MEDIA_ROOT, env)
+                         f"-Pghatana.media.focusedModules={module}", task, *offline_args], MEDIA_ROOT, env)
 
 
-def run_test(selector: str) -> None:
-    gradle = _selector_gradle_command(selector)
+def run_test(selector: str, *, offline: bool = True) -> None:
+    gradle = _selector_gradle_command(selector, offline=offline)
     env = _gradle_environment()
     report = _selector_report_path(selector)
     with _gradle_lock():
@@ -2267,8 +2296,10 @@ def parser() -> argparse.ArgumentParser:
     default_shared = pathlib.Path(os.environ.get("MEDIA_SHARED_ROOT", MEDIA_ROOT.parent / "ghatana-shared"))
     p.add_argument("--shared-root", type=pathlib.Path, default=default_shared)
     sub = p.add_subparsers(dest="command", required=True)
-    managed = sub.add_parser("gradle", help="Run a managed offline build in the composite workspace")
+    managed = sub.add_parser("gradle", help="Run a managed build in the composite workspace (offline by default)")
     managed.add_argument("operation", choices=GRADLE_OPERATIONS)
+    managed.add_argument("--online", action="store_true",
+                         help="allow Gradle to resolve declared dependencies from configured repositories")
     init = sub.add_parser("init", help="create one new, private local target")
     init.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     init.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -2288,10 +2319,12 @@ def parser() -> argparse.ArgumentParser:
     subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     subscriber.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     subscriber.add_argument("--owner-username", required=True)
-    test = sub.add_parser("test", help="run one allowlisted offline integration selector")
+    test = sub.add_parser("test", help="run one allowlisted integration selector (offline by default)")
     test.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     test.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     test.add_argument("selector", choices=sorted(TEST_SELECTORS))
+    test.add_argument("--online", action="store_true",
+                      help="allow Gradle to resolve declared dependencies from configured repositories")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
     down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     down.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -2309,9 +2342,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)
         elif args.command == "test":
-            run_test(args.selector)
+            run_test(args.selector, offline=not args.online)
         elif args.command == "gradle":
-            run_gradle(args.operation, shared_root)
+            run_gradle(args.operation, shared_root, offline=not args.online)
         elif args.command == "up":
             up_target(state, shared_root)
         elif args.command == "owner":

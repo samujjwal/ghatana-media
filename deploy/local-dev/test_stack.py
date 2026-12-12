@@ -1216,6 +1216,83 @@ sys.exit(7)
         self.assertIn("--offline", command)
         self.assertNotIn("-Pghatana.media.compositeScope=FULL", command)
 
+    def test_http_parity_and_postgres_consent_selectors_keep_exact_module_scopes(self):
+        contract = stack._selector_gradle_command("http-contract-parity")
+        self.assertIn("-Pghatana.media.focusedModules=launcher", contract)
+        self.assertIn(":services:media:launcher:test", contract)
+        self.assertEqual("com.ghatana.media.launcher.MediaHttpContractParityTest",
+                         contract[contract.index("--tests") + 1])
+
+        routes = stack._selector_gradle_command("http-declared-route-parity")
+        self.assertEqual("com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest",
+                         routes[routes.index("--tests") + 1])
+
+        postgres = stack._selector_gradle_command("postgres-consent-authority")
+        self.assertIn("-Pghatana.media.compositeScope=FULL", postgres)
+        self.assertIn(":services:media:providers:aws-postgresql:test", postgres)
+        self.assertEqual(
+            "com.ghatana.media.provider.aws.PostgresqlMediaConsentAuthorityTest",
+            postgres[postgres.index("--tests") + 1],
+        )
+
+        storyboard_planner = stack._selector_gradle_command("storyboard-planner")
+        self.assertIn("-Pghatana.media.compositeScope=FULL", storyboard_planner)
+        self.assertIn(":services:media:modules:production:timeline:test", storyboard_planner)
+        self.assertEqual(
+            "com.ghatana.media.production.timeline.StoryboardPlannerTest",
+            storyboard_planner[storyboard_planner.index("--tests") + 1],
+        )
+
+        storyboard_http = stack._selector_gradle_command("storyboard-http")
+        self.assertIn("-Pghatana.media.focusedModules=launcher", storyboard_http)
+        self.assertIn(":services:media:launcher:test", storyboard_http)
+        self.assertEqual(
+            "com.ghatana.media.launcher.MediaDevProjectTimelineHttpTest",
+            storyboard_http[storyboard_http.index("--tests") + 1],
+        )
+
+        storyboard_authority = stack._selector_gradle_command("postgres-storyboard-authority")
+        self.assertIn("-Pghatana.media.compositeScope=FULL", storyboard_authority)
+        self.assertIn(":services:media:providers:aws-postgresql:test", storyboard_authority)
+        self.assertEqual(
+            "com.ghatana.media.provider.aws.PostgresqlStoryboardPlanAuthorityTest",
+            storyboard_authority[storyboard_authority.index("--tests") + 1],
+        )
+
+        timeline_contracts = stack._selector_gradle_command("timeline-contracts")
+        self.assertIn("-Pghatana.media.focusedModules=launcher", timeline_contracts)
+        self.assertIn(":services:media:runtime-contracts:test", timeline_contracts)
+        self.assertEqual(
+            "com.ghatana.media.runtime.MediaProjectTimelineContractsTest",
+            timeline_contracts[timeline_contracts.index("--tests") + 1],
+        )
+
+    def test_online_selector_keeps_the_managed_command_but_omits_offline(self):
+        command = stack._selector_gradle_command("http-contract-parity", offline=False)
+        self.assertIn("./gradlew", command)
+        self.assertIn("--tests", command)
+        self.assertNotIn("--offline", command)
+
+    def test_storyboard_render_selector_targets_the_existing_real_render_fault_suite(self):
+        command = stack._selector_gradle_command("storyboard-render")
+        self.assertIn("-Pghatana.media.compositeScope=FULL", command)
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertEqual(
+            "com.ghatana.media.integration.MediaDevStoryboardFaultIT",
+            command[command.index("--tests") + 1],
+        )
+        self.assertIn("--offline", command)
+
+    def test_online_gradle_operation_uses_existing_lock_and_command(self):
+        shared = stack.MEDIA_ROOT.parent / "ghatana-shared"
+        with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess([], 0)) as execute):
+            stack.run_gradle("help", shared, offline=False)
+        command = execute.call_args.args[0]
+        self.assertIn("./gradlew", command)
+        self.assertNotIn("--offline", command)
+
     def test_workload_delegation_selector_targets_authority_restart_integration(self):
         selector = "workload-delegation"
         test_class = "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT"

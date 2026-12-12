@@ -67,7 +67,7 @@ public interface MediaConsentAdministration extends AutoCloseable {
         public GrantRequest {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
-            requestId = requestId(requestId);
+            requestId = MediaConsentAdministration.requestId(requestId);
             correlationId = optionalCorrelation(correlationId, requestId);
             authorityRef = required(authorityRef, "authorityRef");
             purposes = normalizedRequired(purposes, "purposes");
@@ -122,7 +122,7 @@ public interface MediaConsentAdministration extends AutoCloseable {
         public RevokeRequest {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
-            requestId = requestId(requestId);
+            requestId = MediaConsentAdministration.requestId(requestId);
             correlationId = optionalCorrelation(correlationId, requestId);
             consentId = required(consentId, "consentId");
             if (expectedVersion < 1) throw new IllegalArgumentException("expectedVersion must be positive");
@@ -224,7 +224,7 @@ public interface MediaConsentAdministration extends AutoCloseable {
             boolean replayed) {
         public ConsentMutationResult {
             record = java.util.Objects.requireNonNull(record, "record");
-            requestId = requestId(requestId);
+            requestId = MediaConsentAdministration.requestId(requestId);
             requestFingerprint = required(requestFingerprint, "requestFingerprint");
             receiptRef = required(receiptRef, "receiptRef");
             authorityRef = required(authorityRef, "authorityRef");
