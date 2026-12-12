@@ -1,6 +1,6 @@
 # Ghatana Media — Feature-Complete Development Execution
 
-**Purpose:** finish all original 102 core tasks including 30 journeys, as usable installed features. Formal assurance, PDP/gtool closure and production/release qualification are separate unless consumed by the original functional acceptance. Reviewed source: `ac1606a04bccc73792fd490341e3615f93f68688`. Actual [register](remaining-work.json): **48 VERIFIED / 54 OPEN / 1 optional deferred**, 30 open engineering and 24 open journeys. No promotion by this review. The [previous plan at the reviewed commit](https://github.com/samujjwal/ghatana-media/blob/ac1606a04bccc73792fd490341e3615f93f68688/docs/development/FEATURE-COMPLETE-EXECUTION.md) preserves the prior dispositions. Do not restart finished slices.
+**Purpose:** finish all original 102 core tasks including 30 journeys, as usable installed features. Formal assurance, PDP/gtool closure and production/release qualification are separate unless consumed by the original functional acceptance. Actual [register](remaining-work.json): **52 VERIFIED / 50 OPEN / 1 optional deferred**, 26 open engineering and 24 open journeys. The 54-row allocation below is the recovery baseline at `ac1606a04`; render, quality, review and delivery engineering are now verified. Reuse managed Gradle configuration, installation, J18 and dubbing results. The recovered DEV target is ready for owner sign-in; the packaged disposable command still requires its separate root-managed allowlist.
 
 ## Current execution — convert existing engineering into closures (2026-12-11)
 

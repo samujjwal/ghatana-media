@@ -1,6 +1,6 @@
 # Ghatana Media — remaining feature implementation and owner decisions
 
-**Current readback (2026-12-11):** [The structured register](remaining-work.json) records **49 VERIFIED / 53 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 29 engineering tasks and 24 real journeys. The versioned review engine meets its original functional acceptance; J21 still needs an assigned human reviewer and a genuine decision. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
+**Current readback (2026-12-11):** [The structured register](remaining-work.json) records **52 VERIFIED / 50 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 26 engineering tasks and 24 real journeys. Multitrack render, quality optimization, versioned review and delivery acknowledgment meet their original engineering criteria. J18/J19/J21/J22 still require genuine owner, reviewer or recipient actions. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
 
 > **Progress routing:** `remaining-work.json` is the live task/status authority. Read the selected task row; its `progress` is the current delta and next blocker, while `verificationEvidence` holds reusable test results. The dated implementation notes below are historical context and do not trigger repeat audits or tests without a material input change.
 
