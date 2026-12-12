@@ -493,9 +493,10 @@ class MediaDevIssuerHeadlessRestartIT {
                         "media.operation.project-timeline.write.v1",
                         "media.operation.artifact.derive.v1"))) {
             String principal = auth.principal();
-            String token = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+            List<String> renderPermissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
                     "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:create",
-                    "media:project:dev:read", "media:project:dev:write", "media:artifact:derive"));
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:derive");
+            String token = auth.token(renderPermissions);
             try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -720,6 +721,7 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
 
+            token = auth.token(renderPermissions);
             validProject = attachRecorderProject(port, tenant, token, run, "approved", validProject, sources);
             j18Project = attachJ18Project(port, tenant, principal, token, run, j18Project, j18Sources, work);
             deniedProject = attachRecorderProject(port, tenant, token, run, "unattested", deniedProject,
@@ -1058,6 +1060,7 @@ class MediaDevIssuerHeadlessRestartIT {
                     environment, run, "seed", j19SourceUseRules);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            token = auth.token(renderPermissions);
             MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, projectWorkspaceId);
 
             Map<String, Object> sourceIn = Map.of("ticks", "0", "rateNumerator", "25", "rateDenominator", "1",
@@ -1310,6 +1313,9 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            // Real encoding and crash recovery can outlast the 300-second test bearer.
+            // Reauthenticate the same subject without changing request or job identity.
+            token = auth.token(renderPermissions);
             JsonNode publishedAfterRestart = awaitCanonicalPublished(port, tenant, token, jobId);
             assertThat(publishedAfterRestart.path("job").path("result"))
                     .isEqualTo(publishedBeforeRestart.path("job").path("result"));
@@ -1684,6 +1690,7 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
                             + "AND attempt_number=1 AND state='OUTCOME_UNKNOWN'", tenant, uploadAckGateJobId))
                     .isEqualTo(1L);
+            token = auth.token(renderPermissions);
             HttpResponse<String> uploadAckGateReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
                     uploadAckGateRequestJson, "application/json", null);
             assertThat(uploadAckGateReplay.statusCode()).as(uploadAckGateReplay.body()).isEqualTo(202);
@@ -1857,6 +1864,7 @@ class MediaDevIssuerHeadlessRestartIT {
 
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            token = auth.token(renderPermissions);
             HttpResponse<String> unknownResponse = send(port, tenant, token, "GET",
                     "/api/v2/jobs/" + crashJobId, "", "application/json", null);
             assertThat(unknownResponse.statusCode()).as(unknownResponse.body()).isEqualTo(200);
@@ -2004,6 +2012,7 @@ class MediaDevIssuerHeadlessRestartIT {
 
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            token = auth.token(renderPermissions);
             HttpResponse<String> noEffectRead = send(port, tenant, token, "GET",
                     "/api/v2/jobs/" + preDispatchJobId, "", "application/json", null);
             assertThat(noEffectRead.statusCode()).as(noEffectRead.body()).isEqualTo(200);

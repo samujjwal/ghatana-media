@@ -2171,10 +2171,39 @@ def _gradle_environment() -> dict[str, str]:
     return env
 
 
-def _execute_gradle(command, cwd, env, *, capture=False):
-    with _build_processes():
-        return _run([*command, "--no-daemon"], cwd=cwd, env=env, timeout=7200,
-                    capture=capture, check=not capture)
+def _execute_gradle(command, cwd, env, *, capture=False, timeout=7200):
+    args = [*command, "--no-daemon"]
+
+    def expired(signum, frame):
+        raise StackError("managed Gradle execution timed out")
+
+    # Keep the supervisor free to reap adopted children while Gradle is
+    # running. Crash tests wait for orphaned encoder PIDs to disappear before
+    # continuing, so waiting only for the wrapper here would deadlock them.
+    with tempfile.TemporaryFile() if capture else contextlib.nullcontext() as log:
+        with _build_processes():
+            try:
+                process = subprocess.Popen(args, cwd=cwd, env=env, stdout=log, stderr=log)
+            except OSError as exc:
+                raise StackError("Gradle wrapper unavailable") from exc
+            previous = signal.signal(signal.SIGALRM, expired)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, timeout)
+                while process.returncode is None:
+                    pid, status = os.waitpid(-1, 0)
+                    if pid == process.pid:
+                        process.returncode = os.waitstatus_to_exitcode(status)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+                if process.returncode is None:
+                    process.kill()
+                    process.wait()
+        if not capture and process.returncode:
+            raise StackError(f"Gradle failed with exit {process.returncode}")
+        if log is not None:
+            log.seek(0)
+        return subprocess.CompletedProcess(args, process.returncode, log.read() if log else b"", b"")
 
 
 GRADLE_OPERATIONS = {

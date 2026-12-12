@@ -1083,10 +1083,8 @@ class LocalStackTest(unittest.TestCase):
                 f'name="{stack.TEST_SELECTOR_METHODS[selector]}()" /></testsuite>'
             )
 
-            def run(command, **kwargs):
-                if command[-1:] == ["-version"]:
-                    return subprocess.CompletedProcess(command, 0, b"", b'openjdk version "27.0.1"')
-                self.assertIn("--no-daemon", command)
+            def run(command, *args, **kwargs):
+                self.assertTrue(active["locked"])
                 report.write_text(xml)
                 # The mock completes within one filesystem clock tick.
                 now = time.time_ns()
@@ -1098,7 +1096,8 @@ class LocalStackTest(unittest.TestCase):
                 mock.patch.object(stack, "_gradle_lock", side_effect=lock),
                 mock.patch.object(stack, "_capture_junit_result", side_effect=capture),
                 mock.patch.object(stack, "_validate_junit_result", side_effect=validate),
-                mock.patch.object(stack, "_run", side_effect=run),
+                mock.patch.object(stack, "_gradle_environment", return_value={}),
+                mock.patch.object(stack, "_execute_gradle", side_effect=run),
             ):
                 stack.run_test(selector)
         self.assertFalse(active["locked"])
@@ -1178,7 +1177,7 @@ class LocalStackTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "managed Linux worker")
     def test_gradle_timeout_drains_detached_result_writer_before_returning(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # A detached writer outlives its wrapper even after subprocess.run
+            # A detached writer outlives its wrapper even after the supervisor
             # kills the wrapper on timeout. It must finish before we return.
             writer = ("import pathlib,time; time.sleep(0.6); "
                       "pathlib.Path('result').write_text('final')")
@@ -1186,10 +1185,29 @@ class LocalStackTest(unittest.TestCase):
                        f"subprocess.Popen([sys.executable,'-c',{writer!r}],start_new_session=True); "
                        "time.sleep(30)")
             with self.assertRaisesRegex(stack.StackError, "timed out"):
-                with stack._build_processes():
-                    stack._run([sys.executable, "-c", wrapper], cwd=pathlib.Path(tmp),
-                               timeout=0.3, capture=False)
+                stack._execute_gradle([sys.executable, "-c", wrapper], pathlib.Path(tmp),
+                                      os.environ, timeout=0.3)
             self.assertEqual("final", (pathlib.Path(tmp) / "result").read_text())
+
+    @unittest.skipUnless(sys.platform == "linux", "managed Linux worker")
+    def test_gradle_reaps_orphan_while_wrapper_is_waiting_for_its_exit(self):
+        wrapper = """
+import os, sys, subprocess, time
+pid = int(subprocess.check_output([sys.executable, '-c',
+    'import os; pid=os.fork(); os._exit(0) if not pid else print(pid)']))
+while True:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    time.sleep(.02)
+print(sys.argv[-1])
+sys.exit(7)
+"""
+        result = stack._execute_gradle([sys.executable, "-c", wrapper], stack.MEDIA_ROOT,
+                                       os.environ, capture=True, timeout=5)
+        self.assertEqual(7, result.returncode)
+        self.assertEqual(b"--no-daemon", result.stdout.strip())
 
     def test_selector_runner_uses_the_focused_runtime_integration_closure(self):
         command = stack._selector_gradle_command("j13")
