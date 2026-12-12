@@ -4,8 +4,24 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createVerifiedStudioCanonicalClient } from "../src/verified-canonical-client";
 import { JobListLookup } from "../src/job-list-lookup";
+import { JobStatusLookup } from "../src/job-status-lookup";
+import type { MediaActionPort, MediaContextPort, MediaDataPort } from "@audio-video/ui/ports";
 
 afterEach(cleanup);
+
+const jobStatusData: MediaDataPort = {
+  currentProjection: {
+    title: "Check job outcome",
+    description: "Read the current owner status for one exact job.",
+    steps: [{ id: "observe", title: "Observe status", description: "Read the same job.", state: "current" }],
+    currentStepId: "observe",
+  },
+  operationObservation: { state: "READY", progress: { kind: "none" } },
+};
+const jobStatusContext: MediaContextPort = { locale: "en-US" };
+const jobStatusActionPort: MediaActionPort = {
+  invoke: async () => ({ status: "unavailable", reason: "No job mutation is exposed." }),
+};
 
 describe("Media Studio authenticated job-list read", () => {
   it("politely announces a pending snapshot read until the request settles", async () => {
@@ -15,7 +31,7 @@ describe("Media Studio authenticated job-list read", () => {
     const client = createVerifiedStudioCanonicalClient("https://media.test", "verified-bearer", {
       tenantId: "tenant-a", principalId: "principal-a",
     }, fetchImpl);
-    render(<JobListLookup readClient={client} />);
+    render(<JobListLookup readClient={client} onInspectJob={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
 
@@ -39,7 +55,7 @@ describe("Media Studio authenticated job-list read", () => {
     const client = createVerifiedStudioCanonicalClient("https://media.test", "verified-bearer", {
       tenantId: "tenant-a", principalId: "principal-a",
     }, fetchImpl);
-    render(<JobListLookup readClient={client} />);
+    render(<JobListLookup readClient={client} onInspectJob={vi.fn()} />);
 
     expect(fetchImpl).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
@@ -68,7 +84,7 @@ describe("Media Studio authenticated job-list read", () => {
     const client = createVerifiedStudioCanonicalClient("https://media.test", "verified-bearer", {
       tenantId: "tenant-a", principalId: "principal-a",
     }, fetchImpl);
-    render(<JobListLookup readClient={client} />);
+    render(<JobListLookup readClient={client} onInspectJob={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
     expect(await screen.findByText("RUNNING")).toBeTruthy();
@@ -107,23 +123,76 @@ describe("Media Studio authenticated job-list read", () => {
     const clientB = createVerifiedStudioCanonicalClient("https://media.test", "token-b", {
       tenantId: "tenant-b", principalId: "principal-b",
     }, fetchB);
-    const view = render(<JobListLookup readClient={clientA} />);
+    const view = render(<JobListLookup readClient={clientA} onInspectJob={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
     expect(await screen.findByText("job-tenant-a")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
     await waitFor(() => expect(pendingSignal).toBeDefined());
 
-    view.rerender(<JobListLookup readClient={null} />);
+    view.rerender(<JobListLookup readClient={null} onInspectJob={vi.fn()} />);
     expect(pendingSignal?.aborted).toBe(true);
     expect(screen.queryByText("job-tenant-a")).toBeNull();
     expect(screen.getByText("Sign in and load the host-verified identity before reading jobs. No request was sent."))
       .toBeTruthy();
 
-    view.rerender(<JobListLookup readClient={clientB} />);
+    view.rerender(<JobListLookup readClient={clientB} onInspectJob={vi.fn()} />);
     expect(screen.queryByText("job-tenant-a")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
     expect(await screen.findByText("job-tenant-b")).toBeTruthy();
     expect(screen.queryByText("job-tenant-a")).toBeNull();
+  });
+
+  it("opens the exact observed job in status lookup without reading until requested", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/v1/jobs" && url.search === "?limit=50") {
+        return new Response(JSON.stringify({
+          jobs: [{ jobId: "job-7", requestId: "request-7", tenantId: "tenant-a", principalId: "principal-a",
+            status: "RUNNING", createdAt: "2026-12-09T10:00:00Z", version: 2 }],
+          observedAt: "2026-12-09T10:00:01Z", readVersion: "snapshot-9",
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        jobId: "job-7", requestId: "request-7", tenantId: "tenant-a", principalId: "principal-a",
+        artifactId: "artifact-7", jobType: "TRANSCODE", providerId: "local-ffmpeg-transcode",
+        status: "COMPLETED", createdAt: "2026-12-09T10:00:00Z", startedAt: "2026-12-09T10:00:01Z",
+        completedAt: "2026-12-09T10:00:03Z", result: {}, failureCode: null, version: 3,
+        expectedArtifactVersion: `sha256:${"b".repeat(64)}`, requestFingerprint: `sha256:${"a".repeat(64)}`,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const client = createVerifiedStudioCanonicalClient("https://media.test", "verified-bearer", {
+      tenantId: "tenant-a", principalId: "principal-a",
+    }, fetchImpl);
+    function AuthenticatedJobHost(): React.ReactElement {
+      const [requestedJobId, setRequestedJobId] = React.useState<string | null>(null);
+      return <>
+        <JobListLookup readClient={client} onInspectJob={setRequestedJobId} />
+        <JobStatusLookup key={requestedJobId ?? "manual"} initialJobId={requestedJobId}
+          readClient={client} tenantId="tenant-a" principalId="principal-a"
+          data={jobStatusData} context={jobStatusContext} actionPort={jobStatusActionPort} />
+      </>;
+    }
+    render(<AuthenticatedJobHost />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
+    expect(await screen.findByText("RUNNING")).toBeTruthy();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Check status for job-7" }));
+
+    const lookup = await screen.findByRole("region", { name: "Canonical job status lookup" });
+    expect((screen.getByLabelText("Exact Media job ID") as HTMLInputElement).value).toBe("job-7");
+    expect(document.activeElement).toBe(lookup);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh canonical status" }));
+    expect(await screen.findByText("Terminal status observed: COMPLETED (version 3).", { exact: true })).toBeTruthy();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [jobInput, jobInit] = fetchImpl.mock.calls[1]!;
+    expect(new URL(String(jobInput)).pathname).toBe("/api/v1/jobs/job-7");
+    const headers = new Headers(jobInit?.headers);
+    expect(headers.get("authorization")).toBe("Bearer verified-bearer");
+    expect(headers.get("x-tenant-id")).toBe("tenant-a");
+    expect(headers.get("x-principal-id")).toBe("principal-a");
   });
 });

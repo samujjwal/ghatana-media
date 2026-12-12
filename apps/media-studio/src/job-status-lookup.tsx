@@ -26,6 +26,7 @@ type CancellationState =
   | { readonly state: "failed"; readonly message: string };
 
 interface JobStatusLookupProps {
+  readonly initialJobId?: string | null;
   readonly readClient: JobActionClient | null;
   readonly tenantId: string | null;
   readonly principalId: string | null;
@@ -35,7 +36,7 @@ interface JobStatusLookupProps {
 }
 
 /** Reads one exact job and exposes an explicit, idempotent cancellation request through the authenticated canonical client. */
-export function JobStatusLookup({ readClient, tenantId, principalId, data, context, actionPort }: JobStatusLookupProps): React.ReactElement {
+export function JobStatusLookup({ initialJobId = null, readClient, tenantId, principalId, data, context, actionPort }: JobStatusLookupProps): React.ReactElement {
   const [jobIdDraft, setJobIdDraft] = React.useState("");
   const [selectedJobId, setSelectedJobId] = React.useState<string | null>(null);
   const [cancellation, setCancellation] = React.useState<CancellationState>({ state: "idle" });
@@ -44,6 +45,7 @@ export function JobStatusLookup({ readClient, tenantId, principalId, data, conte
   const currentCaller = React.useRef({ readClient, tenantId, principalId });
   currentCaller.current = { readClient, tenantId, principalId };
   const activeRequest = React.useRef<AbortController | null>(null);
+  const lookupRegionRef = React.useRef<HTMLElement>(null);
   const validJobId = OPAQUE_JOB_ID.test(jobIdDraft);
   const isCurrentCaller = (client: JobActionClient, expectedTenant: string, expectedPrincipal: string): boolean =>
     currentCaller.current.readClient === client
@@ -64,6 +66,16 @@ export function JobStatusLookup({ readClient, tenantId, principalId, data, conte
       activeRequest.current = null;
     };
   }, [readClient, tenantId, principalId]);
+
+  React.useEffect(() => {
+    if (!initialJobId || !OPAQUE_JOB_ID.test(initialJobId)) return;
+    setJobIdDraft(initialJobId);
+    setSelectedJobId(initialJobId);
+  }, [initialJobId]);
+
+  React.useEffect(() => {
+    if (selectedJobId) lookupRegionRef.current?.focus();
+  }, [selectedJobId]);
 
   const prepareCancellation = async (): Promise<void> => {
     const client = readClient;
@@ -176,7 +188,7 @@ export function JobStatusLookup({ readClient, tenantId, principalId, data, conte
     setSelectedJobId(jobIdDraft);
   };
 
-  return <section aria-label="Canonical job status lookup">
+  return <section id="studio-job-status" ref={lookupRegionRef} tabIndex={-1} aria-label="Canonical job status lookup">
     <h2>Check job outcome</h2>
     <p>Read the current owner status for one exact job. Cancellation is a separate, confirmed request and never proves that work stopped.</p>
     <form onSubmit={selectJob}>

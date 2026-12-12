@@ -14,10 +14,11 @@ const JOB_LIST_LIMIT = 50;
 
 interface JobListLookupProps {
   readonly readClient: JobListReadClient | null;
+  readonly onInspectJob: (jobId: string) => void;
 }
 
 /** Reads one bounded, authenticated tenant/principal job snapshot without projecting finality. */
-export function JobListLookup({ readClient }: JobListLookupProps): React.ReactElement {
+export function JobListLookup({ readClient, onInspectJob }: JobListLookupProps): React.ReactElement {
   const [observation, setObservation] = React.useState<JobListState>({ state: "idle" });
   const request = React.useRef<{ readonly client: JobListReadClient; readonly controller: AbortController } | null>(null);
   const currentClient = React.useRef(readClient);
@@ -60,7 +61,7 @@ export function JobListLookup({ readClient }: JobListLookupProps): React.ReactEl
   const visibleObservation: JobListState = observation.state === "idle" || observation.client === readClient
     ? observation : { state: "idle" };
 
-  return <section aria-label="Recent job observations">
+  return <section id="studio-recent-jobs" tabIndex={-1} aria-label="Recent job observations">
     <h2>Recent jobs</h2>
     <p>Read a bounded snapshot of jobs in the signed-in caller scope. Job status alone does not prove provider or output finality.</p>
     <button type="button" onClick={() => { void refresh(); }} disabled={!readClient || visibleObservation.state === "loading"}>
@@ -77,14 +78,17 @@ export function JobListLookup({ readClient }: JobListLookupProps): React.ReactEl
       <p>Snapshot read version: <code>{visibleObservation.value.readVersion}</code></p>
       {visibleObservation.value.jobs.length === 0
         ? <p>No jobs were observed in this snapshot.</p>
-        : <table>
+        : <div className="media-studio-table-scroll" role="region" aria-label="Observed jobs table" tabIndex={0}>
+        <table>
           <caption>Jobs in the observed caller-scoped snapshot</caption>
-          <thead><tr><th scope="col">Job ID</th><th scope="col">Request ID</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Version</th></tr></thead>
+          <thead><tr><th scope="col">Job ID</th><th scope="col">Request ID</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Version</th><th scope="col">Action</th></tr></thead>
           <tbody>{visibleObservation.value.jobs.map((job) => <tr key={job.jobId}>
             <td><code>{job.jobId}</code></td><td><code>{job.requestId}</code></td>
             <td>{job.status}</td><td><time dateTime={job.createdAt}>{job.createdAt}</time></td><td>{job.version}</td>
+            <td><button type="button" aria-label={`Check status for ${job.jobId}`} onClick={() => onInspectJob(job.jobId)}>Check status</button></td>
           </tr>)}</tbody>
-        </table>}
+        </table>
+        </div>}
     </>}
   </section>;
 }

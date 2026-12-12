@@ -202,6 +202,10 @@ async function assertStudioLandmarks(page) {
     "the project flow is a named region inside the host main landmark");
   assert.equal(await page.getByRole("region", { name: "Artifact intake" }).count(), 1,
     "the upload flow is a named region inside the host main landmark");
+  const navigation = page.getByRole("navigation", { name: "Studio workspaces" });
+  assert.equal(await navigation.count(), 1, "the authenticated host exposes one labeled workspace navigation");
+  assert.deepEqual(await navigation.locator("a").allTextContents(), ["Projects", "Import media", "Job status", "Recent jobs"],
+    "navigation covers the currently supported host workspaces");
 }
 
 async function tabToVisibleButton(page, start, target, label) {
@@ -607,6 +611,22 @@ try {
     assert.equal((await reopenedProjectRead).status(), 200);
     assert.equal((await reopenedRevisionRead).status(), 200);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+
+    const workspaceNavigation = contextPage.getByRole("navigation", { name: "Studio workspaces" });
+    const workspaceLinks = ["Projects", "Import media", "Job status", "Recent jobs"]
+      .map((label) => workspaceNavigation.getByRole("link", { name: label, exact: true }));
+    await workspaceLinks[0].focus();
+    for (let index = 1; index < workspaceLinks.length; index += 1) {
+      await contextPage.keyboard.press("Tab");
+      assert.equal(await workspaceLinks[index].evaluate((element) => element === document.activeElement), true,
+        `workspace navigation reaches ${["Projects", "Import media", "Job status", "Recent jobs"][index]} in keyboard order`);
+      assert.equal(await workspaceLinks[index].evaluate((element) => element.matches(":focus-visible")), true,
+        "keyboard focus remains visible on workspace links");
+    }
+    await contextPage.keyboard.press("Enter");
+    await contextPage.waitForFunction(() => window.location.hash === "#studio-recent-jobs");
+    assert.equal(await contextPage.evaluate(() => document.activeElement?.id), "studio-recent-jobs",
+      "keyboard activation moves to the named recent-jobs region");
 
     const recentJobsRegion = contextPage.getByRole("region", { name: "Recent job observations" });
     const refreshRecentJobs = recentJobsRegion.getByRole("button", { name: "Refresh recent jobs", exact: true });

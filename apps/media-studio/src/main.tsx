@@ -11,10 +11,16 @@ import { canOpenObservedDevProject, isCurrentHostContextClient, readProjectForCu
 import { CurrentHostContextGate } from "./current-host-context-gate";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "@audio-video/client/oidc-login";
 import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
-import { MediaStudioProjectWorkspace, type MediaStudioProjectReadbackBinding } from "./project-workspace";
+import type { MediaStudioProjectReadbackBinding } from "./project-workspace";
 import { createVerifiedStudioCanonicalClient } from "./verified-canonical-client";
 import { JobStatusLookup } from "./job-status-lookup";
 import { JobListLookup } from "./job-list-lookup";
+import { MediaStudioWorkspaceNavigation } from "./workspace-navigation";
+
+const MediaStudioProjectWorkspace = React.lazy(async () => {
+  const module = await import("./project-workspace");
+  return { default: module.MediaStudioProjectWorkspace };
+});
 
 type Env = { VITE_MEDIA_OIDC_ISSUER?: string; VITE_MEDIA_OIDC_CLIENT_ID?: string; VITE_MEDIA_OIDC_SCOPE?: string; VITE_MEDIA_HOST_URL?: string };
 const env = (import.meta as ImportMeta & { env: Env }).env;
@@ -65,6 +71,8 @@ function App(): React.ReactElement {
   const [completedArtifact, setCompletedArtifact] = React.useState<CanonicalMediaArtifactObservation | null>(null);
   const [completedUpload, setCompletedUpload] = React.useState<{ readonly uploadId: string; readonly artifact: CanonicalMediaArtifactObservation } | null>(null);
   const [exactVersionRead, setExactVersionRead] = React.useState<ExactVersionReadState>({ state: "idle" });
+  const [jobLookupRequest, setJobLookupRequest] = React.useState<{ readonly jobId: string; readonly sequence: number } | null>(null);
+  const jobLookupSequence = React.useRef(0);
   const [contextClient, setContextClient] = React.useState<MediaDevProjectTimelineClient | null>(null);
   const exactVersionReadController = React.useRef<AbortController | undefined>(undefined);
   const workspaceRequestEpoch = React.useRef(0);
@@ -330,6 +338,8 @@ function App(): React.ReactElement {
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
       <button onClick={() => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; setWorkspaceSelectionPending(false); clearExactVersionRead(); setToken(null); setExpiresAt(null); setContextClient(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
       <CurrentHostContextGate currentClient={client} contextClient={contextClient}>
+      <MediaStudioWorkspaceNavigation artifactVersionAvailable={completedUpload !== null} />
+      <section id="studio-projects" className="media-studio-workspace" aria-label="Projects and timeline" tabIndex={-1}>
       <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button type="button" onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim() || access === "loading" || workspaceSelectionPending} aria-busy={workspaceSelectionPending}>{workspaceSelectionPending ? "Confirming workspace…" : "Confirm workspace"}</button></section>
       <FirstUseProjectScreen data={projectWorkflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
         landmark="section" landmarkLabel="Project workspace" />
@@ -337,21 +347,29 @@ function App(): React.ReactElement {
       {selectedWorkspaceId && selectedWorkspaceId !== context?.selectedAuthorizedWorkspaceId && <p role="status">Project readback is unavailable because the confirmed workspace differs from the DEV context.</p>}
       {projectMessage && <p role="status">{projectMessage}</p>}
       {selected && revision && projectReadbackBinding && client && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
-        && <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
-          projectReadbackBinding={projectReadbackBinding}
-          principalId={context?.principalId ?? null} project={selected.project} revision={revision}
-          onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />}
+        && <React.Suspense fallback={<p role="status" aria-live="polite">Loading the selected project timeline…</p>}>
+          <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
+            projectReadbackBinding={projectReadbackBinding}
+            principalId={context?.principalId ?? null} project={selected.project} revision={revision}
+            onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />
+        </React.Suspense>}
+      </section>
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
+      <section id="studio-artifact-intake" className="media-studio-workspace" aria-label="Import media" tabIndex={-1}>
       <ArtifactIntakeScreen data={intakeWorkflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability}
         landmark="section" landmarkLabel="Artifact intake"
         onArtifactCompleted={(artifact) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }}
         onUploadCompleted={(artifact, uploadId) => { if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch) return; clearExactVersionRead(); setCompletedUpload({ artifact, uploadId }); }}
         onUploadStateChange={onUploadStateChange} />
-      <JobStatusLookup readClient={canonicalClient} tenantId={context?.tenantId ?? null}
+      </section>
+      <JobStatusLookup key={jobLookupRequest?.sequence ?? 0} initialJobId={jobLookupRequest?.jobId ?? null}
+        readClient={canonicalClient} tenantId={context?.tenantId ?? null}
         principalId={context?.principalId ?? null} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
-      <JobListLookup readClient={canonicalClient} />
+      <JobListLookup readClient={canonicalClient} onInspectJob={(jobId) => {
+        setJobLookupRequest({ jobId, sequence: ++jobLookupSequence.current });
+      }} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
-      {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section aria-label="Exact artifact version inspection">
+      {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section id="studio-exact-artifact-version" tabIndex={-1} aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>
           <p>Metadata is read for the exact owner-issued version of this completed upload. This read does not establish availability, rights, consent, or processing permission.</p>
           {context?.capabilities.artifactUpload && context.capabilities.artifactRead
