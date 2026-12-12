@@ -5,6 +5,7 @@ import { FirstUseProjectScreen, type FirstUseProjectScreenProps } from "./FirstU
 import { JobRecoveryScreen, type JobRecoveryScreenProps } from "./JobRecoveryScreen";
 import { TranscriptCaptionScreen, type TranscriptCaptionScreenProps } from "./TranscriptCaptionScreen";
 import { DevProjectTimelineWorkspaceScreen, type DevProjectTimelineWorkspaceScreenProps } from "./DevProjectTimelineWorkspaceScreen";
+import { RecentJobsScreen, type RecentJobsScreenProps } from "./RecentJobsScreen";
 import { MediaContractScreen, type MediaContractScreenProps } from "./MediaContractScreen";
 import { MEDIA_SCREEN_COMPONENTS, type MediaContractScreenId } from "./MediaContractScreen";
 
@@ -22,6 +23,7 @@ export const MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS = Object.freeze({
   "transcript-caption": Object.freeze({ renderer: "IMPLEMENTED", productRoute: "NOT_ADMITTED" }),
   "contract-screen": Object.freeze({ renderer: "DEFINITION_ONLY_PREVIEW", productRoute: "NOT_ADMITTED" }),
   "dev-project-timeline": Object.freeze({ renderer: "DEV_ONLY_DEVELOPMENT_SCREEN", productRoute: "NOT_ADMITTED" }),
+  "recent-jobs": Object.freeze({ renderer: "IMPLEMENTED", productRoute: "NOT_ADMITTED" }),
 } as const);
 
 export type MediaScreenRealizationStatus = "LIVE_IMPLEMENTED" | "LOCAL_SIMULATION" | "CONTRACT_PREVIEW" | "NOT_ADMITTED";
@@ -63,7 +65,8 @@ export type MediaProductRendererProps =
   | ({ readonly kind: "job-recovery" } & JobRecoveryScreenProps)
   | ({ readonly kind: "transcript-caption" } & TranscriptCaptionScreenProps)
   | ({ readonly kind: "contract-screen" } & MediaContractScreenProps)
-  | ({ readonly kind: "dev-project-timeline" } & DevProjectTimelineWorkspaceScreenProps);
+  | ({ readonly kind: "dev-project-timeline" } & DevProjectTimelineWorkspaceScreenProps)
+  | ({ readonly kind: "recent-jobs" } & RecentJobsScreenProps);
 
 export function MediaProductRenderer(props: MediaProductRendererProps): React.ReactElement {
   switch (props.kind) {
@@ -94,6 +97,10 @@ export function MediaProductRenderer(props: MediaProductRendererProps): React.Re
     case "dev-project-timeline": {
       const { kind: _kind, ...screenProps } = props;
       return <DevProjectTimelineWorkspaceScreen {...screenProps} />;
+    }
+    case "recent-jobs": {
+      const { kind: _kind, ...screenProps } = props;
+      return <RecentJobsScreen {...screenProps} />;
     }
     default: {
       const unreachable: never = props;

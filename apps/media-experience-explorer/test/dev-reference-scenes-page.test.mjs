@@ -53,7 +53,8 @@ test("the reference scenes page is DEV_ONLY, memory-token only, same-origin and 
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /MODEL_UNAVAILABLE/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /oidc-login/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(html, /src="\/src\/dev-reference-scenes\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");
@@ -63,6 +64,7 @@ test("the reference scenes page is DEV_ONLY, memory-token only, same-origin and 
   }
   assert.ok(!/style=\{/u.test(panel), "no inline style props (strict CSP)");
   assert.match(entry, /window\.location\.origin/u);
+  assert.match(entry, /configureDevOidcConnection/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);
   assert.match(adapter, /OUTCOME_UNKNOWN/u);

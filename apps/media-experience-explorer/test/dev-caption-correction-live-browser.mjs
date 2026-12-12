@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 /**
  * Real Chromium drives the caption correction page against a REAL launcher (PostgreSQL + S3, real Whisper output
@@ -70,7 +71,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
     probe.close((error) => error ? rejectPort(error) : resolvePort(port));
   });
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_CAPTION_BROWSER_TOKEN;
 delete viteEnvironment.MEDIA_DEV_CAPTION_BROWSER_REVIEWER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort), "--strictPort"], {
@@ -93,6 +94,8 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  const oidcTokens = new WeakMap();
+  await installTestOidc(page, vitePort, () => oidcTokens.get(page) ?? token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -109,9 +112,9 @@ try {
   });
 
   async function connect(target, bearer) {
+    oidcTokens.set(target, bearer);
     await target.goto(`${baseUrl}/dev-caption-correction.html`);
-    await target.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-    await target.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(target);
     await target.waitForFunction(() => {
       const status = document.querySelector("#connection-status")?.textContent ?? "";
       return status !== "Not connected." && !status.startsWith("Validating");
@@ -128,7 +131,7 @@ try {
   const savePosts = () => apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/captions/corrections");
 
   await connect(page, token);
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+  assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
 
   // ---- 1. Open the real machine caption (Whisper output); the review lane says it is not accepted ----
   await openCaption(page, machineId);
@@ -229,6 +232,7 @@ try {
 
   const reviewerContext = await browser.newContext();
   const reviewerPage = await reviewerContext.newPage();
+  await installTestOidc(reviewerPage, vitePort, () => oidcTokens.get(reviewerPage) ?? reviewerToken);
   const reviewerErrors = [];
   reviewerPage.on("pageerror", (error) => reviewerErrors.push(error.message));
   reviewerPage.on("console", (message) => { if (message.type() === "error") reviewerErrors.push(message.text()); });

@@ -14,8 +14,9 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Place video, audio, graphic and caption clips on a project timeline you own and render one H.264 and AAC MP4 with FFmpeg. Every source needs its own rights statement. Unreviewed output with no quality, delivery or approval claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Requests stay on this page origin and use the configured loopback proxy. Sign in through the configured identity provider; access tokens stay in memory only.</p>
+        <div class="connection-actions"><button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></div>
+        <p id="oidc-help" hidden>The host verifies the signed-in identity and current permissions on every request. No token is entered or stored by this page.</p>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="composite-root"></div>

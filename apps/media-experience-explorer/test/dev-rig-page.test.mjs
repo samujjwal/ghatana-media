@@ -42,14 +42,15 @@ test("rig routes are allow-listed with exact methods and canonical spellings", (
   assert.equal(calledNext, true);
 });
 
-test("the rig page is DEV_ONLY, memory-token only and same-origin", async () => {
+test("the rig page uses configured PKCE, memory-only session state, and same-origin requests", async () => {
   const [html, source, adapter, css] = await Promise.all([
     read("dev-rig.html"), read("src/dev-rig.tsx"), read("src/dev-rig-client.ts"), read("src/dev-rig.css"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /Local development only/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /oidc-login/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(html, /src="\/src\/dev-rig\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");
@@ -58,6 +59,7 @@ test("the rig page is DEV_ONLY, memory-token only and same-origin", async () => 
     assert.ok(!source.includes(forbidden) && !adapter.includes(forbidden), `${forbidden} must not persist the token`);
   }
   assert.match(source, /window\.location\.origin/u);
+  assert.match(source, /configureDevOidcConnection/u);
   assert.match(source, /RigPanel/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);

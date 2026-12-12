@@ -1604,6 +1604,7 @@ typedHttpCanonicalAdapterAssessments:
       requestSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentGrantRequest
       requestFields:
         [
+          requestId,
           purposes,
           allowedRegions,
           externalProcessingAllowed,
@@ -1629,7 +1630,7 @@ typedHttpCanonicalAdapterAssessments:
       disposition: ADAPTER_REQUIRED
       missingSemantics:
         [
-          canonical-requestId-required-for-owner-idempotency-but-absent-from-http-grant-request,
+          legacy-v1-grant-requestId-is-optional-and-missing-id-rejects-before-effect,
           authority-issued-subject-and-principal-binding,
           exact-purpose-and-region-validity-scope,
           current-authority-receipt,
@@ -1643,25 +1644,24 @@ typedHttpCanonicalAdapterAssessments:
     - identity: listMediaConsents
       sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents/get
       requestFields: [ tenant-header, principal-header, limit ]
-      responseFields: [ "consents[]" ]
+      responseFields: [ "consents[]", "records[]", count, observedAt, readVersion ]
       canonicalOperationRef: media.operation.consent-record-list.v1
       disposition: ADAPTER_REQUIRED
       missingSemantics:
         [
-          subject-or-consent-selection,
-          purpose-and-region-scope,
-          exact-version-selection,
-          scoped-empty-result-versus-unauthorized-or-unavailable,
-          observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-list-response
+          canonical-result-envelope-authorityRef-is-not-present-in-consent-read-responses
         ]
       boundary: a collection read is not equivalent to inspecting one permitted-use
         decision; do not infer consent from an empty or partial collection
     - identity: getMediaConsent
       sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/get
       pathFields: [ consentId ]
-      responseSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRecord
+      responseSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentObservation
       responseFields:
         [
+          record,
+          observedAt,
+          readVersion,
           tenantId,
           consentId,
           principalId,
@@ -1678,18 +1678,16 @@ typedHttpCanonicalAdapterAssessments:
       disposition: ADAPTER_REQUIRED
       missingSemantics:
         [
-          host-attested-tenant-and-principal,
-          exact-consent-version,
-          requested-purpose-and-region-evaluation,
-          scope-safe-absence,
-          observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-record-response
+          canonical-result-envelope-authorityRef-is-not-present-in-consent-read-responses
         ]
       boundary: consent record retrieval does not itself evaluate whether a protected
         effect is currently permitted
     - identity: revokeMediaConsent
       sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/delete
+      requestSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRevokeRequest
+      requestFields: [ requestId ]
       pathFields: [ consentId ]
-      responseSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRecord
+      responseSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentMutationResponse
       responseFields:
         [
           tenantId,
@@ -1702,29 +1700,25 @@ typedHttpCanonicalAdapterAssessments:
           grantedAt,
           expiresAt,
           revokedAt,
-          version
-        ]
-      canonicalOperationRef: media.operation.action.revoke-authorized-consent
-      disposition: ADAPTER_REQUIRED
-      missingRequestSemantics:
-        [
+          version,
+          outcome,
           requestId,
-          exactTargetRef,
-          currentAuthorityDecision,
-          explicitConfirmation,
-          declaredScopeRef,
-          purposeRef,
-          validityScope,
-          authorityDecisionRef
+          consentRef,
+          authorityRef,
+          observedAt
         ]
-      missingResultSemantics:
-        [
-          authority-receipt,
-          prior-effect-disposition,
-          unknown-outcome-reconciliation
-        ]
-      boundary: DELETE plus a returned record cannot substitute for the canonical
-        explicit scope and current-authority guard
+      responseHeaders: [ X-Media-Consent-Receipt, Idempotency-Replayed ]
+      canonicalOperationRef: media.operation.consent-record-revoke.v1
+      disposition: ADAPTER_REQUIRED
+      missingRequestSemantics: []
+      missingResultSemantics: []
+      boundary: >-
+        The v1 DELETE maps to authenticated whole-record consent administration:
+        exact path id, strong If-Match version, request identity from the body or
+        Idempotency-Key, trusted host tenant/principal, current policy decision, and
+        durable receipt. Whole-record revoke does not recall dispatched work, erase
+        data, or establish current permitted use. Transport/runtime admission remains
+        NOT_ADMITTED pending independent acceptance.
     - identity: submitMediaJob
       sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1jobs/post
       requestSchemaRef: contracts/openapi/media.yaml#/components/schemas/ProcessingJobRequest
@@ -4422,14 +4416,14 @@ typedHttpOperationContracts:
       - status: "201"
         responseRef: null
         schemaRefs:
-          - "#/components/schemas/ConsentRecord"
+          - "#/components/schemas/ConsentMutationResponse"
         schemas:
           - mediaType: application/json
             schema:
-              $ref: "#/components/schemas/ConsentRecord"
+              $ref: "#/components/schemas/ConsentMutationResponse"
         mediaTypes:
           - application/json
-        requiredHeaders: []
+        requiredHeaders: [X-Media-Consent-Receipt, Idempotency-Replayed]
       - status: "400"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4473,8 +4467,8 @@ typedHttpOperationContracts:
         - $ref: "#/components/parameters/TenantHeader"
         - $ref: "#/components/parameters/PrincipalHeader"
     idempotencyContract:
-      required: false
-      reason: No client idempotency key or durable grant replay receipt is defined; grant retries can create a new consent record and must not be automatic.
+      required: true
+      reason: A body requestId and durable owner receipt bind replay to the exact authenticated grant scope; missing requestId rejects before effect.
   - identity: listMediaConsents
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents/get
     method: GET
@@ -4497,11 +4491,22 @@ typedHttpOperationContracts:
               type: object
               required:
                 - consents
+                - records
+                - count
+                - observedAt
+                - readVersion
               properties:
                 consents:
                   type: array
                   items:
                     $ref: "#/components/schemas/ConsentRecord"
+                records:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/ConsentRecord"
+                count: { type: integer, minimum: 0 }
+                observedAt: { type: string, format: date-time }
+                readVersion: { type: string, minLength: 1, maxLength: 256 }
         mediaTypes:
           - application/json
         requiredHeaders: []
@@ -4554,14 +4559,14 @@ typedHttpOperationContracts:
       - status: "200"
         responseRef: null
         schemaRefs:
-          - "#/components/schemas/ConsentRecord"
+          - "#/components/schemas/ConsentObservation"
         schemas:
           - mediaType: application/json
             schema:
-              $ref: "#/components/schemas/ConsentRecord"
+              $ref: "#/components/schemas/ConsentObservation"
         mediaTypes:
           - application/json
-        requiredHeaders: []
+        requiredHeaders: [ETag]
       - status: "400"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4605,20 +4610,22 @@ typedHttpOperationContracts:
     canonicalOperationRef: media.operation.consent
     bindingBasis: source operation is a consent candidate; this family-level
       relation does not establish exact leaf parity
-    requestSchemaRefs: []
-    requestMediaTypes: []
+    requestSchemaRefs:
+      - "#/components/schemas/ConsentRevokeRequest"
+    requestMediaTypes:
+      - application/json
     responseContracts:
       - status: "200"
         responseRef: null
         schemaRefs:
-          - "#/components/schemas/ConsentRecord"
+          - "#/components/schemas/ConsentMutationResponse"
         schemas:
           - mediaType: application/json
             schema:
-              $ref: "#/components/schemas/ConsentRecord"
+              $ref: "#/components/schemas/ConsentMutationResponse"
         mediaTypes:
           - application/json
-        requiredHeaders: []
+        requiredHeaders: [X-Media-Consent-Receipt, Idempotency-Replayed]
       - status: "400"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4644,18 +4651,28 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
     security: *a1
-    requestSchemas: []
+    requestSchemas:
+      - mediaType: application/json
+        schema:
+          $ref: "#/components/schemas/ConsentRevokeRequest"
     parameterContracts:
       pathLevel: []
       operationLevel:
         - $ref: "#/components/parameters/TenantHeader"
         - $ref: "#/components/parameters/PrincipalHeader"
         - $ref: "#/components/parameters/ConsentId"
-        - $ref: "#/components/parameters/CorrelationHeader"
+        - $ref: "#/components/parameters/IfMatchHeader"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 255 }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 255 }
     idempotencyContract:
-      required: false
-      reason: No replay-safe idempotency guarantee is declared; clients must not
-        automatically retry this mutation.
+      required: true
+      reason: Body requestId or Idempotency-Key plus strong If-Match and the durable receipt bind replay to one exact revoke; a divergent repeat conflicts.
   - identity: beginMediaUpload
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1artifacts~1uploads/post
     method: POST

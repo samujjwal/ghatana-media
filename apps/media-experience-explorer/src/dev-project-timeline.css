@@ -29,7 +29,6 @@ fieldset label { display: inline-flex; align-items: center; gap: 7px; margin: 0;
 fieldset input[type="radio"] { flex: 0 0 auto; width: 18px; min-height: 18px; margin: 0; padding: 0; border: 0; accent-color: Highlight; }
 fieldset > p { margin: 0; color: CanvasText; font-size: 13px; }
 input:disabled, select:disabled { color: CanvasText; background: Field; }
-.token-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
 .connection-actions { margin-top: 10px; }
 .button-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 13px; }
 .button { min-height: 39px; padding: 8px 13px; border: 1px solid ButtonText; border-radius: 7px; cursor: pointer; font-size: 13px; font-weight: 700; }
@@ -55,5 +54,5 @@ pre { max-height: 380px; overflow: auto; margin: 0; padding: 12px; border-radius
 footer { padding: 12px 2px; color: GrayText; font-size: 12px; text-align: center; }
 footer p { margin: 0; }
 [hidden] { display: none !important; }
-@media (max-width: 620px) { .shell { width: min(100% - 22px, 920px); padding-top: 18px; } .panel { padding: 15px; } .token-row { grid-template-columns: 1fr; } .token-row .button { width: 100%; } .section-heading { flex-direction: column; } .host-chip { max-width: 100%; } .context-grid { grid-template-columns: 1fr; } }
+@media (max-width: 620px) { .shell { width: min(100% - 22px, 920px); padding-top: 18px; } .panel { padding: 15px; } .connection-actions .button { width: 100%; } .section-heading { flex-direction: column; } .host-chip { max-width: 100%; } .context-grid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }

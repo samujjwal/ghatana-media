@@ -42,14 +42,17 @@ test("master routes are allow-listed with exact methods and canonical spellings"
   assert.equal(calledNext, true);
 });
 
-test("the masters page is DEV_ONLY, memory-token only and same-origin", async () => {
+test("the masters page is DEV_ONLY, configured-OIDC only and same-origin", async () => {
   const [html, source, adapter, css] = await Promise.all([
     read("dev-masters.html"), read("src/dev-masters.tsx"), read("src/dev-master-client.ts"), read("src/dev-masters.css"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /No rights clearance beyond those statements/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden>Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|connect-form|type="password"/iu);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /auth\.accessTokenFor\(session\)/u);
   assert.match(html, /src="\/src\/dev-masters\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");

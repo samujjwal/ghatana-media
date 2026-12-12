@@ -11,12 +11,12 @@ canonicalRouteAuthority: contracts/openapi/media.yaml; config/route-manifest.jso
 declarationCrosswalk:
   artifact: .product-experience/pdp-3-product-experience/sdk/declaration-crosswalk.v1.json
   censusBasis: typescript-ast; libs/audio-video-client/node_modules/typescript
-  sourceFileCount: 38
-  publicClassMemberDeclarations: 128
+  sourceFileCount: 42
+  publicClassMemberDeclarations: 149
   registryBackedPublicMethods: 30
   overloadSignatures: 2
-  unregisteredPublicMethods: 96
-  exportedFunctions: 52
+  unregisteredPublicMethods: 117
+  exportedFunctions: 67
   parserArtifactRows: 3
   reconciliationPolicy: unregistered public declarations are classified SDK surface, never silently promoted into method rows
 reconciliation:
@@ -402,3 +402,27 @@ developmentOnlyMethods:
       explorerConsumerRefs: [apps/media-experience-explorer/src/dev-creative-outputs-client.ts, apps/media-experience-explorer/test/dev-creative-outputs-live-browser.mjs]
       implementationStatus: source-observed; verification-not-claimed
   relatedSdkHelpersExcludedFromSeven: [readRenderContent, readPlotContent, readContent, getProjectSourceArtifact]
+developmentOnlyActionBoundMethods:
+  id: media.sdk.dev-only-action-bound-method-crosswalk.v1
+  sourceDecisionRef: .product-experience/decision-log.md#PXD-236
+  sourceOperationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.save-storyboard-revision
+  sourceActionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.save-storyboard-revision
+  ownerWireRef: .product-experience/pdp-1-domain-data/owner-action-wire-contracts.yaml#records/@id=media.owner-action-wire.save-storyboard-revision.v1
+  count: 1
+  population: source-bound-DEV_ONLY-action-route; separate-from-PXD-232-seven-and-33-product-methods
+  runtimeAdmission: NOT_ADMITTED
+  methods:
+    - id: media.sdk.dev.saveStoryboardPlan
+      method: saveStoryboardPlan
+      declaringClass: MediaDevProjectTimelineClient
+      source: libs/audio-video-client/src/dev-project-timeline.ts
+      operationRef: media.operation.action.save-storyboard-revision
+      actionRef: media.action.save-storyboard-revision
+      httpMethod: POST
+      httpPath: /dev/v1/projects/{projectId}/storyboard-plans
+      hostGate: MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true
+      requestType: SaveDevStoryboardPlanRequest
+      resultType: DevStoryboardPlanAcknowledged
+      testSelector: libs/audio-video-client/src/dev-project-timeline.test.ts
+      implementationStatus: source-observed; verification-not-claimed
+      acceptanceLimit: DEV_ONLY binding is not production API support, source-rights authority, durable owner acceptance, or renderer admission

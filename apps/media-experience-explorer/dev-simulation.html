@@ -14,8 +14,8 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Author a unit-checked mechanics scenario (constant force, damped spring, projectile with drag). The host solves it with a fourth-order Runge-Kutta solver, checks the pass (error estimate, energy law, model domain, your declared constraints) and stores the result and plot. A pass that cannot be trusted is reported as abstained, with reasons and no values. Everything shown is simulated model output, never a measurement. No rights, approval, quality or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Access tokens stay in memory only.</p>
+        <form id="connect-form"><button id="oidc-login" type="button">Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></form>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="simulation-root"></div>

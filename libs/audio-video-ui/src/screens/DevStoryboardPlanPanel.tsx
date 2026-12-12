@@ -5,12 +5,13 @@ import type {
   DevProject,
   DevProjectRevision,
   DevStoryboardPlanAcknowledged,
+  DevStoryboardSceneGraphObservation,
   MediaDevProjectTimelineClient,
   SaveDevStoryboardPlanRequest,
 } from "@audio-video/client/dev-project-timeline";
 
 export interface DevStoryboardPlanPanelProps {
-  readonly client: Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan">;
+  readonly client: Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">;
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
   readonly locked: boolean;
@@ -219,8 +220,12 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState("No storyboard draft saved.");
   const [result, setResult] = React.useState<DevStoryboardPlanAcknowledged | null>(null);
+  const [sceneGraphObservation, setSceneGraphObservation] = React.useState<DevStoryboardSceneGraphObservation | null>(null);
+  const [metadataPending, setMetadataPending] = React.useState(false);
+  const [metadataError, setMetadataError] = React.useState<string | null>(null);
   const [unknown, setUnknown] = React.useState(false);
   const pending = React.useRef<PendingAttempt | null>(null);
+  const previousScope = React.useRef({ tenantId: project.tenantId, projectId: project.projectId, revisionId: revision.revisionId });
   const isHead = project.projectId === revision.projectId && project.tenantId === revision.tenantId
     && project.headRevisionId === revision.revisionId;
   const selectedTimeline = timelines.find((row) => row.graph.timelineId === timelineId);
@@ -228,15 +233,27 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
   const formLocked = locked || busy || unknown || !isHead;
 
   React.useEffect(() => {
+    const prior = previousScope.current;
+    const projectChanged = prior.tenantId !== project.tenantId || prior.projectId !== project.projectId;
+    const revisionChanged = prior.revisionId !== revision.revisionId;
+    previousScope.current = { tenantId: project.tenantId, projectId: project.projectId, revisionId: revision.revisionId };
+    if (!projectChanged && !revisionChanged) return;
     if (pending.current) {
       setUnknown(true);
       setMessage("The project revision changed while the storyboard save outcome was unknown. Keep the exact request and reconcile it before authoring another edition.");
+      return;
+    }
+    if (!projectChanged) {
+      if (!timelines.some((row) => row.graph.timelineId === timelineId)) setTimelineId(timelines[0]?.graph.timelineId ?? "");
+      setConfirmed(false);
+      setMessage("The project head changed. Your authored brief, scenes, shots, intervals, and exact references are retained; review the current timeline and confirm again before saving.");
       return;
     }
     setTimelineId(timelines[0]?.graph.timelineId ?? "");
     setPlanId(""); setSemanticVersion(""); setParentSemanticVersion("");
     setAuthoringMode("guided"); setGuided(blankGuidedDraft());
     setSceneRefsText("[]"); setDraftText(""); setConfirmed(false); setResult(null); setUnknown(false);
+    setSceneGraphObservation(null); setMetadataPending(false); setMetadataError(null);
     setMessage("No storyboard draft saved.");
   }, [project.tenantId, project.projectId, revision.revisionId]);
 
@@ -294,11 +311,23 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
       pending.current = { request };
     }
     if (!request) return;
-    setBusy(true); setResult(null); setMessage(`${retry ? "Reconciling" : "Saving"} exact ScenePlan ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}…`);
+    setBusy(true); setMessage(`${retry ? "Reconciling" : "Saving"} exact ScenePlan ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}…`);
     try {
       const saved = await client.saveStoryboardPlan(project.projectId, request);
       setResult(saved); pending.current = null; setUnknown(false); setConfirmed(false);
-      setMessage(`Persisted draft ${saved.persistedEdition.scenePlanRef ? request.scenePlanRef.identity.scenePlanId : "ScenePlan"}@${request.scenePlanRef.identity.semanticVersion}. This is an immutable local DEV_ONLY draft; it is not reviewed, approved, rendered, or production admitted.`);
+      setSceneGraphObservation(null); setMetadataError(null); setMetadataPending(true);
+      setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}; checking exact SceneGraph metadata…`);
+      try {
+        const observation = await client.resolveStoryboardSceneGraphs(project.projectId, request);
+        setSceneGraphObservation(observation);
+        setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}. Exact SceneGraph metadata: ${observation.resolution}. Rights and review remain UNKNOWN; render admission is NOT_ADMITTED.`);
+      } catch (readError) {
+        const detail = readError instanceof MediaDevProjectTimelineError
+          ? `${readError.code}: ${readError.message}`
+          : readError instanceof Error ? readError.message : "The exact metadata observation is unavailable.";
+        setMetadataError(detail);
+        setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion} with its durable receipt. Exact SceneGraph metadata is UNKNOWN; rights and review remain UNKNOWN, and render admission is NOT_ADMITTED.`);
+      } finally { setMetadataPending(false); }
     } catch (error) {
       const failure = formatError(error);
       setUnknown(failure.uncertain);
@@ -312,7 +341,9 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
 
   const changeDraft = (update: () => void): void => {
     if (hasPending) return;
-    update(); setResult(null); setConfirmed(false); setMessage("Draft changed; confirm the exact target and authored content before saving.");
+    update(); setConfirmed(false); setMessage(result
+      ? "Draft changed; the last persisted edition and its exact receipt remain shown below. Confirm the new target and authored content before saving."
+      : "Draft changed; confirm the exact target and authored content before saving.");
   };
   const updateGuided = (update: (current: GuidedDraft) => GuidedDraft): void =>
     changeDraft(() => setGuided(update(guided)));
@@ -341,7 +372,12 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
 
   return <section aria-labelledby="dev-storyboard-plan-title" data-storyboard-state={unknown ? "unknown" : result ? "persisted" : busy ? "busy" : "idle"}>
     <h3 id="dev-storyboard-plan-title">Storyboard and shot plan</h3>
-    <p>Save a versioned brief with explicit scene order, shot order, source versions, and exact STORY intervals. The host checks current source rights and project membership, then appends one immutable draft edition. It does not create a human review or renderer admission. The existing timeline renderer consumes timeline clips; these authored plan intervals are not sent to that renderer.</p>
+    <p>Save a versioned brief with explicit scene order, shot order, source versions, and exact STORY intervals against the displayed project head and selected timeline. SceneGraph references must be exact versions from the current project; the host validates membership before persisting. Metadata reads do not establish source-use rights or human review, so both remain UNKNOWN and render admission stays NOT_ADMITTED. Authored plan intervals are not sent to the existing timeline renderer.</p>
+    <dl aria-label="Storyboard authority status">
+      <div><dt>Source-use rights</dt><dd data-storyboard-rights="UNKNOWN">UNKNOWN</dd></div>
+      <div><dt>Human review</dt><dd data-storyboard-review="UNKNOWN">UNKNOWN</dd></div>
+      <div><dt>Render admission</dt><dd data-storyboard-render-admission="NOT_ADMITTED">NOT_ADMITTED</dd></div>
+    </dl>
     {!isHead && <p role="alert">Displayed revision is not the current project head. Refresh the exact project head before authoring.</p>}
     {timelines.length === 0
       ? <p>No timeline exists in this project revision. Create an empty timeline, then author the plan against that exact revision.</p>
@@ -496,16 +532,28 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
     {result && <article aria-label="Persisted storyboard edition" data-persisted-state="PERSISTED_DRAFT">
       <h4>Persisted immutable draft</h4>
       <dl>
-        <div><dt>ScenePlan</dt><dd><code>{planId}@{semanticVersion}</code></dd></div>
-        <div><dt>Project revision</dt><dd><code>{revision.revisionId}</code></dd></div>
+        <div><dt>ScenePlan</dt><dd><code>{result.targetRefs[0]?.identity.scenePlanId}@{result.targetRefs[0]?.identity.semanticVersion}</code></dd></div>
+        <div><dt>Project revision</dt><dd><code>{String((result.boundRefs.projectRevisionRef as Record<string, unknown>).revisionId ?? "unknown")}</code></dd></div>
         <div><dt>Durable store receipt</dt><dd><code>{result.ownerReceipt.storeReceiptRef}</code></dd></div>
         <div><dt>Accepted at</dt><dd><time dateTime={result.ownerReceipt.acceptedAt}>{result.ownerReceipt.acceptedAt}</time></dd></div>
       </dl>
+      <p>This persisted draft has not been reviewed, approved, rendered, or production admitted.</p>
       <p>Scene order, shot order, exact source versions, STORY timebase, and current bindings were read back from the persisted edition.</p>
       <details>
         <summary>Inspect persisted scene and shot data</summary>
         <pre>{JSON.stringify(result.persistedEdition, null, 2)}</pre>
       </details>
+      <section aria-labelledby="storyboard-metadata-readback-title" data-metadata-state={metadataPending ? "LOADING" : sceneGraphObservation?.resolution ?? (metadataError ? "UNKNOWN" : "UNKNOWN")}>
+        <h5 id="storyboard-metadata-readback-title">Exact SceneGraph metadata readback</h5>
+        {metadataPending ? <p role="status">Reading the same ScenePlan, project revision, timeline, and ordered SceneGraph versions…</p>
+          : sceneGraphObservation ? <>
+            <p>Resolution: <strong>{sceneGraphObservation.resolution}</strong> · observed at <time dateTime={sceneGraphObservation.observedAt}>{sceneGraphObservation.observedAt}</time></p>
+            {sceneGraphObservation.resolution === "RESOLVED_EXACT"
+              ? <details><summary>Inspect exact SceneGraph versions and integrity digests</summary><pre>{JSON.stringify(sceneGraphObservation.sceneGraphs, null, 2)}</pre></details>
+              : <p>No SceneGraph metadata was resolved. The saved draft and receipt remain valid as a save acknowledgment; do not infer rendering readiness.</p>}
+          </> : <p role="status">Resolution: UNKNOWN{metadataError ? ` · ${metadataError}` : " · exact metadata has not been observed"}. The persisted draft receipt is shown above.</p>}
+        <p>Source-use rights: UNKNOWN · human review: UNKNOWN · render admission: NOT_ADMITTED.</p>
+      </section>
     </article>}
   </section>;
 }

@@ -51,15 +51,17 @@ test("storyboard routes are allow-listed with exact methods and canonical spelli
   assert.equal(calledNext, true);
 });
 
-test("the storyboard page is DEV_ONLY, memory-token only, same-origin and accessible by construction", async () => {
-  const [html, source, adapter, panel, css] = await Promise.all([
+test("the storyboard page uses configured PKCE OIDC, memory-only tokens, same-origin requests and accessible controls", async () => {
+  const [html, source, adapter, panel, css, liveHarness] = await Promise.all([
     read("dev-storyboard.html"), read("src/dev-storyboard.tsx"), read("src/dev-storyboard-client.ts"),
-    read("src/dev-storyboard-panel.tsx"), read("src/dev-storyboard.css"),
+    read("src/dev-storyboard-panel.tsx"), read("src/dev-storyboard.css"), read("test/dev-storyboard-live-browser.mjs"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /Placeholders and shots without rights never render/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden/u);
+  assert.match(html, /Sign in with identity provider \(OIDC\)/u);
+  assert.doesNotMatch(html, /dev-token|type="password"|connect-form/u);
   assert.match(html, /src="\/src\/dev-storyboard\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");
@@ -67,7 +69,14 @@ test("the storyboard page is DEV_ONLY, memory-token only, same-origin and access
   for (const forbidden of ["localStorage", "sessionStorage", "indexedDB", "document.cookie"]) {
     assert.ok(!source.includes(forbidden) && !adapter.includes(forbidden) && !panel.includes(forbidden), `${forbidden} must not persist the token`);
   }
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /auth\.accessTokenFor\(session\)/u);
+  assert.match(source, /credentials: "omit", redirect: "error", cache: "no-store"/u);
   assert.match(source, /window\.location\.origin/u);
+  assert.match(liveHarness, /VITE_MEDIA_OIDC_ISSUER/u);
+  assert.match(liveHarness, /code_challenge_method/u);
+  assert.match(liveHarness, /Continue as isolated test principal/u);
+  assert.doesNotMatch(liveHarness, /MEDIA_DEV_STORYBOARD_BROWSER_TOKEN|Short-lived DEV_ONLY bearer token/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);
   assert.match(adapter, /OUTCOME_UNKNOWN/u);

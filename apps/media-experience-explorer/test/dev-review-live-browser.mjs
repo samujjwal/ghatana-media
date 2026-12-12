@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -86,7 +87,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_REVIEW_UPLOADER_TOKEN;
 delete viteEnvironment.MEDIA_DEV_REVIEW_REVIEWER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
@@ -133,6 +134,8 @@ try {
   const reviewerContext = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
   const uploaderPage = await uploaderContext.newPage();
   const reviewerPage = await reviewerContext.newPage();
+  await installTestOidc(uploaderPage, vitePort, uploaderToken);
+  await installTestOidc(reviewerPage, vitePort, reviewerToken);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -144,19 +147,23 @@ try {
     });
     target.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.startsWith("/dev/v1/")) apiRequests.push({ who, method: request.method(), path, body: request.postData(), headers: request.headers() });
+      if (path.startsWith("/dev/v1/")) {
+        const expected = who === "uploader" ? uploaderToken : reviewerToken;
+        const headers = request.headers();
+        apiRequests.push({ who, method: request.method(), path, body: request.postData(),
+          authorizationMatchesConfiguredSession: headers.authorization === `Bearer ${expected}` });
+      }
     });
   };
   watch(uploaderPage, "uploader");
   watch(reviewerPage, "reviewer");
 
-  async function connect(target, bearer) {
+  async function connect(target) {
     for (let attempt = 1; ; attempt += 1) {
       await target.goto(`${baseUrl}/dev-review.html`, { waitUntil: "networkidle" });
       const pending = target.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/reviews" && response.request().method() === "GET", { timeout: 45_000 });
       pending.catch(() => {});
-      await target.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-      await target.getByRole("button", { name: "Connect", exact: true }).click();
+      await signInWithConfiguredOidc(target);
       try { await pending; break; } catch (error) { if (attempt >= 3) throw error; }
     }
     await target.getByRole("heading", { name: "Versioned review", level: 2 }).waitFor({ timeout: 30_000 });
@@ -206,7 +213,7 @@ try {
   };
 
   // 1. Uploader: connect, list the lineage, start the review of v1 and assign the reviewer.
-  await connect(uploaderPage, uploaderToken);
+  await connect(uploaderPage);
   assert.match(await uploaderPage.locator("[data-principal]").textContent(), /DEV_ONLY test identity/u);
   const ownerView = await showLineage(uploaderPage);
   assert.equal(ownerView.versions.length, 1);
@@ -234,7 +241,7 @@ try {
   assert.equal(await uploaderPage.locator("[data-decisions] tbody tr[data-decision]").count(), 0);
 
   // 2. Reviewer, in a different browser context with a different token: assigned list, verified player, time-coded comments.
-  await connect(reviewerPage, reviewerToken);
+  await connect(reviewerPage);
   const assignedRow = reviewerPage.locator(`[data-assigned-table] tr[data-case-id='${caseId1}']`);
   await assignedRow.waitFor({ timeout: 15_000 });
   const casePath = `/dev/v1/reviews/${caseId1}`;
@@ -366,7 +373,7 @@ try {
   const assignedTwo = post(uploaderPage, `/dev/v1/reviews/${caseId2}/assignments`);
   await uploaderPage.getByRole("button", { name: /^Assign reviewer/u }).click();
   assert.equal((await assignedTwo).status(), 201);
-  await connect(reviewerPage, reviewerToken);
+  await connect(reviewerPage);
   const second = reviewerPage.locator(`[data-assigned-table] tr[data-case-id='${caseId2}']`);
   await second.waitFor({ timeout: 15_000 });
   await second.getByRole("button", { name: "Open this review" }).click();
@@ -420,8 +427,7 @@ try {
   assert.deepEqual(consoleErrors, [
     "reviewer: Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
   ], "only the injected decision response may produce a browser console error");
-  const expectedBearer = { uploader: `Bearer ${uploaderToken}`, reviewer: `Bearer ${reviewerToken}` };
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === expectedBearer[entry.who]), "each context sends only its own bearer, as a header");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "each context sends only its own configured OIDC session as a header");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(uploaderToken) && !entry.path.includes(reviewerToken)), "token never appears in a URL");
   for (const [target, secret] of [[uploaderPage, uploaderToken], [reviewerPage, reviewerToken]]) {
     const stored = await target.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));

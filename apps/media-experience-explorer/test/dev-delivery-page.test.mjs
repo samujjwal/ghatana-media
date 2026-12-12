@@ -24,14 +24,17 @@ test("export routes are allow-listed with exact methods and canonical spellings 
   assert.equal(response.statusCode, 404);
 });
 
-test("delivery page is DEV_ONLY, memory-token only, same-origin, accessible, and calls only the export routes", async () => {
+test("delivery page is DEV_ONLY, configured-OIDC only, same-origin, accessible, and calls only the export routes", async () => {
   const [html, source, client, css] = await Promise.all([read("dev-delivery.html"), read("src/dev-delivery.tsx"), read("src/dev-delivery-client.ts"), read("src/dev-delivery.css")]);
   assert.match(html, /DEV_ONLY · owner scoped/u);
   assert.match(html, /no third-party publication/u);
   assert.match(html, /never uploads the same bytes twice/u);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /src="\/src\/dev-delivery\.tsx"/u);
-  assert.match(source, /bearerToken: \(\) => connection === attempt \? raw : ""/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden>Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|connect-form|type="password"/iu);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /bearerToken: \(\) => connection === attempt && oidcSession === session \? auth\.accessTokenFor\(session\) : ""/u);
   assert.match(source, /connection\?\.abort\(\)/u);
   assert.match(source, /const origin = window\.location\.origin/u);
   assert.match(source, /role="status" aria-live="polite"/u);

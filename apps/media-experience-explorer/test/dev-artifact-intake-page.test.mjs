@@ -15,10 +15,11 @@ test("local artifact intake page uses accessible public screens and a persistent
   assert.match(html, /<link rel="stylesheet" href="\/src\/dev-artifact-intake\.css"/u);
   assert.match(html, /DEV_ONLY · local storage/u);
   assert.match(html, /grant no rights, consent/u);
-  assert.match(html, /Short-lived DEV_ONLY bearer token/u);
-  assert.match(html, /<form id="connect-form" class="connect-form" method="post">/u);
-  assert.match(html, /<input id="dev-token" type="password"/u);
-  assert.doesNotMatch(html, /id="dev-token"[^>]*\sname=/u);
+  assert.match(html, /authorization code with PKCE/u);
+  assert.match(html, /id="oidc-login" class="button primary" type="button" hidden/u);
+  assert.match(html, /OIDC identity held in memory only/u);
+  assert.doesNotMatch(html, /dev-token|type="password"|paste a raw token/iu,
+    "the product host never asks owners to handle bearer tokens directly");
   assert.match(html, /Source classification/u);
   assert.match(html, /Storage retention/u);
   assert.match(html, /<option value="" selected disabled>Select a classification<\/option>/u);
@@ -58,7 +59,13 @@ test("local artifact intake page uses accessible public screens and a persistent
   assert.match(source, /classification,\s*retention/u);
   assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB|document\.cookie/u);
   assert.match(source, /baseUrl:\s*origin/u);
-  assert.match(source, /getAccessToken:\s*\(\)\s*=>\s*bearerToken/u);
+  assert.match(source, /readOidcConfig\(import\.meta\.env, window\.location\)/u);
+  assert.match(source, /beginLogin\(oidcConfig, browserDeps\(\)\)/u);
+  assert.match(source, /completeLogin\(oidcConfig, search, browserDeps\(\)\)/u);
+  assert.match(source, /getAccessToken:\s*\(\)\s*=>\s*accessTokenFor\(nextSession, generation\)/u);
+  assert.match(source, /credentials:\s*"omit"[\s\S]*redirect:\s*"error"/u);
+  assert.match(source, /boundIdentity && \(boundIdentity\.tenantId !== context\.tenantId \|\| boundIdentity\.principalId !== context\.principalId\)/u,
+    "reconnect after an ambiguous upload must stay bound to the original authenticated principal");
   assert.match(css, /^@import "@audio-video\/ui\/styles\.css";/u);
 });
 

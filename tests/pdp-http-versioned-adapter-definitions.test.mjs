@@ -27,7 +27,7 @@ const expected = new Map([
   ["grantMediaConsent", "media.operation.consent-record-grant.v1"],
   ["listMediaConsents", "media.operation.consent-record-list.v1"],
   ["getMediaConsent", "media.operation.consent-record-inspect.v1"],
-  ["revokeMediaConsent", "media.operation.action.revoke-authorized-consent"],
+  ["revokeMediaConsent", "media.operation.consent-record-revoke.v1"],
   ["submitMediaJob", "media.operation.job.submit.v1"],
   ["listMediaJobs", "media.operation.job-list.v1"],
   ["getMediaJob", "media.operation-slice.inspect-job"],
@@ -324,16 +324,23 @@ function validateAdapterSet(records) {
     assert.deepEqual(hasOnlyClosedObjects(resultSchema), [], `${record.identity}: canonical result schema must be closed`);
     assert.deepEqual(canonicalProjectionTargetErrors(record, requestSchema, adapters.canonicalEnvelope.request), [],
       `${record.identity}: every positive source projection resolves against the exact owner request or host envelope schema`);
-    if (record.identity !== "revokeMediaConsent") {
-      const owner = opById.get(record.canonicalOperationRef);
-      assert.ok(owner, `${record.identity}: exact canonical owner operation is absent`);
-      const expectedRequest = owner.ownerWireSchema?.requestSchema ?? owner.requestSchema;
-      const expectedResult = owner.ownerWireSchema?.resultSchema ?? owner.resultSchema;
-      assert.deepEqual(requestSchema, expectedRequest, `${record.identity}: canonical request ref must bind the exact owner schema`);
-      assert.deepEqual(resultSchema, expectedResult, `${record.identity}: canonical result ref must bind the exact owner schema`);
-    } else {
-      assert.ok(record.ownerSemanticContractRefs?.length === 2, "revoke adapter must retain exact action semantics source refs");
-      for (const sourceRef of record.ownerSemanticContractRefs) assert.ok(resolveRef(sourceRef), `revoke owner semantic ref does not resolve: ${sourceRef}`);
+    const owner = opById.get(record.canonicalOperationRef);
+    assert.ok(owner, `${record.identity}: exact canonical owner operation is absent`);
+    const expectedRequest = owner.ownerWireSchema?.requestSchema ?? owner.requestSchema;
+    const expectedResult = owner.ownerWireSchema?.resultSchema ?? owner.resultSchema;
+    assert.deepEqual(requestSchema, expectedRequest, `${record.identity}: canonical request ref must bind the exact owner schema`);
+    assert.deepEqual(resultSchema, expectedResult, `${record.identity}: canonical result ref must bind the exact owner schema`);
+    if (record.identity === "revokeMediaConsent") {
+      assert.deepEqual(record.sourceProjection.path.consentId, {
+        canonical: "ownerRequest.consentId",
+        disposition: "EXACT_PATH_IDENTITY",
+      });
+      assert.equal(record.sourceProjection.headers.ifMatchVersion.canonical, "ownerRequest.expectedVersion");
+      assert.equal(record.sourceProjection.headers.idempotencyKey.canonical, "ownerRequest.requestId");
+      assert.equal(record.sourceProjection.headers.correlationId.canonical, null);
+      assert.equal(record.resultOutcomeBinding.outerToOwnerValues.SUCCEEDED[0], "CONSENT_REVOKED");
+      assert.deepEqual(record.legacyResultProjection.canonicalRequiredButUnrepresentable, []);
+      assert.equal(record.routeDisposition, "V1_CANONICAL_PARITY_NOT_ADMITTED");
     }
     assert.ok(record.sourceProjection && Object.keys(record.sourceProjection).length > 0);
     if (record.sourceRequestSchemaRef?.includes("/components/schemas/")) {
@@ -356,6 +363,9 @@ function validateAdapterSet(records) {
     if (record.identity === "listMediaJobs" && unrepresentable.length === 0) {
       assert.equal(record.legacyResultProjection.disposition, "OWNER_PROJECTION_IMPLEMENTED_AND_LOCALLY_VERIFIED");
       assert.deepEqual(record.legacyResultProjection.sourceFields, ["jobs", "observedAt", "readVersion"]);
+      assert.equal(record.routeDisposition, "V1_CANONICAL_PARITY_NOT_ADMITTED");
+    } else if (record.identity === "revokeMediaConsent" && unrepresentable.length === 0) {
+      assert.equal(record.legacyResultProjection.disposition, "EXACT_WHOLE_RECORD_MUTATION_RESULT");
       assert.equal(record.routeDisposition, "V1_CANONICAL_PARITY_NOT_ADMITTED");
     } else {
       assert.ok(unrepresentable.length > 0, `${record.identity}: canonicalRequiredButUnrepresentable must name missing result fields`);

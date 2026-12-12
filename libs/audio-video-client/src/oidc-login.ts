@@ -48,7 +48,7 @@ export class OidcLoginError extends Error {
 const STORAGE_KEY = "media.oidc.pkce.pending";
 const MAX_PENDING_AGE_MS = 10 * 60 * 1000;
 
-/** Returns null when OIDC login is not configured (the option then stays hidden and DEV tokens remain). */
+/** Returns null when OIDC login is not configured; callers must keep authenticated features unavailable. */
 export function readOidcConfig(
   env: { readonly VITE_MEDIA_OIDC_ISSUER?: string; readonly VITE_MEDIA_OIDC_CLIENT_ID?: string; readonly VITE_MEDIA_OIDC_SCOPE?: string },
   location: { readonly origin: string; readonly pathname: string },

@@ -44,7 +44,12 @@ test("erasure page is DEV_ONLY, memory-token only, same-origin and calls only th
   assert.match(html, /not the same as revoking a rights statement/u);
   assert.match(html, /No quality, rights, approval or production claim/u);
   assert.match(source, /DevErasurePanel/u);
-  assert.match(source, /bearerToken: \(\) => connection === attempt \? raw : ""/u);
+  assert.match(html, /id="oidc-login"/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /bearerToken: \(\) => connection === attempt && oidcSession === session \? auth\.accessTokenFor\(session\) : ""/u);
+  assert.match(source, /auth\.clear\(\)/u);
+  assert.match(source, /onExpired:/u);
   assert.match(source, /connection\?\.abort\(\)/u);
   assert.match(source, /const origin = window\.location\.origin/u);
   assert.doesNotMatch(source + adapter, /localStorage|sessionStorage|indexedDB/u);

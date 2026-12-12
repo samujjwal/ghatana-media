@@ -6,11 +6,13 @@ import { createInterface } from "node:readline";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 import { createServer } from "node:net";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_ERASURE_BROWSER_TOKEN");
+let oidcTestToken = token;
 const rootId = requiredEnv("MEDIA_DEV_ERASURE_BROWSER_ROOT_ID");
 const childId = requiredEnv("MEDIA_DEV_ERASURE_BROWSER_CHILD_ID");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
@@ -70,7 +72,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   probe.once("error", rejectPort);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolvePort(port)); });
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_ERASURE_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -97,6 +99,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1100 } });
+  await installTestOidc(page, vitePort, () => oidcTestToken);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -129,13 +132,13 @@ try {
   const connect = async () => {
     let connected = false;
     for (let attempt = 1; attempt <= 3 && !connected; attempt += 1) {
+      oidcTestToken = "discarded-erasure-test-connection";
       await page.goto(`${baseUrl}/dev-erasure.html`);
-      await page.getByLabel("Short-lived DEV_ONLY bearer token").fill("discarded-erasure-test-connection");
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await signInWithConfiguredOidc(page);
       await page.waitForFunction(() => typeof window.rejectDiscardedErasureContext === "function");
       await page.locator("#disconnect").click();
-      await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      oidcTestToken = token;
+      await signInWithConfiguredOidc(page);
       try {
         await page.getByRole("heading", { name: /Erasure and legal hold · DEV_ONLY/u }).waitFor({ timeout: 15_000 });
         await page.evaluate(async () => {
@@ -149,7 +152,7 @@ try {
         consoleErrors.length = 0;
       }
     }
-    assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+    assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
   };
   await connect();
 

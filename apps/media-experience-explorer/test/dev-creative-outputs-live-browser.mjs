@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -93,6 +94,7 @@ const vitePort = 4179;
 const viteEnvironment = {
   ...process.env,
   MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort),
+  ...testOidcEnvironment(vitePort),
   MEDIA_DEV_VITE_DISABLE_WATCH: "1",
 };
 delete viteEnvironment.MEDIA_DEV_CREATIVE_BROWSER_TOKEN;
@@ -378,10 +380,6 @@ async function writeFailureDiagnostics(error, baseUrl) {
 
   if (diagnosticPage) {
     try {
-      await diagnosticPage.evaluate(() => {
-        const tokenInput = document.querySelector("#dev-token");
-        if (tokenInput instanceof HTMLInputElement) tokenInput.value = "";
-      });
       const snapshot = await diagnosticPage.evaluate(() => ({
         url: location.href,
         title: document.title,
@@ -431,6 +429,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  await installTestOidc(page, vitePort, () => activeToken);
   diagnosticPage = page;
   const pageErrors = browserDiagnostics.pageErrors;
   const consoleErrors = browserDiagnostics.consoleErrors;
@@ -477,8 +476,7 @@ try {
     const postsBefore = apiRequests.filter(({ method }) => method === "POST").length;
     const attempt = async () => {
       await page.goto(`${baseUrl}/dev-creative-outputs.html`);
-      await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await signInWithConfiguredOidc(page);
       await page.getByRole("heading", { name: /Creative outputs · DEV_ONLY/u }).waitFor({ timeout: 15_000 });
     };
     try {
@@ -563,7 +561,7 @@ try {
   }
 
   await connect(token);
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+  assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
 
   // ---- Audio repair of the seeded clipped WAV ----
   await page.getByLabel("Source artifact ID").fill(wavId);

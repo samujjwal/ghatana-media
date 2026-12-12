@@ -166,6 +166,7 @@ records:
     envelopeBindings: { requestPayloadField: ownerRequest, requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-grant.v1/requestSchema, resultPayloadField: ownerResult, resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-grant.v1/resultSchema }
     sourceProjection:
       body:
+        requestId: { canonical: ownerRequest.requestId, disposition: EXACT_VALUE_WHEN_PRESENT; mutation-requires-present-value }
         purposes: { canonical: ownerRequest.purposes, disposition: EXACT_VALUE }
         allowedRegions: { canonical: ownerRequest.allowedRegions, disposition: EXACT_VALUE }
         externalProcessingAllowed: { canonical: ownerRequest.externalProcessingAllowed, disposition: EXACT_VALUE }
@@ -199,9 +200,9 @@ records:
     rejectBeforeRead: [host-identity-unavailable, query-limit-outside-owner-bounds, unauthorized-scope]
     legacyResultProjection:
       disposition: LEGACY_OBSERVATION_ONLY
-      sourceFields: [consents]
-      canonicalRequiredButUnrepresentable: [observedAt, readVersion]
-      rule: Never represent an empty, partial, or unauthorized legacy collection as a canonical no-consent decision.
+      sourceFields: [consents, records, count, observedAt, readVersion]
+      canonicalRequiredButUnrepresentable: [authorityRef]
+      rule: Preserve exact scoped rows and observation metadata; do not treat an empty collection as a permitted-use decision or invent the canonical authorityRef.
     routeDisposition: V1_CANONICAL_PARITY_NOT_ADMITTED
 
   - identity: getMediaConsent
@@ -210,7 +211,7 @@ records:
       ownerOutcomeField: null
       outerOutcomeSemantics: ADAPTER_OBSERVATION_ONLY_NO_OWNER_OUTCOME_FIELD
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/get
-    sourceResultSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRecord
+    sourceResultSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentObservation
     canonicalOperationRef: media.operation.consent-record-inspect.v1
     canonicalHttpOperation: { method: GET, path: "/api/v2/consents/{consentId}", operationRef: media.operation.consent-record-inspect.v1 }
     canonicalRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-inspect.v1/requestSchema
@@ -223,35 +224,43 @@ records:
     rejectBeforeRead: [host-identity-unavailable, malformed-consentId, unauthorized-scope]
     legacyResultProjection:
       disposition: LEGACY_OBSERVATION_ONLY
-      sourceFields: [tenantId, consentId, principalId, purposes, allowedRegions, externalProcessingAllowed, biometricProcessingAllowed, grantedAt, expiresAt, revokedAt, version]
-      canonicalRequiredButUnrepresentable: [observedAt, readVersion]
-      rule: A retrieved grant is not a current permitted-use decision; preserve exact source version and do not infer currentness.
+      sourceFields: [record, observedAt, readVersion, tenantId, consentId, principalId, purposes, allowedRegions, externalProcessingAllowed, biometricProcessingAllowed, grantedAt, expiresAt, revokedAt, version]
+      canonicalRequiredButUnrepresentable: [authorityRef]
+      rule: Preserve exact source version and observation metadata; a retrieved grant is not a current permitted-use decision and the adapter cannot invent authorityRef.
     routeDisposition: V1_CANONICAL_PARITY_NOT_ADMITTED
 
   - identity: revokeMediaConsent
     id: media.http.adapter.revoke-consent.v2
     resultOutcomeBinding:
-      ownerOutcomeField: null
-      outerOutcomeSemantics: ADAPTER_OBSERVATION_ONLY_NO_OWNER_OUTCOME_FIELD
+      ownerOutcomeField: outcome
+      outerToOwnerValues: { SUCCEEDED: [CONSENT_REVOKED] }
+      otherOutcomes: REJECT_WITHOUT_OWNER_SUCCESS_VALUE
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/delete
-    sourceResultSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRecord
-    canonicalOperationRef: media.operation.action.revoke-authorized-consent
-    canonicalHttpOperation: { method: POST, path: "/api/v2/consents/{consentId}:revoke", operationRef: media.operation.action.revoke-authorized-consent }
-    canonicalRequestSchemaRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#/ownerDefinedAdapterSchemas/revokeConsentRequestV1
-    canonicalResultSchemaRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#/ownerDefinedAdapterSchemas/revokeConsentResultV1
-    ownerSemanticContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.revoke-authorized-consent/requestSchema, .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.revoke-authorized-consent/resultSchema]
-    envelopeBindings: { requestPayloadField: ownerRequest, requestSchemaRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#/ownerDefinedAdapterSchemas/revokeConsentRequestV1, resultPayloadField: ownerResult, resultSchemaRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#/ownerDefinedAdapterSchemas/revokeConsentResultV1 }
+    sourceRequestSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentRevokeRequest
+    sourceResultSchemaRef: contracts/openapi/media.yaml#/components/schemas/ConsentMutationResponse
+    canonicalOperationRef: media.operation.consent-record-revoke.v1
+    canonicalHttpOperation: { method: DELETE, path: "/api/v2/consents/{consentId}", operationRef: media.operation.consent-record-revoke.v1 }
+    canonicalRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-revoke.v1/requestSchema
+    canonicalResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-revoke.v1/resultSchema
+    envelopeBindings: { requestPayloadField: ownerRequest, requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-revoke.v1/requestSchema, resultPayloadField: ownerResult, resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-revoke.v1/resultSchema }
     sourceProjection:
-      path: { consentId: { canonical: ownerRequest.consentRef, disposition: CANDIDATE_ID_ONLY_NOT_AUTHORITY } }
-      body: { disposition: NO_BODY }
+      path: { consentId: { canonical: ownerRequest.consentId, disposition: EXACT_PATH_IDENTITY } }
+      body:
+        requestId: { canonical: ownerRequest.requestId, disposition: EXACT_VALUE_WHEN_BODY_PRESENT }
+      headers:
+        idempotencyKey: { canonical: ownerRequest.requestId, disposition: EXACT_VALUE_ONLY_WHEN_BODY_OMITTED; if-both-present-must-match }
+        ifMatchVersion: { canonical: ownerRequest.expectedVersion, disposition: EXACT_STRONG_VERSION }
+        tenant: { canonical: null, disposition: REJECT_MISMATCH_WITH_TRUSTED_HOST_CONTEXT }
+        principal: { canonical: null, disposition: REJECT_MISMATCH_WITH_TRUSTED_HOST_CONTEXT }
+        correlationId: { canonical: null, disposition: REJECT_AS_REQUEST_ID_SOURCE_TRACE_ONLY }
       hostContext: { tenantId: trustedContext.tenantId, principalId: trustedContext.principalId, authorityRef: trustedContext.authorityRef }
-    rejectBeforeEffect: [missing-requestId, missing-explicitConfirmation, missing-currentAuthorityDecision, missing-declaredScope-purpose-and-validity, no-authorityReceipt, consentId-not-proven-to-be-exactTargetRef]
+    rejectBeforeEffect: [missing-requestId, body-header-requestId-conflict, missing-or-stale-If-Match, caller-supplied-identity-conflicts-with-host, foreign-tenant-or-principal-record, current-policy-deny-or-unavailable, divergent-requestId-payload]
     legacyResultProjection:
-      disposition: NO_CANONICAL_DOWNGRADE
-      sourceFields: [tenantId, consentId, principalId, revokedAt, version]
-      canonicalRequiredButUnrepresentable: [requestId, authorityReceipt, requestedScope, observedAt, prior-effect-disposition]
-      rule: HTTP 200 or revokedAt is not authority-issued finality evidence.
-    routeDisposition: REJECT_BEFORE_EFFECT
+      disposition: EXACT_WHOLE_RECORD_MUTATION_RESULT
+      sourceFields: [tenantId, consentId, principalId, purposes, allowedRegions, externalProcessingAllowed, biometricProcessingAllowed, grantedAt, expiresAt, revokedAt, version, outcome, requestId, consentRef, authorityRef, observedAt, X-Media-Consent-Receipt]
+      canonicalRequiredButUnrepresentable: []
+      rule: Preserve every ConsentRecord field; map outcome CONSENT_REVOKED, requestId, consentRef, tenantId, principalId, version, revokedAt, authorityRef, and observedAt exactly, and map receiptRef from X-Media-Consent-Receipt. The durable receipt is not authority-issued finality evidence. This records only whole-record administration revocation and is not a current permitted-use decision.
+    routeDisposition: V1_CANONICAL_PARITY_NOT_ADMITTED
 
   - identity: submitMediaJob
     id: media.http.adapter.submit-job.v2

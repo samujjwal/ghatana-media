@@ -11,6 +11,7 @@ import { ArtifactInspectionScreen } from "./ArtifactInspectionScreen";
 import type { CanonicalArtifactReadClient } from "./ArtifactInspectionScreen";
 import { FirstUseProjectScreen } from "./FirstUseProjectScreen";
 import { JobRecoveryScreen } from "./JobRecoveryScreen";
+import { RecentJobsScreen } from "./RecentJobsScreen";
 import { TranscriptCaptionScreen } from "./TranscriptCaptionScreen";
 import {
   MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS,
@@ -113,8 +114,22 @@ describe("MediaProductRenderer", () => {
     expect(Reflect.set(MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS["job-recovery"], "productRoute", "ADMITTED")).toBe(false);
     expect(Reflect.set(MEDIA_PRODUCT_SCREEN_REALIZATION_DISPOSITIONS["media.view.inspect-media"], "status", "LIVE_IMPLEMENTED")).toBe(false);
     expect(MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS["job-recovery"].productRoute).toBe("NOT_ADMITTED");
+    expect(MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS["recent-jobs"].productRoute).toBe("NOT_ADMITTED");
     expect(MEDIA_PRODUCT_SCREEN_REALIZATION_DISPOSITIONS["media.view.inspect-media"]).toEqual({
       status: "LOCAL_SIMULATION",
+      productRoute: "NOT_ADMITTED",
+    });
+  });
+
+  it("routes recent caller-scoped jobs through the shared renderer without admitting a product route", () => {
+    const client = { listJobs: vi.fn() };
+    const element = MediaProductRenderer({ kind: "recent-jobs", client });
+    const screenProps = element.props as { readonly client?: unknown };
+
+    expect(element.type).toBe(RecentJobsScreen);
+    expect(screenProps.client).toBe(client);
+    expect(MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS["recent-jobs"]).toEqual({
+      renderer: "IMPLEMENTED",
       productRoute: "NOT_ADMITTED",
     });
   });

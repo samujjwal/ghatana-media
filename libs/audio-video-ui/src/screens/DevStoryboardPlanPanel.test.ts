@@ -2,10 +2,12 @@
 import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type {
   DevProject,
   DevProjectRevision,
   DevStoryboardPlanAcknowledged,
+  DevStoryboardSceneGraphObservation,
   SaveDevStoryboardPlanRequest,
 } from "@audio-video/client/dev-project-timeline";
 import { DevStoryboardPlanPanel } from "./DevStoryboardPlanPanel";
@@ -62,6 +64,16 @@ function acknowledged(request: SaveDevStoryboardPlanRequest): DevStoryboardPlanA
   };
 }
 
+const sceneGraphObservation: DevStoryboardSceneGraphObservation = {
+  resolution: "RESOLVED_EXACT", observedAt: "2026-12-12T12:00:02Z",
+  scenePlanRef: { tenantId: project.tenantId, projectId: project.projectId, scenePlanId: "plan-main", semanticVersion: "v1" },
+  projectRevisionRef: { tenantId: project.tenantId, projectId: project.projectId, revisionId: revision.revisionId },
+  timelineRef: { tenantId: project.tenantId, projectId: project.projectId, timelineId: "main", semanticVersionId: "timeline-v7" },
+  sceneGraphs: [{ sceneGraphRef: { tenantId: project.tenantId, projectId: project.projectId,
+    sceneGraphId: "scene-graph-1", semanticVersion: "v1" }, contentDigest: `sha256:${"c".repeat(64)}`, assetVersionRefs: [] }],
+  sourceRightsDisposition: "UNKNOWN", reviewDisposition: "UNKNOWN", contentBytesReturned: false, renderAdmission: "NOT_ADMITTED",
+};
+
 function fillForm(): void {
   fireEvent.change(screen.getByLabelText("ScenePlan ID"), { target: { value: "plan-main" } });
   fireEvent.change(screen.getByLabelText("New semantic version"), { target: { value: "v1" } });
@@ -110,8 +122,8 @@ function fillGuidedForm(): void {
   fireEvent.click(screen.getByLabelText(/I confirm this exact ScenePlan target/));
 }
 
-function mount(saveStoryboardPlan: ReturnType<typeof vi.fn>, newRequestId = () => "storyboard-request-1") {
-  return render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan } as never, project, revision,
+function mount(saveStoryboardPlan: ReturnType<typeof vi.fn>, resolveStoryboardSceneGraphs = vi.fn(async () => sceneGraphObservation), newRequestId = () => "storyboard-request-1") {
+  return render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan, resolveStoryboardSceneGraphs } as never, project, revision,
     locked: false, newRequestId, onRefreshHead: vi.fn(async () => undefined) }));
 }
 
@@ -122,6 +134,7 @@ describe("DevStoryboardPlanPanel", () => {
     fillForm();
     fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
     await screen.findByText(/Persisted draft plan-main@v1/);
+    await screen.findByText(/Exact SceneGraph metadata: RESOLVED_EXACT/);
 
     expect(save).toHaveBeenCalledTimes(1);
     const [projectId, request] = save.mock.calls[0]!;
@@ -132,7 +145,10 @@ describe("DevStoryboardPlanPanel", () => {
     });
     expect(screen.getByRole("article", { name: "Persisted storyboard edition" }).getAttribute("data-persisted-state")).toBe("PERSISTED_DRAFT");
     expect(screen.getByText("storyboard-edition-receipt-1")).toBeTruthy();
-    expect(screen.getByText(/not reviewed, approved, rendered, or production admitted/)).toBeTruthy();
+    expect(screen.getByText(/not been reviewed, approved, rendered, or production admitted/)).toBeTruthy();
+    expect(screen.getByText("UNKNOWN", { selector: '[data-storyboard-rights="UNKNOWN"]' })).toBeTruthy();
+    expect(screen.getByText("UNKNOWN", { selector: '[data-storyboard-review="UNKNOWN"]' })).toBeTruthy();
+    expect(screen.getByText("NOT_ADMITTED", { selector: '[data-storyboard-render-admission="NOT_ADMITTED"]' })).toBeTruthy();
   });
 
   it("builds exact source-bound scene and shot wire values from labeled guided fields", async () => {
@@ -141,6 +157,7 @@ describe("DevStoryboardPlanPanel", () => {
     fillGuidedForm();
     fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
     await screen.findByText(/Persisted draft plan-main@v1/);
+    await screen.findByText(/Exact SceneGraph metadata: RESOLVED_EXACT/);
 
     const request = save.mock.calls[0]![1];
     expect(request.sceneRefs).toEqual([sceneRef]);
@@ -168,9 +185,46 @@ describe("DevStoryboardPlanPanel", () => {
   it("refuses save until an exact timeline and current project head are available", () => {
     const emptyHead = { ...revision, timelines: [] };
     const save = vi.fn();
-    render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan: save } as never,
+    render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan: save,
+      resolveStoryboardSceneGraphs: vi.fn(async () => sceneGraphObservation) } as never,
       project, revision: emptyHead, locked: false, onRefreshHead: vi.fn(async () => undefined) }));
     expect(screen.getByText(/No timeline exists in this project revision/)).toBeTruthy();
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("keeps the exact saved receipt visible when metadata is stale and never upgrades authority", async () => {
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
+    const stale: DevStoryboardSceneGraphObservation = { resolution: "STALE", observedAt: "2026-12-12T12:00:03Z",
+      sceneGraphs: [], sourceRightsDisposition: "UNKNOWN", reviewDisposition: "UNKNOWN",
+      contentBytesReturned: false, renderAdmission: "NOT_ADMITTED" };
+    mount(save, vi.fn(async () => stale));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText("STALE");
+    expect(screen.getByText("storyboard-edition-receipt-1")).toBeTruthy();
+    expect(screen.getByText("UNKNOWN", { selector: '[data-storyboard-rights="UNKNOWN"]' })).toBeTruthy();
+    expect(screen.getByText("NOT_ADMITTED", { selector: '[data-storyboard-render-admission="NOT_ADMITTED"]' })).toBeTruthy();
+  });
+
+  it("preserves the authored draft across an explicit same-project stale-head refresh", async () => {
+    const save = vi.fn().mockRejectedValue(new MediaDevProjectTimelineError("PROJECT_REVISION_STALE", 409, "Head moved."));
+    const refresh = vi.fn(async () => undefined);
+    const props = { client: { saveStoryboardPlan: save, resolveStoryboardSceneGraphs: vi.fn(async () => sceneGraphObservation) } as never,
+      project, revision, locked: false, newRequestId: () => "storyboard-request-1", onRefreshHead: refresh };
+    const view = render(React.createElement(DevStoryboardPlanPanel, props));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText(/PROJECT_REVISION_STALE: Head moved/);
+
+    const nextRevision = { ...revision, revisionId: "revision-8", parentRevisionId: revision.revisionId };
+    const nextProject = { ...project, headRevisionId: nextRevision.revisionId };
+    view.rerender(React.createElement(DevStoryboardPlanPanel, { ...props, project: nextProject, revision: nextRevision }));
+    expect((screen.getByLabelText("ScenePlan ID") as HTMLInputElement).value).toBe("plan-main");
+    expect((screen.getByLabelText("Versioned brief, scenes, shots, and transitions (JSON)") as HTMLTextAreaElement).value)
+      .toContain("A short owner story.");
+    expect(screen.getByLabelText(/I confirm this exact ScenePlan target/)).toHaveProperty("checked", false);
+    expect(screen.getByText(/authored brief, scenes, shots, intervals, and exact references are retained/)).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

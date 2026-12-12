@@ -14,8 +14,8 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Local Kokoro text-to-speech with the voices and locales the host verifies. No voice cloning; results are engine outputs with no quality, approval, production-rights or delivery claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Access tokens stay in memory only.</p>
+        <form id="connect-form"><button id="oidc-login" type="button">Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></form>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="voice-root"></div>

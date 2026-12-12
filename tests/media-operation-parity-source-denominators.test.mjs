@@ -274,6 +274,24 @@ test("CLI crosswalk is exact and SDK registry reports exact source-pair discrepa
   const crosswalk = JSON.parse(readFileSync(".product-experience/pdp-3-product-experience/sdk/declaration-crosswalk.v1.json", "utf8"));
   assert.deepEqual(crosswalk, buildCrosswalk(process.cwd()),
     "the checked-in SDK declaration crosswalk matches the current TypeScript AST and operation registry");
+  const censusValue = (field) => Number(sdkRegistry.match(new RegExp(`^  ${field}: (\\d+)$`, "mu"))?.[1]);
+  assert.deepEqual({
+    sourceFileCount: censusValue("sourceFileCount"),
+    publicClassMemberDeclarations: censusValue("publicClassMemberDeclarations"),
+    registryBackedPublicMethods: censusValue("registryBackedPublicMethods"),
+    overloadSignatures: censusValue("overloadSignatures"),
+    unregisteredPublicMethods: censusValue("unregisteredPublicMethods"),
+    exportedFunctions: censusValue("exportedFunctions"),
+    parserArtifactRows: censusValue("parserArtifactRows"),
+  }, {
+    sourceFileCount: crosswalk.summary.sourceFileCount,
+    publicClassMemberDeclarations: crosswalk.summary.publicClassMemberDeclarations,
+    registryBackedPublicMethods: crosswalk.summary.registryBackedPublicMethods,
+    overloadSignatures: crosswalk.summary.overloadSignatures,
+    unregisteredPublicMethods: crosswalk.summary.unregisteredPublicMethods,
+    exportedFunctions: crosswalk.summary.exportedFunctions,
+    parserArtifactRows: crosswalk.summary.parserArtifactRows,
+  }, "the authored SDK census matches the generated source crosswalk");
   const publicClassMemberIds = crosswalk.declarations
     .filter((record) => (record.kind === "classMethod" || record.kind === "classMethodSignature") && record.visibility === "public" && record.exported)
     .map((record) => record.id);
@@ -290,6 +308,18 @@ test("CLI crosswalk is exact and SDK registry reports exact source-pair discrepa
     "unregistered public declarations are classified, never silently promoted into registry method rows");
   const logicalDeclarationPairs = [...new Set(declarationPairs)];
   assert.equal(logicalDeclarationPairs.length, crosswalk.summary.registryBackedPublicMethods + unregisteredIds.length);
+
+  const devStoryboardRegistry = sdkRegistry.slice(sdkRegistry.indexOf("\ndevelopmentOnlyActionBoundMethods:") + 1);
+  assert.match(devStoryboardRegistry, /^developmentOnlyActionBoundMethods:\n/u,
+    "the source-bound storyboard SDK call is registered outside the product-operation rows");
+  assert.match(devStoryboardRegistry, /\n  count: 1\n/u);
+  assert.match(devStoryboardRegistry, /\n    - id: media\.sdk\.dev\.saveStoryboardPlan\n      method: saveStoryboardPlan\n      declaringClass: MediaDevProjectTimelineClient\n      source: libs\/audio-video-client\/src\/dev-project-timeline\.ts\n      operationRef: media\.operation\.action\.save-storyboard-revision\n      actionRef: media\.action\.save-storyboard-revision\n      httpMethod: POST\n      httpPath: \/dev\/v1\/projects\/\{projectId\}\/storyboard-plans/u);
+  assert.equal(sdkRows.some(({ id }) => id === "media.sdk.dev.saveStoryboardPlan"), false,
+    "the DEV_ONLY storyboard action does not inflate the 33 product-method denominator");
+  const storyboardDeclaration = crosswalk.declarations.find((record) => record.id
+    === "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#saveStoryboardPlan");
+  assert.equal(storyboardDeclaration?.classification, "unregisteredPublicMethod");
+  assert.equal(storyboardDeclaration?.unregisteredKind, "developmentOnlyProjectHostMethod");
 
   const nonArtifactRows = sdkRows.filter(({ id }) => !artifactIds.has(id));
   const candidateIdsAndUnresolved = new Set(semanticPartition);

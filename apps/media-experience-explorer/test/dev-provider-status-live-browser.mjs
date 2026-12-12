@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -64,7 +65,7 @@ function positivePort(value) {
 }
 
 const vitePort = 4231;
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_PROVIDER_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -105,9 +106,9 @@ try {
     apiRequests.push({ method: request.method(), path, url: request.url() });
   });
 
+  await installTestOidc(page, vitePort, token);
   await page.goto(`${baseUrl}/dev-provider-status.html`);
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(page);
   const panel = page.getByRole("region", { name: /Local providers/u });
   await panel.waitFor({ timeout: 60_000 });
   const table = page.getByRole("table", { name: "Local provider readiness" });

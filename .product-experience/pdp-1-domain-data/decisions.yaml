@@ -127,6 +127,37 @@ decisions:
     sourceRefs: [runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java, runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaConsentAdministration.java, .product-experience/pdp-1-domain-data/privacy.yaml]
     pending: storage-provider-and-consent-owners-define-scope-evidence-and-effect-on-existing-derived-or-dispatched-work
     scopeStatus: unresolved; pending-owner-and-external-evidence
+  - id: media.pdp1.decision.authenticated-consent-record-revocation
+    state: OWNER_DEFINED_LOGICAL_MEANING; independent-acceptance-pending
+    decision: >-
+      The existing v1 consent administration DELETE revokes exactly one record
+      selected by its path consentId within the authenticated host tenant and
+      principal. Require an explicit requestId and exact current If-Match record
+      version, then bind the complete server-read record scope (purposes, regions,
+      processing flags, grant time, expiry, revocation state, and version) into
+      the canonical request fingerprint and durable receipt. Commit the versioned
+      revoke and receipt atomically. Exact same-request retries return the original
+      committed result; divergent intent conflicts. A stale version has no effect.
+      Revocation blocks future consent-dependent dispatch at the next enforcement
+      point; it does not recall already-dispatched work, erase data, or change
+      historical decisions. The separate governed external-scope
+      revoke-authorized-consent action is not this record-administration operation.
+    sourceRefs:
+      - .product-experience/pdp-1-domain-data/privacy.yaml#consentModel
+      - .product-experience/pdp-1-domain-data/authority.yaml#consentAndIdentity
+      - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.consent-record-revoke.v1
+      - contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/delete
+      - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaConsentAdministration.java
+      - providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaConsentAdministration.java
+    negativeCases:
+      - missing requestId rejects before effect
+      - stale If-Match version rejects before effect
+      - tenant or principal comes only from verified host identity; foreign records are not disclosed
+      - conflicting requestId payload is IDEMPOTENCY_CONFLICT
+      - current policy DENY rejects; unavailable current policy or receipt owner remains typed unavailable/unknown
+      - outcome-unknown retries reconcile the same request identity without blind mutation
+    pending: independent-PDP-1-acceptance; external-identity-and-consent-owner-review; formal-runtime-admission
+    scopeStatus: delegated-internal-record-administration-meaning; no-human-consent-or-external-authority-is-synthesized; NOT_ADMITTED
   - id: media.pdp1.decision.disconnected-operation-and-reconciliation
     state: unresolved
     decision: preserve-local-and-server-observations; stale-revision-and-changed-parent-conflict-semantics-are-owner-defined; durable-recovery-provider-outcome-reconciliation-and-runtime-offline-admission-are-not-established

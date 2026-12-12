@@ -7,6 +7,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -73,7 +74,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   probe.once("error", rejectPort);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolvePort(port)); });
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_DELIVERY_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -100,6 +101,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1100 } });
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -125,8 +127,7 @@ try {
   let connected = false;
   for (let attempt = 1; attempt <= 3 && !connected; attempt += 1) {
     await page.goto(`${baseUrl}/dev-delivery.html`);
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByRole("heading", { name: "Export to a destination" }).waitFor({ timeout: 15_000 });
       connected = true;
@@ -134,8 +135,6 @@ try {
       if (attempt === 3) throw new Error(`panel did not render; status="${await page.locator("#connection-status").textContent()}" pageErrors=${JSON.stringify(pageErrors)}`);
     }
   }
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
-
   const fill = async (requestId, artifact = artifactId, version = versionId) => {
     await page.getByLabel(/^Request id/u).fill(requestId);
     await page.getByLabel("Artifact id").fill(artifact);
@@ -186,8 +185,7 @@ try {
   await gate("verified-duplicate");
 
   await page.reload();
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(page);
   await page.getByLabel(/^Request id/u).fill(request(1));
   const reopenRequests = apiRequests.length;
   await page.getByRole("button", { name: "Refresh status" }).click();

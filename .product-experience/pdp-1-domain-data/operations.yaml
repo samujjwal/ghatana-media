@@ -31213,7 +31213,12 @@ ownerDefinedOperationContracts:
             }
           externalProcessingAllowed: { type: boolean }
           biometricProcessingAllowed: { type: boolean }
-          expiresAt: { type: [ string, "null" ], format: date-time }
+          expiresAt:
+            {
+              type: [ string, "null" ],
+              format: date-time,
+              description: Optional expiry with millisecond precision, matching the durable consent record clock.
+            }
       preconditions:
         - current trusted identity and explicit delegation authorize recording
           consent for the exact principal
@@ -31292,14 +31297,98 @@ ownerDefinedOperationContracts:
         fresh scope evaluation.
       unknownOutcome: Preserve UNKNOWN_OUTCOME and reconcile the same request identity
         before any repeat; do not claim a grant from ingress acceptance.
-      sourceAdapterBoundary: Existing OpenAPI request body has no requestId and its
-        ConsentRecord response has no authorityRef/observedAt/receipt; HTTP
-        field-level equivalence is unresolved and NOT_ADMITTED.
-      implementationState: UNKNOWN
+      sourceAdapterBoundary: The v1 request body retains its legacy shape and adds
+        optional requestId; a missing body requestId is rejected before effect.
+        The response retains ConsentRecord fields and adds authorityRef and
+        observedAt, with the durable receipt exposed in a response header.
+        Independent transport and runtime admission remain NOT_ADMITTED.
+      implementationState: IMPLEMENTED_LOCALLY; not-formally-qualified
       qualificationState: NOT_EVALUATED
       executionAdmission: NOT_ADMITTED
-      scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; specialist-review-open;
-        transport-and-runtime-NOT_ADMITTED
+      scopeStatus: OWNER_DEFINED_SOURCE_OPERATION; local-implementation-only;
+        specialist-review-open; transport-and-runtime-NOT_ADMITTED
+    - id: media.operation.consent-record-revoke.v1
+      operationKind: COMMAND
+      contractVersion: 1
+      decisionAuthority: user-delegated-Media-product-semantic-owner-under-EXECUTE-MEDIA-PDP-0-3-38-TASKS
+      decisionRef: .product-experience/pdp-1-domain-data/decisions.yaml#decisions/@id=media.pdp1.decision.authenticated-consent-record-revocation
+      sourceRefs:
+        - contracts/openapi/media.yaml#/paths/~1api~1v1~1consents~1{consentId}/delete
+        - contracts/openapi/media.yaml#/components/schemas/ConsentRevokeRequest
+        - .product-experience/pdp-1-domain-data/authority.yaml#consentAndIdentity
+        - .product-experience/pdp-1-domain-data/privacy.yaml#consentModel
+        - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaConsentAdministration.java
+        - providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaConsentAdministration.java
+      domainObjectRefs: [ media.domain.consent-reference ]
+      stateRefs:
+        - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-rights-and-consent
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope
+        - .product-experience/pdp-1-domain-data/authority.yaml#consentAndIdentity
+      trustedContext:
+        tenantId: authenticated-host-only; never request body or caller-selected header
+        principalId: authenticated-host-only; never request body or caller-selected header
+        currentAuthorityDecision: fresh host-evaluated Media PolicyEngine ALLOW; never caller supplied
+      transportBinding:
+        requestId: body.requestId; when body is omitted Idempotency-Key supplies the same value; if both exist they must match
+        correlationId: X-Correlation-Id is trace-only and is never requestId
+        consentId: exact path identity, looked up only within trusted tenant/principal
+        expectedVersion: exact positive version from strong If-Match, either numeric or quoted numeric
+      requestSchema:
+        type: object
+        additionalProperties: false
+        required: [ requestId, consentId, expectedVersion ]
+        properties:
+          requestId:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          consentId: { type: string, minLength: 1, maxLength: 255, source: exact-path-consentId }
+          expectedVersion: { type: integer, minimum: 1, maximum: 9223372036854775807, source: strong-If-Match }
+      preconditions:
+        - authenticated OIDC identity is the principal whose exact record is selected
+        - current Media PolicyEngine ALLOW is bound to trusted tenant/principal, request identity, exact record and complete persisted scope immediately before mutation
+        - If-Match equals the owner-read record version; stale versions have no effect
+        - caller cannot supply tenant or principal identity
+      effect: Revoke one exact tenant/principal-owned consent record by advancing its version and setting revokedAt; no other record or scope is changed.
+      resultSchema:
+        type: object
+        additionalProperties: false
+        required: [ outcome, requestId, consentRef, tenantId, principalId, version, revokedAt, authorityRef, observedAt, receiptRef ]
+        properties:
+          outcome: { const: CONSENT_REVOKED }
+          requestId: { type: string, minLength: 1, maxLength: 128 }
+          consentRef: { type: string, minLength: 1, maxLength: 256 }
+          tenantId: { type: string, minLength: 1, maxLength: 128 }
+          principalId: { type: string, minLength: 1, maxLength: 128 }
+          version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+          revokedAt: { type: string, format: date-time }
+          authorityRef: { type: string, minLength: 1, maxLength: 256 }
+          observedAt: { type: string, format: date-time }
+          receiptRef: { type: string, minLength: 1, maxLength: 255, source: X-Media-Consent-Receipt-header }
+      idempotency:
+        scope: authenticated tenant and principal plus requestId and operation identity
+        fingerprint: exact path consentId, expected If-Match version and server-read complete stored record scope
+        replay: exact committed result and receipt; divergent payload is IDEMPOTENCY_CONFLICT
+      finality: The durable owner receipt confirms only this exact record revocation. It does not recall already-dispatched work, erase data, or establish any current permitted-use decision.
+      unknownOutcome: Preserve UNKNOWN_OUTCOME and retry only the same requestId and exact payload to reconcile the durable receipt.
+      errors:
+        [ INVALID_REQUEST, CONSENT_REQUEST_ID_REQUIRED, ACCESS_DENIED, CONSENT_NOT_FOUND,
+          CONSENT_VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, CONSENT_AUTHORITY_UNAVAILABLE,
+          CONSENT_OWNER_UNAVAILABLE, UNKNOWN_OUTCOME ]
+      negativeCases:
+        - missing-requestId-rejects-before-effect
+        - missing-or-stale-If-Match-rejects-before-effect
+        - foreign-tenant-or-principal-record-is-not-disclosed
+        - caller-supplied-identity-fields-are-rejected
+        - divergent-requestId-payload-is-conflict
+        - current-policy-deny-has-no-effect
+        - unknown-commit-is-reconciled-by-the-same-requestId
+      implementationState: IMPLEMENTED_LOCALLY; not-formally-qualified
+      qualificationState: NOT_EVALUATED
+      executionAdmission: NOT_ADMITTED
+      scopeStatus: delegated-internal-record-administration-meaning; independent-acceptance-and-external-review-open; transport/runtime-NOT_ADMITTED
     - id: media.operation.consent-record-list.v1
       operationKind: QUERY
       contractVersion: 1
@@ -31360,13 +31449,15 @@ ownerDefinedOperationContracts:
         scope. A record's existence or grant fields do not establish current
         permission, freshness, or eligibility for a use.
       errors: [ INVALID_REQUEST, ACCESS_DENIED, UNAVAILABLE, UNKNOWN_OBSERVATION ]
-      implementationState: UNKNOWN
+      implementationState: IMPLEMENTED_LOCALLY; not-formally-qualified
       qualificationState: NOT_EVALUATED
       executionAdmission: NOT_ADMITTED
       sourceAdapterBoundary: Existing HTTP list response contains only consents and
-        has no readVersion/currentness envelope; adapter equivalence remains
-        NOT_ADMITTED.
-      scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; transport-and-runtime-NOT_ADMITTED
+        now also returns records, count, observedAt, and readVersion. It still lacks
+        the canonical result envelope and authorityRef; the scoped observation does
+        not establish current permitted use. Adapter equivalence remains NOT_ADMITTED.
+      scopeStatus: OWNER_DEFINED_SOURCE_OPERATION; local-implementation-only;
+        transport-and-runtime-NOT_ADMITTED
     - id: media.operation.consent-record-inspect.v1
       operationKind: QUERY
       contractVersion: 1
@@ -31435,13 +31526,15 @@ ownerDefinedOperationContracts:
           UNAVAILABLE,
           UNKNOWN_OBSERVATION
         ]
-      implementationState: UNKNOWN
+      implementationState: IMPLEMENTED_LOCALLY; not-formally-qualified
       qualificationState: NOT_EVALUATED
       executionAdmission: NOT_ADMITTED
-      sourceAdapterBoundary: Existing HTTP response carries the record only and does
-        not prove read-version or observedAt fields; adapter equivalence remains
-        NOT_ADMITTED.
-      scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; transport-and-runtime-NOT_ADMITTED
+      sourceAdapterBoundary: Existing HTTP response now returns the exact record,
+        observedAt, and readVersion. It still lacks the canonical result envelope
+        and authorityRef; record retrieval does not establish current permitted use.
+        Adapter equivalence remains NOT_ADMITTED.
+      scopeStatus: OWNER_DEFINED_SOURCE_OPERATION; local-implementation-only;
+        transport-and-runtime-NOT_ADMITTED
     - id: media.operation.job-list.v1
       operationKind: QUERY
       contractVersion: 1

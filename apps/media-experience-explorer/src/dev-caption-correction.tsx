@@ -4,6 +4,8 @@ import { CaptionCorrectionEditor, DevReviewSection, DevVerifiedContent, type Dev
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { createDevCaptionClient } from "./dev-caption-client";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
+import { configureDevOidcConnection } from "./dev-oidc-connection";
+import type { OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -11,18 +13,20 @@ const byId = <T extends HTMLElement>(id: string): T => {
   if (!node) throw new Error(`Missing page element: ${id}`);
   return node as T;
 };
-const tokenInput = byId<HTMLInputElement>("dev-token");
-const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLButtonElement>("button[type=submit]")!;
+const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("caption-root"));
-let bearerToken: string | null = null;
-const contentReader = { readArtifactContent: createDevArtifactContentClient({ origin, bearerToken: () => bearerToken ?? "" }) };
+let oidcSession: OidcSession | null = null;
+let connection: AbortController | null = null;
 
 /** Editor plus the existing DEV_ONLY review section bound to the exact caption version being edited. */
-function CaptionWorkspace(props: { readonly principalId: string }): React.ReactElement {
-  const captions = React.useMemo(() => createDevCaptionClient({ origin, bearerToken: () => bearerToken ?? "" }), []);
-  const outputs = React.useMemo(() => createDevProjectOutputsClient({ origin, bearerToken: () => bearerToken ?? "", principalId: props.principalId }), [props.principalId]);
+function CaptionWorkspace(props: { readonly principalId: string; readonly session: OidcSession; readonly attempt: AbortController; readonly fetcher: typeof fetch }): React.ReactElement {
+  const bearerToken = React.useCallback(() => connection === props.attempt && oidcSession === props.session
+    ? auth.accessTokenFor(props.session) : "", [props.attempt, props.session]);
+  const captions = React.useMemo(() => createDevCaptionClient({ origin, bearerToken, fetch: props.fetcher }), [bearerToken, props.fetcher]);
+  const outputs = React.useMemo(() => createDevProjectOutputsClient({ origin, bearerToken, principalId: props.principalId, fetch: props.fetcher }), [bearerToken, props.fetcher, props.principalId]);
+  const contentReader = React.useMemo(() => ({ readArtifactContent: createDevArtifactContentClient({ origin, bearerToken, fetch: props.fetcher }) }), [bearerToken, props.fetcher]);
   const [caption, setCaption] = React.useState<DevCaptionVersion | null>(null);
   const choices: readonly DevReviewSubjectChoice[] = caption ? [{
     id: "render",
@@ -44,33 +48,61 @@ function CaptionWorkspace(props: { readonly principalId: string }): React.ReactE
   </>;
 }
 
-const forget = (): void => { bearerToken = null; root.render(null); };
-byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const raw = tokenInput.value.trim();
-  if (!raw) return;
-  bearerToken = raw;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  connectButton.disabled = true;
+const forget = (): void => {
+  auth.clear();
+  connection?.abort();
+  connection = null;
+  oidcSession = null;
+  root.render(null);
+  loginButton.hidden = !auth.configured;
+  loginButton.disabled = false;
+  disconnectButton.disabled = true;
+};
+
+async function connectWithSession(session: OidcSession): Promise<void> {
+  connection?.abort();
+  root.render(null);
+  const attempt = new AbortController();
+  connection = attempt;
+  oidcSession = session;
+  loginButton.disabled = true;
   disconnectButton.disabled = false;
-  status.textContent = "Validating DEV_ONLY identity…";
+  const scopedFetch: typeof fetch = (input, options) => fetch(input, { ...options, signal: attempt.signal });
+  status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
-    const response = await fetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${bearerToken}` } });
-    if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
+    const response = await scopedFetch(`${origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error(response.status === 401 || response.status === 403
+      ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context = await response.json() as { scope?: unknown; principalId?: unknown };
-    if (!context || typeof context !== "object" || context.scope !== "DEV_ONLY" || typeof context.principalId !== "string") throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    if (!context || typeof context !== "object" || context.scope !== "DEV_ONLY" || typeof context.principalId !== "string") {
+      throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    }
+    if (connection !== attempt || attempt.signal.aborted) return;
+    auth.accessTokenFor(session);
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to the host's owner and artifact permissions.";
-    root.render(<CaptionWorkspace principalId={context.principalId} />);
+    root.render(<CaptionWorkspace principalId={context.principalId} session={session} attempt={attempt} fetcher={scopedFetch} />);
   } catch (error) {
+    if (connection !== attempt) return;
     forget();
-    status.textContent = error instanceof Error ? error.message : "Unable to connect.";
-    tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
+    status.textContent = error instanceof Error ? error.message : "Unable to connect to the configured DEV_ONLY host.";
   }
+}
+
+const auth = configureDevOidcConnection({
+  loginButton,
+  status,
+  onSession: connectWithSession,
+  onExpired: () => {
+    forget();
+    status.textContent = "Signed-in access token expired. Sign in again.";
+  },
 });
 disconnectButton.addEventListener("click", () => {
   forget();
-  tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
-  status.textContent = "Disconnected. In-memory token cleared.";
+  status.textContent = "Disconnected. The in-memory OIDC session was cleared.";
+  if (!loginButton.hidden) loginButton.focus();
 });
 window.addEventListener("beforeunload", forget);

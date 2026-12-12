@@ -193,17 +193,33 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
         - $ref: "#/components/parameters/PrincipalHeader"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional compare-only copy of the body requestId; it must match exactly when present.
+          schema: { type: string, minLength: 1, maxLength: 255 }
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ConsentGrantRequest" }
       responses:
+        "201":
+          description: Principal-scoped consent revision recorded with its durable owner receipt.
+          headers:
+            X-Media-Consent-Receipt:
+              { description: Opaque durable consent mutation receipt reference, schema: { type: string } }
+            Idempotency-Replayed:
+              { description: Whether the same requestId and payload returned its original committed result, schema: { type: boolean } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConsentMutationResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "422":
-          description: CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED; v1 adapter not admitted and no consent record is written.
+          description: CONSENT_REQUEST_ID_REQUIRED; a body requestId is required before any consent effect.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -220,8 +236,10 @@ paths:
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
-        required: false
-        reason: V1 consent grants are rejected before effect until request identity, current authority and a durable replay receipt are available.
+        required: true
+        scope: authenticated tenant and principal plus body requestId
+        fingerprint: canonical validated grant scope
+        replay: exact committed result; divergent intent is IDEMPOTENCY_CONFLICT
     get:
       tags: [Consents]
       operationId: listMediaConsents
@@ -240,13 +258,21 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [consents]
+                required: [consents, records, count, observedAt, readVersion]
                 properties:
                   consents:
                     {
                       type: array,
                       items: { $ref: "#/components/schemas/ConsentRecord" },
                     }
+                  records:
+                    {
+                      type: array,
+                      items: { $ref: "#/components/schemas/ConsentRecord" },
+                    }
+                  count: { type: integer, minimum: 0 }
+                  observedAt: { type: string, format: date-time }
+                  readVersion: { type: string, minLength: 1, maxLength: 256 }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
@@ -272,14 +298,12 @@ paths:
         - $ref: "#/components/parameters/ConsentId"
       responses:
         "200":
-          {
-            description: Principal-owned consent record,
-            content:
-              {
-                application/json:
-                  { schema: { $ref: "#/components/schemas/ConsentRecord" } },
-              },
-          }
+          description: Principal-owned consent record
+          headers:
+            ETag: { description: Strong exact record-version tag, schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConsentObservation" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -303,16 +327,39 @@ paths:
         - $ref: "#/components/parameters/TenantHeader"
         - $ref: "#/components/parameters/PrincipalHeader"
         - $ref: "#/components/parameters/ConsentId"
-        - $ref: "#/components/parameters/CorrelationHeader"
+        - $ref: "#/components/parameters/IfMatchHeader"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Supplies requestId when the optional body is omitted; if both are supplied they must match.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          description: Tracing correlation only; never used as requestId.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConsentRevokeRequest" }
       responses:
+        "200":
+          description: Exact whole-record consent revision revoked with durable owner receipt.
+          headers:
+            X-Media-Consent-Receipt:
+              { description: Opaque durable consent mutation receipt reference, schema: { type: string } }
+            Idempotency-Replayed:
+              { description: Whether the same requestId and payload returned its original committed result, schema: { type: boolean } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConsentMutationResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-        "422":
-          description: CONSENT_REVOKE_REJECT_BEFORE_EFFECT; rejected before effect because exact target scope, confirmation and current authority are required.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: DELETE /api/v1/consents/{consentId}
       x-ghatana-operationId: revokeMediaConsent
@@ -326,8 +373,10 @@ paths:
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
-        required: false
-        reason: V1 consent revocation is rejected before effect; the route lacks the request identity and authority receipt required for replay-safe revocation.
+        required: true
+        scope: authenticated tenant and principal plus requestId
+        fingerprint: exact path consentId, expected If-Match version, and server-read persisted consent scope
+        replay: exact committed result; divergent intent is IDEMPOTENCY_CONFLICT
   /api/v1/artifacts/uploads:
     post:
       tags: [Uploads]
@@ -1976,6 +2025,14 @@ components:
         ]
       additionalProperties: false
       properties:
+        requestId:
+          {
+            type: string,
+            minLength: 1,
+            maxLength: 128,
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            description: Required for an effect; optional only to preserve the existing v1 body shape, in which case the server rejects before effect.
+          }
         purposes:
           {
             type: array,
@@ -1991,7 +2048,25 @@ components:
           }
         externalProcessingAllowed: { type: boolean }
         biometricProcessingAllowed: { type: boolean }
-        expiresAt: { type: [string, "null"], format: date-time }
+        expiresAt:
+          {
+            type: [string, "null"],
+            format: date-time,
+            description: Optional expiry with millisecond precision, matching the durable consent record clock.
+          }
+    ConsentRevokeRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId]
+      properties:
+        requestId:
+          {
+            type: string,
+            minLength: 1,
+            maxLength: 128,
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            description: Tenant- and principal-scoped mutation identity. May instead be supplied by Idempotency-Key when the body is omitted.
+          }
     ConsentRecord:
       type: object
       required:
@@ -2007,6 +2082,46 @@ components:
           version,
         ]
       properties:
+        tenantId: { type: string }
+        consentId: { type: string }
+        principalId: { type: string }
+        purposes: { type: array, items: { type: string } }
+        allowedRegions: { type: array, items: { type: string } }
+        externalProcessingAllowed: { type: boolean }
+        biometricProcessingAllowed: { type: boolean }
+        grantedAt: { type: string, format: date-time }
+        expiresAt: { type: [string, "null"], format: date-time }
+        revokedAt: { type: [string, "null"], format: date-time }
+        version: { type: integer, format: int64, minimum: 1 }
+    ConsentMutationResponse:
+      type: object
+      required:
+        [tenantId, consentId, principalId, purposes, allowedRegions, externalProcessingAllowed,
+         biometricProcessingAllowed, grantedAt, version, outcome, requestId, consentRef, authorityRef, observedAt]
+      properties:
+        tenantId: { type: string }
+        consentId: { type: string }
+        principalId: { type: string }
+        purposes: { type: array, items: { type: string } }
+        allowedRegions: { type: array, items: { type: string } }
+        externalProcessingAllowed: { type: boolean }
+        biometricProcessingAllowed: { type: boolean }
+        grantedAt: { type: string, format: date-time }
+        expiresAt: { type: [string, "null"], format: date-time }
+        revokedAt: { type: [string, "null"], format: date-time }
+        version: { type: integer, format: int64, minimum: 1 }
+        outcome: { type: string, enum: [GRANT_RECORDED, CONSENT_REVOKED] }
+        requestId: { type: string, minLength: 1, maxLength: 128 }
+        consentRef: { type: string, minLength: 1, maxLength: 256 }
+        authorityRef: { type: string, minLength: 1, maxLength: 256 }
+        observedAt: { type: string, format: date-time }
+    ConsentObservation:
+      type: object
+      required: [record, observedAt, readVersion]
+      properties:
+        record: { $ref: "#/components/schemas/ConsentRecord" }
+        observedAt: { type: string, format: date-time }
+        readVersion: { type: string, minLength: 1, maxLength: 256 }
         tenantId: { type: string }
         consentId: { type: string }
         principalId: { type: string }

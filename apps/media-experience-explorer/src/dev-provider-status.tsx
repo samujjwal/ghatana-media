@@ -2,6 +2,8 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { DevProviderStatusPanel } from "@audio-video/ui/screens";
 import { createDevProviderCatalogClient } from "./dev-provider-status-client";
+import { configureDevOidcConnection } from "./dev-oidc-connection";
+import type { OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -9,29 +11,28 @@ const byId = <T extends HTMLElement>(id: string): T => {
   if (!node) throw new Error(`Missing page element: ${id}`);
   return node as T;
 };
-const tokenInput = byId<HTMLInputElement>("dev-token");
-const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLButtonElement>("button[type=submit]")!;
+const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("provider-root"));
 let connection: AbortController | null = null;
+let oidcSession: OidcSession | null = null;
 
 const forget = (): void => { connection?.abort(); connection = null; root.render(null); };
-byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const raw = tokenInput.value.trim();
-  if (!raw) return;
+const auth = configureDevOidcConnection({
+  loginButton,
+  status,
+  onSession: async (session) => {
+    oidcSession = session;
   const attempt = new AbortController();
   connection?.abort();
   connection = attempt;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  connectButton.disabled = true;
   disconnectButton.disabled = false;
   status.textContent = "Validating DEV_ONLY identity…";
   try {
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${raw}` }, signal: attempt.signal,
+      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      credentials: "omit", redirect: "error", cache: "no-store", signal: attempt.signal,
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
@@ -39,18 +40,29 @@ byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) =
     if (connection !== attempt) return;
     status.textContent = "Connected to local DEV_ONLY host. Provider readiness is read-only and observed live.";
     root.render(<DevProviderStatusPanel catalog={createDevProviderCatalogClient({
-      origin, bearerToken: () => connection === attempt ? raw : "", connectionSignal: attempt.signal,
+      origin, bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "", connectionSignal: attempt.signal,
     })} />);
   } catch (error) {
     if (connection !== attempt) return;
     forget();
-    status.textContent = error instanceof Error ? error.message : "Unable to connect.";
-    tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
+    oidcSession = null;
+    disconnectButton.disabled = true;
+    throw error;
   }
+  },
+  onExpired: () => {
+    forget();
+    oidcSession = null;
+    disconnectButton.disabled = true;
+    status.textContent = "Signed-in access token expired. Sign in again.";
+  },
 });
 disconnectButton.addEventListener("click", () => {
+  auth.clear();
   forget();
-  tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
-  status.textContent = "Disconnected. In-memory token cleared.";
+  oidcSession = null;
+  disconnectButton.disabled = true;
+  status.textContent = "Disconnected. The in-memory OIDC session was cleared.";
+  if (!loginButton.hidden) loginButton.focus();
 });
-window.addEventListener("beforeunload", forget);
+window.addEventListener("beforeunload", () => { auth.clear(); forget(); });

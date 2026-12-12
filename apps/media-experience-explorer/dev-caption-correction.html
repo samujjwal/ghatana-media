@@ -14,8 +14,8 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Open one exact caption version produced by the local speech lane, correct its text and timing, and save a NEW version with lineage to the machine caption and to you. A correction is a statement by a DEV_ONLY principal: it is not reviewed, not a quality claim and not an approval. To be used in a render the exact version needs an accept decision from an assigned reviewer.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Access tokens stay in memory only.</p>
+        <form id="connect-form"><button id="oidc-login" type="button">Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></form>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="caption-root"></div>

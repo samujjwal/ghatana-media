@@ -7,6 +7,8 @@ body { margin: 0; }
 .notice { border-left: 5px solid GrayText; }
 .eyebrow { color: GrayText; text-transform: uppercase; letter-spacing: .08em; }
 form { display: grid; gap: .75rem; }
+.connection-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.connection-actions button { margin: 0; }
 label { display: grid; gap: .3rem; }
 input, select, textarea, button { font: inherit; padding: .65rem .8rem; max-width: 100%; min-height: 2.75rem; box-sizing: border-box; }
 input[type="checkbox"] { min-height: 0; width: 1.2rem; height: 1.2rem; }

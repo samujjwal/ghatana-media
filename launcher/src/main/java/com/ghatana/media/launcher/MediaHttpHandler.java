@@ -128,6 +128,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private final MediaRuntime runtime;
     private final MediaConsentAdministration consentAdministration;
+    private final MediaSharedConsentPolicy sharedConsentPolicy;
     private final MediaCaptionRuntime captions;
     private final MediaDevProjectTimelineRuntime devProjectTimeline;
     private MediaSharedWorkspaceMembership sharedWorkspaceMembership;
@@ -245,6 +246,7 @@ public final class MediaHttpHandler implements HttpHandler {
         this.captions = captions;
         this.devProjectTimeline = devProjectTimeline;
         this.canonicalProjectListClock = java.time.Clock.systemUTC();
+        this.sharedConsentPolicy = new MediaSharedConsentPolicy(runtime.sharedPolicyRuntime(), canonicalProjectListClock);
         this.sharedWorkspaceMembership = new MediaSharedWorkspaceMembership(
                 AuthGatewayClient.getInstance(), canonicalProjectListClock);
         this.sharedProjectListPolicy = new MediaSharedProjectListPolicy(
@@ -855,7 +857,7 @@ public final class MediaHttpHandler implements HttpHandler {
             }
 
             if ("/api/v1/consents".equals(path)) {
-                if ("POST".equals(method)) rejectV1ConsentGrant(exchange);
+                if ("POST".equals(method)) grantConsent(exchange, authenticated);
                 else if ("GET".equals(method)) listConsents(exchange, tenantId, principalId);
                 else methodNotAllowed(exchange, "GET, POST");
                 return;
@@ -918,7 +920,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     throw new IllegalArgumentException("consentId must contain between 1 and 255 characters");
                 }
                 if ("GET".equals(method)) readConsent(exchange, tenantId, principalId, consentId);
-                else if ("DELETE".equals(method)) rejectV1ConsentRevoke(exchange);
+                else if ("DELETE".equals(method)) revokeConsent(exchange, authenticated, consentId);
                 else methodNotAllowed(exchange, "GET, DELETE");
                 return;
             }
@@ -1087,6 +1089,35 @@ public final class MediaHttpHandler implements HttpHandler {
         } catch (MediaSharedJobReconciliationPolicy.UnavailableException failure) {
             error(exchange, 503, "UNAVAILABLE",
                     "Current job reconciliation authority could not be verified");
+        } catch (MediaSharedConsentPolicy.DeniedException denied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "CONSENT_POLICY_DENIED",
+                    "Current Media policy does not authorize this exact consent mutation");
+        } catch (MediaSharedConsentPolicy.UnavailableException unavailable) {
+            error(exchange, 503, "CONSENT_AUTHORITY_UNAVAILABLE",
+                    "Current Media consent authority could not be verified");
+        } catch (MediaConsentAdministration.IdempotencyConflictException conflict) {
+            error(exchange, 409, "IDEMPOTENCY_CONFLICT",
+                    "The requestId is already bound to a different consent mutation");
+        } catch (MediaConsentAdministration.VersionConflictException conflict) {
+            error(exchange, 409, "CONSENT_VERSION_CONFLICT",
+                    "The consent version changed before the requested mutation",
+                    Map.of("expectedVersion", conflict.expectedVersion(),
+                            "currentVersion", conflict.currentVersion()));
+        } catch (MediaConsentAdministration.AlreadyRevokedException conflict) {
+            error(exchange, 409, "CONSENT_ALREADY_REVOKED",
+                    "The current consent revision is already revoked");
+        } catch (MediaConsentAdministration.AuthorityMismatchException denied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "CONSENT_SCOPE_DENIED",
+                    "The requested consent target or scope does not match the current owner record");
+        } catch (MediaConsentAdministration.OutcomeUnknownException unknown) {
+            error(exchange, 503, "UNKNOWN_OUTCOME",
+                    "Consent mutation outcome is uncertain; retry the same requestId to reconcile",
+                    false, Map.of());
+        } catch (MediaConsentAdministration.OwnerUnavailableException unavailable) {
+            error(exchange, 503, "CONSENT_OWNER_UNAVAILABLE",
+                    "The canonical consent owner is unavailable");
         } catch (FeedException failure) {
             nativeLifecycleFailure(exchange, failure);
         } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure failure) {
@@ -1106,19 +1137,69 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private void rejectV1ConsentGrant(HttpExchange exchange) throws IOException {
+    private void grantConsent(
+            HttpExchange exchange, MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated)
+            throws IOException {
         rejectQuery(exchange);
+        privateNoStore(exchange);
+        requireJsonRequest(exchange);
+        ConsentGrantBody body;
         try {
-            mapper.readValue(
-                    boundedBody(exchange, runtime.config().maximumBodyBytes()), ConsentGrantBody.class);
+            Map<String, Object> payload = mapper.readValue(
+                    boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
+            Set<String> allowed = Set.of("requestId", "purposes", "allowedRegions", "externalProcessingAllowed",
+                    "biometricProcessingAllowed", "expiresAt");
+            Set<String> required = Set.of("purposes", "allowedRegions", "externalProcessingAllowed",
+                    "biometricProcessingAllowed");
+            if (!allowed.containsAll(payload.keySet()) || !payload.keySet().containsAll(required)) {
+                throw new IllegalArgumentException("Consent grant body fields do not match its declared shape");
+            }
+            String requestId = payload.containsKey("requestId") && payload.get("requestId") != null
+                    ? requiredString(payload.get("requestId"), "requestId") : null;
+            Instant expiresAt = payload.get("expiresAt") == null ? null
+                    : requiredInstant(payload.get("expiresAt"), "expiresAt");
+            body = new ConsentGrantBody(requestId,
+                    requiredStringSet(payload.get("purposes"), "purposes"),
+                    requiredStringSet(payload.get("allowedRegions"), "allowedRegions"),
+                    requiredBoolean(payload.get("externalProcessingAllowed"), "externalProcessingAllowed"),
+                    requiredBoolean(payload.get("biometricProcessingAllowed"), "biometricProcessingAllowed"),
+                    expiresAt);
         } catch (Exception invalidBody) {
             throw new IllegalArgumentException("Consent grant body is invalid", invalidBody);
         }
-        error(exchange, 422, "CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED",
-                "The v1 consent grant route lacks the request identity and current authority required for a durable grant",
-                false, Map.of(
-                        "routeDisposition", "V1_ADAPTER_NOT_ADMITTED",
-                        "effectDisposition", "NO_EFFECT"));
+        if (body.requestId() == null || body.requestId().isBlank()) {
+            error(exchange, 422, "CONSENT_REQUEST_ID_REQUIRED",
+                    "A body requestId is required for a replay-safe consent grant",
+                    false, Map.of("effectDisposition", "NO_EFFECT"));
+            return;
+        }
+        String requestId = body.requestId();
+        requireRequestId(requestId);
+        String idempotencyKey = optionalSingleHeader(exchange, "Idempotency-Key");
+        if (idempotencyKey != null && !requestId.equals(idempotencyKey)) {
+            throw new IllegalArgumentException("Idempotency-Key must equal the body requestId");
+        }
+        String correlationId = optionalCorrelationHeader(exchange);
+        validateConsentGrantBody(body);
+        MediaConsentAdministration administration = requireConsentAdministration();
+        String fingerprint = MediaConsentAdministration.grantFingerprint(body.purposes(), body.allowedRegions(),
+                body.externalProcessingAllowed(), body.biometricProcessingAllowed(), body.expiresAt());
+        Map<String, String> facts = Map.of(
+                "requestFingerprint", fingerprint,
+                "purposeSet", canonicalSet(body.purposes()),
+                "regionSet", canonicalSet(body.allowedRegions()),
+                "externalProcessingAllowed", Boolean.toString(body.externalProcessingAllowed()),
+                "biometricProcessingAllowed", Boolean.toString(body.biometricProcessingAllowed()),
+                "expiresAt", body.expiresAt() == null ? "<never>" : body.expiresAt().toString());
+        String targetId = "media.principal/" + authenticated.principalId();
+        var authority = sharedConsentPolicy.authorize(authenticated,
+                MediaConsentAdministration.GRANT_OPERATION, "media:consent:create", targetId, requestId, facts);
+        var grant = new MediaConsentAdministration.GrantRequest(
+                authenticated.tenantId(), authenticated.principalId(), requestId, correlationId,
+                authority.decisionId(), body.purposes(), body.allowedRegions(),
+                body.externalProcessingAllowed(), body.biometricProcessingAllowed(), body.expiresAt());
+        var result = administration.grant(grant);
+        consentMutationResponse(exchange, 201, result, "GRANT_RECORDED");
     }
 
     /**
@@ -1967,31 +2048,114 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void listConsents(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        privateNoStore(exchange);
         MediaConsentAdministration administration = requireConsentAdministration();
-        var values = administration.list(tenantId, principalId, queryLimit(exchange, 100, true));
-        json(exchange, 200, Map.of("consents", values, "count", values.size()));
+        var observed = administration.listObserved(tenantId, principalId, queryLimit(exchange, 100, true));
+        var values = observed.value();
+        json(exchange, 200, Map.of("consents", values, "records", values, "count", values.size(),
+                "readVersion", observed.readVersion(), "observedAt", observed.observedAt()));
     }
 
     private void readConsent(HttpExchange exchange, String tenantId, String principalId, String consentId)
             throws IOException {
         rejectQuery(exchange);
+        privateNoStore(exchange);
         MediaConsentAdministration administration = requireConsentAdministration();
-        var record = administration.find(tenantId, principalId, consentId);
-        if (record.isEmpty()) {
+        var observed = administration.inspect(tenantId, principalId, consentId);
+        if (observed.value().isEmpty()) {
             error(exchange, 404, "CONSENT_NOT_FOUND", "Media consent not found");
             return;
         }
-        json(exchange, 200, record.orElseThrow());
+        MediaConsentAdministration.ConsentRecord record = observed.value().orElseThrow();
+        exchange.getResponseHeaders().set("ETag", consentEtag(record.version()));
+        Map<String, Object> payload = consentRecordPayload(record);
+        payload.put("record", consentRecordPayload(record));
+        payload.put("readVersion", observed.readVersion());
+        payload.put("observedAt", observed.observedAt());
+        json(exchange, 200, payload);
     }
 
-    private void rejectV1ConsentRevoke(HttpExchange exchange) throws IOException {
+    private void revokeConsent(HttpExchange exchange,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String consentId)
+            throws IOException {
         rejectQuery(exchange);
-        requiredCorrelationHeader(exchange);
-        error(exchange, 422, "CONSENT_REVOKE_REJECT_BEFORE_EFFECT",
-                "The v1 consent revoke route lacks the exact target scope, confirmation, and current authority required for revocation",
-                false, Map.of(
-                        "routeDisposition", "REJECT_BEFORE_EFFECT",
-                        "effectDisposition", "NO_EFFECT"));
+        privateNoStore(exchange);
+        byte[] bodyBytes = boundedBody(exchange, runtime.config().maximumBodyBytes(), true);
+        Map<String, Object> body = Map.of();
+        if (bodyBytes.length > 0) {
+            requireJsonRequest(exchange);
+            try {
+                body = mapper.readValue(bodyBytes, new TypeReference<>() { });
+            } catch (Exception invalidBody) {
+                throw new IllegalArgumentException("Consent revoke body is invalid", invalidBody);
+            }
+            if (!Set.of("requestId").containsAll(body.keySet())) {
+                throw new IllegalArgumentException("Consent revoke body has unsupported fields");
+            }
+            if (!body.containsKey("requestId")) {
+                throw new IllegalArgumentException("Consent revoke requestId is required when a body is supplied");
+            }
+        }
+        String idempotencyKey = optionalSingleHeader(exchange, "Idempotency-Key");
+        String correlationId = optionalCorrelationHeader(exchange);
+        String bodyRequestId = body.get("requestId") == null ? null : requiredString(body.get("requestId"), "requestId");
+        if (idempotencyKey != null && bodyRequestId != null && !bodyRequestId.equals(idempotencyKey)) {
+            throw new IllegalArgumentException("Idempotency-Key must equal the body requestId");
+        }
+        String requestId = bodyRequestId == null ? idempotencyKey : bodyRequestId;
+        if (requestId == null) {
+            error(exchange, 422, "CONSENT_REQUEST_ID_REQUIRED",
+                    "Supply requestId in the body or Idempotency-Key for a replay-safe consent revoke",
+                    false, Map.of("effectDisposition", "NO_EFFECT"));
+            return;
+        }
+        requireRequestId(requestId);
+        long expectedVersion = consentVersionFromIfMatch(exchange);
+        MediaConsentAdministration administration = requireConsentAdministration();
+        var observation = administration.inspect(authenticated.tenantId(), authenticated.principalId(), consentId);
+        var current = observation.value().orElse(null);
+        if (current == null) {
+            error(exchange, 404, "CONSENT_NOT_FOUND", "Media consent not found");
+            return;
+        }
+        MediaConsentAdministration.ConsentRecord expectedRecord;
+        if (expectedVersion == current.version() && current.revokedAt() == null) {
+            expectedRecord = current;
+        } else if (current.revokedAt() != null && current.version() == expectedVersion + 1) {
+            // Same-request retries after a committed revoke are matched against the exact preimage
+            // persisted in the request fingerprint. The owner receipt still decides replay vs conflict.
+            expectedRecord = new MediaConsentAdministration.ConsentRecord(
+                    current.tenantId(), current.consentId(), current.principalId(), current.purposes(),
+                    current.allowedRegions(), current.externalProcessingAllowed(), current.biometricProcessingAllowed(),
+                    current.grantedAt(), current.expiresAt(), null, expectedVersion);
+        } else {
+            throw new MediaConsentAdministration.VersionConflictException(expectedVersion, current.version());
+        }
+        String consentRef = MediaConsentAdministration.consentRef(expectedRecord);
+        String fingerprint = MediaConsentAdministration.revokeFingerprint(
+                consentId, expectedVersion, expectedRecord);
+        Map<String, String> facts = Map.of(
+                "requestFingerprint", fingerprint,
+                "consentRef", consentRef,
+                "consentVersion", Long.toString(expectedRecord.version()),
+                "purposeSet", canonicalSet(expectedRecord.purposes()),
+                "regionSet", canonicalSet(expectedRecord.allowedRegions()),
+                "externalProcessingAllowed", Boolean.toString(expectedRecord.externalProcessingAllowed()),
+                "biometricProcessingAllowed", Boolean.toString(expectedRecord.biometricProcessingAllowed()),
+                "grantedAt", expectedRecord.grantedAt().toString(),
+                "expiresAt", expectedRecord.expiresAt() == null ? "<never>" : expectedRecord.expiresAt().toString());
+        // Re-evaluate the exact stored scope immediately before the atomic version-fenced mutation.
+        var authorization = sharedConsentPolicy.authorize(authenticated,
+                MediaConsentAdministration.REVOKE_OPERATION, "media:consent:revoke", consentRef, requestId, facts);
+        var request = new MediaConsentAdministration.RevokeRequest(
+                authenticated.tenantId(), authenticated.principalId(), requestId, correlationId,
+                consentId, expectedVersion, expectedRecord, authorization.decisionId());
+        var result = administration.revoke(request);
+        if (result.isEmpty()) {
+            error(exchange, 404, "CONSENT_NOT_FOUND", "Media consent not found");
+            return;
+        }
+        consentMutationResponse(exchange, 200, result.orElseThrow(), "CONSENT_REVOKED");
     }
 
     private void beginUpload(HttpExchange exchange, String tenantId, String principalId) throws IOException {
@@ -4308,8 +4472,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private MediaConsentAdministration requireConsentAdministration() {
         if (consentAdministration == null || !consentAdministration.ready()) {
-            throw new MediaCapabilityNotAdmittedException(
-                    MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE, "consent-administration");
+            throw new MediaConsentAdministration.OwnerUnavailableException();
         }
         return consentAdministration;
     }
@@ -4619,6 +4782,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private record ConsentGrantBody(
+            String requestId,
             Set<String> purposes,
             Set<String> allowedRegions,
             boolean externalProcessingAllowed,
@@ -4627,6 +4791,13 @@ public final class MediaHttpHandler implements HttpHandler {
         private ConsentGrantBody {
             purposes = Set.copyOf(purposes == null ? Set.of() : purposes);
             allowedRegions = Set.copyOf(allowedRegions == null ? Set.of() : allowedRegions);
+            if (expiresAt != null) {
+                Instant persistedPrecision = Instant.ofEpochMilli(expiresAt.toEpochMilli());
+                if (!persistedPrecision.equals(expiresAt)) {
+                    throw new IllegalArgumentException("expiresAt must have millisecond precision");
+                }
+                expiresAt = persistedPrecision;
+            }
         }
     }
 
@@ -4780,6 +4951,131 @@ public final class MediaHttpHandler implements HttpHandler {
             result.put(key, entry.getValue());
         }
         return result;
+    }
+
+    private static Set<String> requiredStringSet(Object value, String field) {
+        if (!(value instanceof List<?> items)) throw new IllegalArgumentException(field + " must be an array");
+        if (items.isEmpty() || items.size() > ("purposes".equals(field) ? 64 : 128)) {
+            throw new IllegalArgumentException(field + " has an invalid item count");
+        }
+        java.util.LinkedHashSet<String> normalized = new java.util.LinkedHashSet<>();
+        for (Object item : items) {
+            String text = requiredString(item, field + " item").trim();
+            if (text.isEmpty() || text.codePointCount(0, text.length()) > 255
+                    || text.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException(field + " items must be bounded nonempty text");
+            }
+            if (!normalized.add(text.toLowerCase(java.util.Locale.ROOT))) {
+                throw new IllegalArgumentException(field + " must not contain duplicate values");
+            }
+        }
+        return Set.copyOf(normalized);
+    }
+
+    private static boolean requiredBoolean(Object value, String field) {
+        if (!(value instanceof Boolean result)) throw new IllegalArgumentException(field + " must be a boolean");
+        return result;
+    }
+
+    private static Instant requiredInstant(Object value, String field) {
+        String text = requiredString(value, field);
+        try {
+            return Instant.parse(text);
+        } catch (java.time.format.DateTimeParseException invalid) {
+            throw new IllegalArgumentException(field + " must be an ISO-8601 instant", invalid);
+        }
+    }
+
+    private static void validateConsentGrantBody(ConsentGrantBody body) {
+        if (body.purposes().isEmpty() || body.purposes().size() > 64 || body.allowedRegions().size() > 128) {
+            throw new IllegalArgumentException("Consent grant scope exceeds the supported bounds");
+        }
+        if (body.externalProcessingAllowed() && body.allowedRegions().isEmpty()) {
+            throw new IllegalArgumentException("allowedRegions is required for external processing");
+        }
+    }
+
+    private static String canonicalSet(Set<String> values) {
+        List<String> sorted = values == null ? List.of()
+                : values.stream().map(value -> value.toLowerCase(java.util.Locale.ROOT)).sorted().toList();
+        StringBuilder canonical = new StringBuilder().append(sorted.size()).append(':');
+        for (String value : sorted) canonical.append(value.length()).append(':').append(value);
+        return canonical.toString();
+    }
+
+    private static void requireRequestId(String requestId) {
+        if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) {
+            throw new IllegalArgumentException("requestId must be a 1-128 character opaque identifier");
+        }
+    }
+
+    private static String optionalSingleHeader(HttpExchange exchange, String name) {
+        List<String> values = exchange.getRequestHeaders().get(name);
+        if (values == null) return null;
+        if (values.size() != 1 || values.getFirst() == null) {
+            throw new IllegalArgumentException(name + " must be supplied at most once");
+        }
+        String value = values.getFirst().trim();
+        if (value.isBlank() || value.codePointCount(0, value.length()) > 255
+                || value.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException(name + " must be bounded nonempty text");
+        }
+        return value;
+    }
+
+    private static long consentVersionFromIfMatch(HttpExchange exchange) {
+        List<String> values = exchange.getRequestHeaders().get("If-Match");
+        if (values == null || values.size() != 1 || values.getFirst() == null) {
+            throw new IllegalArgumentException("If-Match must contain the expected consent version exactly once");
+        }
+        String value = values.getFirst().trim();
+        if (value.startsWith("W/")) throw new IllegalArgumentException("If-Match must use a strong version");
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        if (!value.matches("[1-9][0-9]{0,18}")) {
+            throw new IllegalArgumentException("If-Match must be a positive consent version or its strong ETag");
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("If-Match consent version is outside the supported range", invalid);
+        }
+    }
+
+    private static String consentEtag(long version) {
+        return "\"" + version + "\"";
+    }
+
+    private static Map<String, Object> consentRecordPayload(MediaConsentAdministration.ConsentRecord record) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tenantId", record.tenantId());
+        payload.put("consentId", record.consentId());
+        payload.put("principalId", record.principalId());
+        payload.put("purposes", record.purposes());
+        payload.put("allowedRegions", record.allowedRegions());
+        payload.put("externalProcessingAllowed", record.externalProcessingAllowed());
+        payload.put("biometricProcessingAllowed", record.biometricProcessingAllowed());
+        payload.put("grantedAt", record.grantedAt());
+        payload.put("expiresAt", record.expiresAt());
+        payload.put("revokedAt", record.revokedAt());
+        payload.put("version", record.version());
+        return payload;
+    }
+
+    private void consentMutationResponse(HttpExchange exchange, int status,
+            MediaConsentAdministration.ConsentMutationResult result, String outcome) throws IOException {
+        privateNoStore(exchange);
+        exchange.getResponseHeaders().set("ETag", consentEtag(result.record().version()));
+        exchange.getResponseHeaders().set("X-Media-Consent-Receipt", result.receiptRef());
+        exchange.getResponseHeaders().set("Idempotency-Replayed", Boolean.toString(result.replayed()));
+        Map<String, Object> payload = consentRecordPayload(result.record());
+        payload.put("outcome", outcome);
+        payload.put("requestId", result.requestId());
+        payload.put("consentRef", MediaConsentAdministration.consentRef(result.record()));
+        payload.put("authorityRef", result.authorityRef());
+        payload.put("observedAt", result.observedAt());
+        json(exchange, status, payload);
     }
 
     private static void requireExactKeys(Map<String, Object> value, Set<String> expected, String field) {

@@ -960,8 +960,7 @@ class MediaHttpDeclaredRouteParityTest {
                             "X-Tenant-Id", "forged-tenant"));
 
             assertThat(result.status()).as(result.body()).isEqualTo(422);
-            assertThat(result.body()).contains(
-                    "CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED", "V1_ADAPTER_NOT_ADMITTED", "NO_EFFECT");
+            assertThat(result.body()).contains("CONSENT_REQUEST_ID_REQUIRED", "NO_EFFECT");
             org.mockito.Mockito.verifyNoInteractions(administration);
         } finally {
             runtime.close();
@@ -969,7 +968,7 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void consentReadsUseAuthenticatedPrincipalAndRevokeRejectsBeforeEffect() throws Exception {
+    void consentReadsUseAuthenticatedPrincipalAndExposeSnapshotMetadata() throws Exception {
         var root = Files.createTempDirectory("media-http-consent-authenticated-principal-reads-");
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
@@ -981,15 +980,19 @@ class MediaHttpDeclaredRouteParityTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
-        when(administration.list(TENANT, PRINCIPAL, 100)).thenReturn(List.of());
+        var emptyList = new MediaConsentAdministration.ConsentObservation<>(List.<MediaConsentAdministration.ConsentRecord>of(),
+                "test-snapshot-1", Instant.parse("2026-12-12T12:00:00Z"));
+        when(administration.listObserved(TENANT, PRINCIPAL, 100)).thenReturn(emptyList);
         var consent = new MediaConsentAdministration.ConsentRecord(
                 TENANT, "consent-a", PRINCIPAL, Set.of("transcription"), Set.of("us-east-1"),
                 true, false, Instant.parse("2026-11-05T19:00:00Z"), Instant.parse("2026-11-05T19:30:00Z"),
                 Instant.parse("2026-11-05T19:45:00Z"), 2);
-        when(administration.find(TENANT, PRINCIPAL, "consent-a"))
-                .thenReturn(java.util.Optional.of(consent));
-        when(administration.find(TENANT, PRINCIPAL, "consent-missing"))
-                .thenReturn(java.util.Optional.empty());
+        when(administration.inspect(TENANT, PRINCIPAL, "consent-a"))
+                .thenReturn(new MediaConsentAdministration.ConsentObservation<>(java.util.Optional.of(consent),
+                        "test-snapshot-2", Instant.parse("2026-12-12T12:00:01Z")));
+        when(administration.inspect(TENANT, PRINCIPAL, "consent-missing"))
+                .thenReturn(new MediaConsentAdministration.ConsentObservation<>(java.util.Optional.empty(),
+                        "test-snapshot-3", Instant.parse("2026-12-12T12:00:02Z")));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             ExchangeResult listed = request(handler, "GET", "/api/v1/consents", true, null, "",
@@ -1002,18 +1005,16 @@ class MediaHttpDeclaredRouteParityTest {
 
             assertThat(listed.status()).as(listed.body()).isEqualTo(200);
             assertThat(read.status()).as(read.body()).isEqualTo(200);
-            assertThat(read.body()).isEqualTo(new tools.jackson.databind.ObjectMapper().writeValueAsString(consent));
-            assertThat(read.body()).doesNotContain("observedAt", "readVersion", "activeAt");
+            assertThat(read.body()).contains("\"record\"", "\"observedAt\"", "\"readVersion\"", "\"version\":2")
+                    .doesNotContain("activeAt");
             assertThat(missing.status()).as(missing.body()).isEqualTo(404);
             assertThat(revoked.status()).as(revoked.body()).isEqualTo(422);
-            assertThat(revoked.body()).contains(
-                    "CONSENT_REVOKE_REJECT_BEFORE_EFFECT", "REJECT_BEFORE_EFFECT", "NO_EFFECT");
-            org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 100);
-            org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-a");
-            org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-missing");
+            assertThat(revoked.body()).contains("CONSENT_REQUEST_ID_REQUIRED", "NO_EFFECT");
+            org.mockito.Mockito.verify(administration).listObserved(TENANT, PRINCIPAL, 100);
+            org.mockito.Mockito.verify(administration).inspect(TENANT, PRINCIPAL, "consent-a");
+            org.mockito.Mockito.verify(administration).inspect(TENANT, PRINCIPAL, "consent-missing");
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
-                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
-                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+                    org.mockito.ArgumentMatchers.any(MediaConsentAdministration.RevokeRequest.class));
         } finally {
             runtime.close();
         }
@@ -1032,7 +1033,8 @@ class MediaHttpDeclaredRouteParityTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
-        when(administration.list(TENANT, PRINCIPAL, 25)).thenReturn(List.of());
+        when(administration.listObserved(TENANT, PRINCIPAL, 25)).thenReturn(
+                new MediaConsentAdministration.ConsentObservation<>(List.of(), "test-snapshot-1", Instant.now()));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             ExchangeResult unsupported = request(handler, "GET", "/api/v1/consents?limit=25&cursor=ignored",
@@ -1051,7 +1053,7 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(duplicateLimit.status()).as(duplicateLimit.body()).isEqualTo(400);
             assertThat(duplicateLimit.body()).contains("INVALID_REQUEST");
 
-            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).list(
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).listObserved(
                     org.mockito.ArgumentMatchers.anyString(),
                     org.mockito.ArgumentMatchers.anyString(),
                     org.mockito.ArgumentMatchers.anyInt());
@@ -1059,7 +1061,7 @@ class MediaHttpDeclaredRouteParityTest {
             ExchangeResult supported = request(handler, "GET", "/api/v1/consents?limit=25",
                     true, null, "", Map.of());
             assertThat(supported.status()).as(supported.body()).isEqualTo(200);
-            org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 25);
+            org.mockito.Mockito.verify(administration).listObserved(TENANT, PRINCIPAL, 25);
         } finally {
             runtime.close();
         }
@@ -1100,7 +1102,7 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void consentRevokeRequiresCorrelationHeaderWithinDeclaredMaximum() throws Exception {
+    void consentRevokeTreatsCorrelationAsTraceOnlyAndBoundsIt() throws Exception {
         var root = Files.createTempDirectory("media-http-consent-correlation-bound-");
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
@@ -1121,16 +1123,22 @@ class MediaHttpDeclaredRouteParityTest {
             ExchangeResult oversized = request(handler, "DELETE", path, true, null, "",
                     Map.of("X-Correlation-Id", "c".repeat(256)));
             ExchangeResult missing = request(handler, "DELETE", path, true, null, "", Map.of());
+            ExchangeResult bodyMissingRequestId = request(handler, "DELETE", path, true, null, "{}",
+                    Map.of("Idempotency-Key", "request-id-from-header", "If-Match", "\"1\""));
 
             assertThat(atMaximum.status()).as(atMaximum.body()).isEqualTo(422);
-            assertThat(atMaximum.body()).contains("CONSENT_REVOKE_REJECT_BEFORE_EFFECT", "NO_EFFECT");
+            assertThat(atMaximum.body()).contains("CONSENT_REQUEST_ID_REQUIRED", "NO_EFFECT");
             assertThat(oversized.status()).isEqualTo(400);
             assertThat(oversized.body()).contains("INVALID_REQUEST");
-            assertThat(missing.status()).isEqualTo(400);
-            assertThat(missing.body()).contains("INVALID_REQUEST");
-            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
+            assertThat(missing.status()).isEqualTo(422);
+            assertThat(missing.body()).contains("CONSENT_REQUEST_ID_REQUIRED");
+            assertThat(bodyMissingRequestId.status()).isEqualTo(400);
+            assertThat(bodyMissingRequestId.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).inspect(
                     org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
-                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+                    org.mockito.ArgumentMatchers.anyString());
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).revoke(
+                    org.mockito.ArgumentMatchers.any(MediaConsentAdministration.RevokeRequest.class));
         } finally {
             runtime.close();
         }
@@ -1175,7 +1183,9 @@ class MediaHttpDeclaredRouteParityTest {
                 java.util.List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
         when(administration.ready()).thenReturn(true);
-        when(administration.find(TENANT, PRINCIPAL, "c".repeat(255))).thenReturn(java.util.Optional.empty());
+        when(administration.inspect(TENANT, PRINCIPAL, "c".repeat(255))).thenReturn(
+                new MediaConsentAdministration.ConsentObservation<>(java.util.Optional.empty(),
+                        "test-snapshot-1", Instant.now()));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
             ExchangeResult atMaximum = request(handler, "GET",
@@ -1187,7 +1197,7 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(oversized.status()).isEqualTo(400);
             assertThat(oversized.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.times(1))
-                    .find(TENANT, PRINCIPAL, "c".repeat(255));
+                    .inspect(TENANT, PRINCIPAL, "c".repeat(255));
 
             org.mockito.Mockito.clearInvocations(administration);
             ExchangeResult unsupportedQuery = request(handler, "GET",
@@ -1196,7 +1206,7 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).ready();
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.never())
-                    .find(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                    .inspect(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
                             org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();

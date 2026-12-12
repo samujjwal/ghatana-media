@@ -2,6 +2,10 @@ package com.ghatana.media.provider.aws;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaConsentAuthority;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
+import com.ghatana.media.runtime.MediaConsentAdministration;
+import com.ghatana.media.runtime.MediaConsentAdministration.ConsentRecord;
+import com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest;
+import com.ghatana.media.runtime.MediaConsentAdministration.RevokeRequest;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.localstack.LocalStackContainer;
@@ -87,6 +91,86 @@ class PostgresqlMediaConsentAuthorityTest {
         }
     }
 
+    @Test
+    void consentMutationsCommitExactReceiptsReplayAndVersionFenceWholeRecordRevoke() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            Instant expiresAt = Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            GrantRequest grant = new GrantRequest("tenant-a", "principal-a", "grant-request-1", "trace-1",
+                    "test-policy-grant-decision", java.util.Set.of("transcription"), java.util.Set.of("local"),
+                    false, false, expiresAt);
+
+            var granted = fixture.administration().grant(grant);
+            var grantReplay = fixture.administration().grant(grant);
+            assertThat(granted.record().version()).isEqualTo(1);
+            assertThat(granted.record().revokedAt()).isNull();
+            assertThat(granted.receiptRef()).isNotBlank();
+            assertThat(grantReplay.replayed()).isTrue();
+            assertThat(grantReplay.record()).isEqualTo(granted.record());
+            assertThat(grantReplay.receiptRef()).isEqualTo(granted.receiptRef());
+            assertThat(grantReplay.observedAt()).isEqualTo(granted.observedAt());
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> fixture.administration().grant(
+                    new GrantRequest("tenant-a", "principal-a", "grant-request-1", "trace-2",
+                            "test-policy-grant-decision-2", java.util.Set.of("captioning"), java.util.Set.of("local"),
+                            false, false, expiresAt))))
+                    .isInstanceOf(MediaConsentAdministration.IdempotencyConflictException.class);
+
+            var delimiterGrant = fixture.administration().grant(new GrantRequest(
+                    "tenant-a", "principal-a", "grant-request-delimiter", "trace-delimiter",
+                    "test-policy-grant-decision", java.util.Set.of("captioning,transcription", "voice"),
+                    java.util.Set.of("region,local", "region-2"), false, false, expiresAt));
+            assertThat(fixture.administration().inspect(
+                    "tenant-a", "principal-a", delimiterGrant.record().consentId()).value())
+                    .contains(delimiterGrant.record());
+            assertThat(delimiterGrant.record().purposes())
+                    .containsExactlyInAnyOrder("captioning,transcription", "voice");
+            assertThat(delimiterGrant.record().allowedRegions())
+                    .containsExactlyInAnyOrder("region,local", "region-2");
+
+            var read = fixture.administration().inspect("tenant-a", "principal-a", granted.record().consentId());
+            assertThat(read.value()).contains(granted.record());
+            assertThat(read.readVersion()).isNotBlank();
+            assertThat(read.observedAt()).isNotNull();
+            assertThat(fixture.administration().inspect("tenant-a", "other-principal", granted.record().consentId())
+                    .value()).isEmpty();
+
+            RevokeRequest revoke = new RevokeRequest("tenant-a", "principal-a", "revoke-request-1", "trace-3",
+                    granted.record().consentId(), granted.record().version(), granted.record(),
+                    "test-policy-revoke-decision");
+            var revoked = fixture.administration().revoke(revoke).orElseThrow();
+            var revokeReplay = fixture.administration().revoke(revoke).orElseThrow();
+            assertThat(revoked.record().version()).isEqualTo(2);
+            assertThat(revoked.record().revokedAt()).isNotNull();
+            assertThat(revokeReplay.replayed()).isTrue();
+            assertThat(revokeReplay.record()).isEqualTo(revoked.record());
+            assertThat(revokeReplay.receiptRef()).isEqualTo(revoked.receiptRef());
+
+            ConsentRecord changedExpected = new ConsentRecord(
+                    revoked.record().tenantId(), revoked.record().consentId(), revoked.record().principalId(),
+                    revoked.record().purposes(), revoked.record().allowedRegions(),
+                    revoked.record().externalProcessingAllowed(), revoked.record().biometricProcessingAllowed(),
+                    revoked.record().grantedAt(), revoked.record().expiresAt(), revoked.record().revokedAt(),
+                    revoked.record().version());
+            RevokeRequest divergentRetry = new RevokeRequest("tenant-a", "principal-a", "revoke-request-1", "trace-4",
+                    revoked.record().consentId(), changedExpected.version(), changedExpected,
+                    "test-policy-revoke-decision");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> fixture.administration().revoke(divergentRetry)))
+                    .isInstanceOf(MediaConsentAdministration.IdempotencyConflictException.class);
+
+            RevokeRequest stale = new RevokeRequest("tenant-a", "principal-a", "revoke-request-stale", "trace-5",
+                    granted.record().consentId(), granted.record().version(), granted.record(),
+                    "test-policy-revoke-decision");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> fixture.administration().revoke(stale)))
+                    .isInstanceOf(MediaConsentAdministration.VersionConflictException.class);
+            var finalRead = fixture.administration().inspect("tenant-a", "principal-a", granted.record().consentId())
+                    .value().orElseThrow();
+            assertThat(finalRead).isEqualTo(revoked.record());
+            assertThat(fixture.administration().inspect("other-tenant", "principal-a", granted.record().consentId())
+                    .value()).isEmpty();
+        }
+    }
+
     private static MediaGovernanceContext governance(String consentId) {
         return new MediaGovernanceContext(consentId, "transcription", "local", java.util.Set.of("local"),
                 true, false);
@@ -146,13 +230,16 @@ class PostgresqlMediaConsentAuthorityTest {
         environment.put("MEDIA_TEST_S3_SECRET_KEY", LOCALSTACK.getSecretKey());
         AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
         MediaConsentAuthority authority = null;
+        PostgresqlMediaConsentAdministration administration = null;
         MediaAwsPostgresqlRuntimeState state = null;
         try {
             authority = new PostgresqlMediaConsentAuthority();
+            administration = new PostgresqlMediaConsentAdministration();
             state = MediaAwsPostgresqlRuntimeState.acquire();
-            return new Fixture(installed, authority, state);
+            return new Fixture(installed, authority, administration, state);
         } catch (RuntimeException failure) {
             if (state != null) state.release();
+            if (administration != null) administration.close();
             if (authority != null) authority.close();
             installed.close();
             throw failure;
@@ -160,15 +247,20 @@ class PostgresqlMediaConsentAuthorityTest {
     }
 
     private record Fixture(AutoCloseable installed, MediaConsentAuthority authority,
-            MediaAwsPostgresqlRuntimeState state) implements AutoCloseable {
+            PostgresqlMediaConsentAdministration administration, MediaAwsPostgresqlRuntimeState state)
+            implements AutoCloseable {
         @Override public void close() throws Exception {
             try {
-                authority.close();
+                administration.close();
             } finally {
                 try {
-                    state.release();
+                    authority.close();
                 } finally {
-                    installed.close();
+                    try {
+                        state.release();
+                    } finally {
+                        installed.close();
+                    }
                 }
             }
         }

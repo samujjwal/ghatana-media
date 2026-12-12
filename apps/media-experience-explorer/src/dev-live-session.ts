@@ -9,6 +9,8 @@
 import { describeContentFailure, readVerifiedContent } from "@audio-video/ui/screens";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { appendCapturedSamples, FRAME_SAMPLES, trailingSamplesOmittedMessage } from "./dev-live-frameizer.mjs";
+import { configureDevOidcConnection } from "./dev-oidc-connection";
+import type { OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const RATE = 48_000;
@@ -27,9 +29,9 @@ const field = (selector: string): HTMLElement => {
   return node;
 };
 
-let connection: { token: string; controller: AbortController; maxSessionFrames: number | null } | null = null;
-const connectForm = byId<HTMLFormElement>("connect-form");
-const tokenInput = byId<HTMLInputElement>("dev-token");
+let connection: { accessToken: () => string; controller: AbortController; maxSessionFrames: number | null } | null = null;
+let oidcSession: OidcSession | null = null;
+const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const connectionStatus = byId<HTMLParagraphElement>("connection-status");
 const panel = byId<HTMLElement>("live-panel");
@@ -65,8 +67,8 @@ class HostFailure extends Error {
 
 async function call(method: "GET" | "POST", path: string, body?: BodyInit, contentType?: string, extra?: Record<string, string>): Promise<{ status: number; json: any }> {
   const owner = connection;
-  if (!owner) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Connect a DEV_ONLY token first." });
-  const headers: Record<string, string> = { Authorization: `Bearer ${owner.token}`, Accept: "application/json", ...extra };
+  if (!owner) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Sign in with the configured identity provider first." });
+  const headers: Record<string, string> = { Authorization: `Bearer ${owner.accessToken()}`, Accept: "application/json", ...extra };
   if (contentType) headers["Content-Type"] = contentType;
   const response = await fetch(`${origin}${path}`, {
     method, headers, body, credentials: "omit", redirect: "error", cache: "no-store", signal: owner.controller.signal,
@@ -410,7 +412,7 @@ async function stopAndStore(): Promise<void> {
     let index;
     try {
       const outputReader = { readArtifactContent: createDevArtifactContentClient({
-        origin, bearerToken: () => connection === owner ? owner.token : "",
+        origin, bearerToken: () => connection === owner ? owner.accessToken() : "",
       }) };
       const [audio, timestamps] = await Promise.all([
         readVerifiedContent(outputReader, wavRef, { maxBytes: sent.length + 4096 }),
@@ -493,41 +495,8 @@ async function abort(): Promise<void> {
   startButton.disabled = false; stopButton.disabled = true; abortButton.disabled = true;
 }
 
-connectForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const raw = tokenInput.value.trim();
-  if (!raw || connection) return;
-  const owner = { token: raw, controller: new AbortController(), maxSessionFrames: null as number | null };
-  connection = owner;
-  tokenInput.value = ""; tokenInput.disabled = true; disconnectButton.disabled = false;
-  connectionStatus.textContent = "Validating DEV_ONLY identity…";
-  try {
-    const { json } = await call("GET", "/dev/v1/live-sessions/status");
-    if (connection !== owner) return;
-    if (json?.scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY status.");
-    const maxSessionBytes = json?.limits?.maxSessionBytes;
-    if (!Number.isSafeInteger(maxSessionBytes) || maxSessionBytes < FRAME_BYTES) {
-      throw new TypeError("Host returned an invalid live-session size limit.");
-    }
-    owner.maxSessionFrames = Math.floor(maxSessionBytes / FRAME_BYTES);
-    connectionStatus.textContent = `Connected to local DEV_ONLY host. Frames of ${json.limits.samplesPerFrame[0]}..${json.limits.samplesPerFrame[1]} samples, lease up to ${json.limits.leaseSeconds[1]} s.`;
-    panel.hidden = false;
-  } catch (error) {
-    if (connection !== owner) return;
-    connection = null;
-    tokenInput.disabled = false; disconnectButton.disabled = true;
-    connectionStatus.textContent = error instanceof HostFailure && (error.info.status === 401 || error.info.status === 403) ? "DEV_ONLY identity was denied." : "Unable to connect.";
-  }
-});
-function disconnect(): void {
-  connection?.controller.abort();
-  connection = null;
-  if (live) live.ended = true;
-  stopCapture();
-  live = null;
-}
-disconnectButton.addEventListener("click", () => {
-  disconnect(); panel.hidden = true;
+const resetLiveView = (): void => {
+  panel.hidden = true;
   startButton.disabled = false; stopButton.disabled = true; abortButton.disabled = true;
   failureBox.hidden = true; failureBox.textContent = ""; failureBox.removeAttribute("data-failure-code");
   resultBox.hidden = true; statusLine.textContent = "Idle.";
@@ -536,10 +505,56 @@ disconnectButton.addEventListener("click", () => {
   for (const key of ["captured", "buffered", "duplicates", "network-errors"]) text(`[data-${key}]`, "0");
   byId<HTMLInputElement>("live-consent-id").value = "";
   byId<HTMLInputElement>("live-consent-version").value = "";
-  tokenInput.disabled = false; disconnectButton.disabled = true;
-  connectionStatus.textContent = "Disconnected. In-memory token cleared.";
+};
+
+function disconnect(message: string): void {
+  connection?.controller.abort();
+  connection = null;
+  oidcSession = null;
+  if (live) live.ended = true;
+  stopCapture();
+  live = null;
+  disconnectButton.disabled = true;
+  resetLiveView();
+  connectionStatus.textContent = message;
+}
+
+const auth = configureDevOidcConnection({
+  loginButton,
+  status: connectionStatus,
+  onSession: async (session) => {
+    oidcSession = session;
+    const owner = { accessToken: () => auth.accessTokenFor(session), controller: new AbortController(), maxSessionFrames: null as number | null };
+    connection = owner;
+    disconnectButton.disabled = false;
+    connectionStatus.textContent = "Validating DEV_ONLY identity…";
+    try {
+      const { json } = await call("GET", "/dev/v1/live-sessions/status");
+      if (connection !== owner) return;
+      if (json?.scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY status.");
+      const maxSessionBytes = json?.limits?.maxSessionBytes;
+      if (!Number.isSafeInteger(maxSessionBytes) || maxSessionBytes < FRAME_BYTES) {
+        throw new TypeError("Host returned an invalid live-session size limit.");
+      }
+      owner.maxSessionFrames = Math.floor(maxSessionBytes / FRAME_BYTES);
+      connectionStatus.textContent = `Connected to local DEV_ONLY host. Frames of ${json.limits.samplesPerFrame[0]}..${json.limits.samplesPerFrame[1]} samples, lease up to ${json.limits.leaseSeconds[1]} s.`;
+      panel.hidden = false;
+    } catch (error) {
+      if (connection !== owner) return;
+      connection = null; oidcSession = null; owner.controller.abort(); disconnectButton.disabled = true;
+      throw error instanceof HostFailure && (error.info.status === 401 || error.info.status === 403)
+        ? new Error("DEV_ONLY identity was denied.") : new Error("Unable to connect to the DEV_ONLY host.");
+    }
+  },
+  onExpired: () => disconnect("Signed-in access token expired. The live capture was stopped; sign in again."),
+});
+
+disconnectButton.addEventListener("click", () => {
+  auth.clear();
+  disconnect("Disconnected. The in-memory OIDC session was cleared.");
+  if (!loginButton.hidden) loginButton.focus();
 });
 liveForm.addEventListener("submit", (event) => { event.preventDefault(); void startCapture(); });
 stopButton.addEventListener("click", () => { void stopAndStore(); });
 abortButton.addEventListener("click", () => { void abort(); });
-window.addEventListener("beforeunload", disconnect);
+window.addEventListener("beforeunload", () => { auth.clear(); disconnect("Disconnected."); });

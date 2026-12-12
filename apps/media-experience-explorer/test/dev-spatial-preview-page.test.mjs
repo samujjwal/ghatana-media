@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
 import { readSpatialExport } from "../src/dev-spatial-export.ts";
+
+const read = (path) => readFile(resolve(import.meta.dirname, "..", path), "utf8");
 
 const schema = "media.dev.spatial-export.v1";
 const sha256 = "a".repeat(64);
@@ -27,6 +31,15 @@ test("read-only 360 preview proxy permits only the exact export read", () => {
   assert.equal(isAllowedDevProjectProxyRequest("POST", "/dev/v1/spatial/exports"), false);
   assert.equal(isAllowedDevProjectProxyRequest("POST", "/dev/v1/spatial/viewports"), false);
   assert.equal(isAllowedDevProjectProxyRequest("GET", "/dev/v1/spatial/exports/export/other"), false);
+});
+
+test("360 preview sign-in uses configured PKCE and contains no bearer-token field", async () => {
+  const [html, source] = await Promise.all([read("dev-spatial-preview.html"), read("src/dev-spatial-preview.ts")]);
+  assert.match(html, /oidc-login/u);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.doesNotMatch(html + source, /spatial-token|dev-token|type="password"/u);
+  assert.match(html, /id="disconnect"/u);
+  assert.match(source, /accessTokenFor/u);
 });
 
 test("preview accepts only exact mono, full-sphere, zero-roll metadata and verified timing tied to the export digest", () => {

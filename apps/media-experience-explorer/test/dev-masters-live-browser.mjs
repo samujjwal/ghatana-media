@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -86,7 +87,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_MASTER_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -116,6 +117,8 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
+  let oidcTestToken = "discarded-master-test-connection";
+  await installTestOidc(page, vitePort, () => oidcTestToken);
   // Install the fault interceptor before navigation so request interception stays stable during media reads.
   let tamperMasterReplay = false;
   await page.route("**/dev/v1/masters", async (route) => {
@@ -139,7 +142,11 @@ try {
   });
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+    if (path.startsWith("/dev/v1/")) {
+      const headers = request.headers();
+      apiRequests.push({ method: request.method(), path, body: request.postData(),
+        authorizationMatchesConfiguredSession: headers.authorization === `Bearer ${oidcTestToken}` });
+    }
   });
   const masterPost = (path = "/dev/v1/masters", timeout = 120_000) => page.waitForResponse((response) => new URL(response.url()).pathname === path
     && response.request().method() === "POST", { timeout });
@@ -160,17 +167,16 @@ try {
 
   // 1. Connect; the limits come FROM THE HOST (captured from the real response).
   await page.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill("discarded-master-test-connection");
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(page);
   await page.waitForFunction(() => typeof window.releaseDiscardedMasterContext === "function");
   await page.locator("#disconnect").click();
+  oidcTestToken = token;
   let statusResponse;
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
     const pending = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/masters/status", { timeout: 45_000 });
     pending.catch(() => {});
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try { statusResponse = await pending; break; } catch (error) { if (attempt >= 3) throw error; }
   }
   await page.getByRole("heading", { name: "Stems, foley and master", level: 2 }).waitFor({ timeout: 30_000 });
@@ -489,6 +495,7 @@ try {
   tamperMasterReplay = false;
 
   const reopenedPage = await context.newPage();
+  await installTestOidc(reopenedPage, vitePort, token);
   const reopenedWrites = [];
   reopenedPage.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/dev/v1/masters") && request.method() === "POST") {
@@ -496,8 +503,7 @@ try {
     }
   });
   await reopenedPage.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
-  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(reopenedPage);
   await reopenedPage.getByLabel("Master report ID").fill(created.masterId);
   const reopenedResponse = reopenedPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/dev/v1/masters/${created.masterId}`, { timeout: 30_000 });
@@ -547,7 +553,7 @@ try {
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
   assert.equal(apiRequests.filter(({ path }) => path === "/dev/v1/masters/status").length, statusReads,
     "a discarded connection must not mount a second master panel");
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "the configured OIDC session is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");

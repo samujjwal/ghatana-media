@@ -11,14 +11,17 @@
   <main class="shell">
     <h1>360 export preview</h1>
     <p>DEV_ONLY · Open a registered full-sphere, mono equirectangular export with zero roll.</p>
+    <section aria-label="Identity provider sign-in">
+      <p>Sign in with the configured identity provider. The short-lived access token stays in memory; export access is checked by the host.</p>
+      <button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button>
+      <button id="disconnect" type="button" disabled>Disconnect</button>
+    </section>
+    <p id="spatial-status" role="status" aria-live="polite">Not connected.</p>
     <form id="spatial-open">
-      <label for="spatial-token">Short-lived DEV_ONLY bearer token</label>
-      <input id="spatial-token" type="password" autocomplete="off" required>
       <label for="spatial-export-id">Known 360 export ID</label>
       <input id="spatial-export-id" autocomplete="off" required>
-      <button type="submit">Open verified 360 export</button>
+      <button type="submit" disabled>Open verified 360 export</button>
     </form>
-    <p id="spatial-status" role="status" aria-live="polite"></p>
     <section id="spatial-preview" aria-label="Verified 360 video" hidden>
       <canvas id="spatial-canvas" width="480" height="270" role="img" aria-label="360 video viewport"></canvas>
       <video id="spatial-video" preload="auto" muted playsinline hidden></video>

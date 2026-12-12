@@ -51,7 +51,7 @@ const expectedCanonicalOperations = new Map([
   ["grantMediaConsent", "media.operation.consent-record-grant.v1"],
   ["listMediaConsents", "media.operation.consent-record-list.v1"],
   ["getMediaConsent", "media.operation.consent-record-inspect.v1"],
-  ["revokeMediaConsent", "media.operation.action.revoke-authorized-consent"],
+  ["revokeMediaConsent", "media.operation.consent-record-revoke.v1"],
   ["submitMediaJob", "media.operation.job.submit.v1"],
   ["listMediaJobs", "media.operation.job-list.v1"],
   ["getMediaJob", "media.operation-slice.inspect-job"],
@@ -66,9 +66,9 @@ const ownerDefinedOperationIdentities = new Set([
   "grantMediaConsent", "listMediaConsents", "getMediaConsent", "listMediaJobs", "getMediaStream",
 ]);
 const materialWireGaps = new Map([
-  ["grantMediaConsent", ["canonical-requestId-required-for-owner-idempotency-but-absent-from-http-grant-request", "authorityRef-and-observedAt-required-by-owner-result-are-absent-from-http-record"]],
-  ["listMediaConsents", ["observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-list-response"]],
-  ["getMediaConsent", ["observedAt-and-readVersion-required-by-owner-query-are-absent-from-http-record-response"]],
+  ["grantMediaConsent", ["legacy-v1-grant-requestId-is-optional-and-missing-id-rejects-before-effect", "authorityRef-and-observedAt-required-by-owner-result-are-absent-from-http-record"]],
+  ["listMediaConsents", ["canonical-result-envelope-authorityRef-is-not-present-in-consent-read-responses"]],
+  ["getMediaConsent", ["canonical-result-envelope-authorityRef-is-not-present-in-consent-read-responses"]],
   ["getMediaStream", ["observedAt-and-readVersion-and-authority-evidence-required-by-owner-query-are-absent-from-open-http-session-schema"]],
 ]);
 
@@ -84,19 +84,29 @@ function materialAssessmentIsValid(rows) {
     if (record.disposition === "ADAPTER_REQUIRED" && (!record.canonicalOperationRef || !operationRecords().some(({ id }) => id === record.canonicalOperationRef))) return false;
     if (record.disposition === "ADAPTER_REQUIRED" && record.canonicalOperationRef !== expectedCanonicalOperations.get(record.identity)) return false;
     if (record.disposition === "OWNER_DEFINITION_REQUIRED" && !(record.missingSemantics?.length > 0)) return false;
-    if (record.disposition === "ADAPTER_REQUIRED" && !(record.missingRequestSemantics?.length || record.missingSemantics?.length)) return false;
+    if (record.disposition === "ADAPTER_REQUIRED"
+        && !(record.missingRequestSemantics?.length || record.missingSemantics?.length)
+        && record.identity !== "revokeMediaConsent") return false;
     if (ownerDefinedOperationIdentities.has(record.identity)) {
       const canonical = operationRecords().find(({ id }) => id === record.canonicalOperationRef);
       const gapText = (record.missingSemantics ?? []).join(" ");
       if (!canonical || (materialWireGaps.get(record.identity) ?? []).some((gap) => !gapText.includes(gap))) return false;
       const wireFields = new Set([...(record.requestFields ?? []), ...(record.responseFields ?? []), ...(record.pathFields ?? [])]);
       if (record.identity === "grantMediaConsent") {
-        if (!canonical.requestSchema?.required?.includes("requestId") || wireFields.has("requestId")) return false;
+        const wireRequest = schemaAt(record.requestSchemaRef);
+        if (!canonical.requestSchema?.required?.includes("requestId")
+            || !wireRequest?.properties?.requestId
+            || wireRequest.required?.includes("requestId")
+            || !record.missingSemantics?.includes("legacy-v1-grant-requestId-is-optional-and-missing-id-rejects-before-effect")) return false;
         if (!canonical.resultSchema?.required?.includes("authorityRef") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
         if (wireFields.has("authorityRef") || wireFields.has("observedAt")) return false;
       } else if (record.identity === "listMediaJobs") {
         if (!canonical.resultSchema?.required?.includes("readVersion") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
         if (!wireFields.has("readVersion") || !wireFields.has("observedAt")) return false;
+      } else if (record.identity === "listMediaConsents" || record.identity === "getMediaConsent") {
+        if (!canonical.resultSchema?.required?.includes("readVersion") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
+        if (!wireFields.has("readVersion") || !wireFields.has("observedAt") || wireFields.has("authorityRef")) return false;
+        if (!record.missingSemantics?.includes(materialWireGaps.get(record.identity)[0])) return false;
       } else {
         if (!canonical.resultSchema?.required?.includes("readVersion") || !canonical.resultSchema?.required?.includes("observedAt")) return false;
         if (wireFields.has("readVersion") || wireFields.has("observedAt")) return false;
@@ -135,7 +145,15 @@ function materialAssessmentIsValid(rows) {
   const cancel = byId.get("cancelMediaJob");
   if (!cancel.missingResultSemantics?.includes("cancel-requested-versus-cancelled")) return false;
   const revoke = byId.get("revokeMediaConsent");
-  if (!revoke.missingRequestSemantics?.includes("explicitConfirmation")) return false;
+  const revokeOperation = operationRecords().find(({ id }) => id === "media.operation.consent-record-revoke.v1");
+  if (!revokeOperation
+      || !["requestId", "consentId", "expectedVersion"].every((field) => revokeOperation.requestSchema?.required?.includes(field))
+      || !["requestId", "consentRef", "revokedAt", "authorityRef", "observedAt", "receiptRef"]
+        .every((field) => revokeOperation.resultSchema?.required?.includes(field))
+      || revoke.canonicalOperationRef !== revokeOperation.id
+      || revoke.pathFields?.length !== 1 || revoke.pathFields[0] !== "consentId"
+      || revoke.responseSchemaRef !== "contracts/openapi/media.yaml#/components/schemas/ConsentMutationResponse"
+      || revoke.missingRequestSemantics?.length !== 0 || revoke.missingResultSemantics?.length !== 0) return false;
   const frame = byId.get("submitMediaStreamFrame");
   if (!frame.missingRequestSemantics?.includes("source-frame-clock-and-timebase")) return false;
   return true;
@@ -175,8 +193,8 @@ test("adapter assessment rejects omission, wrong route, invented operation, and 
   falseFinality.find(({ identity }) => identity === "cancelMediaJob").missingResultSemantics = [];
   assert.equal(materialAssessmentIsValid(falseFinality), false, "cancel-requested versus confirmed-cancelled remains a required gap");
   const falseConsent = structuredClone(contracts.records);
-  falseConsent.find(({ identity }) => identity === "revokeMediaConsent").missingRequestSemantics = [];
-  assert.equal(materialAssessmentIsValid(falseConsent), false, "explicit authority/scope inputs cannot disappear from the adapter assessment");
+  falseConsent.find(({ identity }) => identity === "revokeMediaConsent").canonicalOperationRef = "media.operation.action.revoke-authorized-consent";
+  assert.equal(materialAssessmentIsValid(falseConsent), false, "v1 record revocation cannot bind to the separate governed external-scope action");
   const missingJobListObservation = structuredClone(contracts.records);
   missingJobListObservation.find(({ identity }) => identity === "listMediaJobs").responseFields = ["jobs[]"];
   assert.equal(materialAssessmentIsValid(missingJobListObservation), false,

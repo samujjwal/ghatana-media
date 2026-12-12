@@ -17,7 +17,7 @@ import { compareProjectRevisions, type ProjectRevisionComparison } from "./proje
 /** Typed loopback development host boundary. */
 export type DevProjectTimelineWorkspacePort = Pick<MediaDevProjectTimelineClient,
   "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">
-  & Partial<Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan">>;
+  & Partial<Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">>;
 
 export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
@@ -643,8 +643,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
         <h3 id="render-availability-title">Render engine unavailable</h3>
         <p>Rendering is not available in this DEV_ONLY workspace. No render request has been submitted and no output is implied.</p>
       </section>}
-    {client.saveStoryboardPlan
-      ? <DevStoryboardPlanPanel client={client as Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan">}
+    {client.saveStoryboardPlan && client.resolveStoryboardSceneGraphs
+      ? <DevStoryboardPlanPanel client={client as Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">}
         project={view.project} revision={view.revision} locked={locked} newRequestId={newRequestId}
         onRefreshHead={reopen} />
       : <section aria-labelledby="storyboard-unavailable-title" data-storyboard-state="UNAVAILABLE">

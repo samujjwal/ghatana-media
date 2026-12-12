@@ -14,8 +14,9 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>A bounded search over real FFmpeg encodes of an exact source version. Every attempt is decoded and measured (luma SSIM and PSNR) against a separately admitted lossless reference version, with exact presentation instants bound in the report. All attempts are listed, including failures. The optimizer presents one measured candidate when the target is met; only an explicit local choice records SELECT or DECLINE, and neither choice changes a project. Project apply and undo are separate commands. Not a perceptual, rights, approval or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Requests stay on this page origin and use the configured loopback proxy. Sign in through the configured identity provider; access tokens stay in memory only.</p>
+        <div class="connection-actions"><button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></div>
+        <p id="oidc-help" hidden>The host verifies the signed-in identity and current permissions on every request. No token is entered or stored by this page.</p>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="quality-root"></div>

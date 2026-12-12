@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -87,7 +88,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_REGION_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -133,6 +134,8 @@ try {
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
+  const oidcTokens = new WeakMap();
+  const oidcInstalled = new WeakSet();
   const watch = (target) => {
     target.on("pageerror", (error) => pageErrors.push(error.message));
     // The deliberate typed 409/403 refusals are logged by Chromium as failed resource loads; nothing else is tolerated.
@@ -141,7 +144,7 @@ try {
     });
     target.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+      if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), authorizationMatchesConfiguredSession: request.headers().authorization === `Bearer ${oidcTokens.get(target)}` });
     });
   };
   watch(page);
@@ -151,12 +154,16 @@ try {
     && response.request().method() === "POST", { timeout });
 
   async function connect(target, bearer) {
+    oidcTokens.set(target, bearer);
+    if (!oidcInstalled.has(target)) {
+      await installTestOidc(target, vitePort, () => oidcTokens.get(target));
+      oidcInstalled.add(target);
+    }
     for (let attempt = 1; ; attempt += 1) {
       await target.goto(`${baseUrl}/dev-region-edit.html`, { waitUntil: "networkidle" });
       const pending = target.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/region-edits/status", { timeout: 45_000 });
       pending.catch(() => {});
-      await target.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-      await target.getByRole("button", { name: "Connect", exact: true }).click();
+      await signInWithConfiguredOidc(target);
       try { await pending; break; } catch (error) { if (attempt >= 3) throw error; }
     }
     await target.getByRole("heading", { name: "Region edit", level: 2 }).waitFor({ timeout: 30_000 });
@@ -383,7 +390,7 @@ try {
   emit({ event: "ready-for-restart", digests: digestsAfter });
   const restarted = await nextLine("host-restarted ");
   const freshToken = restarted.slice("host-restarted ".length).trim();
-  await page.getByRole("button", { name: "Forget token" }).click();
+  await page.getByRole("button", { name: "Disconnect" }).click();
   await connect(page, freshToken);
   await page.locator("#region-lineage-id").fill(lineageId);
   const lineageRoute = `**/dev/v1/region-edits/lineages/${lineageId}`;
@@ -465,7 +472,7 @@ try {
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}` || entry.headers.authorization === `Bearer ${freshToken}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "the configured PKCE session is sent as a bearer header");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token) && !stored.includes(freshToken), "token must never be persisted");

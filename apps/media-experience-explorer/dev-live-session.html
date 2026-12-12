@@ -14,8 +14,9 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped · consent gated</h2><p>A synthetic WebAudio tone (no microphone is opened) is cut into 20 ms frames, each with a sequence number, an exact presentation time in samples and a CRC-32, and streamed to the local host. The host orders and de-duplicates frames, tells this page exactly how much it holds, and stores the stream as a WAV plus a per-frame time index only when you end the stream and consent is still admitted. If consent is revoked, the lease expires or you abort, the received audio is destroyed and nothing is stored. No rights clearance, quality, approval or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Requests stay on this page origin and use the configured loopback proxy. Sign in with the configured identity provider; the short-lived access token stays in memory.</p>
+        <button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button>
+        <button id="disconnect" type="button" disabled>Disconnect</button>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <section class="panel" id="live-panel" hidden>

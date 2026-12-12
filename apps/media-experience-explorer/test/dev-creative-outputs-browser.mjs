@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 // Static browser journey for the DEV_ONLY "Creative outputs" page against a fixture host behind the loopback
 // Vite proxy. It exercises the real page, the real adapter and the real guard; the host is a fixture, so this
@@ -106,7 +107,7 @@ await new Promise((resolve) => probe.close(resolve));
 const viteBinary = process.env.MEDIA_DEV_VITE_BINARY;
 const viteProcess = spawn(viteBinary ? process.execPath : "vite",
   [...(viteBinary ? [viteBinary] : []), "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)],
-  { cwd: appRoot, env: { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(apiPort) }, stdio: ["ignore", "pipe", "pipe"] });
+  { cwd: appRoot, env: { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(apiPort), ...testOidcEnvironment(vitePort) }, stdio: ["ignore", "pipe", "pipe"] });
 let viteOutput = "";
 viteProcess.stdout.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
@@ -131,6 +132,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  await installTestOidc(page, vitePort, token);
   const pageErrors = []; const consoleErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
@@ -138,10 +140,9 @@ try {
   assert.equal(await page.getByRole("main").count(), 1);
   assert.equal(await page.getByRole("heading", { name: /Creative outputs · DEV_ONLY/u }).count(), 0, "panel stays unmounted until connected");
 
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(page);
   await page.getByRole("heading", { name: /Creative outputs · DEV_ONLY/u }).waitFor();
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+  assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
 
   // Audio: explicit profile, 502 then retry with the SAME request identity, then a duplicate shown as replayed.
   await page.getByLabel("Source artifact ID").fill("src-1");

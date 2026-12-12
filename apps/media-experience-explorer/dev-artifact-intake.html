@@ -24,12 +24,9 @@
       <section class="panel" aria-labelledby="connection-heading">
         <div class="section-heading"><div><p class="step">01 · Connect</p><h2 id="connection-heading">Verified local host context</h2></div><span class="host-chip" id="host-origin"></span></div>
         <p class="help">The endpoint is fixed to this page's origin. The local Vite host forwards the artifact path to loopback Media; no destination URL is accepted here.</p>
-        <form id="connect-form" class="connect-form" method="post">
-          <label for="dev-token">Short-lived DEV_ONLY bearer token</label>
-          <div class="token-row"><input id="dev-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="token-help" /><button class="button primary" type="submit">Read host context</button></div>
-          <p id="token-help" class="help">Paste a raw token. It stays in page memory only, is never saved in browser storage, and is cleared from this field after connecting.</p>
-        </form>
-        <div class="connection-actions"><button id="forget-token" class="button quiet" type="button" disabled>Forget token and disconnect</button></div>
+        <p id="oidc-help" class="help" hidden>Sign in through the configured identity provider using authorization code with PKCE. The host resolves the DEV_ONLY actor from the verified access token.</p>
+        <button id="oidc-login" class="button primary" type="button" hidden>Sign in with identity provider (OIDC)</button>
+        <div class="connection-actions"><button id="forget-token" class="button quiet" type="button" disabled>Disconnect and clear local identity</button></div>
         <p id="disconnect-notice" class="help" role="status" aria-live="polite" hidden></p>
         <p id="status" class="status" role="status" aria-live="polite">Not connected.</p>
         <dl id="context-fields" class="context-grid" hidden></dl>
@@ -58,7 +55,7 @@
           <div id="inspection-mount"></div>
         </form>
       </section>
-      <footer><p>Persistent notice: DEV_ONLY · local storage · token held in memory only · metadata is not rights or consent evidence.</p></footer>
+      <footer><p>Persistent notice: DEV_ONLY · OIDC identity held in memory only · metadata is not rights or consent evidence.</p></footer>
     </main>
     <script type="module" src="/src/dev-artifact-intake.tsx"></script>
   </body>

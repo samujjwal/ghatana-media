@@ -41,10 +41,16 @@ test("the page is a strict-CSP DEV_ONLY page with an in-memory token, no inline 
   const html = await read("dev-caption-correction.html");
   assert.match(html, /<title>Correct Captions · Media<\/title>/u);
   assert.match(html, /DEV_ONLY/u);
-  assert.match(html, /type="password"/u);
+  assert.match(html, /id="oidc-login"/u);
+  assert.match(html, /Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.doesNotMatch(html, /<style|style=|<script(?![^>]*\bsrc=)/u);
   const page = await read("src/dev-caption-correction.tsx");
   assert.doesNotMatch(page, /localStorage|sessionStorage|indexedDB/u);
+  assert.match(page, /configureDevOidcConnection/u);
+  assert.match(page, /auth\.accessTokenFor\(session\)/u);
+  assert.match(page, /auth\.clear\(\)/u);
+  assert.match(page, /onExpired:/u);
   assert.match(page, /DevReviewSection/u);
   const client = await read("src/dev-caption-client.ts");
   assert.match(client, /credentials: "omit"/u);

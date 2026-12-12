@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -86,7 +87,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_REFSCENE_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -126,7 +127,10 @@ try {
   });
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+    if (path.startsWith("/dev/v1/")) {
+      const headers = request.headers();
+      apiRequests.push({ method: request.method(), path, body: request.postData(), authorizationMatchesConfiguredSession: headers.authorization === `Bearer ${token}` });
+    }
   });
   const post = (suffix, timeout = 120_000) => page.waitForResponse((response) => new URL(response.url()).pathname === `/dev/v1/reference-scenes/${suffix}`
     && response.request().method() === "POST", { timeout });
@@ -134,14 +138,14 @@ try {
   const focusedPath = (value) => page.waitForFunction((expected) => document.activeElement?.getAttribute("data-path") === expected, value, { timeout: 5_000 });
 
   // 1. Connect; the capabilities come FROM THE HOST.
+  await installTestOidc(page, vitePort, token);
   await page.goto(`${baseUrl}/dev-reference-scenes.html`, { waitUntil: "networkidle" });
   let statusResponse;
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-reference-scenes.html`, { waitUntil: "networkidle" });
     const pending = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/reference-scenes/status", { timeout: 45_000 });
     pending.catch(() => {});
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try { statusResponse = await pending; break; } catch (error) { if (attempt >= 3) throw error; }
   }
   await page.getByRole("heading", { name: "Host capabilities", level: 2 }).waitFor({ timeout: 30_000 });
@@ -372,7 +376,7 @@ try {
   assert.deepEqual(templateBodies.slice(3).map((body) => body.requestId),
     Array(6).fill(created.manifest.requestId), "the original run and all replays share the same request identifier");
   assert.equal(new Set(templateBodies.map((body) => body.requestId)).size, 4);
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "the configured PKCE session is sent as a bearer header");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");

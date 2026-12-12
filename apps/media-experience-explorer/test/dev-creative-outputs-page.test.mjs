@@ -53,7 +53,11 @@ test("creative outputs page is DEV_ONLY, memory-token only, same-origin, and not
   assert.match(html, /DEV_ONLY · owner scoped/u);
   assert.match(html, /no quality, measurement, approval, production-rights or delivery claim/u);
   assert.match(source, /DevCreativeOutputsPanel/u);
-  assert.match(source, /bearerToken: \(\) => bearerToken \?\? ""/u);
+  assert.match(html, /id="oidc-login"/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /bearerToken: \(\) => connection === attempt && oidcSession === session \? auth\.accessTokenFor\(session\) : ""/u);
+  assert.match(source, /onExpired:/u);
   assert.match(source, /const origin = window\.location\.origin/u);
   assert.doesNotMatch(source + adapter, /localStorage|sessionStorage|indexedDB/u);
   for (const route of ["/dev/v1/creative-outputs/audio-repairs", "/dev/v1/creative-outputs/simulations", "/dev/v1/creative-outputs/spatial-glb", "/dev/v1/creative-outputs/${encodeURIComponent(outputId)}"]) {

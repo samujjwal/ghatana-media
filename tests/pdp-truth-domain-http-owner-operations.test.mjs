@@ -63,10 +63,13 @@ test("new consent, job-list, and stream-inspection operations are exact typed ow
   assert.deepEqual(stream.resultSchema.properties.observation.oneOf[1].properties.canonicalStateRef.enum.sort(), exactStateRefs.sort());
   assert.match(stream.readSemantics, /Read does not connect, reconnect, close, acknowledge a frame/u);
   for (const contract of [grant, list, inspect, jobList, stream]) {
-    assert.equal(contract.implementationState, "UNKNOWN");
+    const locallyImplemented = [grant, list, inspect].includes(contract);
+    assert.equal(contract.implementationState,
+      locallyImplemented ? "IMPLEMENTED_LOCALLY; not-formally-qualified" : "UNKNOWN");
     assert.equal(contract.qualificationState, "NOT_EVALUATED");
     assert.equal(contract.executionAdmission, "NOT_ADMITTED");
-    assert.match(contract.scopeStatus, /DEFINITION_ONLY/u);
+    assert.match(contract.scopeStatus,
+      locallyImplemented ? /local-implementation-only/u : /DEFINITION_ONLY/u);
   }
 });
 
@@ -77,9 +80,16 @@ test("HTTP route candidates are kept separate from incomplete transport projecti
   assert.equal(api.paths["/api/v1/jobs"].get.operationId, "listMediaJobs");
   assert.equal(api.paths["/api/v1/streams/{sessionId}"].get.operationId, "getMediaStream");
   const byId = new Map(ids.map((id) => [id, get(id)]));
-  assert.match(byId.get(ids[0]).sourceAdapterBoundary, /request body has no requestId/u);
-  assert.match(byId.get(ids[1]).sourceAdapterBoundary, /has no readVersion\/currentness envelope/u);
-  assert.match(byId.get(ids[2]).sourceAdapterBoundary, /does not prove read-version or observedAt/u);
+  const grantWireRequest = api.components.schemas.ConsentGrantRequest;
+  assert.ok(grantWireRequest.properties.requestId, "legacy request can carry the exact idempotency identity");
+  assert.equal(grantWireRequest.required.includes("requestId"), false,
+    "legacy body remains parseable while the handler rejects effect without requestId");
+  assert.match(byId.get(ids[0]).sourceAdapterBoundary,
+    /adds optional requestId.*missing body requestId is rejected before effect/u);
+  assert.match(byId.get(ids[1]).sourceAdapterBoundary,
+    /returns records, count, observedAt, and readVersion.*lacks the canonical result envelope and authorityRef/u);
+  assert.match(byId.get(ids[2]).sourceAdapterBoundary,
+    /returns the exact record, observedAt, and readVersion.*lacks the canonical result envelope and authorityRef/u);
   assert.match(byId.get(ids[3]).sourceAdapterBoundary,
     /SDK now validates tenant\/principal scope and projects each broader ProcessingJob into the exact closed five-field owner record/u);
   assert.match(byId.get(ids[4]).sourceAdapterBoundary,

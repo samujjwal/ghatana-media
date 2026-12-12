@@ -1,5 +1,5 @@
 import "./dev-project-timeline-react";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "./oidc-login";
+import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 import {
   J01_RETURN_TARGET,
   J01ApiError,
@@ -14,6 +14,8 @@ import {
 } from "./j01-first-use-client";
 import { openCreatedProjectWorkspace, openExistingProject } from "./dev-open-project";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
+import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
+import type { CanonicalJobListReadClient } from "@audio-video/ui/screens";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
 import { observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
 import {
@@ -125,14 +127,11 @@ function clearProjectCreateRecovery(): void {
   catch { /* retaining a resolved request only permits safe idempotent replay */ }
 }
 
-type WorkspaceDetail = { readonly client: MediaDevProjectTimelineClient; readonly project: DevProjectRead["project"]; readonly revision: DevProjectRevision; readonly outputs: DevProjectOutputsPort; readonly principalId: string };
+type WorkspaceDetail = { readonly client: MediaDevProjectTimelineClient; readonly project: DevProjectRead["project"]; readonly revision: DevProjectRevision; readonly outputs: DevProjectOutputsPort; readonly principalId: string; readonly jobsClient: CanonicalJobListReadClient | null };
 const origin = window.location.origin;
 const hostChip = byId<HTMLSpanElement>("host-origin");
-const tokenInput = byId<HTMLInputElement>("dev-token");
 const status = byId<HTMLParagraphElement>("status");
 const contextFields = byId<HTMLDListElement>("context-fields");
-const connectForm = byId<HTMLFormElement>("connect-form");
-const connectButton = connectForm.querySelector<HTMLButtonElement>("button[type=submit]");
 const forgetButton = byId<HTMLButtonElement>("forget-token");
 const oidcButton = byId<HTMLButtonElement>("oidc-login");
 const j01OidcButton = byId<HTMLButtonElement>("j01-oidc-login");
@@ -165,9 +164,11 @@ const reviewerPanel = byId<HTMLElement>("reviewer-panel");
 const reviewerRoot = byId<HTMLDivElement>("review-workspace-root");
 const restorePanel = byId<HTMLElement>("offline-restore-panel");
 const restoreRoot = byId<HTMLDivElement>("offline-restore-root");
-if (!connectButton) throw new Error("Missing connect button.");
 
-let bearerToken: string | null = null;
+const MAX_SESSION_TIMEOUT_MS = 2_147_483_647;
+let oidcSession: OidcSession | null = null;
+let sessionExpiryTimer: number | null = null;
+let sessionGeneration = 0;
 let client: MediaDevProjectTimelineClient | null = null;
 let context: DevProjectContext | null = null;
 let lastCreateRequest: ProjectRequest | null = null;
@@ -188,10 +189,50 @@ let j01Generation = 0;
 
 hostChip.textContent = origin;
 
+function activeAccessToken(): string {
+  const session = oidcSession;
+  if (!session) return "";
+  if (isOidcSessionExpired(session)) {
+    disconnectProject("Signed-in access token expired. Sign in again.", false);
+    return "";
+  }
+  return session.accessToken;
+}
+
+function accessTokenFor(session: OidcSession, generation: number): string {
+  if (sessionGeneration !== generation || oidcSession !== session) {
+    throw new Error("The signed-in identity is no longer active.");
+  }
+  if (isOidcSessionExpired(session)) {
+    disconnectProject("Signed-in access token expired. Sign in again.", false);
+    throw new Error("The signed-in access token expired.");
+  }
+  return session.accessToken;
+}
+
+function scheduleSessionExpiry(session: OidcSession, generation: number): void {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = window.setTimeout(() => {
+    sessionExpiryTimer = null;
+    if (sessionGeneration !== generation || oidcSession !== session) return;
+    if (isOidcSessionExpired(session)) disconnectProject("Signed-in access token expired. Sign in again.", false);
+    else scheduleSessionExpiry(session, generation);
+  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_SESSION_TIMEOUT_MS));
+}
+
 // ---- offline drafts: last-opened-project pointer, head observation, offline reload restore ----
 let openProject: DevProject | null = null;
 let openTimelineIds: readonly string[] = [];
-const restoreClient = new ObservingClient({ baseUrl: origin, bearerToken: () => bearerToken ?? "" }, observeHead);
+const restoreClient = new ObservingClient({ baseUrl: origin, bearerToken: activeAccessToken }, observeHead);
+
+function createRecentJobsClient(activeClient: MediaDevProjectTimelineClient, activeContext: DevProjectContext): CanonicalJobListReadClient {
+  return new MediaCanonicalClient({
+    baseUrl: origin,
+    tenantId: activeContext.tenantId,
+    getAccessToken: () => client === activeClient ? activeAccessToken() || undefined : undefined,
+    defaultHeaders: { "X-Principal-Id": activeContext.principalId },
+  });
+}
 
 function observeHead(revision: DevProjectRevision, currentRead: boolean): void {
   const pointer = readOfflineWorkspacePointer();
@@ -214,7 +255,7 @@ function showRestorePanel(): void {
   restorePanel.hidden = pointer === null;
   restoreRoot.dispatchEvent(new CustomEvent<WorkspaceDetail | null>("media-dev-offline-restore", {
     detail: pointer ? { client: restoreClient, project: pointer.project, revision: restoredRevision(pointer),
-      outputs: null as unknown as DevProjectOutputsPort, principalId: pointer.principalId } : null,
+      outputs: null as unknown as DevProjectOutputsPort, principalId: pointer.principalId, jobsClient: null } : null,
   }));
 }
 
@@ -233,28 +274,25 @@ if ("serviceWorker" in navigator) {
 }
 showRestorePanel();
 
-connectForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const token = tokenInput.value.trim();
-  if (!token) { announce("Paste a raw DEV_ONLY token to connect.", "error"); tokenInput.focus(); return; }
-  await connectWithToken(token);
-});
-
-/** Shared by the pasted DEV_ONLY token and the OIDC sign-in: the host decides what the token is worth. */
-async function connectWithToken(token: string): Promise<void> {
+/** Connects only with the short-lived session issued by the configured OIDC provider. */
+async function connectWithSession(session: OidcSession): Promise<void> {
+  if (!session.accessToken || isOidcSessionExpired(session)) {
+    announce("The identity-provider sign-in expired before the host could be connected. Sign in again.", "error");
+    return;
+  }
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  const generation = ++sessionGeneration;
+  oidcSession = session;
+  scheduleSessionExpiry(session, generation);
   let connectedClient: ObservingClient;
   try {
     connectedClient = new ObservingClient({
       baseUrl: origin,
-      bearerToken: () => client === connectedClient ? bearerToken ?? "" : "",
+      bearerToken: () => client === connectedClient ? accessTokenFor(session, generation) : "",
     }, (revision, currentRead) => { if (client === connectedClient) observeHead(revision, currentRead); });
   }
   catch (error) { announce(errorMessage(error), "error"); return; }
   client = connectedClient;
-  bearerToken = token;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  connectButton!.disabled = true;
   oidcButton.disabled = true;
   forgetButton.disabled = false;
   announce("Reading DEV_ONLY host context…");
@@ -273,7 +311,7 @@ async function connectWithToken(token: string): Promise<void> {
     reviewerPanel.hidden = false;
     reviewerRoot.dispatchEvent(new CustomEvent<DevProjectOutputsPort | null>("media-dev-reviewer", {
       detail: createDevProjectOutputsClient({
-        origin, bearerToken: () => client === connectedClient ? bearerToken ?? "" : "", principalId: context.principalId,
+        origin, bearerToken: () => client === connectedClient ? accessTokenFor(session, generation) : "", principalId: context.principalId,
       }),
     }));
     if (!hasPendingCreateRecovery) announce(`Connected to the local host. Scope: ${context.scope}.`, "success");
@@ -344,7 +382,7 @@ if (oidcConfig) {
           startJ01Session(session);
           return;
         }
-        return connectWithToken(session.accessToken);
+        return connectWithSession(session);
       })
       .catch((error) => announce(error instanceof OidcLoginError ? error.message : errorMessage(error), "error"));
   }
@@ -489,8 +527,13 @@ j01WorkspaceForm.addEventListener("submit", async (event) => {
 j01RefreshButton.addEventListener("click", () => { void loadJ01Projects(true); });
 j01LoadMoreButton.addEventListener("click", () => { void loadJ01Projects(false); });
 
-forgetButton.addEventListener("click", () => {
-  bearerToken = null;
+forgetButton.addEventListener("click", () => disconnectProject("Disconnected.", true));
+
+function disconnectProject(message: string, focusLogin: boolean): void {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+  sessionGeneration += 1;
+  oidcSession = null;
   client = null;
   context = null;
   lastCreateRequest = null;
@@ -513,9 +556,7 @@ forgetButton.addEventListener("click", () => {
   showRestorePanel();
   reviewerPanel.hidden = true;
   reviewerRoot.dispatchEvent(new CustomEvent<DevProjectOutputsPort | null>("media-dev-reviewer", { detail: null }));
-  tokenInput.value = "";
-  tokenInput.disabled = false;
-  connectButton.disabled = false;
+  oidcButton.hidden = oidcConfig === null;
   oidcButton.disabled = false;
   forgetButton.disabled = true;
   contextFields.replaceChildren();
@@ -523,11 +564,11 @@ forgetButton.addEventListener("click", () => {
   projectResult.hidden = true;
   projectJson.textContent = "";
   setConnected(false);
-  announce(pendingProjectCreateRecovery
-    ? "Disconnected. The in-memory token and context were cleared; the unresolved project request is retained for same-owner replay."
-    : "Disconnected. The in-memory token and current project context were cleared.");
-  tokenInput.focus();
-});
+  announce(`${message} The in-memory identity and current project context were cleared.${pendingProjectCreateRecovery
+    ? " The unresolved project request is retained for same-owner replay."
+    : ""}`);
+  if (focusLogin && !oidcButton.hidden) oidcButton.focus();
+}
 
 projectForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -604,9 +645,10 @@ async function createProject(request: ProjectRequest, replay: boolean): Promise<
       detail: {
         client: activeClient, project: workspace.project, revision: workspace.currentRevision,
         outputs: createDevProjectOutputsClient({
-          origin, bearerToken: () => client === activeClient ? bearerToken ?? "" : "", principalId: activeContext.principalId,
+          origin, bearerToken: () => client === activeClient ? accessTokenFor(oidcSession!, sessionGeneration) : "", principalId: activeContext.principalId,
         }),
         principalId: activeContext.principalId,
+        jobsClient: createRecentJobsClient(activeClient, activeContext),
       },
     }));
     const currentHead = workspace.currentRevision.revisionId;
@@ -780,9 +822,10 @@ async function openProjectFromOwnerScope(projectId: string, observedHeadRevision
       detail: {
         client: activeClient, project, revision: currentRevision,
         outputs: createDevProjectOutputsClient({
-          origin, bearerToken: () => client === activeClient ? bearerToken ?? "" : "", principalId: activeContext.principalId,
+          origin, bearerToken: () => client === activeClient ? accessTokenFor(oidcSession!, sessionGeneration) : "", principalId: activeContext.principalId,
         }),
         principalId: activeContext.principalId,
+        jobsClient: createRecentJobsClient(activeClient, activeContext),
       },
     }));
     if (observedHeadRevisionId === undefined) {
@@ -829,7 +872,7 @@ function setConnected(connected: boolean): void {
 }
 
 function setBusy(busy: boolean): void {
-  if (connectButton) connectButton.disabled = busy || Boolean(context);
+  oidcButton.disabled = busy || Boolean(context);
   createProjectButton.disabled = busy || !context || unresolvedProjectCreate;
   openProjectButton.disabled = busy || !context;
   replayProjectButton.disabled = busy || !context || !lastCreateRequest;

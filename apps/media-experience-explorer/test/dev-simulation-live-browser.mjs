@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -80,7 +81,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_SIM_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", process.env.MEDIA_DEV_VITE_CONFIG?.trim() || "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -129,6 +130,7 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -158,8 +160,7 @@ try {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-simulation.html`, { waitUntil: "networkidle" });
     const pending = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/simulations/status", { timeout: 45_000 });
     pending.catch(() => {});
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try { statusResponse = await pending; break; } catch (error) { if (attempt >= 3) throw error; }
   }
   await page.getByRole("heading", { name: "Scientific simulation", level: 2 }).waitFor({ timeout: 30_000 });

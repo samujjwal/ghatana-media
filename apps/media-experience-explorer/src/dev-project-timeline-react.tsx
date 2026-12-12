@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import type { DevProject, DevProjectRevision, MediaDevProjectTimelineClient } from "@audio-video/client/dev-project-timeline";
 import { DevOfflineDraftsPanel, DevReviewSection, DevRightsSection, MediaProductRenderer } from "@audio-video/ui/screens";
+import type { CanonicalJobListReadClient } from "@audio-video/ui/screens";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
 
 type WorkspaceDetail = {
@@ -11,6 +12,7 @@ type WorkspaceDetail = {
   readonly outputs: DevProjectOutputsPort;
   /** Verified principal from the host context; scopes the browser-held offline draft key. */
   readonly principalId: string;
+  readonly jobsClient: CanonicalJobListReadClient | null;
 };
 const rootElement = document.getElementById("timeline-workspace-root");
 if (!rootElement) throw new Error("Missing reusable project timeline workspace mount.");
@@ -30,6 +32,11 @@ const renderWorkspace = (): void => {
       project: detail.project,
       revision: detail.revision,
       outputs: detail.outputs,
+    }),
+    React.createElement(MediaProductRenderer, {
+      key: `jobs:${detail.principalId}`,
+      kind: "recent-jobs",
+      client: detail.jobsClient,
     }),
     React.createElement(DevOfflineDraftsPanel, {
       client: detail.client,

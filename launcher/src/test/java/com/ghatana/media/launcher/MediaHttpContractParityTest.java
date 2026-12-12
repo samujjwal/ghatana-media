@@ -294,13 +294,15 @@ class MediaHttpContractParityTest {
                 .as("consent revoke must document invalid path/query requests")
                 .isTrue();
         assertThat(consentRevoke.path("responses").has("422"))
-                .as("consent revoke must document reject-before-effect when authority inputs are absent")
+                .as("consent revoke must document missing request identity before effect")
                 .isTrue();
         assertThat(consentRevoke.path("responses").path("422").path("description").asText())
-                .contains("CONSENT_REVOKE_REJECT_BEFORE_EFFECT");
+                .contains("CONSENT_REQUEST_ID_REQUIRED");
         assertThat(consentRevoke.path("responses").has("200"))
-                .as("the v1 consent revoke route cannot claim an authority receipt")
-                .isFalse();
+                .as("consent revoke returns its exact durable owner result")
+                .isTrue();
+        assertThat(consentRevoke.path("requestBody").path("required").asBoolean()).isFalse();
+        assertThat(consentRevoke.path("parameters").toString()).contains("If-Match", "Idempotency-Key");
         boolean hasConsentRevokeQuery = false;
         for (JsonNode parameter : consentRevoke.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {
@@ -471,17 +473,18 @@ class MediaHttpContractParityTest {
     }
 
     @Test
-    void consentGrantDeclaresNoQueryParameters() throws Exception {
+    void consentGrantDeclaresReplayIdentityAndNoQueryParameters() throws Exception {
         JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
         JsonNode consentGrant = openApi.path("paths").path("/api/v1/consents").path("post");
         assertThat(consentGrant.path("responses").has("422"))
-                .as("the v1 consent grant adapter must document its not-admitted result")
+                .as("the v1 consent grant must document a missing request identity")
                 .isTrue();
         assertThat(consentGrant.path("responses").path("422").path("description").asText())
-                .contains("CONSENT_GRANT_V1_ADAPTER_NOT_ADMITTED");
+                .contains("CONSENT_REQUEST_ID_REQUIRED");
         assertThat(consentGrant.path("responses").has("201"))
-                .as("the v1 consent grant adapter cannot claim a durable authority-bound receipt")
-                .isFalse();
+                .as("consent grant returns a durable authority-bound result")
+                .isTrue();
+        assertThat(consentGrant.path("x-ghatana-idempotency").path("required").asBoolean()).isTrue();
         boolean hasQuery = false;
         for (JsonNode parameter : consentGrant.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {
@@ -524,9 +527,8 @@ class MediaHttpContractParityTest {
     }
 
     @Test
-    void consentGrantAndStreamOpenDoNotClaimReplaySafeIdempotency() throws Exception {
+    void streamOpenDoesNotClaimReplaySafeIdempotency() throws Exception {
         JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
-        assertUnsupportedIdempotency(openApi, "/api/v1/consents", "post");
         assertUnsupportedIdempotency(openApi, "/api/v1/streams", "post");
     }
 

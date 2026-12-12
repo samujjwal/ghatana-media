@@ -19,6 +19,7 @@ import {
 } from "@audio-video/ui/screens";
 import type { MediaTaskScreenProps } from "@audio-video/ui/screens";
 import { hashFileSha256 } from "./dev-artifact-hasher.js";
+import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 
 type ArtifactUploadHostState = Parameters<NonNullable<ArtifactIntakeScreenProps["onUploadStateChange"]>>[0];
 
@@ -34,10 +35,10 @@ const byId = <T extends HTMLElement>(id: string): T => {
   return element as T;
 };
 const origin = window.location.origin;
-const tokenInput = byId<HTMLInputElement>("dev-token");
+const oidcButton = byId<HTMLButtonElement>("oidc-login");
+const oidcHelp = byId<HTMLParagraphElement>("oidc-help");
 const status = byId<HTMLParagraphElement>("status");
 const contextFields = byId<HTMLDListElement>("context-fields");
-const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLButtonElement>("button[type=submit]");
 const forgetButton = byId<HTMLButtonElement>("forget-token");
 const capabilityStatus = byId<HTMLParagraphElement>("capability-status");
 const inspectionCapabilityStatus = byId<HTMLParagraphElement>("inspection-capability-status");
@@ -53,7 +54,11 @@ const baseScreenProps: Omit<MediaTaskScreenProps, "children"> = {
   actionPort: { invoke: async () => ({ status: "unavailable", reason: "No workflow actions are admitted on this local page." }) },
   context: { locale: "en" },
 };
-let bearerToken: string | null = null;
+let oidcSession: OidcSession | null = null;
+let sessionExpiryTimer: number | null = null;
+let sessionGeneration = 0;
+let contextRead: AbortController | null = null;
+let boundIdentity: { readonly tenantId: string; readonly principalId: string } | null = null;
 let hostClient: MediaDevProjectTimelineClient | null = null;
 let operationClient: MediaOperationClient | null = null;
 let verifiedContext: VerifiedArtifactContext | null = null;
@@ -61,58 +66,24 @@ let verifiedUploadPolicy: DevArtifactUploadPolicy | null = null;
 let uploadHostState: ArtifactUploadHostState = "idle";
 byId<HTMLSpanElement>("host-origin").textContent = origin;
 
-byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const token = tokenInput.value.trim();
-  if (!token) { announce("Paste a raw DEV_ONLY token to connect.", true); tokenInput.focus(); return; }
-  bearerToken = token;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  if (connectButton) connectButton.disabled = true;
-  forgetButton.disabled = false;
-  hostClient = new MediaDevProjectTimelineClient({ baseUrl: origin, bearerToken: () => bearerToken ?? "" });
-  announce("Reading and verifying DEV_ONLY host context…");
-  try {
-    const context = await hostClient.getContext() as VerifiedArtifactContext;
-    if (context.scope !== "DEV_ONLY" || typeof context.capabilities?.artifactUpload !== "boolean"
-      || typeof context.capabilities?.artifactRead !== "boolean") throw new TypeError("Host did not return verified artifact capability booleans.");
-    verifiedUploadPolicy = context.capabilities.artifactUpload
-      ? await hostClient.getArtifactUploadPolicy().catch(() => null)
-      : null;
-    verifiedContext = context;
-    operationClient = createMediaOperationClient({
-      baseUrl: origin,
-      tenantId: context.tenantId,
-      getAccessToken: () => bearerToken ?? undefined,
-      defaultHeaders: { "X-Principal-Id": context.principalId },
-    });
-    renderContext(context);
-    renderScreens();
-    announce(`Connected to the local host. Scope: ${context.scope}.`, false);
-  } catch (error) {
-    verifiedContext = null;
-    verifiedUploadPolicy = null;
-    operationClient = null;
-    renderScreens();
-    announce(errorMessage(error), true);
-  }
-});
-
-forgetButton.addEventListener("click", () => {
-  if (!mayDisconnect()) {
-    announce("Disconnect is unavailable while an upload is pending or needs reconciliation. Keep this page open with the same file and upload identity until the outcome is resolved.", true);
-    return;
-  }
-  bearerToken = null;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const clearExpiryTimer = (): void => {
+  sessionGeneration += 1;
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+};
+const clearConnection = (message: string, clearBoundIdentity = false, error = false): void => {
+  clearExpiryTimer();
+  contextRead?.abort();
+  contextRead = null;
+  oidcSession = null;
   hostClient = null;
   operationClient = null;
   verifiedContext = null;
   verifiedUploadPolicy = null;
-  uploadResult.textContent = "No upload completion has been observed.";
-  artifactIdInput.value = "";
-  tokenInput.value = "";
-  tokenInput.disabled = false;
-  if (connectButton) connectButton.disabled = false;
+  if (clearBoundIdentity) boundIdentity = null;
+  oidcButton.hidden = !oidcConfig;
+  oidcButton.disabled = false;
   forgetButton.disabled = true;
   contextFields.replaceChildren();
   contextFields.hidden = true;
@@ -120,13 +91,131 @@ forgetButton.addEventListener("click", () => {
   inspectionCapabilityStatus.textContent = "Connect to read artifact inspection capability.";
   inspectButton.disabled = true;
   renderScreens();
-  announce("Disconnected. The in-memory token and verified artifact capabilities were cleared.");
-  tokenInput.focus();
+  announce(message, error);
+};
+const accessTokenFor = (session: OidcSession, generation: number): string => {
+  if (sessionGeneration !== generation || oidcSession !== session) throw new Error("The signed-in identity is no longer active.");
+  if (isOidcSessionExpired(session)) {
+    clearConnection("Signed-in access token expired. Sign in again.", false, true);
+    throw new Error("The signed-in access token expired.");
+  }
+  return session.accessToken;
+};
+const scheduleSessionExpiry = (session: OidcSession, generation: number): void => {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = window.setTimeout(() => {
+    sessionExpiryTimer = null;
+    if (sessionGeneration !== generation || oidcSession !== session) return;
+    if (isOidcSessionExpired(session)) clearConnection("Signed-in access token expired. Sign in again.", false, true);
+    else scheduleSessionExpiry(session, generation);
+  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
+};
+const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
+  clearConnection("Validating signed-in DEV_ONLY identity…");
+  const generation = sessionGeneration;
+  if (!nextSession.accessToken || isOidcSessionExpired(nextSession)) {
+    clearConnection("The sign-in expired before the host could be connected. Sign in again.", false, true);
+    return;
+  }
+  oidcSession = nextSession;
+  scheduleSessionExpiry(nextSession, generation);
+  oidcButton.disabled = true;
+  forgetButton.disabled = !mayDisconnect();
+  const controller = new AbortController();
+  contextRead = controller;
+  try {
+    const accessToken = accessTokenFor(nextSession, generation);
+    const response = await fetch(`${origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store", signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(response.status === 401 || response.status === 403
+      ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
+    const context = await response.json() as VerifiedArtifactContext;
+    if (context.scope !== "DEV_ONLY" || typeof context.tenantId !== "string" || !context.tenantId.trim()
+      || typeof context.principalId !== "string" || !context.principalId.trim()
+      || typeof context.capabilities?.artifactUpload !== "boolean" || typeof context.capabilities?.artifactRead !== "boolean") {
+      throw new TypeError("Host did not return a verified DEV_ONLY context and artifact capability booleans.");
+    }
+    if (boundIdentity && (boundIdentity.tenantId !== context.tenantId || boundIdentity.principalId !== context.principalId)) {
+      throw new Error("This page has an unresolved upload identity. Sign in as the same DEV_ONLY tenant and principal to continue.");
+    }
+    accessTokenFor(nextSession, generation);
+    hostClient = new MediaDevProjectTimelineClient({ baseUrl: origin, bearerToken: () => accessTokenFor(nextSession, generation) });
+    verifiedUploadPolicy = context.capabilities.artifactUpload
+      ? await hostClient.getArtifactUploadPolicy().catch(() => null)
+      : null;
+    if (controller.signal.aborted || generation !== sessionGeneration) return;
+    accessTokenFor(nextSession, generation);
+    verifiedContext = context;
+    operationClient = createMediaOperationClient({
+      baseUrl: origin,
+      tenantId: context.tenantId,
+      getAccessToken: () => accessTokenFor(nextSession, generation),
+      defaultHeaders: { "X-Principal-Id": context.principalId },
+    });
+    boundIdentity = { tenantId: context.tenantId, principalId: context.principalId };
+    renderContext(context);
+    renderScreens();
+    oidcButton.hidden = true;
+    announce(`Connected to the local host. Scope: ${context.scope}.`, false);
+  } catch (error) {
+    if (controller.signal.aborted || generation !== sessionGeneration) return;
+    clearConnection(errorMessage(error), false, true);
+  } finally {
+    if (contextRead === controller) contextRead = null;
+  }
+};
+
+const oidcConfig = (() => {
+  try { return readOidcConfig(import.meta.env, window.location); }
+  catch (error) {
+    status.textContent = error instanceof OidcLoginError ? error.message : "OIDC sign-in is not configured safely.";
+    return null;
+  }
+})();
+if (oidcConfig) {
+  oidcButton.hidden = false;
+  oidcHelp.hidden = false;
+  oidcButton.addEventListener("click", async () => {
+    oidcButton.disabled = true;
+    announce("Redirecting to the identity provider…");
+    try { window.location.assign(await beginLogin(oidcConfig, browserDeps())); }
+    catch (error) {
+      oidcButton.disabled = false;
+      announce(error instanceof OidcLoginError ? error.message : "Unable to start OIDC sign-in.", true);
+    }
+  });
+  if (isCallback(window.location.search)) {
+    const search = window.location.search;
+    window.history.replaceState(null, "", window.location.pathname);
+    completeLogin(oidcConfig, search, browserDeps())
+      .then(connectWithSession)
+      .catch((error) => {
+        oidcButton.disabled = false;
+        announce(error instanceof OidcLoginError ? error.message : "OIDC sign-in could not be completed.", true);
+      });
+  }
+} else {
+  if (isCallback(window.location.search)) window.history.replaceState(null, "", window.location.pathname);
+  if (status.textContent === "Not connected.") announce("OIDC sign-in is not configured for this page.", true);
+}
+
+forgetButton.addEventListener("click", () => {
+  if (!mayDisconnect()) {
+    announce("Disconnect is unavailable while an upload is pending or needs reconciliation. Keep this page open with the same upload identity until the outcome is resolved.", true);
+    return;
+  }
+  uploadResult.textContent = "No upload completion has been observed.";
+  artifactIdInput.value = "";
+  uploadHostState = "idle";
+  clearConnection("Disconnected. In-memory identity cleared.", true);
+  oidcButton.focus();
 });
 
 for (const id of ["classification", "retention"]) byId<HTMLSelectElement>(id).addEventListener("change", renderScreens);
 
 window.addEventListener("beforeunload", (event) => {
+  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
   if (mayDisconnect()) return;
   event.preventDefault();
   event.returnValue = "";
@@ -152,7 +241,7 @@ function renderScreens(): void {
         ? "Artifact upload policy is unavailable from the verified DEV_ONLY host."
         : "Artifact upload is not admitted by the verified host context.";
   inspectionCapabilityStatus.textContent = !context ? "Connect to read artifact inspection capability."
-    : readAllowed ? "The DEV_ONLY token carries artifactRead scope; artifact inspection remains NOT_ADMITTED without a reviewed operation binding."
+    : readAllowed ? "The signed-in DEV_ONLY identity has artifactRead scope; artifact inspection remains NOT_ADMITTED without a reviewed operation binding."
       : "Artifact inspection is not admitted by the verified host context.";
   const classification = byId<HTMLSelectElement>("classification").value as CanonicalMediaClassification;
   const retention = byId<HTMLSelectElement>("retention").value;
@@ -184,13 +273,13 @@ function renderScreens(): void {
 function handleUploadStateChange(next: ArtifactUploadHostState): void {
   uploadHostState = next;
   const blocked = !mayDisconnect();
-  forgetButton.disabled = !bearerToken || blocked;
+  forgetButton.disabled = !oidcSession || blocked;
   const notice = byId<HTMLParagraphElement>("disconnect-notice");
   notice.hidden = !blocked;
   if (blocked) {
     notice.textContent = next === "reconciliation-required"
       ? "The upload outcome needs reconciliation. Keep this page open with the same selected file and upload identity; disconnecting would discard the state needed to inspect or safely resume it."
-      : "An upload request is pending. Keep this page open so the selected file, token, and upload identity remain available.";
+      : "An upload request is pending. Keep this page open so the selected file and upload identity remain available.";
   }
 }
 

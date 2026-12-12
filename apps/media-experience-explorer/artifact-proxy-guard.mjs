@@ -19,6 +19,9 @@ const devProjectRoutes = [
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/edits$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/edits/receipt$`, "u") },
+  // DEV_ONLY versioned storyboard authoring and metadata-only exact SceneGraph readback.
+  { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/storyboard-plans$`, "u") },
+  { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/storyboard-scene-graphs/resolve$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/restore$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/revisions/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY render and review lanes used by the "Render and review" panel.

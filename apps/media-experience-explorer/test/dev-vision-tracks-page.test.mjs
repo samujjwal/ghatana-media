@@ -53,8 +53,13 @@ test("the page is a strict-CSP, token-in-memory host that renders only the track
   const client = await read("src/dev-vision-tracks-client.ts");
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/u, "no inline script");
   assert.doesNotMatch(html, /\sstyle=/u, "no inline style attribute");
-  assert.match(html, /type="password"/u);
+  assert.match(html, /id="oidc-login"/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(script, /DevVisionTracksPanel/u);
+  assert.match(script, /configureDevOidcConnection/u);
+  assert.match(script, /auth\.accessTokenFor\(session\)/u);
+  assert.match(script, /auth\.clear\(\)/u);
+  assert.match(script, /onExpired:/u);
   assert.doesNotMatch(script + client, /localStorage|sessionStorage|document\.cookie/u, "the token is never persisted");
   assert.match(client, /credentials: "omit"/u);
   assert.match(client, /\/dev\/v1\/vision\/tracks/u);

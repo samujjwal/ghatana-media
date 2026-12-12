@@ -36,7 +36,7 @@ test("the provider catalog route is allow-listed read-only with exact spelling o
   assert.equal(calledNext, true);
 });
 
-test("the provider page is DEV_ONLY, memory-token only, same-origin and calls only the catalog route", async () => {
+test("the provider page uses configured PKCE, memory-only session state, and calls only the catalog route", async () => {
   const [html, source, adapter, css] = await Promise.all([
     read("dev-provider-status.html"), read("src/dev-provider-status.tsx"), read("src/dev-provider-status-client.ts"),
     read("src/dev-provider-status.css"),
@@ -46,8 +46,11 @@ test("the provider page is DEV_ONLY, memory-token only, same-origin and calls on
   assert.match(html, /not a quality, rights, approval or production claim/u);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /aria-live="polite"/u);
+  assert.match(html, /oidc-login/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(source, /DevProviderStatusPanel/u);
   assert.match(source, /\/dev\/v1\/context/u);
+  assert.match(source, /configureDevOidcConnection/u);
   assert.doesNotMatch(source + adapter, /localStorage|sessionStorage|document\.cookie|indexedDB/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);

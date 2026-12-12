@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -80,7 +81,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_COMPOSITE_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -113,6 +114,7 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -123,7 +125,11 @@ try {
   });
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+    if (path.startsWith("/dev/v1/")) {
+      const headers = request.headers();
+      apiRequests.push({ method: request.method(), path, body: request.postData(),
+        authorizationMatchesConfiguredSession: headers.authorization === `Bearer ${token}` });
+    }
   });
   const isPost = (path) => (response) => new URL(response.url()).pathname === path && response.request().method() === "POST";
   const status = () => page.locator("[data-composite-status]").textContent();
@@ -133,8 +139,7 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-composite-render.html`, { waitUntil: "networkidle" });
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByRole("heading", { name: "Multitrack finished master", level: 2 }).waitFor({ timeout: 20_000 });
       break;
@@ -337,8 +342,7 @@ try {
   // An authenticated fresh page reopens the exact stored version without another render.
   const renderPosts = apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/composite-renders").length;
   await page.goto(`${baseUrl}/dev-composite-render.html`, { waitUntil: "networkidle" });
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(page);
   await page.getByLabel("Known master ID").fill(created.renderId);
   const reopenResponse = page.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/dev/v1/composite-renders/${created.renderId}`);
@@ -373,7 +377,7 @@ try {
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "the configured OIDC session is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");

@@ -52,7 +52,8 @@ test("the region edit page is DEV_ONLY, memory-token only and same-origin", asyn
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /new version/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /oidc-login/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(html, /src="\/src\/dev-region-edit\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");
@@ -61,6 +62,7 @@ test("the region edit page is DEV_ONLY, memory-token only and same-origin", asyn
     assert.ok(!source.includes(forbidden) && !adapter.includes(forbidden), `${forbidden} must not persist the token`);
   }
   assert.match(source, /window\.location\.origin/u);
+  assert.match(source, /configureDevOidcConnection/u);
   assert.match(source, /DevRegionEditPanel/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);

@@ -14,6 +14,8 @@ export type {
 export { ArtifactInspectionScreen } from "./ArtifactInspectionScreen";
 export type { ArtifactReadHostContext, CanonicalArtifactReadClient, ArtifactInspectionScreenProps } from "./ArtifactInspectionScreen";
 export { JobRecoveryScreen } from "./JobRecoveryScreen";
+export { RecentJobsScreen } from "./RecentJobsScreen";
+export type { CanonicalJobListReadClient, RecentJobsScreenProps } from "./RecentJobsScreen";
 export type { CanonicalJobReadClient, CanonicalJobStatus, JobRecoveryProjection, JobRecoveryScreenProps } from "./JobRecoveryScreen";
 export { TranscriptCaptionScreen } from "./TranscriptCaptionScreen";
 export type {

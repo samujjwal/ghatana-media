@@ -47,7 +47,9 @@ test("the animation page is DEV_ONLY, memory-token only and same-origin", async 
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /No text primitive/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"/u);
+  assert.match(html, /Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.match(html, /src="\/src\/dev-animation\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");
@@ -56,6 +58,10 @@ test("the animation page is DEV_ONLY, memory-token only and same-origin", async 
     assert.ok(!source.includes(forbidden) && !adapter.includes(forbidden), `${forbidden} must not persist the token`);
   }
   assert.match(source, /window\.location\.origin/u);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /auth\.accessTokenFor\(session\)/u);
+  assert.match(source, /auth\.clear\(\)/u);
+  assert.match(source, /onExpired:/u);
   assert.match(source, /DevAnimationPanel/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);

@@ -50,7 +50,7 @@ test("quality optimization routes are allow-listed with exact methods and canoni
   assert.equal(calledNext, true);
 });
 
-test("the quality optimization page is DEV_ONLY, memory-token only, same-origin and accessible by construction", async () => {
+test("the quality optimization page is DEV_ONLY, configured-OIDC only, same-origin and accessible by construction", async () => {
   const [html, page, panel, adapter, css] = await Promise.all([
     read("dev-quality-optimization.html"), read("src/dev-quality-optimization.tsx"),
     read("src/dev-quality-optimization-panel.tsx"), read("src/dev-quality-optimization-client.ts"),
@@ -58,7 +58,10 @@ test("the quality optimization page is DEV_ONLY, memory-token only, same-origin 
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden>Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|connect-form|type="password"/iu);
+  assert.match(page, /configureDevOidcConnection/u);
+  assert.match(page, /auth\.accessTokenFor\(session\)/u);
   assert.match(html, /src="\/src\/dev-quality-optimization\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html), "no inline style attribute (strict CSP)");

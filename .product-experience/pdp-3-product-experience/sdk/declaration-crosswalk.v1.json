@@ -49,12 +49,12 @@
   ],
   "summary": {
     "sourceFileCount": 42,
-    "publicClassMemberDeclarations": 148,
+    "publicClassMemberDeclarations": 149,
     "registryBackedPublicMethods": 30,
     "overloadSignatures": 2,
-    "unregisteredPublicMethods": 116,
+    "unregisteredPublicMethods": 117,
     "exportedFunctions": 67,
-    "internalDeclarations": 342,
+    "internalDeclarations": 352,
     "registryRows": 33,
     "parserArtifactRows": 3
   },
@@ -3050,7 +3050,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getArtifactUploadPolicy",
@@ -3062,7 +3062,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getOwnedArtifact",
@@ -3074,7 +3074,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getProjectSourceArtifact",
@@ -3086,7 +3086,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#createProject",
@@ -3098,7 +3098,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getProject",
@@ -3110,7 +3110,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#listProjects",
@@ -3122,7 +3122,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#createTimeline",
@@ -3134,7 +3134,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#editTimeline",
@@ -3146,7 +3146,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#readEditReceipt",
@@ -3158,7 +3158,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#restoreRevision",
@@ -3170,7 +3170,19 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#saveStoryboardPlan",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": "MediaDevProjectTimelineClient",
+      "name": "saveStoryboardPlan",
+      "kind": "classMethod",
+      "visibility": "public",
+      "exported": true,
+      "classification": "unregisteredPublicMethod",
+      "registryId": null,
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getRevision",
@@ -3182,7 +3194,7 @@
       "exported": true,
       "classification": "unregisteredPublicMethod",
       "registryId": null,
-      "unregisteredKind": "unclassifiedPublicMethod"
+      "unregisteredKind": "developmentOnlyProjectHostMethod"
     },
     {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#request",
@@ -3297,6 +3309,126 @@
       "source": "libs/audio-video-client/src/dev-project-timeline.ts",
       "declaringClass": null,
       "name": "canonicalJson",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#validateDevCanonicalReference",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "validateDevCanonicalReference",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#assertPersistedStoryboardMatches",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "assertPersistedStoryboardMatches",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#sameCanonicalReferenceSet",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "sameCanonicalReferenceSet",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#sameStoryTimebase",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "sameStoryTimebase",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#sameStoryInterval",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "sameStoryInterval",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#sameStoryTime",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "sameStoryTime",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#storyTimeMatchesTimebase",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "storyTimeMatchesTimebase",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#sameRate",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "sameRate",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#digestCanonical",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "digestCanonical",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#digestText",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "digestText",
       "kind": "internalFunction",
       "visibility": "module",
       "exported": false,

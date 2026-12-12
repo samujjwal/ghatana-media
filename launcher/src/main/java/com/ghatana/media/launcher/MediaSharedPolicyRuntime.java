@@ -328,6 +328,19 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
             boolean projectBoundUse = localReference || workspaceProcessing;
             boolean jobReconciliation = MediaSharedJobReconciliationPolicy.OPERATION
                     .equals(policy.conditions().get("operation"));
+            String consentOperation = policy.conditions().get("operation");
+            boolean consentGrant = com.ghatana.media.runtime.MediaConsentAdministration.GRANT_OPERATION
+                    .equals(consentOperation);
+            boolean consentRevoke = com.ghatana.media.runtime.MediaConsentAdministration.REVOKE_OPERATION
+                    .equals(consentOperation);
+            boolean consentMutation = consentGrant || consentRevoke;
+            if (consentMutation
+                    && (!MediaSharedConsentPolicy.TARGET_TYPE.equals(targetType)
+                    || !policy.applicableActionClasses().equals(List.of("WRITE_IRREVERSIBLE"))
+                    || !policy.applicableCriticalities().equals(List.of("HIGH")))) {
+                throw new IllegalArgumentException(
+                        "Media consent ALLOW policy must bind an exact consent target and irreversible action");
+            }
             if (projectBoundUse) {
                 String expectedTargetType = sourceUseTarget ? "MEDIA_SOURCE_ARTIFACT" : "MEDIA_PROJECT";
                 String expectedAction = sourceUseTarget
@@ -346,7 +359,16 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "Media job reconciliation ALLOW policy must bind its exact job and irreversible action");
             }
-            Set<String> required = jobReconciliation
+            Set<String> required = consentGrant
+                    ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId",
+                            "permission", "requestId", "requestFingerprint", "purposeSet", "regionSet",
+                            "externalProcessingAllowed", "biometricProcessingAllowed", "expiresAt")
+                    : consentRevoke
+                            ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId",
+                                    "permission", "requestId", "requestFingerprint", "consentRef",
+                                    "consentVersion", "purposeSet", "regionSet", "externalProcessingAllowed",
+                                    "biometricProcessingAllowed", "grantedAt", "expiresAt")
+                    : jobReconciliation
                     ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId", "jobId",
                             "permission", "purpose")
                     : sourceUseTarget
@@ -369,6 +391,8 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                     || !policy.conditions().keySet().containsAll(required)) {
                 String scope = jobReconciliation
                         ? "tenant, principal, operation, permission, purpose, and exact job"
+                        : consentMutation
+                                ? "tenant, principal, operation, permission, request, and exact consent scope"
                         : sourceUseTarget
                                 ? "tenant, principal, operation, and exact target"
                                 : "tenant, principal, workspace, operation, and exact target";

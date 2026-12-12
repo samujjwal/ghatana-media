@@ -1,6 +1,8 @@
 import React, { useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createDevDeliveryClient, DevDeliveryHostError, type DevDeliveryClient, type DevExportView } from "./dev-delivery-client";
+import { configureDevOidcConnection } from "./dev-oidc-connection";
+import type { OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -119,48 +121,66 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
   );
 }
 
-const tokenInput = byId<HTMLInputElement>("dev-token");
-const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLButtonElement>("button[type=submit]")!;
+const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("delivery-root"));
 let connection: AbortController | null = null;
+let oidcSession: OidcSession | null = null;
 
-const forget = (): void => { connection?.abort(); connection = null; root.render(null); };
-byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const raw = tokenInput.value.trim();
-  if (!raw || connection) return;
+const forget = (): void => {
+  auth.clear();
+  connection?.abort();
+  connection = null;
+  oidcSession = null;
+  root.render(null);
+  loginButton.hidden = !auth.configured;
+  loginButton.disabled = false;
+  disconnectButton.disabled = true;
+};
+
+async function connectWithSession(session: OidcSession): Promise<void> {
+  connection?.abort();
   const attempt = new AbortController();
   connection = attempt;
-  tokenInput.value = "";
-  tokenInput.disabled = true;
-  connectButton.disabled = true;
+  oidcSession = session;
+  loginButton.disabled = true;
   disconnectButton.disabled = false;
-  status.textContent = "Validating DEV_ONLY identity…";
+  status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${raw}` }, signal: attempt.signal,
+      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` }, signal: attempt.signal,
       credentials: "omit", redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
     if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
-    if (connection !== attempt) return;
-    status.textContent = "Connected to local DEV_ONLY host. Exports are subject to the host's owner, delivery and rights permissions.";
+    if (connection !== attempt || oidcSession !== session) return;
+    auth.accessTokenFor(session);
+    status.textContent = "Connected to local DEV_ONLY host. Exports are subject to current owner, delivery and rights permissions.";
     root.render(<DeliveryPanel client={createDevDeliveryClient({
-      origin, bearerToken: () => connection === attempt ? raw : "", signal: attempt.signal,
+      origin, bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "", signal: attempt.signal,
     })} />);
   } catch (error) {
-    if (connection !== attempt) return;
+    if (connection !== attempt || oidcSession !== session) return;
     forget();
     status.textContent = error instanceof Error ? error.message : "Unable to connect.";
-    tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
   }
+}
+
+const auth = configureDevOidcConnection({
+  loginButton,
+  status,
+  onSession: connectWithSession,
+  onExpired: () => {
+    forget();
+    status.textContent = "Signed-in access token expired. Sign in again.";
+  },
 });
+
 disconnectButton.addEventListener("click", () => {
   forget();
-  tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;
-  status.textContent = "Disconnected. In-memory token cleared.";
+  status.textContent = "Disconnected. The in-memory OIDC session was cleared.";
+  if (!loginButton.hidden) loginButton.focus();
 });
 window.addEventListener("beforeunload", forget);

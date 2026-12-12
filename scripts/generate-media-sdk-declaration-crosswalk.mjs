@@ -135,6 +135,7 @@ const UNREGISTERED_KINDS = {
   "MediaFileCaptureAdapter": "captureAdapterMethod",
   "HttpApiCaptureAdapter": "captureAdapterMethod",
   "CaptionDraftSession": "captionDraftSessionMethod",
+  "MediaDevProjectTimelineClient": "developmentOnlyProjectHostMethod",
 };
 
 export function buildCrosswalk(repositoryRoot = root) {

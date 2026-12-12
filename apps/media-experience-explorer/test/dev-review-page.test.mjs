@@ -40,14 +40,17 @@ test("versioned review routes are allow-listed with exact methods and canonical 
   assert.equal(response.statusCode, 404);
 });
 
-test("the review page is DEV_ONLY, memory-token only, same-origin and states it is not an approval", async () => {
+test("the review page is DEV_ONLY, configured-OIDC only, same-origin and states it is not an approval", async () => {
   const [html, source, adapter, css] = await Promise.all([
     read("dev-review.html"), read("src/dev-review.tsx"), read("src/dev-review-client.ts"), read("src/dev-review.css"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
   assert.match(html, /not a human, legal or production approval/u);
-  assert.match(html, /type="password" autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden>Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /dev-token|connect-form|type="password"/iu);
+  assert.match(source, /configureDevOidcConnection/u);
+  assert.match(source, /auth\.accessTokenFor\(session\)/u);
   assert.match(html, /src="\/src\/dev-review\.tsx"/u);
   assert.ok(!/<script(?![^>]*\bsrc=)/u.test(html), "no inline script (strict CSP)");
   assert.ok(!/style=/u.test(html) && !/style=\{/u.test(source), "no inline style (strict CSP)");

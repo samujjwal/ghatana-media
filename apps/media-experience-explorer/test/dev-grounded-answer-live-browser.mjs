@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -70,7 +71,7 @@ function positivePort(value) {
 }
 
 const vitePort = 4181;
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_GROUNDED_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -99,6 +100,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1100 } });
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -131,8 +133,7 @@ try {
   let connected = false;
   for (let attempt = 1; attempt <= 3 && !connected; attempt += 1) {
     await page.goto(`${baseUrl}/dev-grounded-answer.html`);
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByRole("heading", { name: /Grounded answer · DEV_ONLY/u }).waitFor({ timeout: 15_000 });
       connected = true;
@@ -141,7 +142,7 @@ try {
       consoleErrors.length = 0;
     }
   }
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+  assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
 
   // ---- reopen the REAL answer registered by the real models, then verify the exact source bytes load ----
   await page.getByLabel("Reopen answer by output ID").fill(answerId);

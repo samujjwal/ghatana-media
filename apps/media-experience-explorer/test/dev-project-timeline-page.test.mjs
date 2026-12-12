@@ -7,12 +7,13 @@ import { isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
 const appRoot = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, appRoot), "utf8");
 
-test("DEV_ONLY page exposes the local project/timeline lifecycle and accessible credential controls", async () => {
+test("DEV_ONLY page exposes the local project/timeline lifecycle and configured OIDC controls", async () => {
   const html = await read("dev-project-timeline.html");
   const source = await read("src/dev-project-timeline.ts");
   const reactMount = await read("src/dev-project-timeline-react.tsx");
   const workspace = await read("../../libs/audio-video-ui/src/screens/DevProjectTimelineWorkspaceScreen.tsx");
-  assert.match(html, /id="dev-token"[^>]*type="password"[^>]*autocomplete="off"/u);
+  assert.match(html, /id="oidc-login"[^>]*hidden>Sign in with configured identity provider/u);
+  assert.doesNotMatch(html, /id="dev-token"|id="connect-form"|type="password"|paste a raw token/iu);
   assert.match(html, /<link rel="stylesheet" href="\/src\/dev-project-timeline\.css"/u);
   assert.doesNotMatch(source, /dev-project-timeline\.css/u,
     "strict-CSP page styles must be loaded as an external stylesheet, not Vite-injected inline CSS");
@@ -33,7 +34,7 @@ test("DEV_ONLY page exposes the local project/timeline lifecycle and accessible 
     assert.equal(timelineIdPattern.test(invalid), false, `the owner ID alphabet must reject ${invalid}`);
   }
   assert.match(workspace, /aria-live="polite"/u);
-  for (const action of ["Read host context", "Create project", "Replay same create request"]) {
+  for (const action of ["Sign in with configured identity provider", "Create project", "Replay same create request"]) {
     assert.ok(html.includes(action), `missing host action: ${action}`);
   }
   for (const action of ["Create timeline", "Add scene", "Add track", "Remove scene", "Remove track", "Reopen current project", "Read exact revision", "Compare with displayed revision", "Restore as new project head"]) {
@@ -47,8 +48,11 @@ test("DEV_ONLY page exposes the local project/timeline lifecycle and accessible 
   }
   assert.match(source, /selectedAuthorizedWorkspaceId:\s*context\.selectedAuthorizedWorkspaceId/u);
   assert.match(workspace, /expectedHeadRevisionId:\s*pending\.baseRevisionId/u);
-  assert.match(source, /bearerToken:\s*\(\)\s*=>\s*bearerToken/u);
-  assert.match(source, /bearerToken\s*=\s*null/u);
+  assert.match(source, /function connectWithSession\(session: OidcSession\)/u);
+  assert.match(source, /function accessTokenFor\(session: OidcSession, generation: number\)/u);
+  assert.match(source, /function scheduleSessionExpiry\(session: OidcSession, generation: number\)/u);
+  assert.match(source, /isOidcSessionExpired\(session\)/u);
+  assert.doesNotMatch(source, /id="dev-token"|tokenInput|connectWithToken/u);
   assert.match(source, /const title = projectTitleInput\.value;/u);
   assert.match(source, /\[\.\.\.title\]\.length > 200/u);
   assert.doesNotMatch(html, /id="project-title"[^>]*maxlength=/u);
@@ -93,7 +97,8 @@ test("unresolved project-create identity survives same-tab reload or reauthentic
   assert.match(source, /if \(unresolvedProjectCreate\) \{[\s\S]*?No new create was sent[\s\S]*?const title = projectTitleInput\.value;/u);
   assert.match(source, /unresolvedProjectCreate = reconcilingUnknownCreate \|\| createAcknowledged \|\| \(error instanceof MediaDevProjectTimelineError/u);
   assert.match(source, /if \(!unresolvedProjectCreate\)\s*\{\s*pendingProjectCreateRecovery = null;\s*clearProjectCreateRecovery\(\);/u);
-  assert.match(source, /forgetButton\.addEventListener\("click", \(\) => \{[\s\S]*?lastCreateRequest = null;[\s\S]*?pendingProjectCreateRecovery\s*\?\s*"Disconnected\.[\s\S]*?retained for same-owner replay\./u);
+  assert.match(source, /forgetButton\.addEventListener\("click", \(\) => disconnectProject\("Disconnected\.", true\)\)/u);
+  assert.match(source, /function disconnectProject\(message: string, focusLogin: boolean\): void \{[\s\S]*?lastCreateRequest = null;[\s\S]*?pendingProjectCreateRecovery[\s\S]*?retained for same-owner replay\./u);
   assert.doesNotMatch(source, /sessionStorage\.setItem\([^,]+,[^;]*(?:bearerToken|accessToken)/u);
 });
 
@@ -114,13 +119,33 @@ test("project source metadata selector is allow-listed only as a project-scoped 
   assert.match(workspace, /client\.getProjectSourceArtifact\(project\.projectId, id\)/u);
 });
 
+test("authenticated storyboard authoring reaches the exact save and metadata routes through the DEV proxy", async () => {
+  const workspace = await read("../../libs/audio-video-ui/src/screens/DevProjectTimelineWorkspaceScreen.tsx");
+  const panel = await read("../../libs/audio-video-ui/src/screens/DevStoryboardPlanPanel.tsx");
+  const client = await read("../../libs/audio-video-client/src/dev-project-timeline.ts");
+  const plan = "/dev/v1/projects/local-project-1/storyboard-plans";
+  const metadata = "/dev/v1/projects/local-project-1/storyboard-scene-graphs/resolve";
+  assert.equal(isAllowedDevProjectProxyRequest("POST", plan), true);
+  assert.equal(isAllowedDevProjectProxyRequest("POST", metadata), true);
+  for (const [method, path] of [
+    ["GET", plan], ["DELETE", plan], ["POST", `${plan}?replay=true`],
+    ["GET", metadata], ["DELETE", metadata], ["POST", `${metadata}/`],
+  ]) assert.equal(isAllowedDevProjectProxyRequest(method, path), false, `${method} ${path}`);
+  assert.match(workspace, /client\.saveStoryboardPlan\s*&&\s*client\.resolveStoryboardSceneGraphs/u);
+  assert.match(panel, /client\.saveStoryboardPlan\(project\.projectId, request\)/u);
+  assert.match(panel, /client\.resolveStoryboardSceneGraphs\(project\.projectId, request\)/u);
+  assert.match(panel, /sourceRightsDisposition:.*UNKNOWN|Source-use rights.*UNKNOWN/u);
+  assert.match(panel, /renderAdmission:.*NOT_ADMITTED|Render admission.*NOT_ADMITTED/u);
+  assert.match(client, /storyboard-scene-graphs\/resolve/u);
+});
+
 test("DEV_ONLY page wires exact render and review routes through a loopback, memory-only adapter", async () => {
   const source = await read("src/dev-project-timeline.ts");
   const reactMount = await read("src/dev-project-timeline-react.tsx");
   const adapter = await read("src/dev-project-outputs-client.ts");
   const panel = await read("../../libs/audio-video-ui/src/screens/DevProjectOutputsPanel.tsx")
     + await read("../../libs/audio-video-ui/src/screens/DevReviewSection.tsx");
-  assert.match(source, /createDevProjectOutputsClient\(\{\s*origin, bearerToken: \(\) => client === activeClient \? bearerToken \?\? "" : "", principalId: activeContext\.principalId,/u);
+  assert.match(source, /createDevProjectOutputsClient\(\{\s*origin, bearerToken: \(\) => client === activeClient \? accessTokenFor\(oidcSession!, sessionGeneration\) : "", principalId: activeContext\.principalId,/u);
   assert.match(reactMount, /outputs:\s*detail\.outputs/u);
   for (const route of ["/renders`", "/renders/${seg(renderId)}`", "\"/dev/v1/reviews\"", "/comments`", "/decisions`", "/assignments`", "/revoke`"]) {
     assert.ok(adapter.includes(route), `adapter must call ${route}`);

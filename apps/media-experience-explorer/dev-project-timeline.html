@@ -28,20 +28,12 @@
           <div><p class="step">01 · Connect</p><h2 id="connection-heading">Local host context</h2></div>
           <span class="host-chip" id="host-origin"></span>
         </div>
-        <p class="help">The endpoint is fixed to this loopback page origin. During local development, Vite proxies <code>/dev/v1</code> to <code>127.0.0.1:8093</code> by default.</p>
-        <form id="connect-form" class="connect-form">
-          <label for="dev-token">Short-lived DEV_ONLY bearer token</label>
-          <div class="token-row">
-            <input id="dev-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="token-help" />
-            <button class="button primary" type="submit">Read host context</button>
-          </div>
-          <p id="token-help" class="help">Paste a raw token. It is held in this page's memory only, never saved in browser storage, and cleared from the field after connecting.</p>
-        </form>
+        <p class="help">The page uses the configured identity provider with authorization code and PKCE. The token stays in memory and expires with the provider session. During local development, Vite proxies <code>/dev/v1</code> to <code>127.0.0.1:8093</code> by default.</p>
         <div class="connection-actions">
-          <button id="oidc-login" class="button" type="button" hidden>Sign in with identity provider (OIDC)</button>
-          <button id="forget-token" class="button quiet" type="button" disabled>Forget token and disconnect</button>
+          <button id="oidc-login" class="button primary" type="button" hidden>Sign in with configured identity provider</button>
+          <button id="forget-token" class="button quiet" type="button" disabled>Disconnect</button>
         </div>
-        <p id="oidc-help" class="help" hidden>Authorization code with PKCE. The identity provider verifies who you are; the host verifies the access token on every request. The token stays in this page's memory only. The DEV_ONLY token path above keeps working.</p>
+        <p id="oidc-help" class="help" hidden>The identity provider verifies who you are. The host verifies the short-lived access token and current authorization on every request. No token is entered or stored by this page.</p>
         <p id="status" class="status" role="status" aria-live="polite">Not connected.</p>
         <dl id="context-fields" class="context-grid" hidden></dl>
       </section>
@@ -118,7 +110,7 @@
 
       <section id="reviewer-panel" class="panel" aria-labelledby="reviewer-heading" hidden>
         <div class="section-heading"><div><p class="step">02c · Review</p><h2 id="reviewer-heading">Review a case as an assigned reviewer</h2></div></div>
-        <p class="help">A reviewer connects with their own DEV_ONLY token (forget the owner's token first, or use another browser profile) and opens the owner's review case by its id. The reviewer needs no access to the project. The decision form is enabled only when this connected identity is an assigned, unexpired reviewer for the chosen scope; the owner cannot decide. A DEV_ONLY decision is not human approval. The same panel also lets a second person open an uploader's rights statement by its id and confirm or revoke it as themselves: external delivery and voice or likeness use need that second person.</p>
+        <p class="help">A reviewer signs in through the configured identity provider using their own account in a separate browser profile, then opens the owner's review case by its id. The reviewer needs no access to the project. The decision form is enabled only when this connected identity is an assigned, unexpired reviewer for the chosen scope; the owner cannot decide. A DEV_ONLY decision is not human approval. The same panel also lets a second person open an uploader's rights statement by its id and confirm or revoke it as themselves: external delivery and voice or likeness use need that second person.</p>
         <div id="review-workspace-root"></div>
       </section>
 

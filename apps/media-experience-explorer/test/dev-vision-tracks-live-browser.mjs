@@ -7,10 +7,12 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_VISION_BROWSER_TOKEN");
+let oidcTestToken = token;
 const videoId = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_ID");
 const videoVersion = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION");
 const videoSha256 = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256");
@@ -67,7 +69,7 @@ function positivePort(value) {
 }
 
 const vitePort = 4187;
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_VISION_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -110,6 +112,7 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1100, height: 1400 } });
   const page = await context.newPage();
+  await installTestOidc(page, vitePort, () => oidcTestToken);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -129,9 +132,9 @@ try {
   });
 
   async function connect(bearer) {
+    oidcTestToken = bearer;
     await page.goto(`${baseUrl}/dev-vision-tracks.html`);
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByRole("heading", { name: /Video tracking · DEV_ONLY/u }).waitFor({ timeout: 120_000 });
     } catch (error) {
@@ -198,7 +201,7 @@ try {
   }
 
   await connect(token);
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
+  assert.equal(await page.locator("#disconnect").isDisabled(), false, "disconnect is enabled only for the active OIDC session");
 
   // ---- Track the exact uploaded video version ----
   await page.getByLabel("Source artifact ID").fill(videoId);

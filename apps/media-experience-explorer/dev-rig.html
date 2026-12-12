@@ -14,8 +14,9 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Deterministic 3D rig render: bones with ball-joint limits and keyframed rotations are solved by forward kinematics in a right-handed, Y-up, metre frame, rasterized by a CPU software renderer into a lossy H.264 MP4 that the host verifies, and exported as a float32 GLB. A floor texture needs a processing rights statement from its uploader. No quality, rights, approval or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Requests stay on this page origin and use the configured loopback proxy. Sign in with the configured identity provider; the short-lived access token stays in memory.</p>
+        <button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button>
+        <button id="disconnect" type="button" disabled>Disconnect</button>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="rig-root"></div>

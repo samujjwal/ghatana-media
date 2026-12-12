@@ -14,8 +14,8 @@
       <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Review the exact tree an erasure would remove, place or release an owner legal hold, and erase after an explicit confirmation. Erasure is permanent and is not the same as revoking a rights statement. The receipt lists what was removed by kind and count with digests of the removed objects; it never shows content. No quality, rights, approval or production claim.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Sign in through the configured identity provider. Access tokens stay in memory only.</p>
+        <form id="connect-form"><button id="oidc-login" type="button">Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></form>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="erasure-root"></div>

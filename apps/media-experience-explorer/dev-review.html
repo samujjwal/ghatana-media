@@ -14,8 +14,9 @@
       <aside class="notice"><h2>DEV_ONLY · not an approval</h2><p>A reviewer comments on and accepts one exact immutable version. When the source is revised, the earlier acceptance is stale and never applies to the new version; delivery of the new version needs its own review. Decisions here come from DEV_ONLY test identities and are not a human, legal or production approval.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
-        <p>Requests stay on this page origin and use the configured loopback proxy. The token is held in memory only.</p>
-        <form id="connect-form"><label for="dev-token">Short-lived DEV_ONLY bearer token</label><input id="dev-token" type="password" autocomplete="off" required /><button type="submit">Connect</button><button id="disconnect" type="button" disabled>Forget token</button></form>
+        <p>Requests stay on this page origin and use the configured loopback proxy. Sign in through the configured identity provider; access tokens stay in memory only.</p>
+        <div class="connection-actions"><button id="oidc-login" type="button" hidden>Sign in with configured identity provider</button><button id="disconnect" type="button" disabled>Disconnect</button></div>
+        <p id="oidc-help" hidden>The host verifies the signed-in identity and current permissions on every request. No token is entered or stored by this page.</p>
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="review-root"></div>

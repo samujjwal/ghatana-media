@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const config = JSON.parse(await readFile(process.env.MEDIA_DEV_SPATIAL_CONFIG, "utf8"));
 const { chromium } = await import(process.env.MEDIA_DEV_PLAYWRIGHT_MODULE);
@@ -14,7 +15,7 @@ const port = await new Promise((resolve, reject) => {
   server.listen(0, "127.0.0.1", () => { const number = server.address().port; server.close(() => resolve(number)); });
 });
 const origin = `http://127.0.0.1:${port}`;
-const env = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(config.hostPort) };
+const env = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(config.hostPort), ...testOidcEnvironment(port) };
 delete env.MEDIA_DEV_SPATIAL_CONFIG;
 const vite = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--config", "vite.config.mjs", "--host", "127.0.0.1",
   "--port", String(port), "--strictPort"], { cwd: app, env, stdio: ["ignore", 2, 2] });
@@ -35,9 +36,10 @@ try {
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/dev/v1/")) requests.push(request);
   });
+  await installTestOidc(page, port, () => config.token);
   await page.goto(url);
+  await signInWithConfiguredOidc(page);
   const open = async (id) => {
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(config.token);
     await page.getByLabel("Known 360 export ID").fill(id);
     await page.getByRole("button", { name: "Open verified 360 export" }).click();
   };

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const VERIFIED_BYTES_STATUS = /bytes verified against the registered version/iu;
 const DOWNLOADED_BYTES_STATUS = /bytes verified against the registered version.*saved .+\.wav/iu;
@@ -110,7 +111,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   probe.once("error", rejectPort);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolvePort(port)); });
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_VOICE_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -144,6 +145,7 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
   const page = await context.newPage();
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -164,8 +166,7 @@ try {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-voice-synthesis.html`, { waitUntil: "networkidle" });
     const pending = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/capabilities", { timeout: 45_000 });
     pending.catch(() => {});
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       capabilitiesResponse = await pending;
       break;
@@ -334,6 +335,7 @@ try {
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
   const reopenedPage = await context.newPage();
+  await installTestOidc(reopenedPage, vitePort, token);
   const reopenedWrites = [];
   reopenedPage.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/dev/v1/speech/") && request.method() !== "GET") {
@@ -341,8 +343,7 @@ try {
     }
   });
   await reopenedPage.goto(`${baseUrl}/dev-voice-synthesis.html`, { waitUntil: "networkidle" });
-  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await signInWithConfiguredOidc(reopenedPage);
   await reopenedPage.getByLabel("Synthesis artifact ID").fill(first.outputId);
   const reopenedResponse = reopenedPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/dev/v1/speech/outputs/${first.outputId}`);

@@ -134,6 +134,27 @@ async function storyboardAcknowledgement(request: SaveDevStoryboardPlanRequest):
   };
 }
 
+function storyboardSceneGraphObservation(request: SaveDevStoryboardPlanRequest,
+                                         resolution: "RESOLVED_EXACT" | "STALE" | "UNKNOWN" = "RESOLVED_EXACT"): Record<string, unknown> {
+  const plan = request.scenePlanRef.identity;
+  const revision = request.authoredDraft.projectRevisionRef.identity;
+  const timeline = request.timelineRef.identity;
+  const base = { resolution, observedAt: "2026-12-12T12:00:02Z", sceneGraphs: [],
+    sourceRightsDisposition: "UNKNOWN", reviewDisposition: "UNKNOWN", contentBytesReturned: false,
+    renderAdmission: "NOT_ADMITTED" };
+  if (resolution !== "RESOLVED_EXACT") return base;
+  return {
+    ...base,
+    scenePlanRef: { tenantId: context.tenantId, projectId: plan.projectId, scenePlanId: plan.scenePlanId, semanticVersion: plan.semanticVersion },
+    projectRevisionRef: { tenantId: context.tenantId, projectId: revision.projectId, revisionId: revision.revisionId },
+    timelineRef: { tenantId: context.tenantId, projectId: timeline.projectId, timelineId: timeline.timelineId, semanticVersionId: timeline.semanticVersionId },
+    sceneGraphs: request.sceneRefs.map((ref) => ({
+      sceneGraphRef: { tenantId: context.tenantId, ...ref.identity },
+      contentDigest: `sha256:${"c".repeat(64)}`, assetVersionRefs: [],
+    })),
+  };
+}
+
 describe("Media DEV_ONLY project timeline client", () => {
   it("creates an exact confirmed storyboard command and accepts only matching durable readback", async () => {
     const request = storyboardRequest();
@@ -156,6 +177,57 @@ describe("Media DEV_ONLY project timeline client", () => {
     const effect = { ...body }; delete effect.explicitConfirmation;
     await expect(sha256Text(canonicalJson(effect))).resolves.toBe(confirmation.effectDigest);
     await expect(sha256Text(canonicalJson(request.scenePlanRef))).resolves.toBe(saved.ownerReceipt.targetDigest);
+  });
+
+  it("reads exact ordered SceneGraph metadata for the saved edition without upgrading authority", async () => {
+    const request = storyboardRequest();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(storyboardSceneGraphObservation(request)));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    const observed = await client.resolveStoryboardSceneGraphs("project-1", request);
+    expect(observed).toMatchObject({ resolution: "RESOLVED_EXACT", sourceRightsDisposition: "UNKNOWN",
+      reviewDisposition: "UNKNOWN", contentBytesReturned: false, renderAdmission: "NOT_ADMITTED" });
+    expect(observed.sceneGraphs[0]?.sceneGraphRef).toEqual({ tenantId: context.tenantId, ...request.sceneRefs[0]!.identity });
+    const [contextCall, resolverCall] = fetcher.mock.calls;
+    expect(contextCall?.[0]).toBe("http://127.0.0.1:8093/dev/v1/context");
+    expect(resolverCall?.[0]).toBe("http://127.0.0.1:8093/dev/v1/projects/project-1/storyboard-scene-graphs/resolve");
+    expect(resolverCall?.[1]).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store" });
+    const body = JSON.parse(String(resolverCall?.[1]?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      scenePlanRef: { projectId: "project-1", scenePlanId: "plan-1", semanticVersion: "v1" },
+      projectRevisionRef: { projectId: "project-1", revisionId: "revision-1" },
+      timelineRef: { projectId: "project-1", timelineId: "timeline-1", semanticVersionId: "tv1" },
+      sceneRefs: [{ projectId: "project-1", sceneGraphId: "graph-1", semanticVersion: "graph-v1" }],
+    });
+  });
+
+  it.each(["STALE", "UNKNOWN"] as const)("preserves a %s resolver outcome without partial SceneGraph results", async (resolution) => {
+    const request = storyboardRequest();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(storyboardSceneGraphObservation(request, resolution)));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.resolveStoryboardSceneGraphs("project-1", request)).resolves.toMatchObject({
+      resolution, sceneGraphs: [], sourceRightsDisposition: "UNKNOWN", reviewDisposition: "UNKNOWN", renderAdmission: "NOT_ADMITTED",
+    });
+  });
+
+  it("rejects reordered resolver metadata or any rights/review/render authority upgrade", async () => {
+    const request = storyboardRequest();
+    const mismatch = storyboardSceneGraphObservation(request);
+    const graphRows = mismatch.sceneGraphs as Array<Record<string, unknown>>;
+    graphRows[0] = { ...graphRows[0]!, sceneGraphRef: { tenantId: context.tenantId, projectId: "project-1", sceneGraphId: "other-graph", semanticVersion: "v1" } };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(context)).mockResolvedValueOnce(jsonResponse(mismatch));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.resolveStoryboardSceneGraphs("project-1", request)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    const upgraded = storyboardSceneGraphObservation(request);
+    upgraded.sourceRightsDisposition = "AUTHORIZED";
+    const upgradedFetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(context)).mockResolvedValueOnce(jsonResponse(upgraded));
+    const upgradedClient = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: upgradedFetcher });
+    await expect(upgradedClient.resolveStoryboardSceneGraphs("project-1", request)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("rejects a save whose exact parent differs from its authored ProjectRevision before sending the command", async () => {

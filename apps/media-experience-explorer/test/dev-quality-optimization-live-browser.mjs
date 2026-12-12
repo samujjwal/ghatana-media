@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -69,7 +70,7 @@ function positivePort(value) {
 }
 
 const vitePort = positivePort(requiredEnv("MEDIA_DEV_QUALITY_BROWSER_VITE_PORT"));
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_QUALITY_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -100,6 +101,8 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1200, height: 1400 } });
   let page = await context.newPage();
+  let oidcTestToken = token;
+  await installTestOidc(page, vitePort, () => oidcTestToken);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -124,9 +127,9 @@ try {
   const isGet = (path) => (response) => new URL(response.url()).pathname === path && response.request().method() === "GET";
 
   async function connect(bearer) {
+    oidcTestToken = bearer;
     await page.goto(`${baseUrl}/dev-quality-optimization.html`);
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByRole("heading", { name: "Bounded quality optimization", level: 2 }).waitFor({ timeout: 60_000 });
     } catch (error) {
@@ -293,6 +296,7 @@ try {
   // The explicit local choice is terminal for its page session; start a fresh page session for this independent run.
   await page.close();
   page = await context.newPage();
+  await installTestOidc(page, vitePort, () => oidcTestToken);
   observePage(page);
   await connect(token);
   await page.locator("[data-quality-bounds]").waitFor({ timeout: 30_000 });

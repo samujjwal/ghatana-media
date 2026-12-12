@@ -265,6 +265,20 @@ export interface DevStoryboardPlanAcknowledged {
   readonly observedAt: string;
 }
 
+/** Exact metadata-only observation after a ScenePlan edition has been persisted. */
+export interface DevStoryboardSceneGraphObservation {
+  readonly resolution: "RESOLVED_EXACT" | "NOT_FOUND_IN_CALLER_SCOPE" | "STALE" | "UNKNOWN";
+  readonly observedAt: string;
+  readonly scenePlanRef?: Readonly<Record<string, string>>;
+  readonly projectRevisionRef?: Readonly<Record<string, string>>;
+  readonly timelineRef?: Readonly<Record<string, string>>;
+  readonly sceneGraphs: readonly Readonly<Record<string, unknown>>[];
+  readonly sourceRightsDisposition: "UNKNOWN";
+  readonly reviewDisposition: "UNKNOWN";
+  readonly contentBytesReturned: false;
+  readonly renderAdmission: "NOT_ADMITTED";
+}
+
 type JsonRecord = Record<string, unknown>;
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -669,6 +683,85 @@ export class MediaDevProjectTimelineClient {
     return result as unknown as DevStoryboardPlanAcknowledged;
   }
 
+  /** Reads the exact persisted plan bindings and SceneGraph metadata; this grants no rights, review, or render admission. */
+  async resolveStoryboardSceneGraphs(projectId: string, request: SaveDevStoryboardPlanRequest,
+                                     signal?: AbortSignal): Promise<DevStoryboardSceneGraphObservation> {
+    const project = validateOpaqueId(projectId, "projectId");
+    const context = await this.getContext(signal);
+    const scope = { tenantId: context.tenantId, projectId: project };
+    const planRef = validateDevCanonicalReference(request.scenePlanRef, "media.domain.scene-plan", scope);
+    const projectRevisionRef = validateDevCanonicalReference(request.authoredDraft.projectRevisionRef,
+      "media.domain.project-revision", scope);
+    const timelineRef = validateDevCanonicalReference(request.timelineRef, "media.domain.timeline", scope);
+    if (!Array.isArray(request.sceneRefs) || request.sceneRefs.length < 1 || request.sceneRefs.length > 256) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard sceneRefs must contain 1-256 exact versions.");
+    }
+    const sceneRefs = request.sceneRefs.map((ref) => validateDevCanonicalReference(ref,
+      "media.domain.scene-graph", scope));
+    if (new Set(sceneRefs.map(canonicalJson)).size !== sceneRefs.length) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard sceneRefs must be unique.");
+    }
+    const body = {
+      scenePlanRef: { projectId: project, scenePlanId: planRef.identity.scenePlanId!, semanticVersion: planRef.identity.semanticVersion! },
+      projectRevisionRef: { projectId: project, revisionId: projectRevisionRef.identity.revisionId! },
+      timelineRef: { projectId: project, timelineId: timelineRef.identity.timelineId!, semanticVersionId: timelineRef.identity.semanticVersionId! },
+      sceneRefs: sceneRefs.map((ref) => ({ projectId: project, sceneGraphId: ref.identity.sceneGraphId!, semanticVersion: ref.identity.semanticVersion! })),
+    };
+    const value = await this.request("POST", `/dev/v1/projects/${project}/storyboard-scene-graphs/resolve`,
+      body, signal, false);
+    const result = record(value, "storyboard SceneGraph metadata observation");
+    const expectedBaseKeys = ["resolution", "observedAt", "sceneGraphs", "sourceRightsDisposition", "reviewDisposition", "contentBytesReturned", "renderAdmission"];
+    const supportedResolutions = new Set(["RESOLVED_EXACT", "NOT_FOUND_IN_CALLER_SCOPE", "STALE", "UNKNOWN"]);
+    if (typeof result.resolution !== "string" || !supportedResolutions.has(result.resolution)
+      || typeof result.observedAt !== "string" || !Number.isFinite(Date.parse(result.observedAt))
+      || !Array.isArray(result.sceneGraphs) || result.sourceRightsDisposition !== "UNKNOWN"
+      || result.reviewDisposition !== "UNKNOWN" || result.contentBytesReturned !== false
+      || result.renderAdmission !== "NOT_ADMITTED") {
+      throw invalidResponse("Storyboard metadata result must preserve UNKNOWN rights/review and NOT_ADMITTED rendering.");
+    }
+    if (result.resolution !== "RESOLVED_EXACT") {
+      if (!exactKeys(result, expectedBaseKeys) || result.sceneGraphs.length !== 0) {
+        throw invalidResponse("A negative storyboard metadata result must contain no partial graph observations.");
+      }
+      return result as unknown as DevStoryboardSceneGraphObservation;
+    }
+    if (!exactKeys(result, [...expectedBaseKeys, "scenePlanRef", "projectRevisionRef", "timelineRef"])
+      || !sameResolvedReference(result.scenePlanRef, planRef.identity, ["tenantId", "projectId", "scenePlanId", "semanticVersion"])
+      || !sameResolvedReference(result.projectRevisionRef, projectRevisionRef.identity, ["tenantId", "projectId", "revisionId"])
+      || !sameResolvedReference(result.timelineRef, timelineRef.identity, ["tenantId", "projectId", "timelineId", "semanticVersionId"])
+      || result.sceneGraphs.length !== sceneRefs.length) {
+      throw invalidResponse("Resolved storyboard metadata must match the exact persisted plan, revision, timeline, and ordered graph references.");
+    }
+    for (let index = 0; index < sceneRefs.length; index += 1) {
+      const graph = record(result.sceneGraphs[index], `resolved SceneGraph ${index + 1}`);
+      if (!exactKeys(graph, ["sceneGraphRef", "contentDigest", "assetVersionRefs"])
+        || typeof graph.contentDigest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(graph.contentDigest)
+        || !Array.isArray(graph.assetVersionRefs)
+        || !sameResolvedReference(graph.sceneGraphRef, sceneRefs[index]!.identity,
+          ["tenantId", "projectId", "sceneGraphId", "semanticVersion"])) {
+        throw invalidResponse(`Resolved SceneGraph ${index + 1} does not match its exact ordered reference or metadata schema.`);
+      }
+      for (let assetIndex = 0; assetIndex < graph.assetVersionRefs.length; assetIndex += 1) {
+        const asset = record(graph.assetVersionRefs[assetIndex], `SceneGraph ${index + 1} asset ${assetIndex + 1}`);
+        if (!exactKeys(asset, ["mediaAssetRef", "artifactVersionRef"])) {
+          throw invalidResponse(`SceneGraph ${index + 1} asset ${assetIndex + 1} has an invalid exact reference shape.`);
+        }
+        const mediaAsset = record(asset.mediaAssetRef, "SceneGraph media asset reference");
+        const artifactVersion = record(asset.artifactVersionRef, "SceneGraph artifact version reference");
+        if (!exactKeys(mediaAsset, ["tenantId", "projectId", "assetId"])
+          || !exactKeys(artifactVersion, ["tenantId", "artifactId", "versionId"])
+          || mediaAsset.tenantId !== context.tenantId || mediaAsset.projectId !== project
+          || artifactVersion.tenantId !== context.tenantId
+          || typeof mediaAsset.assetId !== "string" || !OPAQUE_ID.test(mediaAsset.assetId)
+          || typeof artifactVersion.artifactId !== "string" || !OPAQUE_ID.test(artifactVersion.artifactId)
+          || typeof artifactVersion.versionId !== "string" || !OPAQUE_ARTIFACT_VERSION_ID.test(artifactVersion.versionId)) {
+          throw invalidResponse(`SceneGraph ${index + 1} asset ${assetIndex + 1} is outside the exact caller/project scope.`);
+        }
+      }
+    }
+    return result as unknown as DevStoryboardSceneGraphObservation;
+  }
+
   async getRevision(projectId: string, revisionId: string, signal?: AbortSignal): Promise<DevRevisionRead> {
     const project = validateOpaqueId(projectId, "projectId");
     const revision = validateOpaqueId(revisionId, "revisionId");
@@ -850,6 +943,13 @@ function exactKeys(value: object, expected: readonly string[]): boolean {
   const actual = Object.keys(value).sort();
   const wanted = [...expected].sort();
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
+}
+
+function sameResolvedReference(value: unknown, expected: Readonly<Record<string, string>>,
+                               keys: readonly string[]): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const actual = value as Record<string, unknown>;
+  return exactKeys(actual, keys) && keys.every((key) => actual[key] === expected[key]);
 }
 
 function validateOrder(value: number, label: string): void {

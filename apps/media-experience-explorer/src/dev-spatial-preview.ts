@@ -2,10 +2,13 @@ import { readVerifiedContent } from "@audio-video/ui/screens";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { readSpatialExport, type SpatialExport } from "./dev-spatial-export";
 import { createSpatialViewport } from "./dev-spatial-viewport";
+import { configureDevOidcConnection } from "./dev-oidc-connection";
+import type { OidcSession } from "./oidc-login";
 
 const field = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const form = field<HTMLFormElement>("spatial-open");
-const bearer = field<HTMLInputElement>("spatial-token");
+const loginButton = field<HTMLButtonElement>("oidc-login");
+const disconnectButton = field<HTMLButtonElement>("disconnect");
 const exportId = field<HTMLInputElement>("spatial-export-id");
 const status = field("spatial-status");
 const preview = field("spatial-preview");
@@ -17,6 +20,7 @@ const time = field<HTMLInputElement>("spatial-time");
 const play = field<HTMLButtonElement>("spatial-play");
 const open = form.querySelector("button")!;
 let opening: AbortController | undefined;
+let oidcSession: OidcSession | null = null;
 let url: string | undefined;
 let output: SpatialExport | undefined;
 let animation: number | undefined;
@@ -92,15 +96,41 @@ play.addEventListener("click", () => {
 field("spatial-close").addEventListener("click", () => { close(); status.textContent = "Preview closed."; exportId.focus(); });
 window.addEventListener("pagehide", close);
 
+const auth = configureDevOidcConnection({
+  loginButton,
+  status,
+  onSession: async (session) => {
+    const response = await fetch(`${window.location.origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
+    const context: unknown = await response.json();
+    if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    oidcSession = session;
+    open.disabled = false;
+    disconnectButton.disabled = false;
+    status.textContent = "Connected to local DEV_ONLY host. Opening an export remains subject to current owner and artifact permissions.";
+  },
+  onExpired: () => {
+    close(); oidcSession = null; open.disabled = true; disconnectButton.disabled = true;
+    status.textContent = "Signed-in access token expired. Sign in again.";
+  },
+});
+
+disconnectButton.addEventListener("click", () => {
+  auth.clear(); close(); oidcSession = null; open.disabled = true; disconnectButton.disabled = true;
+  status.textContent = "Disconnected. The in-memory OIDC session was cleared.";
+  if (!loginButton.hidden) loginButton.focus();
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (open.disabled) return;
   close();
   const id = exportId.value.trim();
-  const token = bearer.value.trim();
-  bearer.value = "";
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id) || !token || token.startsWith("Bearer ")) {
-    status.textContent = "Enter an exact export ID and a raw DEV_ONLY bearer token.";
+  if (!oidcSession || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id)) {
+    status.textContent = "Sign in with the configured identity provider and enter an exact export ID.";
     return;
   }
   const controller = new AbortController();
@@ -110,7 +140,7 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "Reading the owner’s registered export…";
   try {
     const response = await fetch(`/dev/v1/spatial/exports/${encodeURIComponent(id)}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: { Authorization: `Bearer ${auth.accessTokenFor(oidcSession)}`, Accept: "application/json" },
       credentials: "omit", redirect: "error", cache: "no-store", signal,
     });
     signal.throwIfAborted();
@@ -127,7 +157,7 @@ form.addEventListener("submit", async (event) => {
     const content = await readVerifiedContent({
       readArtifactContent: createDevArtifactContentClient({
         origin: window.location.origin,
-        bearerToken: () => token,
+        bearerToken: () => oidcSession ? auth.accessTokenFor(oidcSession) : "",
         fetch: (input, init) => fetch(input, { ...init, signal }),
       }),
     }, registered.artifact);

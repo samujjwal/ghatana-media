@@ -28,7 +28,7 @@ input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 3px 
 .button.primary { color: ButtonText; border-color: ButtonText; background: ButtonFace; }
 .button.quiet { background: ButtonFace; }
 .button:disabled { cursor: not-allowed; opacity: .55; }
-.status, [role="status"] { line-height: 1.5; }
+.status, [role="status"] { line-height: 1.5; overflow-wrap: anywhere; }
 .context-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .4rem 1rem; overflow-wrap: anywhere; }
 .context-grid dt { color: GrayText; font-weight: 650; }
 .context-grid dd { margin: 0; }

@@ -3,14 +3,15 @@ import { execFile as execFileCallback, spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createServer } from "node:net";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
-const token = requiredEnv("MEDIA_DEV_STORYBOARD_BROWSER_TOKEN");
+const token = requiredEnv("MEDIA_DEV_STORYBOARD_OIDC_TEST_ACCESS_TOKEN");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -80,8 +81,83 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
-delete viteEnvironment.MEDIA_DEV_STORYBOARD_BROWSER_TOKEN;
+const expectedRedirectUri = `http://127.0.0.1:${vitePort}/dev-storyboard.html`;
+const issuerPath = "/realms/storyboard-test";
+const clientId = "ghatana-media-storyboard-test";
+const authorizationCodes = new Map();
+const oidcServer = createHttpServer(async (request, response) => {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const cors = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" };
+  const json = (status, body) => {
+    response.writeHead(status, { ...cors, "Content-Type": "application/json" });
+    response.end(JSON.stringify(body));
+  };
+  if (request.method === "OPTIONS") {
+    response.writeHead(204, { ...cors, "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Accept" });
+    response.end();
+    return;
+  }
+  if (request.method === "GET" && url.pathname === `${issuerPath}/.well-known/openid-configuration`) {
+    const issuer = `http://127.0.0.1:${oidcServer.address().port}${issuerPath}`;
+    json(200, { issuer, authorization_endpoint: `${issuer}/protocol/openid-connect/auth`, token_endpoint: `${issuer}/protocol/openid-connect/token` });
+    return;
+  }
+  if (request.method === "GET" && url.pathname === `${issuerPath}/protocol/openid-connect/auth`) {
+    const params = url.searchParams;
+    if (params.get("response_type") !== "code" || params.get("client_id") !== clientId
+      || params.get("redirect_uri") !== expectedRedirectUri || params.get("code_challenge_method") !== "S256"
+      || !/^[A-Za-z0-9_-]{43,}$/u.test(params.get("code_challenge") ?? "")
+      || !/^[A-Za-z0-9_-]{32,}$/u.test(params.get("state") ?? "")) {
+      response.writeHead(400, { "Content-Type": "text/plain" }); response.end("Invalid authorization request."); return;
+    }
+    const code = randomUUID();
+    authorizationCodes.set(code, { state: params.get("state"), challenge: params.get("code_challenge"), redirectUri: params.get("redirect_uri"), clientId });
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Test identity provider</title><main><h1>Test identity provider</h1><p>This isolated integration fixture issues a short-lived test identity.</p><form method="post" action="${issuerPath}/protocol/openid-connect/authorize-complete"><input type="hidden" name="code" value="${code}"><button type="submit">Continue as isolated test principal</button></form></main></html>`);
+    return;
+  }
+  if (request.method === "POST" && url.pathname === `${issuerPath}/protocol/openid-connect/authorize-complete`) {
+    let encoded = "";
+    for await (const chunk of request) encoded += chunk;
+    const code = new URLSearchParams(encoded).get("code") ?? "";
+    const pending = authorizationCodes.get(code);
+    if (!pending) { response.writeHead(400); response.end("Unknown authorization code."); return; }
+    const callback = new URL(pending.redirectUri);
+    callback.searchParams.set("state", pending.state);
+    callback.searchParams.set("code", code);
+    response.writeHead(302, { Location: callback.toString(), "Cache-Control": "no-store" }); response.end();
+    return;
+  }
+  if (request.method === "POST" && url.pathname === `${issuerPath}/protocol/openid-connect/token`) {
+    let encoded = "";
+    for await (const chunk of request) encoded += chunk;
+    const form = new URLSearchParams(encoded);
+    const code = form.get("code") ?? "";
+    const pending = authorizationCodes.get(code);
+    const verifier = form.get("code_verifier") ?? "";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    if (!pending || pending.clientId !== form.get("client_id") || pending.redirectUri !== form.get("redirect_uri")
+      || form.get("grant_type") !== "authorization_code" || challenge !== pending.challenge) {
+      json(400, { error: "invalid_grant" }); return;
+    }
+    authorizationCodes.delete(code);
+    json(200, { access_token: token, token_type: "Bearer", expires_in: 900 });
+    return;
+  }
+  response.writeHead(404); response.end();
+});
+await new Promise((resolveListen, rejectListen) => {
+  oidcServer.once("error", rejectListen);
+  oidcServer.listen(0, "127.0.0.1", resolveListen);
+});
+const oidcIssuer = `http://127.0.0.1:${oidcServer.address().port}${issuerPath}`;
+const viteEnvironment = {
+  ...process.env,
+  MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort),
+  VITE_MEDIA_OIDC_ISSUER: oidcIssuer,
+  VITE_MEDIA_OIDC_CLIENT_ID: clientId,
+};
+delete viteEnvironment.MEDIA_DEV_STORYBOARD_OIDC_TEST_ACCESS_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
   env: viteEnvironment,
@@ -131,18 +207,20 @@ try {
     return { status: response.status, body: await response.json() };
   };
 
-  // 1. Connect.
+  // 1. Sign in with authorization code + PKCE through the configured test issuer.
   await page.goto(`${baseUrl}/dev-storyboard.html`, { waitUntil: "networkidle" });
   await page.reload({ waitUntil: "networkidle" });
-  for (let attempt = 1; ; attempt += 1) {
-    if (attempt > 1) await page.goto(`${baseUrl}/dev-storyboard.html`, { waitUntil: "networkidle" });
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    try {
-      await page.getByRole("heading", { name: "Brief to reviewed media", level: 2 }).waitFor({ timeout: 20_000 });
-      break;
-    } catch (error) { if (attempt >= 3) throw error; }
-  }
+  assert.equal(await page.locator("#dev-token").count(), 0, "the host never asks for a pasted bearer token");
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)", exact: true }).click();
+  await page.waitForURL((url) => url.origin === new URL(oidcIssuer).origin, { timeout: 15_000 });
+  const authorize = new URL(page.url());
+  assert.equal(authorize.searchParams.get("response_type"), "code");
+  assert.equal(authorize.searchParams.get("client_id"), clientId);
+  assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+  assert.ok((authorize.searchParams.get("code_challenge") ?? "").length >= 43, "PKCE challenge must be present");
+  await page.getByRole("button", { name: "Continue as isolated test principal", exact: true }).click();
+  await page.waitForURL((url) => url.origin === baseUrl && url.pathname === "/dev-storyboard.html", { timeout: 15_000 });
+  await page.getByRole("heading", { name: "Brief to reviewed media", level: 2 }).waitFor({ timeout: 20_000 });
   await page.locator("[data-capabilities-status]").getByText(/composite available, animation available, review available/u).waitFor({ timeout: 15_000 });
 
   // 2. A brief becomes a versioned storyboard of placeholder shots; render is disabled and the reasons are typed per shot.
@@ -394,6 +472,7 @@ try {
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
+  assert.equal(await page.evaluate(() => sessionStorage.length), 0, "PKCE state is cleared after callback; no credential persists");
   process.stdout.write(`${JSON.stringify({
     event: "storyboarded", storyboardId, renderId: created.renderId, artifactVersionId: created.artifact.artifactVersionId, artifactSha256: created.artifact.sha256, sizeBytes: created.artifact.sizeBytes,
     frameCount: created.lineage.frameCount, playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced,
@@ -406,4 +485,5 @@ try {
     await Promise.race([new Promise((resolve) => viteProcess.once("exit", resolve)), delay(5_000)]);
     if (viteProcess.exitCode === null) viteProcess.kill("SIGKILL");
   }
+  await new Promise((resolveClose) => oidcServer.close(resolveClose));
 }

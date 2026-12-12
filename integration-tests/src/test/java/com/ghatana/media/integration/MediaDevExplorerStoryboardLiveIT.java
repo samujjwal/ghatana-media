@@ -71,7 +71,7 @@ class MediaDevExplorerStoryboardLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(host.log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_STORYBOARD_BROWSER_TOKEN", issueDevToken(host.tenant, host.owner));
+            env.put("MEDIA_DEV_STORYBOARD_OIDC_TEST_ACCESS_TOKEN", issueDevToken(host.tenant, host.owner));
             env.put("MEDIA_DEV_STORYBOARD_SOURCES", JSON.writeValueAsString(sources));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(host.port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());

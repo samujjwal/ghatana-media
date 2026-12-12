@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -87,7 +88,7 @@ const vitePort = await new Promise((resolvePort, rejectPort) => {
   }
   throw new Error("no free port in 5400-5499");
 });
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_LIVE_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
   cwd: appRoot,
@@ -136,14 +137,14 @@ try {
   });
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path: url.pathname, version: url.searchParams.get("versionId"), headers: request.headers() });
+    if (url.pathname.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path: url.pathname, version: url.searchParams.get("versionId"), authorizationMatchesConfiguredSession: request.headers().authorization === `Bearer ${token}` });
   });
   const text = async (selector) => (await page.locator(selector).textContent()).trim();
   const number = async (selector) => Number(await text(selector));
   const connect = async () => {
+    await installTestOidc(page, vitePort, token);
     await page.goto(`${baseUrl}/dev-live-session.html`, { waitUntil: "networkidle" });
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await signInWithConfiguredOidc(page);
     await page.getByRole("heading", { name: "Capture and stream", level: 2 }).waitFor({ timeout: 30_000 });
   };
   const startWith = async (id, version, scope, lease = "30") => {
@@ -367,7 +368,7 @@ try {
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  assert.ok(apiRequests.every((entry) => entry.authorizationMatchesConfiguredSession), "the configured PKCE session is sent as a bearer header");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const kept = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!kept.includes(token), "token must never be persisted");

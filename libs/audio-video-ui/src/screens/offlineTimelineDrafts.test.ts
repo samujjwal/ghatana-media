@@ -280,6 +280,44 @@ describe("offline timeline drafts", () => {
     expect(await drafts.list()).toMatchObject([{ editId: draft.editId, requestId: draft.requestId, state: "OUTCOME_UNKNOWN" }]);
   });
 
+  it("reopens a lost-ack draft with the exact encrypted identity and reconciles its receipt without resending", async () => {
+    const idb = new IDBFactory(); const f = fixture();
+    f.port.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 0, "lost response"));
+    const drafts = await open(idb, f.port, f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+
+    expect(await drafts.replay(await drafts.review(draft.editId)))
+      .toMatchObject({ kind: "OUTCOME_UNKNOWN", requestId: draft.requestId });
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+    expect(await drafts.list()).toMatchObject([{
+      editId: draft.editId, requestId: draft.requestId, timelineId: "timeline-main",
+      baseRevisionId: "rev-1", edits: EDITS, state: "OUTCOME_UNKNOWN",
+    }]);
+    await drafts.close();
+
+    const receiptLookup = vi.fn(async (_projectId: string, _timelineId: string, request: {
+      requestId: string; expectedHeadRevisionId: string; edits: readonly unknown[];
+    }) => ({ outcome: "APPLIED" as const, requestId: request.requestId, revisionId: "rev-2" }));
+    Object.assign(f.port, { readEditReceipt: receiptLookup });
+    const reopened = await open(idb, f.port, f.newId);
+    const persisted = await reopened.list();
+    expect(persisted).toMatchObject([{
+      editId: draft.editId, requestId: draft.requestId, timelineId: "timeline-main",
+      baseRevisionId: "rev-1", edits: EDITS, state: "OUTCOME_UNKNOWN",
+    }]);
+
+    const review = await reopened.review(draft.editId);
+
+    expect(receiptLookup).toHaveBeenCalledWith("project-a", "timeline-main", {
+      requestId: draft.requestId, expectedHeadRevisionId: "rev-1", edits: EDITS,
+    });
+    expect(review).toMatchObject({ reconciliation: "APPLIED_CONFIRMED", appliedRevisionId: "rev-2" });
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+    await reopened.acknowledgeApplied(review);
+    expect(await reopened.list()).toEqual([]);
+    await reopened.close();
+  });
+
   it("labels REPLAYED only when the owner supplies replayed true", async () => {
     for (const [replayed, expectedKind] of [[true, "REPLAYED"], [false, "APPLIED"], [undefined, "APPLIED"]] as const) {
       const idb = new IDBFactory(); const f = fixture();

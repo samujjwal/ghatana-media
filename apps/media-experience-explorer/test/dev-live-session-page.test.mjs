@@ -71,20 +71,23 @@ test("live session routes are allow-listed with exact methods and canonical spel
   assert.equal(calledNext, true);
 });
 
-test("the live page is accessible, strict-CSP clean and never stores the token", async () => {
+test("the live page is accessible, strict-CSP clean and uses configured PKCE without a token field", async () => {
   const html = await read("dev-live-session.html");
   const script = await read("src/dev-live-session.ts");
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /<title>[^<]+<\/title>/u);
   assert.match(html, /<h1>Live capture session<\/h1>/u);
-  for (const label of ["dev-token", "live-consent-id", "live-consent-version", "live-scope", "live-frequency", "live-lease"]) {
+  for (const label of ["live-consent-id", "live-consent-version", "live-scope", "live-frequency", "live-lease"]) {
     assert.match(html, new RegExp(`<label for="${label}">`, "u"), `a visible label for ${label}`);
   }
   assert.ok((html.match(/aria-live="polite"/gu) ?? []).length >= 2, "status regions are announced");
   assert.match(html, /role="alert"/u);
+  assert.match(html, /oidc-login/u);
+  assert.doesNotMatch(html, /dev-token|type="password"/u);
   assert.doesNotMatch(html, /\sstyle=/u, "strict CSP forbids style attributes");
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/u, "no inline script");
   assert.doesNotMatch(script, /localStorage|sessionStorage|indexedDB|document\.cookie/u, "the token stays in page memory");
+  assert.match(script, /configureDevOidcConnection/u);
   assert.doesNotMatch(script, /getUserMedia/u, "no microphone is opened by this page");
   assert.match(script, /credentials: "omit"/u);
   assert.match(script, /connection\?\.controller\.abort\(\)/u);
