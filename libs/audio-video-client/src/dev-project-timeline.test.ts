@@ -3,6 +3,7 @@ import {
   MediaDevProjectTimelineClient,
   MediaDevProjectTimelineError,
 } from "./dev-project-timeline.js";
+import type { SaveDevStoryboardPlanRequest } from "./dev-project-timeline.js";
 
 const context = {
   tenantId: "tenant-dev",
@@ -60,7 +61,205 @@ async function listQueryFingerprint(workspaceId: string, pageToken?: string): Pr
   return `sha256:${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+function storyboardRequest(): SaveDevStoryboardPlanRequest {
+  const sceneRef = { objectType: "media.domain.scene-graph", identity: {
+    tenantId: context.tenantId, projectId: "project-1", sceneGraphId: "graph-1", semanticVersion: "graph-v1",
+  } } as const;
+  const sourceRef = { objectType: "media.domain.artifact-version", identity: {
+    tenantId: context.tenantId, artifactId: "artifact-main", versionId: "owner-version-1",
+  } } as const;
+  const time = (ticks: string) => ({ clockKind: "story", clockId: "story-main", streamId: "stream-main",
+    originRef: "origin-1", ticks, secondsPerTick: { numerator: "1", denominator: "24" } });
+  return {
+    requestId: "storyboard-request-1",
+    expectedParentOrRevision: { objectType: "media.domain.project-revision", identity: {
+      tenantId: context.tenantId, projectId: "project-1", revisionId: "revision-1",
+    } },
+    scenePlanRef: { objectType: "media.domain.scene-plan", identity: {
+      tenantId: context.tenantId, projectId: "project-1", scenePlanId: "plan-1", semanticVersion: "v1",
+    } },
+    sceneRefs: [sceneRef],
+    timelineRef: { objectType: "media.domain.timeline", identity: {
+      tenantId: context.tenantId, projectId: "project-1", timelineId: "timeline-1", semanticVersionId: "tv1",
+    } },
+    authoredDraft: {
+      projectRevisionRef: { objectType: "media.domain.project-revision", identity: {
+        tenantId: context.tenantId, projectId: "project-1", revisionId: "revision-1",
+      } },
+      storyTimebase: { clockKind: "story", clockId: "story-main", streamId: "stream-main", originRef: "origin-1",
+        secondsPerTick: { numerator: "1", denominator: "24" }, originTicks: "0", unit: "tick" },
+      brief: { briefId: "brief-1", semanticVersion: "brief-v1", purpose: "storyboard", narrative: "An owner brief.",
+        exactReferences: [sourceRef] },
+      scenes: [{ sceneId: "scene-1", order: 0, intent: "Open", sourceVersionRefs: [sourceRef],
+        interval: { start: time("0"), end: time("24") }, continuity: "needs-review",
+        shots: [{ shotId: "shot-1", order: 0, intent: "Establish", sourceVersionRefs: [sourceRef],
+          interval: { start: time("0"), end: time("24") } }] }],
+      transitionSpecs: [],
+    },
+  };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+    return `{${entries.map(([key, nested]) => `${JSON.stringify(key)}:${canonicalJson(nested)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+async function sha256Text(value: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return `sha256:${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+async function storyboardAcknowledgement(request: SaveDevStoryboardPlanRequest): Promise<Record<string, unknown>> {
+  const targetDigest = await sha256Text(canonicalJson(request.scenePlanRef));
+  const storeReceiptRef = "scene-plan-edition-receipt:owner-1";
+  const acceptedAt = "2026-12-12T12:00:00Z";
+  const receiptDigest = await sha256Text(`${request.requestId}\u0000${targetDigest}\u0000${storeReceiptRef}\u0000${acceptedAt}`);
+  const authored = request.authoredDraft;
+  return {
+    operationRef: "media.operation.action.save-storyboard-revision", actionRef: "media.action.save-storyboard-revision",
+    outcome: "ACKNOWLEDGED", requestId: request.requestId, targetRefs: [request.scenePlanRef],
+    ownerReceipt: { operationRef: "media.operation.action.save-storyboard-revision",
+      actionRef: "media.action.save-storyboard-revision", requestId: request.requestId, targetDigest,
+      acceptedAt, receiptDigest, storeReceiptRef },
+    persistedEdition: { scenePlanRef: request.scenePlanRef, projectRevisionRef: authored.projectRevisionRef,
+      storyTimebase: authored.storyTimebase, brief: authored.brief, scenes: authored.scenes,
+      transitionSpecs: authored.transitionSpecs, state: "PERSISTED_DRAFT" },
+    boundRefs: { projectRevisionRef: authored.projectRevisionRef, timelineRef: request.timelineRef,
+      orderedSceneRefs: request.sceneRefs },
+    observedAt: "2026-12-12T12:00:01Z",
+  };
+}
+
 describe("Media DEV_ONLY project timeline client", () => {
+  it("creates an exact confirmed storyboard command and accepts only matching durable readback", async () => {
+    const request = storyboardRequest();
+    const response = await storyboardAcknowledgement(request);
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(response));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    const saved = await client.saveStoryboardPlan("project-1", request);
+    expect(saved).toMatchObject({ outcome: "ACKNOWLEDGED", requestId: request.requestId,
+      persistedEdition: { state: "PERSISTED_DRAFT" }, ownerReceipt: { storeReceiptRef: "scene-plan-edition-receipt:owner-1" } });
+    const [contextCall, actionCall] = fetcher.mock.calls;
+    expect(contextCall?.[0]).toBe("http://127.0.0.1:8093/dev/v1/context");
+    expect(actionCall?.[0]).toBe("http://127.0.0.1:8093/dev/v1/projects/project-1/storyboard-plans");
+    expect(actionCall?.[1]).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store" });
+    expect(new Headers(actionCall?.[1]?.headers).get("authorization")).toBe("Bearer token");
+    const body = JSON.parse(String(actionCall?.[1]?.body)) as Record<string, unknown>;
+    const confirmation = body.explicitConfirmation as Record<string, unknown>;
+    const effect = { ...body }; delete effect.explicitConfirmation;
+    await expect(sha256Text(canonicalJson(effect))).resolves.toBe(confirmation.effectDigest);
+    await expect(sha256Text(canonicalJson(request.scenePlanRef))).resolves.toBe(saved.ownerReceipt.targetDigest);
+  });
+
+  it("rejects a save whose exact parent differs from its authored ProjectRevision before sending the command", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(context));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    const request = storyboardRequest();
+    const invalid = { ...request, expectedParentOrRevision: { ...request.expectedParentOrRevision,
+      identity: { ...request.expectedParentOrRevision.identity, revisionId: "revision-other" } } };
+    await expect(client.saveStoryboardPlan("project-1", invalid)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects persisted readback whose exact ordered SceneGraph bindings changed", async () => {
+    const request = storyboardRequest();
+    const response = await storyboardAcknowledgement(request);
+    const boundRefs = response.boundRefs as Record<string, unknown>;
+    response.boundRefs = { ...boundRefs, orderedSceneRefs: [] };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(response));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("rejects persisted readback without the required durable store receipt", async () => {
+    const request = storyboardRequest();
+    const response = await storyboardAcknowledgement(request);
+    const receipt = response.ownerReceipt as Record<string, unknown>;
+    delete receipt.storeReceiptRef;
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(response));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("rejects persisted STORY timing whose clock identity differs from the authored timebase", async () => {
+    const request = storyboardRequest();
+    const response = await storyboardAcknowledgement(request);
+    const edition = response.persistedEdition as Record<string, unknown>;
+    const scenes = edition.scenes as Array<Record<string, unknown>>;
+    const scene = scenes[0]!;
+    const interval = scene.interval as Record<string, unknown>;
+    const start = interval.start as Record<string, unknown>;
+    interval.start = { ...start, clockId: "different-clock" };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse(response));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("preserves denial and stale-head errors as failures without converting them to success", async () => {
+    const request = storyboardRequest();
+    const deniedFetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: "STORYBOARD_SOURCE_RIGHTS_DENIED", message: "Denied." } }, 403));
+    const deniedClient = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: deniedFetcher });
+    await expect(deniedClient.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({
+      code: "STORYBOARD_SOURCE_RIGHTS_DENIED", status: 403,
+    });
+
+    const staleFetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: "PROJECT_REVISION_STALE", message: "Head moved." } }, 409));
+    const staleClient = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: staleFetcher });
+    await expect(staleClient.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({
+      code: "PROJECT_REVISION_STALE", status: 409,
+    });
+  });
+
+  it("reports server unavailability and an aborted mutation as unknown with the original request identity", async () => {
+    const request = storyboardRequest();
+    const unavailableFetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: "STORYBOARD_AUTHORITY_UNAVAILABLE", message: "Unavailable." } }, 503));
+    const unavailableClient = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: unavailableFetcher });
+    await expect(unavailableClient.saveStoryboardPlan("project-1", request)).rejects.toMatchObject({
+      code: "OUTCOME_UNKNOWN", status: 503, details: { responseCode: "STORYBOARD_AUTHORITY_UNAVAILABLE", requestId: request.requestId },
+    });
+
+    const controller = new AbortController();
+    let firstRequest = true;
+    const cancelledFetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      if (firstRequest) { firstRequest = false; controller.abort(); return jsonResponse(context); }
+      if (init?.signal?.aborted) throw new DOMException("aborted", "AbortError");
+      return jsonResponse(await storyboardAcknowledgement(request));
+    });
+    const cancelledClient = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: cancelledFetcher });
+    await expect(cancelledClient.saveStoryboardPlan("project-1", request, controller.signal)).rejects.toMatchObject({
+      code: "OUTCOME_UNKNOWN", status: 0, details: { requestId: request.requestId },
+    });
+    expect(cancelledFetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send a storyboard command when exact references are locally invalid", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(context));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    const request = storyboardRequest();
+    const duplicateSceneRefs = { ...request, sceneRefs: [request.sceneRefs[0]!, request.sceneRefs[0]!] };
+    await expect(client.saveStoryboardPlan("project-1", duplicateSceneRefs)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     "https://media.example",
     "http://user:password@127.0.0.1:8093",

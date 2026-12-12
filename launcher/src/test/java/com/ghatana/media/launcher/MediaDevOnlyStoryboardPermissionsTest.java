@@ -35,4 +35,15 @@ class MediaDevOnlyStoryboardPermissionsTest {
             assertThat(MediaDevOnlyRoutePermissions.requiredPermission(route[0], route[1])).as(route[0] + " " + route[1]).isNull();
         }
     }
+
+    @Test
+    void sourceBoundProjectStoryboardWriteRequiresProjectWriteAndNoOtherMethodIsMapped() {
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission("POST", "/dev/v1/projects/project-1/storyboard-plans"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_WRITE);
+        for (String method : new String[] {"GET", "PUT", "PATCH", "DELETE"}) {
+            assertThat(MediaDevOnlyRoutePermissions.requiredPermission(method,
+                    "/dev/v1/projects/project-1/storyboard-plans")).as(method).isNull();
+        }
+        assertThat(MediaRouteManifest.isKnownPath("/dev/v1/projects/{projectId}/storyboard-plans")).isFalse();
+    }
 }

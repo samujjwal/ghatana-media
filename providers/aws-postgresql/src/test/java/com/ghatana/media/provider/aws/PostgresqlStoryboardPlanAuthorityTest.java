@@ -188,6 +188,7 @@ class PostgresqlStoryboardPlanAuthorityTest {
             StoryboardPlanner planner = planner();
             StoryboardPlanner.ScenePlan plan = plan(fixture, created, "plan-a", "v1", "An authored story");
             StoryboardPlanner.SavedPlan saved = planner.save(OWNER, plan, null, "save-story-1", fixture.authority);
+            assertThat(saved.acceptedAt()).isNotNull();
 
             fixture.projects.commit(OWNER, created.project().projectId(), created.project().headRevisionId(),
                     "revision-moved", created.revision().timelines());
@@ -201,6 +202,42 @@ class PostgresqlStoryboardPlanAuthorityTest {
                     .isEqualTo(saved);
             assertThat(fixture.projects.project(OWNER, created.project().projectId()).headRevisionId())
                     .isEqualTo("revision-moved");
+            assertThat(fixture.authority.findExactReplay(OWNER, plan, plan.expectedProjectRevisionId(), null,
+                    "save-story-1")).isEqualTo(saved);
+        }
+    }
+
+    @Test
+    void resolvesUnpersistedCandidateGraphsOnlyWhenExactCurrentRevisionMembershipIsKnown() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-candidate-create");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created,
+                    "scenegraph-candidate-plan", "v1", 2);
+            List<StoryboardSceneGraphResolver.SceneGraphRef> refs = plan.binding().sceneRefs();
+            seedExactMembership(fixture, created, List.of(new AssetVersionFixture(
+                    "asset-1", "artifact-1", "artifact-version-1")));
+            byte[] first = "candidate-graph-one".getBytes(StandardCharsets.UTF_8);
+            byte[] second = "candidate-graph-two".getBytes(StandardCharsets.UTF_8);
+            seedSceneGraph(fixture, refs.get(0), first, List.of(new AssetVersionFixture(
+                    "asset-1", "artifact-1", "artifact-version-1")));
+            seedSceneGraph(fixture, refs.get(1), second, List.of());
+            var request = new StoryboardSceneGraphResolver.CandidateRequest(created.project().projectId(),
+                    created.project().headRevisionId(), refs.stream().map(ref ->
+                            new StoryboardSceneGraphResolver.SceneGraphSelector(ref.projectId(), ref.sceneGraphId(),
+                                    ref.semanticVersion())).toList());
+
+            var result = fixture.authority.resolveCandidate(OWNER, request);
+            assertThat(result.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT);
+            assertThat(result.sceneGraphs()).extracting(graph -> graph.sceneGraphRef().sceneGraphId())
+                    .containsExactly(refs.getFirst().sceneGraphId(), refs.getLast().sceneGraphId());
+            assertThat(result.sceneGraphs().getFirst().contentDigest()).isEqualTo("sha256:" + sha256(first));
+            assertThat(result.sceneGraphs().getFirst().assetVersionRefs()).hasSize(1);
+
+            fixture.timelineEngine.createTimeline(OWNER, created.project().projectId(),
+                    created.project().headRevisionId(), "scenegraph-candidate-moved", "scenegraph-candidate-move-request");
+            var stale = fixture.authority.resolveCandidate(OWNER, request);
+            assertThat(stale.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.STALE);
+            assertThat(stale.sceneGraphs()).isEmpty();
         }
     }
 

@@ -664,6 +664,64 @@ class StoryboardPlannerTest {
     }
 
     @Test
+    void authoredStoryTimebaseSceneSourcesAndVersionedAdjacentTransitionSurviveBinding() {
+        StoryboardPlanner.StoryTimebase timebase = new StoryboardPlanner.StoryTimebase(
+                "story-clock-a", "story-stream-a", "story-origin-a", -4, 24, 1);
+        StoryboardPlanner.SceneGraphRef first = new StoryboardPlanner.SceneGraphRef(
+                OWNER.tenantId(), "project-story-timebase", "graph-a", "graph-v1");
+        StoryboardPlanner.SceneGraphRef second = new StoryboardPlanner.SceneGraphRef(
+                OWNER.tenantId(), "project-story-timebase", "graph-b", "graph-v2");
+        StoryboardPlanner.TransitionSpec transition = new StoryboardPlanner.TransitionSpec(
+                "transition-a", "transition-v1", first, second, story(1).plus(story(0)),
+                StoryboardPlanner.TransitionKind.DISSOLVE);
+        StoryboardPlanner.AuthoredScene sceneA = new StoryboardPlanner.AuthoredScene("scene-a", 0, "first",
+                story(0), story(1), List.of(shot("shot-a", 0, 0, List.of(SOURCE_A))), List.of(SOURCE_A),
+                StoryboardPlanner.ContinuityDisposition.NEEDS_REVIEW);
+        StoryboardPlanner.AuthoredScene sceneB = new StoryboardPlanner.AuthoredScene("scene-b", 1, "second",
+                story(1), story(1), List.of(shot("shot-b", 0, 1, List.of(SOURCE_B))), List.of(SOURCE_B),
+                StoryboardPlanner.ContinuityDisposition.UNKNOWN);
+        StoryboardPlanner planner = new StoryboardPlanner(new CountingRights(), timelineEngine(OWNER,
+                "project-story-timebase", "revision-story-timebase", List.of(
+                        new TimelineSnapshot("timeline-v1", Graph.empty("timeline-main")))));
+
+        StoryboardPlanner.ScenePlan draft = planner.prepare(OWNER, "project-story-timebase",
+                "revision-story-timebase", "plan-story-timebase", "edition-v1", brief(List.of()),
+                List.of(sceneA, sceneB), timebase, List.of(transition));
+        StoryboardPlanner.ScenePlan bound = planner.bind(OWNER, draft, "revision-story-timebase",
+                new StoryboardPlanner.ScenePlanRef(OWNER.tenantId(), "project-story-timebase",
+                        "plan-story-timebase", "edition-v1"), List.of(first, second),
+                new StoryboardPlanner.TimelineRef(OWNER.tenantId(), "project-story-timebase",
+                        "timeline-main", "timeline-v1"));
+
+        assertThat(bound.storyTimebase()).isEqualTo(timebase);
+        assertThat(bound.transitions()).containsExactly(transition);
+        assertThat(bound.scenes()).extracting(StoryboardPlanner.PlannedScene::authoredOrder).containsExactly(0, 1);
+        assertThat(bound.scenes()).extracting(StoryboardPlanner.PlannedScene::continuityDisposition)
+                .containsExactly(StoryboardPlanner.ContinuityDisposition.NEEDS_REVIEW,
+                        StoryboardPlanner.ContinuityDisposition.UNKNOWN);
+        assertThat(bound.exactSources()).containsExactly(SOURCE_A, SOURCE_B);
+
+        StoryboardPlanner.TransitionSpec nonAdjacent = new StoryboardPlanner.TransitionSpec(
+                "transition-b", "transition-v1", second, first, story(1), StoryboardPlanner.TransitionKind.CUT);
+        StoryboardPlanner.ScenePlan withInvalidTransition = planner.prepare(OWNER, "project-story-timebase",
+                "revision-story-timebase", "plan-story-timebase-other", "edition-v1", brief(List.of()),
+                List.of(sceneA, sceneB), timebase, List.of(nonAdjacent));
+        assertThatThrownBy(() -> planner.bind(OWNER, withInvalidTransition, "revision-story-timebase",
+                new StoryboardPlanner.ScenePlanRef(OWNER.tenantId(), "project-story-timebase",
+                        "plan-story-timebase-other", "edition-v1"), List.of(first, second),
+                new StoryboardPlanner.TimelineRef(OWNER.tenantId(), "project-story-timebase",
+                        "timeline-main", "timeline-v1")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("adjacent exact ordered SceneGraph");
+
+        assertThatThrownBy(() -> new StoryboardPlanner.AuthoredScene("scene-validated", 0, "claimed",
+                story(0), story(1), List.of(shot("shot-validated", 0, 0, List.of(SOURCE_A))), List.of(SOURCE_A),
+                StoryboardPlanner.ContinuityDisposition.VALIDATED))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cannot be marked validated");
+    }
+
+    @Test
     void unboundLocalDraftCannotBeAppendedOrReviewed() {
         StoryboardPlanner planner = new StoryboardPlanner(new CountingRights());
         StoryboardPlanner.ScenePlan plan = planner.prepare(OWNER, "project-unbound", "revision-unbound",

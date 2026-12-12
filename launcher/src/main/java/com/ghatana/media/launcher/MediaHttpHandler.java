@@ -162,6 +162,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevCompositeRenderRuntime devCompositeRuntime;
     private MediaDevStoryboardRoutes devStoryboards;
     private MediaDevStoryboardSceneGraphRoutes devStoryboardSceneGraphs;
+    private MediaDevStoryboardPlanRoutes devStoryboardPlans;
     private MediaDevCaptionRoutes devCaptions;
     private MediaDevAudioRoutes devAudio;
     private MediaDevMasterRoutes devMasters;
@@ -251,6 +252,8 @@ public final class MediaHttpHandler implements HttpHandler {
         refreshNativeLifecycleWorkspaceAuthorization();
         this.devStoryboardSceneGraphs = devProjectTimeline == null ? null
                 : new MediaDevStoryboardSceneGraphRoutes(runtime, devProjectTimeline);
+        this.devStoryboardPlans = devProjectTimeline == null ? null
+                : new MediaDevStoryboardPlanRoutes(runtime, devProjectTimeline);
         this.devProjectRender = devProjectRender;
     }
 
@@ -1127,6 +1130,19 @@ public final class MediaHttpHandler implements HttpHandler {
                                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) throws IOException {
         if (!MediaSecurityFilter.isDevOnlyIdentity(exchange)) {
             error(exchange, 403, "DEV_ONLY_IDENTITY_REQUIRED", "A signed DEV_ONLY identity is required");
+            return;
+        }
+        if (devStoryboardPlans != null && MediaDevStoryboardPlanRoutes.handles(path)) {
+            devStoryboardPlans.handle(exchange, path, method, tenantId, principalId, authenticated,
+                    runtime.config().maximumBodyBytes(), new MediaDevCreativeOutputRoutes.Responder() {
+                        @Override public void json(HttpExchange e, int status, Object body) throws IOException {
+                            MediaHttpHandler.this.json(e, status, body);
+                        }
+                        @Override public void error(HttpExchange e, int status, String code, String message,
+                                                    Map<String, ?> details) throws IOException {
+                            MediaHttpHandler.this.error(e, status, code, message, details);
+                        }
+                    });
             return;
         }
         if (devStoryboardSceneGraphs != null && MediaDevStoryboardSceneGraphRoutes.handles(path)) {

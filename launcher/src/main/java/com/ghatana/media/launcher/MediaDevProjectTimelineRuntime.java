@@ -4,6 +4,7 @@ import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
+import com.ghatana.media.production.timeline.StoryboardPlanner;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaDevProjectTimelineStoreFactory;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
@@ -34,6 +35,10 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     private final boolean editReceiptEnabled;
     private final ManagedProjectTimelineStore store;
     private final StoryboardSceneGraphResolver.Authority sceneGraphAuthority;
+    private final StoryboardSceneGraphResolver.CandidateAuthority storyboardCandidateAuthority;
+    private final StoryboardPlanner.ScenePlanAuthority storyboardPlanAuthority;
+    private final StoryboardPlanner.ScenePlanReadAuthority storyboardPlanReadAuthority;
+    private final StoryboardPlanner.ScenePlanReplayReadAuthority storyboardPlanReplayReadAuthority;
     private final ProjectTimelineEngine engine;
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -45,6 +50,14 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         this.editReceiptEnabled = editReceiptEnabled;
         this.store = java.util.Objects.requireNonNull(store, "store");
         this.sceneGraphAuthority = store instanceof StoryboardSceneGraphResolver.Authority authority
+                ? authority : null;
+        this.storyboardCandidateAuthority = store instanceof StoryboardSceneGraphResolver.CandidateAuthority authority
+                ? authority : null;
+        this.storyboardPlanAuthority = store instanceof StoryboardPlanner.ScenePlanAuthority authority
+                ? authority : null;
+        this.storyboardPlanReadAuthority = store instanceof StoryboardPlanner.ScenePlanReadAuthority authority
+                ? authority : null;
+        this.storyboardPlanReplayReadAuthority = store instanceof StoryboardPlanner.ScenePlanReplayReadAuthority authority
                 ? authority : null;
         this.engine = new ProjectTimelineEngine(store);
     }
@@ -148,6 +161,49 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                     java.time.Instant.now());
         }
         return sceneGraphAuthority.resolve(actor(tenantId, principalId), request);
+    }
+
+    StoryboardSceneGraphResolver.CandidateResult resolveStoryboardCandidate(String tenantId, String principalId,
+            StoryboardSceneGraphResolver.CandidateRequest request) {
+        ensureOpen();
+        if (storyboardCandidateAuthority == null) {
+            return StoryboardSceneGraphResolver.negativeCandidate(StoryboardSceneGraphResolver.Resolution.UNKNOWN,
+                    java.time.Instant.now());
+        }
+        return storyboardCandidateAuthority.resolveCandidate(actor(tenantId, principalId), request);
+    }
+
+    StoryboardPlanner.ScenePlanAuthority storyboardPlanAuthority() {
+        ensureOpen();
+        if (storyboardPlanAuthority == null) {
+            throw new StoryboardPlanner.ScenePlanAuthorityProtocolException(
+                    "durable DEV storyboard append authority is unavailable");
+        }
+        return storyboardPlanAuthority;
+    }
+
+    StoryboardPlanner.SavedPlan readStoryboardPlan(String tenantId, String principalId, String projectId,
+            String scenePlanId, String semanticVersion) {
+        ensureOpen();
+        if (storyboardPlanReadAuthority == null) {
+            throw new StoryboardPlanner.ScenePlanAuthorityProtocolException(
+                    "durable DEV storyboard readback authority is unavailable");
+        }
+        return storyboardPlanReadAuthority.read(actor(tenantId, principalId), projectId, scenePlanId, semanticVersion);
+    }
+
+    StoryboardPlanner.SavedPlan findStoryboardReplay(String tenantId, String principalId,
+            StoryboardPlanner.ScenePlan plan, String expectedProjectHeadRevisionId,
+            String expectedParentSemanticVersion, String requestId) {
+        ensureOpen();
+        if (storyboardPlanReplayReadAuthority == null) return null;
+        return storyboardPlanReplayReadAuthority.findExactReplay(actor(tenantId, principalId), plan,
+                expectedProjectHeadRevisionId, expectedParentSemanticVersion, requestId);
+    }
+
+    ProjectTimelineEngine storyboardTimelineEngine() {
+        ensureOpen();
+        return engine;
     }
 
     public Revision revision(String tenantId, String principalId, String projectId, String revisionId) {

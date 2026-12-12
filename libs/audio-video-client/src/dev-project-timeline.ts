@@ -222,6 +222,49 @@ export interface RestoreDevProjectRevisionRequest {
   readonly requestId: string;
 }
 
+export interface DevCanonicalReference {
+  readonly objectType: string;
+  readonly identity: Readonly<Record<string, string>>;
+}
+
+/** Authored versioned brief/scene/shot data; the DEV host validates exact source and STORY references. */
+export interface DevStoryboardAuthoredDraft {
+  readonly projectRevisionRef: DevCanonicalReference;
+  readonly storyTimebase: Readonly<Record<string, unknown>>;
+  readonly brief: Readonly<Record<string, unknown>>;
+  readonly scenes: readonly Readonly<Record<string, unknown>>[];
+  readonly transitionSpecs: readonly Readonly<Record<string, unknown>>[];
+}
+
+export interface SaveDevStoryboardPlanRequest {
+  readonly requestId: string;
+  readonly expectedParentOrRevision: DevCanonicalReference;
+  readonly scenePlanRef: DevCanonicalReference;
+  readonly sceneRefs: readonly DevCanonicalReference[];
+  readonly timelineRef: DevCanonicalReference;
+  readonly authoredDraft: DevStoryboardAuthoredDraft;
+}
+
+export interface DevStoryboardPlanAcknowledged {
+  readonly operationRef: "media.operation.action.save-storyboard-revision";
+  readonly actionRef: "media.action.save-storyboard-revision";
+  readonly outcome: "ACKNOWLEDGED";
+  readonly requestId: string;
+  readonly targetRefs: readonly DevCanonicalReference[];
+  readonly ownerReceipt: {
+    readonly operationRef: "media.operation.action.save-storyboard-revision";
+    readonly actionRef: "media.action.save-storyboard-revision";
+    readonly requestId: string;
+    readonly targetDigest: string;
+    readonly acceptedAt: string;
+    readonly receiptDigest: string;
+    readonly storeReceiptRef: string;
+  };
+  readonly persistedEdition: Readonly<Record<string, unknown>>;
+  readonly boundRefs: Readonly<Record<string, unknown>>;
+  readonly observedAt: string;
+}
+
 type JsonRecord = Record<string, unknown>;
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -517,6 +560,115 @@ export class MediaDevProjectTimelineClient {
     return result as unknown as DevRevisionRead;
   }
 
+  /** Saves an immutable source-bound ScenePlan through the authenticated local DEV host. */
+  async saveStoryboardPlan(projectId: string, request: SaveDevStoryboardPlanRequest,
+                            signal?: AbortSignal): Promise<DevStoryboardPlanAcknowledged> {
+    const project = validateOpaqueId(projectId, "projectId");
+    validateRequestId(request.requestId);
+    if (!exactKeys(request, ["requestId", "expectedParentOrRevision", "scenePlanRef", "sceneRefs", "timelineRef", "authoredDraft"])) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard save request fields do not match its declared type.");
+    }
+    const parentObject = record(request.expectedParentOrRevision, "storyboard expected parent");
+    const parentType = parentObject.objectType;
+    if (parentType !== "media.domain.project-revision" && parentType !== "media.domain.scene-plan") {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard parent must be a ProjectRevision or ScenePlan.");
+    }
+    const authoredDraft = record(request.authoredDraft, "authored storyboard draft") as unknown as DevStoryboardAuthoredDraft;
+    const context = await this.getContext(signal);
+    const planRef = validateDevCanonicalReference(request.scenePlanRef, "media.domain.scene-plan",
+      { tenantId: context.tenantId, projectId: project });
+    const parentRef = validateDevCanonicalReference(request.expectedParentOrRevision,
+      parentType, { tenantId: context.tenantId, projectId: project });
+    const timelineRef = validateDevCanonicalReference(request.timelineRef, "media.domain.timeline",
+      { tenantId: context.tenantId, projectId: project });
+    if (!Array.isArray(request.sceneRefs) || request.sceneRefs.length < 1 || request.sceneRefs.length > 256) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard sceneRefs must contain 1-256 exact versions.");
+    }
+    const sceneRefs = request.sceneRefs.map((ref) => validateDevCanonicalReference(ref,
+      "media.domain.scene-graph", { tenantId: context.tenantId, projectId: project }));
+    if (new Set(sceneRefs.map(canonicalJson)).size !== sceneRefs.length) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard sceneRefs must be unique.");
+    }
+    const authoredRevision = validateDevCanonicalReference(authoredDraft.projectRevisionRef,
+      "media.domain.project-revision", { tenantId: context.tenantId, projectId: project });
+    if (parentType === "media.domain.project-revision") {
+      if (canonicalJson(parentRef) !== canonicalJson(authoredRevision)) {
+        throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Expected project revision must equal the authored project revision.");
+      }
+    } else if (parentRef.identity.scenePlanId !== planRef.identity.scenePlanId
+      || parentRef.identity.semanticVersion === planRef.identity.semanticVersion) {
+        throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard parent must be an earlier edition of this ScenePlan.");
+    }
+    if (!Array.isArray(authoredDraft.scenes) || authoredDraft.scenes.length !== sceneRefs.length
+      || !Array.isArray(authoredDraft.transitionSpecs)) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Authored scenes must map one-to-one to the exact ordered SceneGraph references.");
+    }
+    const effect = {
+      operationRef: "media.operation.action.save-storyboard-revision",
+      actionRef: "media.action.save-storyboard-revision",
+      requestId: request.requestId,
+      exactTarget: planRef,
+      expectedParentOrRevision: parentRef,
+      payload: {
+        scenePlanRef: planRef,
+        sceneRefs,
+        timelineRef,
+        authoredDraft,
+      },
+    };
+    const targetDigest = await digestCanonical(planRef);
+    const body = {
+      ...effect,
+      explicitConfirmation: {
+        confirmed: true,
+        targetRef: planRef,
+        effectDigest: await digestCanonical(effect),
+      },
+    };
+    const value = await this.request("POST", `/dev/v1/projects/${project}/storyboard-plans`, body,
+      signal, true, request.requestId);
+    const result = record(value, "storyboard save response");
+    if (!exactKeys(result, ["operationRef", "actionRef", "outcome", "requestId", "targetRefs", "ownerReceipt",
+      "persistedEdition", "boundRefs", "observedAt"])
+      || result.operationRef !== "media.operation.action.save-storyboard-revision"
+      || result.actionRef !== "media.action.save-storyboard-revision"
+      || result.outcome !== "ACKNOWLEDGED" || result.requestId !== request.requestId
+      || !Array.isArray(result.targetRefs) || result.targetRefs.length !== 1
+      || canonicalJson(result.targetRefs[0]) !== canonicalJson(planRef)
+      || !isNonEmpty(result.observedAt) || !Number.isFinite(Date.parse(result.observedAt))) {
+      throw invalidResponse("Storyboard result does not match the exact requested action, target, or request identity.");
+    }
+    const receipt = record(result.ownerReceipt, "storyboard ownerReceipt");
+    if (!exactKeys(receipt, ["operationRef", "actionRef", "requestId", "targetDigest", "acceptedAt", "receiptDigest", "storeReceiptRef"])
+      || receipt.operationRef !== effect.operationRef || receipt.actionRef !== effect.actionRef
+      || receipt.requestId !== request.requestId || receipt.targetDigest !== targetDigest
+      || typeof receipt.acceptedAt !== "string" || !Number.isFinite(Date.parse(receipt.acceptedAt))
+      || typeof receipt.receiptDigest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(receipt.receiptDigest)
+      || typeof receipt.storeReceiptRef !== "string" || !isNonEmpty(receipt.storeReceiptRef)) {
+      throw invalidResponse("Storyboard receipt is incomplete or does not identify the exact durable save.");
+    }
+    const expectedReceiptDigest = await digestText(`${request.requestId}\u0000${targetDigest}\u0000${receipt.storeReceiptRef}\u0000${receipt.acceptedAt}`);
+    if (receipt.receiptDigest !== expectedReceiptDigest) throw invalidResponse("Storyboard receipt digest does not match its saved receipt fields.");
+
+    const edition = record(result.persistedEdition, "persisted storyboard edition");
+    if (!exactKeys(edition, ["scenePlanRef", "projectRevisionRef", "storyTimebase", "brief", "scenes", "transitionSpecs", "state"])
+      || canonicalJson(edition.scenePlanRef) !== canonicalJson(planRef)
+      || canonicalJson(edition.projectRevisionRef) !== canonicalJson(authoredRevision)
+      || edition.state !== "PERSISTED_DRAFT" || !Array.isArray(edition.scenes)
+      || !Array.isArray(edition.transitionSpecs)) {
+      throw invalidResponse("Persisted storyboard edition does not match the exact target and project revision.");
+    }
+    assertPersistedStoryboardMatches(edition, authoredDraft);
+    const bound = record(result.boundRefs, "storyboard boundRefs");
+    if (!exactKeys(bound, ["projectRevisionRef", "timelineRef", "orderedSceneRefs"])
+      || canonicalJson(bound.projectRevisionRef) !== canonicalJson(authoredRevision)
+      || canonicalJson(bound.timelineRef) !== canonicalJson(timelineRef)
+      || canonicalJson(bound.orderedSceneRefs) !== canonicalJson(sceneRefs)) {
+      throw invalidResponse("Persisted storyboard bindings differ from the exact ordered references submitted.");
+    }
+    return result as unknown as DevStoryboardPlanAcknowledged;
+  }
+
   async getRevision(projectId: string, revisionId: string, signal?: AbortSignal): Promise<DevRevisionRead> {
     const project = validateOpaqueId(projectId, "projectId");
     const revision = validateOpaqueId(revisionId, "revisionId");
@@ -728,6 +880,178 @@ function canonicalJson(value: unknown): string {
     return `{${entries.map(([key, nested]) => `${JSON.stringify(key)}:${canonicalJson(nested)}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
+}
+
+function validateDevCanonicalReference(value: unknown, expectedType: string,
+                                       scope: { readonly tenantId: string; readonly projectId: string }): DevCanonicalReference {
+  const ref = record(value, "storyboard reference");
+  if (!exactKeys(ref, ["objectType", "identity"]) || ref.objectType !== expectedType) {
+    throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard reference type is invalid.");
+  }
+  const identity = record(ref.identity, "storyboard reference identity");
+  const fields: Readonly<Record<string, readonly string[]>> = {
+    "media.domain.project-revision": ["tenantId", "projectId", "revisionId"],
+    "media.domain.scene-plan": ["tenantId", "projectId", "scenePlanId", "semanticVersion"],
+    "media.domain.scene-graph": ["tenantId", "projectId", "sceneGraphId", "semanticVersion"],
+    "media.domain.timeline": ["tenantId", "projectId", "timelineId", "semanticVersionId"],
+    "media.domain.artifact-version": ["tenantId", "artifactId", "versionId"],
+  };
+  const expected = fields[expectedType];
+  if (!expected || !exactKeys(identity, expected) || identity.tenantId !== scope.tenantId
+    || ("projectId" in identity && identity.projectId !== scope.projectId)) {
+    throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard reference identity is outside the authenticated project scope.");
+  }
+  for (const key of expected) {
+    const field = identity[key];
+    if (typeof field !== "string" || field.length === 0 || field !== field.trim()) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, `Storyboard reference ${key} is invalid.`);
+    }
+    if (key === "semanticVersion" || key === "semanticVersionId") {
+      if (!/^[A-Za-z0-9][A-Za-z0-9.+:-]{0,127}$/u.test(field)) {
+        throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, `Storyboard reference ${key} is invalid.`);
+      }
+    } else if (key === "versionId") {
+      if (!OPAQUE_ARTIFACT_VERSION_ID.test(field)) {
+        throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Storyboard artifact version is invalid.");
+      }
+    } else validateOpaqueId(field, `storyboard reference ${key}`);
+  }
+  return { objectType: expectedType, identity: identity as Record<string, string> };
+}
+
+function assertPersistedStoryboardMatches(edition: JsonRecord, authoredDraft: DevStoryboardAuthoredDraft): void {
+  const timebase = record(edition.storyTimebase, "persisted storyboard timebase");
+  const authoredTimebase = record(authoredDraft.storyTimebase, "authored storyboard timebase");
+  if (!sameStoryTimebase(timebase, authoredTimebase)) throw invalidResponse("Persisted STORY timebase differs from the authored clock identity or rate.");
+
+  const expectedBrief = record(authoredDraft.brief, "authored storyboard brief");
+  const savedBrief = record(edition.brief, "persisted storyboard brief");
+  if (!exactKeys(savedBrief, ["briefId", "semanticVersion", "purpose", "narrative", "exactReferences"])
+    || savedBrief.briefId !== expectedBrief.briefId || savedBrief.semanticVersion !== expectedBrief.semanticVersion
+    || savedBrief.purpose !== expectedBrief.purpose || savedBrief.narrative !== expectedBrief.narrative
+    || !sameCanonicalReferenceSet(savedBrief.exactReferences, expectedBrief.exactReferences)) {
+    throw invalidResponse("Persisted SceneBrief differs from the authored versioned brief or exact source versions.");
+  }
+
+  const authoredScenes = authoredDraft.scenes;
+  const savedScenes = edition.scenes as unknown[];
+  if (!Array.isArray(authoredScenes) || savedScenes.length !== authoredScenes.length) {
+    throw invalidResponse("Persisted scene list does not preserve the authored scene count and order.");
+  }
+  for (let index = 0; index < authoredScenes.length; index++) {
+    const expected = record(authoredScenes[index], `authored scene ${index + 1}`);
+    const saved = record(savedScenes[index], `persisted scene ${index + 1}`);
+    if (!exactKeys(saved, ["sceneId", "order", "intent", "sourceVersionRefs", "interval", "continuity", "shots"])
+      || saved.sceneId !== expected.sceneId || saved.order !== index || expected.order !== index
+      || saved.intent !== expected.intent || saved.continuity !== expected.continuity
+      || !sameCanonicalReferenceSet(saved.sourceVersionRefs, expected.sourceVersionRefs)
+      || !sameStoryInterval(saved.interval, expected.interval, timebase)
+      || !Array.isArray(saved.shots) || !Array.isArray(expected.shots) || saved.shots.length !== expected.shots.length) {
+      throw invalidResponse(`Persisted scene ${index + 1} differs from its authored identity, source, interval, or order.`);
+    }
+    for (let shotIndex = 0; shotIndex < expected.shots.length; shotIndex++) {
+      const expectedShot = record(expected.shots[shotIndex], `authored shot ${shotIndex + 1}`);
+      const savedShot = record(saved.shots[shotIndex], `persisted shot ${shotIndex + 1}`);
+      if (!exactKeys(savedShot, ["shotId", "order", "intent", "sourceVersionRefs", "interval"])
+        || savedShot.shotId !== expectedShot.shotId || savedShot.order !== shotIndex || expectedShot.order !== shotIndex
+        || savedShot.intent !== expectedShot.intent
+        || !sameCanonicalReferenceSet(savedShot.sourceVersionRefs, expectedShot.sourceVersionRefs)
+        || !sameStoryInterval(savedShot.interval, expectedShot.interval, timebase)) {
+        throw invalidResponse(`Persisted shot ${shotIndex + 1} in scene ${index + 1} differs from the authored exact shot.`);
+      }
+    }
+  }
+
+  const expectedTransitions = authoredDraft.transitionSpecs;
+  const savedTransitions = edition.transitionSpecs as unknown[];
+  if (!Array.isArray(expectedTransitions) || savedTransitions.length !== expectedTransitions.length) {
+    throw invalidResponse("Persisted transition list does not preserve the authored transition count and order.");
+  }
+  for (let index = 0; index < expectedTransitions.length; index++) {
+    const expected = record(expectedTransitions[index], `authored transition ${index + 1}`);
+    const saved = record(savedTransitions[index], `persisted transition ${index + 1}`);
+    if (!exactKeys(saved, ["transitionId", "versionId", "fromSceneRef", "toSceneRef", "duration", "kind"])
+      || saved.transitionId !== expected.transitionId || saved.versionId !== expected.versionId
+      || saved.kind !== expected.kind || canonicalJson(saved.fromSceneRef) !== canonicalJson(expected.fromSceneRef)
+      || canonicalJson(saved.toSceneRef) !== canonicalJson(expected.toSceneRef)
+      || !sameStoryTime(saved.duration, expected.duration)
+      || !storyTimeMatchesTimebase(saved.duration, timebase)) {
+      throw invalidResponse(`Persisted transition ${index + 1} differs from its authored exact references or duration.`);
+    }
+  }
+}
+
+function sameCanonicalReferenceSet(left: unknown, right: unknown): boolean {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  const leftSet = left.map(canonicalJson).sort();
+  const rightSet = right.map(canonicalJson).sort();
+  return leftSet.every((item, index) => item === rightSet[index]);
+}
+
+function sameStoryTimebase(left: JsonRecord, right: JsonRecord): boolean {
+  if (!exactKeys(left, ["clockKind", "clockId", "streamId", "originRef", "secondsPerTick", "originTicks", "unit"])
+    || !exactKeys(right, ["clockKind", "clockId", "streamId", "originRef", "secondsPerTick", "originTicks", "unit"])) return false;
+  const leftRate = record(left.secondsPerTick, "persisted STORY rate");
+  const rightRate = record(right.secondsPerTick, "authored STORY rate");
+  return left.clockKind === "story" && right.clockKind === "story" && left.unit === "tick" && right.unit === "tick"
+    && left.clockId === right.clockId && left.streamId === right.streamId && left.originRef === right.originRef
+    && left.originTicks === right.originTicks && sameRate(leftRate, rightRate);
+}
+
+function sameStoryInterval(leftValue: unknown, rightValue: unknown, timebase: JsonRecord): boolean {
+  const left = record(leftValue, "persisted storyboard interval");
+  const right = record(rightValue, "authored storyboard interval");
+  if (!exactKeys(left, ["start", "end"]) || !exactKeys(right, ["start", "end"])) return false;
+  return sameStoryTime(left.start, right.start) && sameStoryTime(left.end, right.end)
+    && storyTimeMatchesTimebase(right.start, timebase) && storyTimeMatchesTimebase(right.end, timebase)
+    && BigInt((record(right.end, "authored STORY interval end")).ticks as string)
+      > BigInt((record(right.start, "authored STORY interval start")).ticks as string);
+}
+
+function sameStoryTime(leftValue: unknown, rightValue: unknown): boolean {
+  const left = record(leftValue, "persisted STORY time");
+  const right = record(rightValue, "authored STORY time");
+  if (!exactKeys(left, ["clockKind", "clockId", "streamId", "originRef", "ticks", "secondsPerTick"])
+    || !exactKeys(right, ["clockKind", "clockId", "streamId", "originRef", "ticks", "secondsPerTick"])) return false;
+  const leftRate = record(left.secondsPerTick, "persisted STORY rate");
+  const rightRate = record(right.secondsPerTick, "authored STORY rate");
+  return left.clockKind === "story" && right.clockKind === "story" && left.clockId === right.clockId
+    && left.streamId === right.streamId && left.originRef === right.originRef && left.ticks === right.ticks
+    && sameRate(leftRate, rightRate);
+}
+
+function storyTimeMatchesTimebase(timeValue: unknown, timebase: JsonRecord): boolean {
+  const time = record(timeValue, "storyboard STORY time");
+  const base = record(timebase.secondsPerTick, "storyboard STORY timebase rate");
+  const rate = record(time.secondsPerTick, "storyboard STORY time rate");
+  return time.clockKind === "story" && time.clockId === timebase.clockId && time.streamId === timebase.streamId
+    && time.originRef === timebase.originRef && sameRate(rate, base)
+    && typeof time.ticks === "string" && /^(0|[1-9][0-9]*)$/u.test(time.ticks)
+    && BigInt(time.ticks) <= 9_223_372_036_854_775_807n;
+}
+
+function sameRate(left: JsonRecord, right: JsonRecord): boolean {
+  if (!exactKeys(left, ["numerator", "denominator"]) || !exactKeys(right, ["numerator", "denominator"])) return false;
+  try {
+    const leftNumerator = BigInt(requiredResponseString(left.numerator, "rate numerator"));
+    const leftDenominator = BigInt(requiredResponseString(left.denominator, "rate denominator"));
+    const rightNumerator = BigInt(requiredResponseString(right.numerator, "rate numerator"));
+    const rightDenominator = BigInt(requiredResponseString(right.denominator, "rate denominator"));
+    return leftNumerator > 0n && leftDenominator > 0n && rightNumerator > 0n && rightDenominator > 0n
+      && leftNumerator * rightDenominator === rightNumerator * leftDenominator;
+  } catch { return false; }
+}
+
+async function digestCanonical(value: unknown): Promise<string> {
+  return digestText(canonicalJson(value));
+}
+
+async function digestText(value: string): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new MediaDevProjectTimelineError("INVALID_CONFIGURATION", 0, "Web Crypto is required for target-bound storyboard confirmation.");
+  }
+  const bytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return `sha256:${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function validateOpaqueId(value: string, field: string): string {

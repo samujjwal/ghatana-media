@@ -49,6 +49,39 @@ public final class StoryboardPlanner {
     public ScenePlan prepare(Actor actor, String projectId, String expectedProjectRevisionId,
                              String scenePlanId, String semanticVersion, AuthoredBrief brief,
                              List<AuthoredScene> authoredScenes) {
+        return prepare(actor, projectId, expectedProjectRevisionId, scenePlanId, semanticVersion, brief,
+                authoredScenes, null, List.of());
+    }
+
+    /**
+     * Prepares a source-bound authored plan with one exact STORY timebase and explicit transitions.
+     * The timebase and transitions are retained in the immutable edition; no temporal order or
+     * transition is inferred from SceneGraph or Timeline references.
+     */
+    public ScenePlan prepare(Actor actor, String projectId, String expectedProjectRevisionId,
+                             String scenePlanId, String semanticVersion, AuthoredBrief brief,
+                             List<AuthoredScene> authoredScenes, StoryTimebase storyTimebase,
+                             List<TransitionSpec> transitions) {
+        return prepareInternal(actor, projectId, expectedProjectRevisionId, scenePlanId, semanticVersion,
+                brief, authoredScenes, storyTimebase, transitions, true);
+    }
+
+    /**
+     * Reconstructs the deterministic immutable candidate solely to reconcile an existing exact request receipt.
+     * The returned value must never be appended directly; a receipt reader must prove it already exists.
+     */
+    public ScenePlan prepareForReceiptLookup(Actor actor, String projectId, String expectedProjectRevisionId,
+                             String scenePlanId, String semanticVersion, AuthoredBrief brief,
+                             List<AuthoredScene> authoredScenes, StoryTimebase storyTimebase,
+                             List<TransitionSpec> transitions) {
+        return prepareInternal(actor, projectId, expectedProjectRevisionId, scenePlanId, semanticVersion,
+                brief, authoredScenes, storyTimebase, transitions, false);
+    }
+
+    private ScenePlan prepareInternal(Actor actor, String projectId, String expectedProjectRevisionId,
+                             String scenePlanId, String semanticVersion, AuthoredBrief brief,
+                             List<AuthoredScene> authoredScenes, StoryTimebase storyTimebase,
+                             List<TransitionSpec> transitions, boolean checkSourceRights) {
         Objects.requireNonNull(actor, "actor");
         String project = ownerOpaqueId(projectId, "projectId");
         String expectedRevision = ownerOpaqueId(expectedProjectRevisionId, "expectedProjectRevisionId");
@@ -67,14 +100,18 @@ public final class StoryboardPlanner {
         validateBrief(brief);
         validateUniqueScenes(scenes);
         validateUniqueShots(scenes);
+        if (storyTimebase != null) {
+            validateTimebase(scenes, storyTimebase);
+            validateTransitionTimebase(transitions, storyTimebase);
+        }
 
         List<PlannedScene> ordered = scenes.stream().map(StoryboardPlanner::planScene)
                 .sorted(Comparator.comparingInt(PlannedScene::authoredOrder)
                         .thenComparing(PlannedScene::sceneId)).toList();
         List<SourceVersion> allSources = collectSources(brief, ordered);
-        verifyCurrent(actor, brief.purpose(), allSources);
-        return new ScenePlan(actor.tenantId(), actor.principalId(), project, planId, version, expectedRevision, brief, ordered,
-                allSources, DraftDisposition.LOCAL_DRAFT_CANDIDATE);
+        if (checkSourceRights) verifyCurrent(actor, brief.purpose(), allSources);
+        return new ScenePlan(actor.tenantId(), actor.principalId(), project, planId, version, expectedRevision, brief,
+                ordered, allSources, DraftDisposition.LOCAL_DRAFT_CANDIDATE, null, storyTimebase, transitions);
     }
 
     /**
@@ -114,6 +151,7 @@ public final class StoryboardPlanner {
                 throw new IllegalArgumentException("sceneRefs must belong to the plan tenant and project");
             }
         }
+        validateTransitions(plan.transitions(), exactSceneRefs);
         if (!timelineRef.tenantId().equals(plan.tenantId()) || !timelineRef.projectId().equals(plan.projectId())) {
             throw new IllegalArgumentException("timelineRef must belong to the plan tenant and project");
         }
@@ -135,7 +173,7 @@ public final class StoryboardPlanner {
                 expectedRevision.revisionId(), member.semanticVersionId(), plan);
         return new ScenePlan(plan.tenantId(), plan.ownerPrincipalId(), plan.projectId(), plan.scenePlanId(),
                 plan.semanticVersion(), plan.expectedProjectRevisionId(), plan.brief(), plan.scenes(),
-                plan.exactSources(), plan.disposition(), binding);
+                plan.exactSources(), plan.disposition(), binding, plan.storyTimebase(), plan.transitions());
     }
 
     /**
@@ -220,6 +258,18 @@ public final class StoryboardPlanner {
                          String expectedParentSemanticVersion, String requestId);
     }
 
+    /** Exact immutable edition readback supplied only by the durable DEV storyboard store. */
+    public interface ScenePlanReadAuthority {
+        SavedPlan read(Actor actor, String projectId, String scenePlanId, String semanticVersion);
+    }
+
+    /** Receipt lookup only; an absent receipt must not cause an append or other effect. */
+    @FunctionalInterface
+    public interface ScenePlanReplayReadAuthority {
+        SavedPlan findExactReplay(Actor actor, ScenePlan plan, String expectedProjectHeadRevisionId,
+                                  String expectedParentSemanticVersion, String requestId);
+    }
+
     /**
      * Host-owned append-only review receipt authority. Implementations must verify the saved owner receipt,
      * exact project head, reviewer authority, and expected revision atomically. No inferred review is accepted.
@@ -245,13 +295,32 @@ public final class StoryboardPlanner {
 
     public record AuthoredScene(String sceneId, int order, String intent,
                                 RationalTime storyStart, RationalTime storyDuration,
-                                List<ShotInput> shots) {
+                                List<ShotInput> shots, List<SourceVersion> exactSources,
+                                ContinuityDisposition continuityDisposition) {
+        public AuthoredScene(String sceneId, int order, String intent, RationalTime storyStart,
+                             RationalTime storyDuration, List<ShotInput> shots,
+                             List<SourceVersion> exactSources) {
+            this(sceneId, order, intent, storyStart, storyDuration, shots, exactSources,
+                    ContinuityDisposition.UNKNOWN);
+        }
+
+        public AuthoredScene(String sceneId, int order, String intent, RationalTime storyStart,
+                             RationalTime storyDuration, List<ShotInput> shots) {
+            this(sceneId, order, intent, storyStart, storyDuration, shots, List.of(),
+                    ContinuityDisposition.UNKNOWN);
+        }
+
         public AuthoredScene {
             sceneId = required(sceneId, "sceneId");
             if (order < 0) throw new IllegalArgumentException("scene order must be non-negative");
             intent = required(intent, "scene intent");
             validateStoryInterval(storyStart, storyDuration, "scene");
             shots = copyBoundedShots(shots);
+            exactSources = canonicalSources(exactSources);
+            Objects.requireNonNull(continuityDisposition, "continuityDisposition");
+            if (continuityDisposition == ContinuityDisposition.VALIDATED) {
+                throw new IllegalArgumentException("continuity cannot be marked validated without authoritative evidence");
+            }
             if (shots.isEmpty()) throw new IllegalArgumentException("each scene requires at least one authored shot");
             Set<String> ids = new HashSet<>();
             Set<Integer> orders = new HashSet<>();
@@ -280,12 +349,21 @@ public final class StoryboardPlanner {
 
     public record PlannedScene(String sceneId, int authoredOrder, String intent,
                                RationalTime storyStart, RationalTime storyDuration,
-                               List<PlannedShot> shots) {
+                               List<PlannedShot> shots, List<SourceVersion> exactSources,
+                               ContinuityDisposition continuityDisposition) {
+        public PlannedScene(String sceneId, int authoredOrder, String intent, RationalTime storyStart,
+                            RationalTime storyDuration, List<PlannedShot> shots) {
+            this(sceneId, authoredOrder, intent, storyStart, storyDuration, shots, List.of(),
+                    ContinuityDisposition.UNKNOWN);
+        }
+
         public PlannedScene {
             sceneId = required(sceneId, "sceneId");
             if (authoredOrder < 0) throw new IllegalArgumentException("scene order must be non-negative");
             intent = required(intent, "scene intent");
             validateStoryInterval(storyStart, storyDuration, "scene");
+            exactSources = canonicalSources(exactSources);
+            Objects.requireNonNull(continuityDisposition, "continuityDisposition");
             shots = copyBoundedPlannedShots(shots).stream().sorted(Comparator.comparingInt(PlannedShot::authoredOrder)
                     .thenComparing(PlannedShot::shotId)).toList();
             if (shots.isEmpty()) throw new IllegalArgumentException("each scene requires at least one planned shot");
@@ -313,6 +391,47 @@ public final class StoryboardPlanner {
             exactSources = canonicalSources(exactSources);
         }
     }
+
+    public enum ContinuityDisposition { UNKNOWN, NEEDS_REVIEW, VALIDATED }
+
+    /** Exact STORY clock identity and rational tick rate for every scene, shot, and transition. */
+    public record StoryTimebase(String clockId, String streamId, String originRef, long originTicks,
+                                long ticksPerSecondNumerator, long ticksPerSecondDenominator) {
+        public StoryTimebase {
+            clockId = required(clockId, "storyTimebase.clockId");
+            streamId = required(streamId, "storyTimebase.streamId");
+            originRef = required(originRef, "storyTimebase.originRef");
+            if (ticksPerSecondNumerator < 1 || ticksPerSecondDenominator < 1) {
+                throw new IllegalArgumentException("story timebase rational rate must be positive");
+            }
+            long gcd = gcd(ticksPerSecondNumerator, ticksPerSecondDenominator);
+            ticksPerSecondNumerator /= gcd;
+            ticksPerSecondDenominator /= gcd;
+        }
+
+        boolean matches(RationalTime time) {
+            return time.clock() == Clock.STORY && time.rateNumerator() == ticksPerSecondNumerator
+                    && time.rateDenominator() == ticksPerSecondDenominator;
+        }
+    }
+
+    /** Versioned explicit transition intent between adjacent exact SceneGraph editions. */
+    public record TransitionSpec(String transitionId, String semanticVersion, SceneGraphRef fromSceneRef,
+                                 SceneGraphRef toSceneRef, RationalTime duration, TransitionKind kind) {
+        public TransitionSpec {
+            transitionId = ownerOpaqueId(transitionId, "transitionId");
+            semanticVersion = ownerSemanticVersion(semanticVersion, "transition.semanticVersion");
+            Objects.requireNonNull(fromSceneRef, "fromSceneRef");
+            Objects.requireNonNull(toSceneRef, "toSceneRef");
+            Objects.requireNonNull(duration, "transition.duration");
+            if (duration.clock() != Clock.STORY || duration.ticks() <= 0) {
+                throw new IllegalArgumentException("transition duration must be positive STORY time");
+            }
+            Objects.requireNonNull(kind, "kind");
+        }
+    }
+
+    public enum TransitionKind { CUT, DISSOLVE, WIPE, OTHER_EXPLICIT }
 
     /** Canonical PDP-1 reference identities used by save-storyboard-revision. */
     public record ScenePlanRef(String tenantId, String projectId, String scenePlanId, String semanticVersion) {
@@ -379,9 +498,11 @@ public final class StoryboardPlanner {
         private boolean matches(String tenantId, String ownerPrincipalId, String projectId, String scenePlanId,
                                 String semanticVersion, String expectedProjectRevisionId, AuthoredBrief brief,
                                 List<PlannedScene> scenes, List<SourceVersion> exactSources,
-                                DraftDisposition disposition) {
+                                DraftDisposition disposition, StoryTimebase storyTimebase,
+                                List<TransitionSpec> transitions) {
             return planSnapshot.equals(new ScenePlan(tenantId, ownerPrincipalId, projectId, scenePlanId,
-                    semanticVersion, expectedProjectRevisionId, brief, scenes, exactSources, disposition, null));
+                    semanticVersion, expectedProjectRevisionId, brief, scenes, exactSources, disposition, null,
+                    storyTimebase, transitions));
         }
 
         @Override public boolean equals(Object other) {
@@ -402,13 +523,22 @@ public final class StoryboardPlanner {
         private static ScenePlan unboundSnapshot(ScenePlan plan) {
             return new ScenePlan(plan.tenantId(), plan.ownerPrincipalId(), plan.projectId(), plan.scenePlanId(),
                     plan.semanticVersion(), plan.expectedProjectRevisionId(), plan.brief(), plan.scenes(),
-                    plan.exactSources(), plan.disposition(), null);
+                    plan.exactSources(), plan.disposition(), null, plan.storyTimebase(), plan.transitions());
         }
     }
 
     public record ScenePlan(String tenantId, String ownerPrincipalId, String projectId, String scenePlanId, String semanticVersion,
                             String expectedProjectRevisionId, AuthoredBrief brief, List<PlannedScene> scenes,
-                            List<SourceVersion> exactSources, DraftDisposition disposition, StoryboardBinding binding) {
+                            List<SourceVersion> exactSources, DraftDisposition disposition, StoryboardBinding binding,
+                            StoryTimebase storyTimebase, List<TransitionSpec> transitions) {
+        public ScenePlan(String tenantId, String ownerPrincipalId, String projectId, String scenePlanId,
+                         String semanticVersion, String expectedProjectRevisionId, AuthoredBrief brief,
+                         List<PlannedScene> scenes, List<SourceVersion> exactSources, DraftDisposition disposition,
+                         StoryboardBinding binding) {
+            this(tenantId, ownerPrincipalId, projectId, scenePlanId, semanticVersion, expectedProjectRevisionId,
+                    brief, scenes, exactSources, disposition, binding, null, List.of());
+        }
+
         public ScenePlan {
             tenantId = required(tenantId, "tenantId");
             ownerPrincipalId = required(ownerPrincipalId, "ownerPrincipalId");
@@ -440,13 +570,16 @@ public final class StoryboardPlanner {
                 throw new IllegalArgumentException("plan source set must preserve every exact brief and shot reference");
             }
             exactSources = expectedSources;
+            transitions = transitions == null ? List.of() : List.copyOf(transitions);
+            if (storyTimebase != null) validateTimebase(scenes, storyTimebase, transitions);
             Objects.requireNonNull(disposition, "disposition");
             if (disposition != DraftDisposition.LOCAL_DRAFT_CANDIDATE) {
                 throw new IllegalArgumentException("storyboard planner only emits local draft candidates");
             }
             if (binding != null) {
                 if (!binding.matches(tenantId, ownerPrincipalId, projectId, scenePlanId, semanticVersion,
-                        expectedProjectRevisionId, brief, scenes, exactSources, disposition)) {
+                        expectedProjectRevisionId, brief, scenes, exactSources, disposition,
+                        storyTimebase, transitions)) {
                     throw new IllegalArgumentException("binding must preserve the exact prepared storyboard payload");
                 }
                 ScenePlanRef expectedRef = new ScenePlanRef(tenantId, projectId, scenePlanId, semanticVersion);
@@ -459,6 +592,7 @@ public final class StoryboardPlanner {
                 if (binding.sceneRefs().size() != scenes.size()) {
                     throw new IllegalArgumentException("sceneRefs must contain exactly one reference per ordered planned scene");
                 }
+                validateTransitions(transitions, binding.sceneRefs());
                 if (!binding.timelineRef().tenantId().equals(tenantId)
                         || !binding.timelineRef().projectId().equals(projectId)) {
                     throw new IllegalArgumentException("timelineRef must belong to the plan tenant and project");
@@ -483,7 +617,7 @@ public final class StoryboardPlanner {
 
     }
 
-    public record SavedPlan(ScenePlan plan, String ownerReceipt, EditionState state) {
+    public record SavedPlan(ScenePlan plan, String ownerReceipt, EditionState state, java.time.Instant acceptedAt) {
         public SavedPlan {
             Objects.requireNonNull(plan, "plan");
             ownerReceipt = required(ownerReceipt, "ownerReceipt");
@@ -493,7 +627,10 @@ public final class StoryboardPlanner {
             }
         }
         public SavedPlan(ScenePlan plan, String ownerReceipt) {
-            this(plan, ownerReceipt, EditionState.PERSISTED_DRAFT);
+            this(plan, ownerReceipt, EditionState.PERSISTED_DRAFT, null);
+        }
+        public SavedPlan(ScenePlan plan, String ownerReceipt, EditionState state) {
+            this(plan, ownerReceipt, state, null);
         }
     }
 
@@ -583,13 +720,15 @@ public final class StoryboardPlanner {
                 .map(s -> new PlannedShot(s.shotId(), s.order(), s.intent(), s.storyStart(), s.storyDuration(), s.exactSources()))
                 .sorted(Comparator.comparingInt(PlannedShot::authoredOrder)
                         .thenComparing(PlannedShot::shotId)).toList();
-        return new PlannedScene(scene.sceneId(), scene.order(), scene.intent(), scene.storyStart(), scene.storyDuration(), shots);
+        return new PlannedScene(scene.sceneId(), scene.order(), scene.intent(), scene.storyStart(),
+                scene.storyDuration(), shots, scene.exactSources(), scene.continuityDisposition());
     }
 
     private static List<SourceVersion> collectSources(AuthoredBrief brief, List<PlannedScene> scenes) {
         List<SourceVersion> references = new ArrayList<>();
         appendBoundedSources(references, brief.exactReferences());
         for (PlannedScene scene : scenes) {
+            appendBoundedSources(references, scene.exactSources());
             for (PlannedShot shot : scene.shots()) {
                 appendBoundedSources(references, shot.exactSources());
             }
@@ -637,6 +776,77 @@ public final class StoryboardPlanner {
             throw new IllegalArgumentException(subject + " story interval end is not exactly representable",
                     unrepresentableEnd);
         }
+    }
+
+    private static void validateTimebase(List<AuthoredScene> scenes, StoryTimebase timebase) {
+        for (AuthoredScene scene : scenes) {
+            if (!timebase.matches(scene.storyStart()) || !timebase.matches(scene.storyDuration())) {
+                throw new IllegalArgumentException("scene timing must use the plan's exact STORY timebase");
+            }
+            for (ShotInput shot : scene.shots()) {
+                if (!timebase.matches(shot.storyStart()) || !timebase.matches(shot.storyDuration())) {
+                    throw new IllegalArgumentException("shot timing must use the plan's exact STORY timebase");
+                }
+            }
+        }
+    }
+
+    private static void validateTimebase(List<PlannedScene> scenes, StoryTimebase timebase,
+                                         List<TransitionSpec> transitions) {
+        for (PlannedScene scene : scenes) {
+            if (!timebase.matches(scene.storyStart()) || !timebase.matches(scene.storyDuration())) {
+                throw new IllegalArgumentException("scene timing must use the plan's exact STORY timebase");
+            }
+            for (PlannedShot shot : scene.shots()) {
+                if (!timebase.matches(shot.storyStart()) || !timebase.matches(shot.storyDuration())) {
+                    throw new IllegalArgumentException("shot timing must use the plan's exact STORY timebase");
+                }
+            }
+        }
+        validateTransitionTimebase(transitions, timebase);
+    }
+
+    private static void validateTransitionTimebase(List<TransitionSpec> transitions, StoryTimebase timebase) {
+        for (TransitionSpec transition : transitions == null ? List.<TransitionSpec>of() : transitions) {
+            if (!timebase.matches(transition.duration())) {
+                throw new IllegalArgumentException("transition duration must use the plan's exact STORY timebase");
+            }
+        }
+    }
+
+    private static void validateTransitions(List<TransitionSpec> transitions, List<SceneGraphRef> sceneRefs) {
+        Set<String> ids = new HashSet<>();
+        Set<String> adjacentPairs = new HashSet<>();
+        for (TransitionSpec transition : transitions) {
+            if (!ids.add(transition.transitionId())) {
+                throw new IllegalArgumentException("duplicate transition identity");
+            }
+            boolean adjacent = false;
+            for (int index = 0; index + 1 < sceneRefs.size(); index++) {
+                if (sceneRefs.get(index).equals(transition.fromSceneRef())
+                        && sceneRefs.get(index + 1).equals(transition.toSceneRef())) {
+                    adjacent = true;
+                    break;
+                }
+            }
+            if (!adjacent) {
+                throw new IllegalArgumentException("transition must bind two adjacent exact ordered SceneGraph versions");
+            }
+            String pair = transition.fromSceneRef().sceneGraphId() + "\u0000"
+                    + transition.fromSceneRef().semanticVersion() + "\u0000"
+                    + transition.toSceneRef().sceneGraphId() + "\u0000"
+                    + transition.toSceneRef().semanticVersion();
+            if (!adjacentPairs.add(pair)) throw new IllegalArgumentException("adjacent SceneGraph pair has duplicate transition specs");
+        }
+    }
+
+    private static long gcd(long left, long right) {
+        while (right != 0) {
+            long remainder = left % right;
+            left = right;
+            right = remainder;
+        }
+        return left;
     }
 
     private static String optionalVersion(String value) {

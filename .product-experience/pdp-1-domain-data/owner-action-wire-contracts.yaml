@@ -1737,6 +1737,7 @@ $defs:
         - scenePlanRef
         - sceneRefs
         - timelineRef
+        - authoredDraft
       properties:
         scenePlanRef:
           oneOf:
@@ -1752,6 +1753,85 @@ $defs:
         timelineRef:
           oneOf:
             - $ref: "#/$defs/canonicalReferences/media_domain_timeline"
+        authoredDraft:
+          type: object
+          additionalProperties: false
+          required: [projectRevisionRef, storyTimebase, brief, scenes, transitionSpecs]
+          properties:
+            projectRevisionRef:
+              $ref: "#/$defs/canonicalReferences/media_domain_project-revision"
+            storyTimebase:
+              $ref: "../pdp-2-design-interface-system/component-value-types.yaml#/$defs/CompositionTimebaseRef"
+              allOf:
+                - type: object
+                  required: [clockKind, unit]
+                  properties:
+                    clockKind: {const: story}
+                    unit: {const: tick}
+              description: Must use clockKind=story and one exact clock, stream, origin, and rational seconds-per-tick for all plan intervals.
+            brief:
+              type: object
+              additionalProperties: false
+              required: [briefId, semanticVersion, purpose, narrative, exactReferences]
+              properties:
+                briefId: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"}
+                semanticVersion: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9.+:-]*$"}
+                purpose: {type: string, minLength: 1, maxLength: 256}
+                narrative: {type: string, minLength: 1, maxLength: 16384}
+                exactReferences:
+                  type: array
+                  maxItems: 4096
+                  uniqueItems: true
+                  items: {$ref: "#/$defs/canonicalReferences/media_domain_artifact-version"}
+            scenes:
+              type: array
+              minItems: 1
+              maxItems: 256
+              items:
+                type: object
+                additionalProperties: false
+                required: [sceneId, order, intent, sourceVersionRefs, interval, continuity, shots]
+                properties:
+                  sceneId: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"}
+                  order: {type: integer, minimum: 0}
+                  intent: {type: string, minLength: 1, maxLength: 4096}
+                  sourceVersionRefs:
+                    type: array
+                    minItems: 1
+                    maxItems: 4096
+                    uniqueItems: true
+                    items: {$ref: "#/$defs/canonicalReferences/media_domain_artifact-version"}
+                  interval:
+                    $ref: "../pdp-2-design-interface-system/component-value-types.yaml#/$defs/HalfOpenRationalInterval"
+                  continuity:
+                    enum: [validated, needs-review, unknown]
+                    description: validated is rejected unless an authoritative continuity result is separately supplied; otherwise use needs-review or unknown.
+                  shots:
+                    type: array
+                    minItems: 1
+                    maxItems: 1024
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [shotId, order, intent, sourceVersionRefs, interval]
+                      properties:
+                        shotId: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"}
+                        order: {type: integer, minimum: 0}
+                        intent: {type: string, minLength: 1, maxLength: 4096}
+                        sourceVersionRefs:
+                          type: array
+                          minItems: 1
+                          maxItems: 4096
+                          uniqueItems: true
+                          items: {$ref: "#/$defs/canonicalReferences/media_domain_artifact-version"}
+                        interval:
+                          $ref: "../pdp-2-design-interface-system/component-value-types.yaml#/$defs/HalfOpenRationalInterval"
+            transitionSpecs:
+              type: array
+              maxItems: 255
+              items:
+                $ref: "../pdp-2-design-interface-system/component-value-types.yaml#/$defs/VersionedTransitionSpec"
+          description: Authored SceneBrief and ordered scene/shot intervals required to construct the immutable ScenePlan; scene array position must match sceneRefs position. No scene, shot, or transition order/time is inferred from a Timeline or SceneGraph.
     media_action_save-versioned-edit:
       type: object
       additionalProperties: false
@@ -5869,6 +5949,7 @@ records:
                 - targetDigest
                 - acceptedAt
                 - receiptDigest
+                - storeReceiptRef
               properties:
                 operationRef:
                   const: media.operation.action.apply-authorized-rights-restriction
@@ -14320,6 +14401,9 @@ records:
             - requestId
             - targetRefs
             - ownerReceipt
+            - persistedEdition
+            - boundRefs
+            - observedAt
           properties:
             operationRef:
               const: media.operation.action.save-storyboard-revision
@@ -14348,6 +14432,7 @@ records:
                 - targetDigest
                 - acceptedAt
                 - receiptDigest
+                - storeReceiptRef
               properties:
                 operationRef:
                   const: media.operation.action.save-storyboard-revision
@@ -14367,6 +14452,46 @@ records:
                 receiptDigest:
                   type: string
                   pattern: ^sha256:[a-f0-9]{64}$
+                storeReceiptRef:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Exact durable DEV_ONLY store receipt reference; this is not a signature, human review, or production admission.
+            persistedEdition:
+              type: object
+              additionalProperties: false
+              required: [scenePlanRef, projectRevisionRef, storyTimebase, brief, scenes, transitionSpecs, state]
+              properties:
+                scenePlanRef: {$ref: "#/$defs/canonicalReferences/media_domain_scene-plan"}
+                projectRevisionRef: {$ref: "#/$defs/canonicalReferences/media_domain_project-revision"}
+                storyTimebase:
+                  $ref: "../pdp-2-design-interface-system/component-value-types.yaml#/$defs/CompositionTimebaseRef"
+                  allOf:
+                    - type: object
+                      required: [clockKind, unit]
+                      properties:
+                        clockKind: {const: story}
+                        unit: {const: tick}
+                brief: {$ref: "#/$defs/actionPayloads/media_action_save-storyboard-revision/properties/authoredDraft/properties/brief"}
+                scenes: {$ref: "#/$defs/actionPayloads/media_action_save-storyboard-revision/properties/authoredDraft/properties/scenes"}
+                transitionSpecs: {$ref: "#/$defs/actionPayloads/media_action_save-storyboard-revision/properties/authoredDraft/properties/transitionSpecs"}
+                state:
+                  const: PERSISTED_DRAFT
+            boundRefs:
+              type: object
+              additionalProperties: false
+              required: [projectRevisionRef, timelineRef, orderedSceneRefs]
+              properties:
+                projectRevisionRef: {$ref: "#/$defs/canonicalReferences/media_domain_project-revision"}
+                timelineRef: {$ref: "#/$defs/canonicalReferences/media_domain_timeline"}
+                orderedSceneRefs:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items: {$ref: "#/$defs/canonicalReferences/media_domain_scene-graph"}
+            observedAt:
+              type: string
+              format: date-time
         - type: object
           additionalProperties: false
           required:

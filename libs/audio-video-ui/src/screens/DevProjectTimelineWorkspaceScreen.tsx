@@ -10,12 +10,14 @@ import type {
   MediaDevProjectTimelineClient,
 } from "@audio-video/client/dev-project-timeline";
 import { DevProjectOutputsPanel } from "./DevProjectOutputsPanel";
+import { DevStoryboardPlanPanel } from "./DevStoryboardPlanPanel";
 import type { DevProjectOutputsPort } from "./devProjectOutputs";
 import { compareProjectRevisions, type ProjectRevisionComparison } from "./projectTimelineRevisionComparison";
 
 /** Typed loopback development host boundary. */
 export type DevProjectTimelineWorkspacePort = Pick<MediaDevProjectTimelineClient,
-  "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">;
+  "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">
+  & Partial<Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan">>;
 
 export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
@@ -640,6 +642,14 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
       : <section aria-labelledby="render-availability-title" data-engine-state="UNAVAILABLE">
         <h3 id="render-availability-title">Render engine unavailable</h3>
         <p>Rendering is not available in this DEV_ONLY workspace. No render request has been submitted and no output is implied.</p>
+      </section>}
+    {client.saveStoryboardPlan
+      ? <DevStoryboardPlanPanel client={client as Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan">}
+        project={view.project} revision={view.revision} locked={locked} newRequestId={newRequestId}
+        onRefreshHead={reopen} />
+      : <section aria-labelledby="storyboard-unavailable-title" data-storyboard-state="UNAVAILABLE">
+        <h3 id="storyboard-unavailable-title">Storyboard save unavailable</h3>
+        <p>The authenticated local host does not expose the exact versioned storyboard action.</p>
       </section>}
     <p id="workspace-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={busy} data-state={view.kind}>{busy ? view.message : view.message}</p>
     {view.kind === "unknown" && <div>

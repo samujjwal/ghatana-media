@@ -31,11 +31,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Append-only draft persistence for typed storyboard plans.
  *
- * <p>This adapter is not wired into the Media launcher. It stores the immutable
- * planner projection without mapping it into a project timeline graph or
+ * <p>This adapter is wired only through the DEV_ONLY project timeline provider. It stores the immutable
+ * planner projection without mutating a project timeline graph or
  * establishing reviewer, source-rights, or production authority.</p>
  */
-final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.ScenePlanAuthority, AutoCloseable {
+final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.ScenePlanAuthority,
+        StoryboardPlanner.ScenePlanReplayReadAuthority, StoryboardSceneGraphResolver.CandidateAuthority, AutoCloseable {
     private final ProjectTimelinePersistenceState state;
     private final boolean ownsState;
     private final ObjectMapper mapper;
@@ -107,11 +108,12 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
                 }
 
                 String ownerReceipt = "storyboard-plan-receipt:" + UUID.randomUUID();
-                insertEdition(connection, actor, plan, parentVersion, fingerprint, snapshot, ownerReceipt);
+                Instant acceptedAt = insertEdition(connection, actor, plan, parentVersion, fingerprint, snapshot, ownerReceipt);
                 updatePlanHead(connection, plan, currentParent);
                 insertReceipt(connection, actor, request, fingerprint, plan, ownerReceipt);
                 connection.commit();
-                return new StoryboardPlanner.SavedPlan(plan, ownerReceipt);
+                return new StoryboardPlanner.SavedPlan(plan, ownerReceipt,
+                        StoryboardPlanner.EditionState.PERSISTED_DRAFT, acceptedAt);
             } catch (SQLException | RuntimeException failure) {
                 rollback(connection, failure);
                 throw failure;
@@ -142,6 +144,49 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
             }
         } catch (SQLException failure) {
             throw new IllegalStateException("storyboard draft read failed", failure);
+        }
+    }
+
+    /** Exact request reconciliation has no write or source-rights effect and is scoped to the authenticated owner. */
+    @Override
+    public StoryboardPlanner.SavedPlan findExactReplay(Actor actor, StoryboardPlanner.ScenePlan plan,
+            String expectedProjectHeadRevisionId, String expectedParentSemanticVersion, String requestId) {
+        ensureOpen();
+        Objects.requireNonNull(actor, "actor");
+        Objects.requireNonNull(plan, "plan");
+        if (!actor.tenantId().equals(plan.tenantId())) throw new ProjectNotFoundException();
+        if (!actor.principalId().equals(plan.ownerPrincipalId())) throw new ProjectAccessDeniedException();
+        String expectedHead = requiredOpaqueId(expectedProjectHeadRevisionId, "expectedProjectHeadRevisionId");
+        String parentVersion = expectedParentSemanticVersion == null ? null
+                : requiredSemanticVersion(expectedParentSemanticVersion, "expectedParentSemanticVersion");
+        String request = requiredRequestId(requestId);
+        String snapshot = serialize(plan);
+        String exactFingerprint = fingerprint(actor, plan, expectedHead, parentVersion, snapshot);
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                lockProject(connection, actor, plan.projectId());
+                ReceiptRow prior = receipt(connection, actor, request);
+                if (prior == null) {
+                    connection.commit();
+                    return null;
+                }
+                if (!prior.fingerprint().equals(exactFingerprint)
+                        || !prior.scenePlanId().equals(plan.scenePlanId())
+                        || !prior.semanticVersion().equals(plan.semanticVersion())) {
+                    throw new StoryboardPlanner.ScenePlanConflictException(
+                            "storyboard save requestId was already used with a different payload");
+                }
+                StoryboardPlanner.SavedPlan exact = readSaved(connection, actor, plan.projectId(),
+                        prior.scenePlanId(), prior.semanticVersion());
+                connection.commit();
+                return exact;
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("storyboard request receipt lookup failed", failure);
         }
     }
 
@@ -271,6 +316,91 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
             }
         } catch (SQLException failure) {
             throw new IllegalStateException("storyboard SceneGraph metadata read failed", failure);
+        }
+    }
+
+    /**
+     * Resolves the exact ordered candidate graph versions against the current immutable project revision.
+     * This is metadata-only: it returns integrity digests and exact artifact references, never graph bytes,
+     * rights decisions, review decisions, or renderer admission.
+     */
+    @Override
+    public StoryboardSceneGraphResolver.CandidateResult resolveCandidate(Actor actor,
+            StoryboardSceneGraphResolver.CandidateRequest request) {
+        ensureOpen();
+        Objects.requireNonNull(actor, "actor");
+        Objects.requireNonNull(request, "request");
+        Instant observedAt = Instant.now();
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                ProjectRow project;
+                try {
+                    project = lockProject(connection, actor, request.projectId());
+                } catch (ProjectNotFoundException | ProjectAccessDeniedException invisible) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negativeCandidate(
+                            StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);
+                }
+                if (!project.headRevisionId().equals(request.projectRevisionId())) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negativeCandidate(
+                            StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                }
+                List<TimelineSnapshot> revisionSnapshots = readRevisionSnapshots(connection, actor,
+                        request.projectId(), request.projectRevisionId());
+                MembershipEvidence membership = readMembership(connection, actor,
+                        request.projectId(), request.projectRevisionId());
+                if (revisionSnapshots == null || membership == null || !membership.exact()) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negativeCandidate(
+                            StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                }
+
+                List<StoryboardSceneGraphResolver.SceneGraphSnapshot> sceneGraphs = new ArrayList<>();
+                for (StoryboardSceneGraphResolver.SceneGraphSelector selector : request.sceneRefs()) {
+                    GraphEvidence graph = readGraph(connection, actor, selector);
+                    if (graph == null) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negativeCandidate(
+                                StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);
+                    }
+                    String actualDigest = sha256(graph.contentBytes());
+                    if (graph.contentBytes() == null || graph.contentSha256() == null
+                            || !actualDigest.equals(graph.contentSha256())) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negativeCandidate(
+                                StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                    }
+                    if (!graphAssetsBelongToRevision(connection, actor, selector,
+                            request.projectRevisionId())) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negativeCandidate(
+                                StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                    }
+                    StoryboardSceneGraphResolver.SceneGraphRef exactRef =
+                            new StoryboardSceneGraphResolver.SceneGraphRef(actor.tenantId(), selector.projectId(),
+                                    selector.sceneGraphId(), selector.semanticVersion());
+                    List<StoryboardSceneGraphResolver.AssetVersionRef> assets = graph.assetVersionRefs().stream()
+                            .map(asset -> new StoryboardSceneGraphResolver.AssetVersionRef(
+                                    new StoryboardSceneGraphResolver.MediaAssetRef(actor.tenantId(),
+                                            selector.projectId(), asset.mediaAssetId()),
+                                    new StoryboardSceneGraphResolver.ArtifactVersionRef(actor.tenantId(),
+                                            asset.artifactId(), asset.artifactVersionId())))
+                            .toList();
+                    sceneGraphs.add(new StoryboardSceneGraphResolver.SceneGraphSnapshot(
+                            exactRef, "sha256:" + actualDigest, assets));
+                }
+                connection.commit();
+                return StoryboardSceneGraphResolver.candidate(observedAt,
+                        new StoryboardSceneGraphResolver.ProjectRevisionRef(actor.tenantId(), request.projectId(),
+                                request.projectRevisionId()), sceneGraphs);
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("storyboard candidate metadata read failed", failure);
         }
     }
 
@@ -477,13 +607,14 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
         }
     }
 
-    private void insertEdition(Connection connection, Actor actor, StoryboardPlanner.ScenePlan plan,
+    private Instant insertEdition(Connection connection, Actor actor, StoryboardPlanner.ScenePlan plan,
             String parentVersion, String fingerprint, String snapshot, String ownerReceipt) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
                 INSERT INTO media_storyboard_plan_editions
                   (tenant_id,project_id,scene_plan_id,semantic_version,owner_principal_id,
                    expected_project_revision_id,parent_semantic_version,plan_fingerprint,plan_snapshot,owner_receipt)
                 VALUES (?,?,?,?,?,?,?,?,?::jsonb,?)
+                RETURNING accepted_at
                 """)) {
             insert.setString(1, actor.tenantId());
             insert.setString(2, plan.projectId());
@@ -495,7 +626,10 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
             insert.setString(8, fingerprint);
             insert.setString(9, snapshot);
             insert.setString(10, ownerReceipt);
-            insert.executeUpdate();
+            try (ResultSet row = insert.executeQuery()) {
+                if (!row.next()) throw new SQLException("storyboard append did not return its durable acceptance time");
+                return row.getTimestamp(1).toInstant();
+            }
         }
     }
 
@@ -554,7 +688,7 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
     private StoryboardPlanner.SavedPlan readSaved(Connection connection, Actor actor, String projectId,
             String scenePlanId, String semanticVersion) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement("""
-                SELECT owner_principal_id,plan_snapshot::text,owner_receipt
+                SELECT owner_principal_id,plan_snapshot::text,owner_receipt,accepted_at
                 FROM media_storyboard_plan_editions
                 WHERE tenant_id=? AND project_id=? AND scene_plan_id=? AND semantic_version=?
                 """)) {
@@ -571,7 +705,8 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
                         || !plan.semanticVersion().equals(semanticVersion)) {
                     throw new IllegalStateException("persisted storyboard plan identity does not match its key");
                 }
-                return new StoryboardPlanner.SavedPlan(plan, row.getString(3));
+                return new StoryboardPlanner.SavedPlan(plan, row.getString(3),
+                        StoryboardPlanner.EditionState.PERSISTED_DRAFT, row.getTimestamp(4).toInstant());
             }
         }
     }

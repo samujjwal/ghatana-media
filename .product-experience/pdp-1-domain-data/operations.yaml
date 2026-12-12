@@ -18263,6 +18263,8 @@ ownerDefinedOperationContracts:
         - .product-experience/pdp-1-domain-data/domain-objects.yaml#canonicalIdentityAdjudication
         - .product-experience/pdp-1-domain-data/states.yaml#stateMachines
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership
+        - .product-experience/decision-log.md#PXD-235
+        - .product-experience/decision-log.md#PXD-236
       domainObjectRefs: &a121_scope_1_scope_1_scope_1_scope_1_scope_1
         - media.domain.scene-plan
         - media.domain.scene-graph
@@ -18295,6 +18297,15 @@ ownerDefinedOperationContracts:
           payload:
             type: ActionSpecificAppendPayload
             discriminator: media.action.save-storyboard-revision
+            schemaRef: .product-experience/pdp-1-domain-data/owner-action-wire-contracts.yaml#/$defs/actionPayloads/media_action_save-storyboard-revision
+            requiredAuthoredInputs: [authoredDraft.projectRevisionRef, authoredDraft.storyTimebase, authoredDraft.brief, authoredDraft.scenes, authoredDraft.transitionSpecs]
+            orderedMapping: authoredDraft.scenes array position must match sceneRefs array position; no SceneGraph or Timeline-derived scene identity/order/timing
+            effectConfirmationDigest: SHA-256 of canonical UTF-8 JSON request excluding explicitConfirmation
+            exactStoryTime: every scene, shot, and transition interval binds the full STORY clockKind, clockId, streamId, originRef, and rational secondsPerTick; gaps and overlaps remain authored values
+            persistence: append-only immutable ScenePlan edition with atomic current-project-head and expected-plan-parent compare-and-set, followed by exact durable readback
+            sourceRights: freshly resolve and revalidate every exact brief, scene, shot, and bound SceneGraph asset ArtifactVersionRef at the metadata-reference effect boundary; unknown or unavailable is not eligible
+            renderTruth: save receipt proves only persisted draft identity; renderer readiness or render output is not implied and any admitted render must consume the exact saved edition
+            negativeAcceptance: reject mismatched tenant/project/revision, stale head or parent, unordered or incomplete scene mapping, duplicate scene/shot/transition/source identity, mixed STORY timebase, nonpositive interval, out-of-scene shot, asserted validated continuity without authority, non-adjacent transition, denied/stale/revoked/unknown rights, missing confirmation, and conflicting request replay without appending rows or changing Timeline/project head
         trustedContext:
           tenantId: authenticated-host-only
           principalId: authenticated-host-only
@@ -18333,6 +18344,17 @@ ownerDefinedOperationContracts:
         fingerprint: canonical validated action payload and exact target identities
         replay: same payload returns original receipt; different payload is
           IDEMPOTENCY_CONFLICT
+      negativeAcceptance:
+        - missing-or-extra-authoredDraft-field
+        - ProjectRevision-ScenePlan-Timeline-or-SceneGraph-reference-mismatch
+        - authored-scene-order-does-not-match-sceneRefs-array-position
+        - duplicate-scene-shot-source-or-transition-identity
+        - mixed-story-clock-stream-origin-or-rational-timebase
+        - invalid-or-unrepresentable-half-open-interval-or-shot-outside-parent-scene
+        - caller-asserted-validated-continuity-without-authoritative-result
+        - transition-does-not-bind-adjacent-exact-ordered-SceneGraph-versions
+        - missing-stale-revoked-denied-or-unknown-rights-for-any-exact-referenced-artifact-version
+        - stale-project-head-or-plan-parent-without-newer-reference-substitution
     - id: media.operation.action.save-versioned-edit
       operationKind: COMMAND
       contractVersion: 1

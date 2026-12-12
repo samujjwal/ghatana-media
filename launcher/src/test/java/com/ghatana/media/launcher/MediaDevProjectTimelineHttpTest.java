@@ -331,6 +331,87 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void storyboardPlanRejectsMismatchedStoryOriginBeforeRightsOrDurableEffects() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-storyboard-plan-clock-");
+        RecordingTimelineSourceAuthority sourceAuthority = new RecordingTimelineSourceAuthority();
+        MediaRuntime mediaRuntime = runtimeWithSourceAuthority(root, sourceAuthority);
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store, true);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Storyboard clock validation");
+            String initialRevision = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            HttpResponse<String> timeline = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevision,
+                            "timelineId", "storyboard-timeline", "requestId", "storyboard-timeline-create")),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
+            Map<String, Object> timelineRevision = object(read(timeline.body()).get("revision"));
+            String revisionId = (String) timelineRevision.get("revisionId");
+            Map<String, Object> timelineView = object(((List<?>) timelineRevision.get("timelines")).getFirst());
+            Map<String, Object> timelineGraph = object(timelineView.get("graph"));
+            String timelineId = (String) timelineGraph.get("timelineId");
+            String timelineVersion = (String) timelineView.get("semanticVersionId");
+
+            Map<String, Object> planRef = Map.of("objectType", "media.domain.scene-plan", "identity", Map.of(
+                    "tenantId", TENANT, "projectId", projectId, "scenePlanId", "clock-plan", "semanticVersion", "v1"));
+            Map<String, Object> revisionRef = Map.of("objectType", "media.domain.project-revision", "identity", Map.of(
+                    "tenantId", TENANT, "projectId", projectId, "revisionId", revisionId));
+            Map<String, Object> timelineRef = Map.of("objectType", "media.domain.timeline", "identity", Map.of(
+                    "tenantId", TENANT, "projectId", projectId, "timelineId", timelineId, "semanticVersionId", timelineVersion));
+            Map<String, Object> graphRef = Map.of("objectType", "media.domain.scene-graph", "identity", Map.of(
+                    "tenantId", TENANT, "projectId", projectId, "sceneGraphId", "graph-1", "semanticVersion", "graph-v1"));
+            Map<String, Object> sourceRef = Map.of("objectType", "media.domain.artifact-version", "identity", Map.of(
+                    "tenantId", TENANT, "artifactId", "exact-source", "versionId", "owner-version-1"));
+            Map<String, Object> timebase = Map.of("clockKind", "story", "clockId", "story-clock", "streamId", "story-stream",
+                    "originRef", "story-origin", "secondsPerTick", Map.of("numerator", "1", "denominator", "24"),
+                    "originTicks", "0", "unit", "tick");
+            Map<String, Object> start = Map.of("clockKind", "story", "clockId", "story-clock", "streamId", "story-stream",
+                    "originRef", "story-origin", "ticks", "0", "secondsPerTick", Map.of("numerator", "1", "denominator", "24"));
+            Map<String, Object> mismatchedEnd = Map.of("clockKind", "story", "clockId", "story-clock", "streamId", "story-stream",
+                    "originRef", "another-origin", "ticks", "24", "secondsPerTick", Map.of("numerator", "1", "denominator", "24"));
+            Map<String, Object> interval = Map.of("start", start, "end", mismatchedEnd);
+            Map<String, Object> brief = Map.of("briefId", "brief-1", "semanticVersion", "brief-v1", "purpose", "storyboard",
+                    "narrative", "Owner authored narrative.", "exactReferences", List.of(sourceRef));
+            Map<String, Object> shot = Map.of("shotId", "shot-1", "order", 0, "intent", "Opening shot",
+                    "sourceVersionRefs", List.of(sourceRef), "interval", interval);
+            Map<String, Object> scene = Map.of("sceneId", "scene-1", "order", 0, "intent", "Opening scene",
+                    "sourceVersionRefs", List.of(sourceRef), "interval", interval, "continuity", "needs-review",
+                    "shots", List.of(shot));
+            Map<String, Object> authoredDraft = Map.of("projectRevisionRef", revisionRef, "storyTimebase", timebase,
+                    "brief", brief, "scenes", List.of(scene), "transitionSpecs", List.of());
+            Map<String, Object> payload = Map.of("scenePlanRef", planRef, "sceneRefs", List.of(graphRef),
+                    "timelineRef", timelineRef, "authoredDraft", authoredDraft);
+            Map<String, Object> effect = Map.of("operationRef", "media.operation.action.save-storyboard-revision",
+                    "actionRef", "media.action.save-storyboard-revision", "requestId", "storyboard-clock-invalid",
+                    "exactTarget", planRef, "expectedParentOrRevision", revisionRef, "payload", payload);
+            String effectDigest = "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                    com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(effect));
+            Map<String, Object> command = new java.util.LinkedHashMap<>(effect);
+            command.put("explicitConfirmation", Map.of("confirmed", true, "targetRef", planRef, "effectDigest", effectDigest));
+
+            Set<String> permissions = new java.util.HashSet<>(PROJECT_PERMISSIONS);
+            permissions.add("media:artifact:read");
+            String path = "/dev/v1/projects/" + projectId + "/storyboard-plans";
+            HttpResponse<String> rejected = send(base, "POST", path, JSON.writeValueAsString(command),
+                    PRINCIPAL, TENANT, permissions, true);
+            assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+            assertThat(rejected.body()).contains("INVALID_REQUEST").doesNotContain("another-origin");
+            assertThat(sourceAuthority.resolveCalls()).isZero();
+            assertThat(sourceAuthority.revalidateCalls()).isZero();
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(revisionId);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
     void localJobCancellationIsSignedScopedReplaySafeAndSeparateFromCanonicalRoutes() throws Exception {
         Path root = Files.createTempDirectory("media-dev-job-cancel-http-");
         AtomicInteger cancellationCalls = new AtomicInteger();

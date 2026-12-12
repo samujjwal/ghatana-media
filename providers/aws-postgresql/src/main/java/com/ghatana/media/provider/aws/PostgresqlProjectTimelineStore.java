@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.RevisionConflictE
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
+import com.ghatana.media.production.timeline.StoryboardPlanner;
 import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -34,7 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Durable tenant/principal-scoped project revisions. Canonical V030 stays test-only; dev wiring uses an isolated schema. */
 public final class PostgresqlProjectTimelineStore
-        implements ManagedProjectTimelineStore, StoryboardSceneGraphResolver.Authority {
+        implements ManagedProjectTimelineStore, StoryboardSceneGraphResolver.Authority,
+        StoryboardSceneGraphResolver.CandidateAuthority, StoryboardPlanner.ScenePlanAuthority,
+        StoryboardPlanner.ScenePlanReadAuthority, StoryboardPlanner.ScenePlanReplayReadAuthority {
     private static final String PROJECT_LIST_OPERATION = "media.operation-slice.list-projects";
     private static final int PROJECT_LIST_PAGE_SIZE = 50;
     private static final int PROJECT_LIST_MAX_SNAPSHOT_ROWS = 5_000;
@@ -56,6 +59,37 @@ public final class PostgresqlProjectTimelineStore
     public StoryboardSceneGraphResolver.Result resolve(Actor actor, StoryboardSceneGraphResolver.Request request) {
         ensureOpen();
         return sceneGraphAuthority.resolveSceneGraphs(actor, request);
+    }
+
+    @Override public StoryboardSceneGraphResolver.CandidateResult resolveCandidate(
+            Actor actor, StoryboardSceneGraphResolver.CandidateRequest request) {
+        ensureOpen();
+        return sceneGraphAuthority.resolveCandidate(actor, request);
+    }
+
+    @Override public StoryboardPlanner.SavedPlan append(Actor actor, StoryboardPlanner.ScenePlan plan,
+            String expectedProjectHeadRevisionId, String expectedParentSemanticVersion, String requestId) {
+        ensureOpen();
+        return sceneGraphAuthority.append(actor, plan, expectedProjectHeadRevisionId,
+                expectedParentSemanticVersion, requestId);
+    }
+
+    public StoryboardPlanner.SavedPlan readStoryboardPlan(Actor actor, String projectId,
+            String scenePlanId, String semanticVersion) {
+        ensureOpen();
+        return sceneGraphAuthority.read(actor, projectId, scenePlanId, semanticVersion);
+    }
+
+    @Override public StoryboardPlanner.SavedPlan read(Actor actor, String projectId,
+            String scenePlanId, String semanticVersion) {
+        return readStoryboardPlan(actor, projectId, scenePlanId, semanticVersion);
+    }
+
+    @Override public StoryboardPlanner.SavedPlan findExactReplay(Actor actor, StoryboardPlanner.ScenePlan plan,
+            String expectedProjectHeadRevisionId, String expectedParentSemanticVersion, String requestId) {
+        ensureOpen();
+        return sceneGraphAuthority.findExactReplay(actor, plan, expectedProjectHeadRevisionId,
+                expectedParentSemanticVersion, requestId);
     }
 
     @Override

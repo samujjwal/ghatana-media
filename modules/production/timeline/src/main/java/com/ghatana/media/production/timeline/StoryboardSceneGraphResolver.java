@@ -22,6 +22,61 @@ public final class StoryboardSceneGraphResolver {
         Result resolve(com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor actor, Request request);
     }
 
+    /** Read-only candidate check used before the first immutable ScenePlan append. */
+    public interface CandidateAuthority {
+        CandidateResult resolveCandidate(com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor actor,
+                CandidateRequest request);
+    }
+
+    /** Exact ordered graph versions against one immutable ProjectRevision, before a ScenePlan exists. */
+    public record CandidateRequest(String projectId, String projectRevisionId, List<SceneGraphSelector> sceneRefs) {
+        public CandidateRequest {
+            projectId = opaqueId(projectId, "projectId");
+            projectRevisionId = opaqueId(projectRevisionId, "projectRevisionId");
+            sceneRefs = List.copyOf(Objects.requireNonNull(sceneRefs, "sceneRefs"));
+            if (sceneRefs.isEmpty() || sceneRefs.size() > StoryboardPlanner.MAX_SCENES) {
+                throw new IllegalArgumentException("sceneRefs must contain 1-256 exact versions");
+            }
+            for (SceneGraphSelector ref : sceneRefs) {
+                Objects.requireNonNull(ref, "sceneRef");
+                if (!projectId.equals(ref.projectId())) {
+                    throw new IllegalArgumentException("every sceneRef must match the candidate projectId");
+                }
+            }
+            if (sceneRefs.stream().distinct().count() != sceneRefs.size()) {
+                throw new IllegalArgumentException("sceneRefs must be unique");
+            }
+        }
+    }
+
+    public record CandidateResult(Resolution resolution, Instant observedAt,
+                                  ProjectRevisionRef projectRevisionRef,
+                                  List<SceneGraphSnapshot> sceneGraphs) {
+        public CandidateResult {
+            Objects.requireNonNull(resolution, "resolution");
+            Objects.requireNonNull(observedAt, "observedAt");
+            sceneGraphs = List.copyOf(Objects.requireNonNull(sceneGraphs, "sceneGraphs"));
+            if (resolution == Resolution.RESOLVED_EXACT) {
+                Objects.requireNonNull(projectRevisionRef, "projectRevisionRef");
+                if (sceneGraphs.isEmpty()) throw new IllegalArgumentException("resolved candidate requires all exact graphs");
+            } else if (!sceneGraphs.isEmpty()) {
+                throw new IllegalArgumentException("negative candidate result must not contain partial graphs");
+            }
+        }
+    }
+
+    public static CandidateResult candidate(Instant observedAt, ProjectRevisionRef projectRevisionRef,
+                                            List<SceneGraphSnapshot> sceneGraphs) {
+        return new CandidateResult(Resolution.RESOLVED_EXACT, observedAt, projectRevisionRef, sceneGraphs);
+    }
+
+    public static CandidateResult negativeCandidate(Resolution resolution, Instant observedAt) {
+        if (resolution == Resolution.RESOLVED_EXACT) {
+            throw new IllegalArgumentException("RESOLVED_EXACT requires candidate metadata");
+        }
+        return new CandidateResult(resolution, observedAt, null, List.of());
+    }
+
     /** Request selectors omit tenantId; the implementation must add it from the verified host Actor. */
     public record Request(String projectId, ScenePlanSelector scenePlanRef,
                           ProjectRevisionSelector projectRevisionRef, TimelineSelector timelineRef,
