@@ -168,6 +168,47 @@ describe("Media Studio selected project workspace", () => {
     expect(screen.getByRole("button", { name: "Refresh project head for Second cut" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it("ignores a refresh started on an older head after the host observes a newer revision", async () => {
+    const pendingProject = deferred<{ scope: "DEV_ONLY"; project: DevProject; currentRevision: DevProjectRevision }>();
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(() => pendingProject.promise),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+    };
+    const nextProject: DevProject = { ...project, headRevisionId: "revision-2" };
+    const nextRevision: DevProjectRevision = {
+      ...revision,
+      revisionId: "revision-2",
+      parentRevisionId: revision.revisionId,
+    };
+    const onRevisionObserved = vi.fn();
+    const { rerender } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client)}
+      project={project} revision={revision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head for First cut" }));
+    rerender(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client, nextProject)}
+      project={nextProject} revision={nextRevision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
+    onRevisionObserved.mockClear();
+
+    await act(async () => {
+      pendingProject.resolve({ scope: "DEV_ONLY", project, currentRevision: revision });
+      await pendingProject.promise;
+    });
+
+    expect(client.getRevision).not.toHaveBeenCalled();
+    expect(onRevisionObserved).not.toHaveBeenCalled();
+    expect(screen.getByText("Current head: revision-2")).toBeTruthy();
+    expect(screen.getByTestId("readback-revision-id").textContent).toBe("revision-2");
+    expect(screen.getByRole("button", { name: "Refresh project head for First cut" }).hasAttribute("disabled")).toBe(false);
+  });
+
   it("does not publish a pending refresh after the project workspace unmounts", async () => {
     const pendingProject = deferred<{ scope: "DEV_ONLY"; project: DevProject; currentRevision: DevProjectRevision }>();
     const client: DevProjectTimelineWorkspacePort = {

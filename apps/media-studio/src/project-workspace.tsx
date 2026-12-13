@@ -39,6 +39,16 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [accessDenied, setAccessDenied] = React.useState(false);
   const refreshGeneration = React.useRef(0);
+  const currentHeadRef = React.useRef({
+    projectId: project.projectId,
+    headRevisionId: project.headRevisionId,
+    revisionId: revision.revisionId,
+  });
+  currentHeadRef.current = {
+    projectId: project.projectId,
+    headRevisionId: project.headRevisionId,
+    revisionId: revision.revisionId,
+  };
   const accessTokenProvider = React.useMemo(() => getAccessToken ?? (() => accessToken), [getAccessToken, accessToken]);
   React.useEffect(() => {
     refreshGeneration.current += 1;
@@ -49,7 +59,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
       refreshGeneration.current += 1;
     };
   }, [client, accessToken, tenantId, principalId, project.projectId, project.tenantId,
-    project.workspaceId, project.ownerPrincipalId]);
+    project.workspaceId, project.ownerPrincipalId, project.headRevisionId, revision.revisionId]);
   const outputs = React.useMemo(
     () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch),
     [accessTokenProvider, tenantId, principalId],
@@ -65,7 +75,11 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
   const refreshProjectHead = async (): Promise<void> => {
     if (refreshing) return;
     const generation = ++refreshGeneration.current;
-    const isCurrent = (): boolean => refreshGeneration.current === generation;
+    const requestedHead = currentHeadRef.current;
+    const isCurrent = (): boolean => refreshGeneration.current === generation
+      && currentHeadRef.current.projectId === requestedHead.projectId
+      && currentHeadRef.current.headRevisionId === requestedHead.headRevisionId
+      && currentHeadRef.current.revisionId === requestedHead.revisionId;
     setRefreshing(true);
     setRefreshMessage("Refreshing the current project head…");
     try {
