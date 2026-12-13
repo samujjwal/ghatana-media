@@ -204,6 +204,7 @@ function observe(page) {
       try { tokenResponse = await response.json(); } catch { tokenResponse = null; }
       if (tokenResponse && typeof tokenResponse.access_token === "string") {
         seen.oidcTokenEvents.push({
+          sequence: seen.oidcTokenEvents.length + 1,
           grantType,
           accessTokenDigest: createHash("sha256").update(tokenResponse.access_token).digest("hex"),
           refreshTokenSentDigest: grantType === "refresh_token"
@@ -264,12 +265,24 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, label, b
     && event.accessTokenDigest === request.authorizationTokenDigest,
   `${label} real refresh-token grant for the post-expiry Media read`);
   assert.notEqual(renewed.accessTokenDigest, baseline.accessTokenDigest);
-  assert.ok(renewed.refreshTokenSentDigest, `${label}: refresh grant must use a refresh token`);
-  assert.equal(renewed.refreshTokenSentDigest, baseline.refreshTokenReturnedDigest,
-    `${label}: refresh grant must use the latest Keycloak-issued refresh token`);
-  assert.ok(renewed.refreshTokenReturnedDigest, `${label}: Keycloak must return the rotated refresh token`);
-  assert.notEqual(renewed.refreshTokenReturnedDigest, renewed.refreshTokenSentDigest,
-    `${label}: Keycloak TEST realm must rotate refresh tokens`);
+  let latestRefreshTokenDigest = baseline.refreshTokenReturnedDigest;
+  let refreshGrantCount = 0;
+  let targetGrant;
+  for (const event of seen.oidcTokenEvents
+    .filter((item) => item.sequence > baseline.sequence && item.grantType === "refresh_token")
+    .sort((left, right) => left.sequence - right.sequence)) {
+    assert.equal(event.refreshTokenSentDigest, latestRefreshTokenDigest,
+      `${label}: each refresh grant must use the latest Keycloak-issued refresh token`);
+    assert.ok(event.refreshTokenReturnedDigest, `${label}: Keycloak must return a refresh token`);
+    assert.notEqual(event.refreshTokenReturnedDigest, event.refreshTokenSentDigest,
+      `${label}: Keycloak TEST realm must rotate refresh tokens`);
+    latestRefreshTokenDigest = event.refreshTokenReturnedDigest;
+    refreshGrantCount += 1;
+    if (event.sequence === renewed.sequence) targetGrant = event;
+  }
+  assert.ok(refreshGrantCount > 0, `${label}: at least one real refresh-token grant must follow the baseline`);
+  assert.equal(targetGrant?.accessTokenDigest, request.authorizationTokenDigest,
+    `${label}: the post-expiry Media request must use the access token from the observed refresh chain`);
 
   return {
     label,
@@ -278,7 +291,8 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, label, b
     mediaReadStatus: listResponse.status(),
     baselineAccessTokenDigest: baseline.accessTokenDigest,
     renewedAccessTokenDigest: renewed.accessTokenDigest,
-    refreshTokenRotationObserved: true,
+    refreshTokenRotationObserved: refreshGrantCount > 0,
+    refreshGrantCount,
   };
 }
 
