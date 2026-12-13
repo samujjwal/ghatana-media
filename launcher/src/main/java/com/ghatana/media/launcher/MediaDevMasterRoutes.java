@@ -89,6 +89,11 @@ final class MediaDevMasterRoutes {
             out.error(exchange, 503, "MASTER_OUTCOME_UNKNOWN",
                     "The encode process did not finish; its outcome is UNKNOWN and nothing was registered. "
                             + "Retry the same requestId", Map.of("outcome", "UNKNOWN"));
+        } catch (MediaDevRequestLedger.OutcomeUnknownException failure) {
+            out.error(exchange, 503, "MASTER_OUTCOME_UNKNOWN",
+                    "Master outputs may have been published, but exact rights finalization is unresolved. "
+                            + "The outcome is UNKNOWN and the request remains IN_PROGRESS; retry the same requestId to reconcile",
+                    Map.of("outcome", "UNKNOWN", "requestState", "IN_PROGRESS"));
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevMasterRuntime.MasterRequestReusedException failure) {

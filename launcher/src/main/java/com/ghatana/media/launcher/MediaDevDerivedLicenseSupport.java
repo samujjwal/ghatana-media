@@ -148,7 +148,8 @@ final class MediaDevDerivedLicenseSupport {
                     throw failure(503, "DERIVED_LICENSE_PARENT_UNAVAILABLE");
                 }
                 selectedRecords.put(id, record);
-                if (record.attestation().origin() == AttestationOrigin.VERIFIED_LICENSE) {
+                if (record.attestation().origin() == AttestationOrigin.VERIFIED_LICENSE
+                        || record.attestation().origin() == AttestationOrigin.DERIVED_LICENSE) {
                     catalogLicenseEvidence = true;
                 }
             }
@@ -179,26 +180,38 @@ final class MediaDevDerivedLicenseSupport {
                     throw failure(503, "DERIVED_LICENSE_FINALIZATION_UNKNOWN");
                 }
                 var attestation = record.attestation();
-                if (attestation.origin() != AttestationOrigin.VERIFIED_LICENSE) continue;
+                if (attestation.origin() != AttestationOrigin.VERIFIED_LICENSE
+                        && attestation.origin() != AttestationOrigin.DERIVED_LICENSE) continue;
                 if (!attestation.tenantId().equals(source.tenantId())
                         || !attestation.artifactId().equals(source.artifactId())
                         || !attestation.artifactVersion().equals(source.versionId())
                         || !attestation.contentSha256().equals(source.sha256())
                         || attestation.statementKind() != StatementKind.MEDIA_RIGHTS
                         || !attestation.scopes().equals(Set.of(Scope.PROCESSING))
-                        || attestation.verifiedLicenseProvenance() == null
                         || attestation.expiresAt() == null
                         || !attestation.expiresAt().isAfter(now)
                         || record.revocation() != null
                         || !record.admits(Scope.PROCESSING, now)) {
                     throw failure(409, "DERIVED_LICENSE_PARENT_NOT_CURRENT");
                 }
-                if (!attestation.verifiedLicenseProvenance().allowedProcessingPurposes().contains(operation)) {
-                    throw failure(409, "DERIVED_LICENSE_PURPOSE_NOT_ALLOWED");
+                if (attestation.origin() == AttestationOrigin.VERIFIED_LICENSE) {
+                    var license = attestation.verifiedLicenseProvenance();
+                    if (license == null || !license.preparedArtifactSha256().equals(source.sha256())
+                            || !license.allowedProcessingPurposes().contains(operation)) {
+                        throw failure(409, "DERIVED_LICENSE_PURPOSE_NOT_ALLOWED");
+                    }
+                    sourceParents.add(new DerivedLicenseParent(attestation.attestationId(), attestation.artifactId(),
+                            attestation.artifactVersion(), attestation.contentSha256(), attestation.expiresAt(), license));
+                } else {
+                    DerivedLicenseProvenance derived = attestation.derivedLicenseProvenance();
+                    if (derived == null || !derived.outputSha256().equals(source.sha256())
+                            || !derived.allowedProcessingPurposes().contains(operation)) {
+                        throw failure(409, "DERIVED_LICENSE_PURPOSE_NOT_ALLOWED");
+                    }
+                    sourceParents.add(DerivedLicenseParent.derivedLicense(attestation.attestationId(),
+                            attestation.artifactId(), attestation.artifactVersion(), attestation.contentSha256(),
+                            attestation.expiresAt(), derived));
                 }
-                sourceParents.add(new DerivedLicenseParent(attestation.attestationId(), attestation.artifactId(),
-                        attestation.artifactVersion(), attestation.contentSha256(), attestation.expiresAt(),
-                        attestation.verifiedLicenseProvenance()));
             }
             if (sourceParents.isEmpty()) {
                 // A license-derived output cannot silently omit a content-contributing input with another rights basis.
@@ -206,7 +219,7 @@ final class MediaDevDerivedLicenseSupport {
             }
             parents.addAll(sourceParents);
         }
-        if (parents.isEmpty()) return Result.notApplicable("NO_DIRECT_VERIFIED_LICENSE_PARENT");
+        if (parents.isEmpty()) return Result.notApplicable("NO_VERIFIED_LICENSE_PARENT");
 
         final MediaDevProjectRenderRuntime.RegistrationAuthority membership;
         try {
@@ -250,10 +263,10 @@ final class MediaDevDerivedLicenseSupport {
         TreeSet<String> attributions = new TreeSet<>();
         Instant expiresAt = exactOutput.expiresAt();
         for (DerivedLicenseParent parent : parents) {
-            if (purposes == null) purposes = new TreeSet<>(parent.licenseProvenance().allowedProcessingPurposes());
-            else purposes.retainAll(parent.licenseProvenance().allowedProcessingPurposes());
+            if (purposes == null) purposes = new TreeSet<>(parent.allowedProcessingPurposes());
+            else purposes.retainAll(parent.allowedProcessingPurposes());
             if (parent.parentExpiresAt().isBefore(expiresAt)) expiresAt = parent.parentExpiresAt();
-            String attribution = parent.licenseProvenance().requiredAttribution();
+            String attribution = parent.requiredAttribution();
             if (!attribution.isBlank() && !attribution.equals("Attribution not required")) attributions.add(attribution);
         }
         if (purposes == null || purposes.isEmpty() || !purposes.contains(operation)) {

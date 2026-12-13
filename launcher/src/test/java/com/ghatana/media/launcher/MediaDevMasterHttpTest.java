@@ -43,6 +43,8 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -181,6 +183,38 @@ class MediaDevMasterHttpTest {
             verify(allowedRuntime, org.mockito.Mockito.times(3)).devAdmission();
         } finally {
             metrics.close();
+        }
+    }
+
+    @Test
+    void unresolvedPublishedMasterOutcomeReturnsRetryableInProgressResponse() throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaDevMasterRuntime masters = mock(MediaDevMasterRuntime.class);
+        HttpServer server = server(runtime, masters);
+        try {
+            MediaArtifact stem = upload(runtime, "unknown-master-outcome.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(
+                            48_000, 1, tonePcm(48_000, 220, 72_000))));
+            when(masters.master(any(), eq(TENANT), eq(OWNER), any()))
+                    .thenThrow(new MediaDevRequestLedger.OutcomeUnknownException(
+                            "master outputs were published but exact derived-rights finalization is unresolved"));
+
+            HttpResponse<String> response = send(base(server), "POST", MASTERS,
+                    masterBody("master-outcome-unknown", List.of(
+                            placementOf(stem, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0), OWNER, PERMISSIONS);
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            Map<String, Object> error = object(read(response.body()).get("error"));
+            assertThat(error).containsEntry("code", "MASTER_OUTCOME_UNKNOWN")
+                    .containsEntry("retryable", true);
+            assertThat(error.get("message").toString())
+                    .contains("UNKNOWN", "IN_PROGRESS", "retry the same requestId");
+            assertThat(object(error.get("details"))).containsEntry("outcome", "UNKNOWN")
+                    .containsEntry("requestState", "IN_PROGRESS");
+            verify(masters).master(any(), eq(TENANT), eq(OWNER), any());
+        } finally {
+            server.stop(0);
+            runtime.close();
         }
     }
 
@@ -1294,6 +1328,19 @@ class MediaDevMasterHttpTest {
                 registrar, MediaDevRequestLedger.inMemory());
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevMasters(masters);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
+                java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
+        return server;
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevMasterRuntime masters) throws Exception {
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        ownerWorkspaceId = projects.workspaceId(TENANT, OWNER);
+        HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
+        server.removeContext("/");
+        MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevMasters(masters);
+        server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of(
+                "MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
         return server;

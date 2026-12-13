@@ -11,6 +11,8 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -84,6 +86,7 @@ final class MediaDevMasterRuntime {
     // (Map.of iteration order is randomized per JVM; a restart must not change a request fingerprint or a stored report).
     private static final ObjectMapper JSON = JsonMapper.builder()
             .enable(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
+    private static final Logger log = LoggerFactory.getLogger(MediaDevMasterRuntime.class);
     private static final List<String> LINEAGE_KEYS = List.of("stemSchema", "masterSchema", "scope", "kind", "generatorSpec",
             "generatorSpecSha256", "generator", "format", "specSha256", "stems", "sources", "parent", "siblings", "target",
             "measurement", "rightsDecision", "engine", "claims", "sourceClockId",
@@ -721,7 +724,14 @@ final class MediaDevMasterRuntime {
                     derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
                     derivedRightsRegistrar, output, inputs,
                     LANE_MASTER, profile, "media-master-dsp+ffmpeg", engineVersion, parameters, deadline);
+        } catch (MediaDevDerivedLicenseSupport.RegistrationFailure refused) {
+            log.warn("DEV master derived-rights finalization unresolved code={} exceptionClass={}",
+                    refused.code(), refused.getClass().getName());
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "master outputs were published but exact derived-rights finalization is unresolved");
         } catch (RuntimeException refused) {
+            log.warn("DEV master derived-rights finalization unresolved code={} exceptionClass={}",
+                    "UNCLASSIFIED", refused.getClass().getName());
             throw new MediaDevRequestLedger.OutcomeUnknownException(
                     "master outputs were published but exact derived-rights finalization is unresolved");
         }

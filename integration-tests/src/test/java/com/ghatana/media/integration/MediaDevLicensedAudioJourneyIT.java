@@ -341,8 +341,83 @@ class MediaDevLicensedAudioJourneyIT {
                 j17.flacSha256(), j17.sources(), MASTER_PURPOSE, "master.mix");
         assertDerivedLicenseRights(port, tenant, ownerToken, j17.reportArtifactId(), j17.reportVersionId(),
                 j17.reportSha256(), j17.sources(), MASTER_PURPOSE, "master.mix");
+
+        // Exercise the shared mastering rights adapter with a prior derived output as its exact input. This
+        // proves it carries the existing DERIVED_LICENSE node forward; the authority revalidates its complete
+        // source-license ancestry, operation scope, currentness and revocation state before the new grant.
+        List<Map<String, Object>> chainedStems = new ArrayList<>();
+        double[] chainGainsDb = {-12.0, -10.0, -14.0, -8.0};
+        for (int index = 0; index < 4; index++) {
+            chainedStems.add(Map.of("artifactId", j17.wavArtifactId(), "artifactVersionId", j17.wavVersionId(),
+                    "gainDb", chainGainsDb[index], "pan", (index - 1.5) / 2.0, "startFrame", 0,
+                    "fadeInFrames", 0, "fadeOutFrames", 0));
+        }
+        Map<String, Object> chainedRequest = new LinkedHashMap<>();
+        chainedRequest.put("requestId", "j17-licensed-derived-chain-" + j17.masterId());
+        chainedRequest.put("stems", chainedStems);
+        chainedRequest.put("durationFrames", 192_000);
+        // Keep the prescribed J17 profile. Unequal gains and pans change the stereo mix even though every
+        // placement references the same exact derived parent, avoiding byte-identical output deduplication.
+        chainedRequest.put("target", Map.of("integratedLufs", -16.0, "truePeakDbtp", -1.0));
+        JsonNode chained = post(port, tenant, ownerToken, MASTERS, chainedRequest, 201);
+        assertThat(chained.path("wav").path("sha256").asString())
+                .as("the second mastering target produces distinct bytes for a new immutable output")
+                .isNotEqualTo(j17.wavSha256());
+        assertDerivedOfDerivedMasterOutput(port, tenant, ownerToken, chained.path("wav"),
+                j17.wavArtifactId(), j17.wavVersionId(), j17.wavSha256());
+        assertDerivedOfDerivedMasterOutput(port, tenant, ownerToken, chained.path("flac"),
+                j17.wavArtifactId(), j17.wavVersionId(), j17.wavSha256());
+        assertDerivedOfDerivedMasterOutput(port, tenant, ownerToken, chained.path("reportArtifact"),
+                j17.wavArtifactId(), j17.wavVersionId(), j17.wavSha256());
+        long artifactsBeforeChainedReplay = artifactCount(POSTGRES, tenant, principal);
+        JsonNode chainedReplay = post(port, tenant, ownerToken, MASTERS, chainedRequest, 200);
+        assertThat(chainedReplay.path("masterId").asString()).isEqualTo(chained.path("masterId").asString());
+        assertThat(artifactCount(POSTGRES, tenant, principal))
+                .as("replaying a chained license-derived master creates no duplicate outputs")
+                .isEqualTo(artifactsBeforeChainedReplay);
         System.out.printf("J17-LICENSED master=%s LUFS report=%.2f/independent verified; truePeak report=%.2f dBTP%n",
                 j17.masterId(), j17.reportLufs(), j17.reportTruePeak());
+    }
+
+    private static void assertDerivedOfDerivedMasterOutput(int port, String tenant, String ownerToken,
+            JsonNode output, String parentArtifactId, String parentVersionId, String parentSha256) throws Exception {
+        String outputId = output.path("artifactId").asString();
+        String outputVersion = output.path("artifactVersionId").asString();
+        String outputSha256 = output.path("sha256").asString();
+        JsonNode parentRights = rightsList(port, tenant, ownerToken, parentArtifactId, parentVersionId);
+        assertThat(parentRights.path("attestations")).hasSize(1);
+        JsonNode parentAttestation = parentRights.path("attestations").get(0);
+        assertThat(parentAttestation.path("origin").asString()).isEqualTo("DERIVED_LICENSE");
+        assertThat(parentAttestation.path("contentSha256").asString()).isEqualTo(parentSha256);
+
+        JsonNode outputRights = rightsList(port, tenant, ownerToken, outputId, outputVersion);
+        assertThat(outputRights.path("attestations")).hasSize(1);
+        JsonNode outputAttestation = outputRights.path("attestations").get(0);
+        assertThat(outputAttestation.path("origin").asString()).isEqualTo("DERIVED_LICENSE");
+        assertThat(outputAttestation.path("contentSha256").asString()).isEqualTo(outputSha256);
+        assertThat(outputAttestation.path("licenseProvenance").isNull()).isTrue();
+        JsonNode provenance = outputAttestation.path("derivedLicenseProvenance");
+        assertThat(provenance.path("parents")).hasSize(1);
+        JsonNode exactParent = provenance.path("parents").get(0);
+        assertThat(exactParent.path("attestationId").asString())
+                .isEqualTo(parentAttestation.path("attestationId").asString());
+        assertThat(exactParent.path("origin").asString()).isEqualTo("DERIVED_LICENSE");
+        assertThat(exactParent.path("artifactId").asString()).isEqualTo(parentArtifactId);
+        assertThat(exactParent.path("artifactVersionId").asString()).isEqualTo(parentVersionId);
+        assertThat(exactParent.path("contentSha256").asString()).isEqualTo(parentSha256);
+        assertThat(exactParent.path("parentProvenanceSha256").asString())
+                .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("bindingSha256").asString());
+        assertThat(exactParent.path("licenseProvenance").isNull()).isTrue();
+        assertThat(exactParent.path("requiredAttribution"))
+                .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("requiredAttribution"));
+        assertThat(exactParent.path("allowedProcessingPurposes"))
+                .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("allowedProcessingPurposes"));
+        assertThat(provenance.path("requiredAttribution"))
+                .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("requiredAttribution"));
+        assertThat(provenance.path("allowedProcessingPurposes"))
+                .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("allowedProcessingPurposes"));
+        assertThat(outputRights.path("processingAdmissionByPurpose").path(MASTER_PURPOSE)
+                .path("verdict").asString()).isEqualTo("ADMITTED");
     }
 
     private static void assertDerivedLicenseRights(int port, String tenant, String ownerToken,

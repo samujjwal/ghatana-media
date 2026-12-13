@@ -367,7 +367,11 @@ final class MediaDevRightsRoutes {
             row.put("artifactVersionId", parent.artifactVersion());
             row.put("contentSha256", parent.contentSha256());
             row.put("artifactVersionRef", parent.artifactVersionRef());
+            row.put("origin", parent.origin().name());
             row.put("parentExpiresAt", parent.parentExpiresAt().toString());
+            row.put("parentProvenanceSha256", parent.parentProvenanceSha256());
+            row.put("requiredAttribution", parent.requiredAttribution());
+            row.put("allowedProcessingPurposes", parent.allowedProcessingPurposes().stream().sorted().toList());
             row.put("licenseProvenance", licenseProvenance(parent.licenseProvenance()));
             return row;
         }).toList());
@@ -378,6 +382,7 @@ final class MediaDevRightsRoutes {
         out.put("parametersJson", provenance.parametersJson());
         out.put("provenanceRef", provenance.provenanceRef());
         out.put("provenanceSha256", provenance.provenanceSha256());
+        out.put("bindingSha256", provenance.bindingSha256());
         out.put("requiredAttribution", provenance.requiredAttribution());
         out.put("allowedProcessingPurposes", provenance.allowedProcessingPurposes().stream().sorted().toList());
         return out;
