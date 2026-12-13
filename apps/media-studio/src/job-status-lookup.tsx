@@ -68,7 +68,16 @@ export function JobStatusLookup({ initialJobId = null, readClient, tenantId, pri
   }, [readClient, tenantId, principalId]);
 
   React.useEffect(() => {
-    if (!initialJobId || !OPAQUE_JOB_ID.test(initialJobId)) return;
+    operationEpoch.current += 1;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    cancellationAttempt.current = null;
+    setCancellation({ state: "idle" });
+    if (!initialJobId || !OPAQUE_JOB_ID.test(initialJobId)) {
+      setJobIdDraft("");
+      setSelectedJobId(null);
+      return;
+    }
     setJobIdDraft(initialJobId);
     setSelectedJobId(initialJobId);
   }, [initialJobId]);

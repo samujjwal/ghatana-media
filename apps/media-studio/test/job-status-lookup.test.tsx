@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaActionPort, MediaContextPort, MediaDataPort } from "@audio-video/ui/ports";
 import { createVerifiedStudioCanonicalClient } from "../src/verified-canonical-client";
@@ -104,6 +104,40 @@ describe("Media Studio canonical job lookup", () => {
     expect(unknownStatus.getAttribute("aria-atomic")).toBe("true");
     expect(unknownStatus.getAttribute("data-state")).toBe("unknown");
     expect(screen.queryByText("request-7")).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts cancellation preparation and ignores its late read when the selected job changes", async () => {
+    let requestSignal: AbortSignal | null | undefined;
+    let resolveRead!: (response: Response) => void;
+    const pendingRead = new Promise<Response>((resolve) => { resolveRead = resolve; });
+    const fetchImpl = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      requestSignal = init?.signal;
+      return pendingRead;
+    });
+    const readClient = createVerifiedStudioCanonicalClient("https://media.test", "verified-bearer", {
+      tenantId: "tenant-a", principalId: "principal-a",
+    }, fetchImpl);
+    const props = { readClient, tenantId: "tenant-a", principalId: "principal-a", data, context, actionPort };
+    const view = render(<JobStatusLookup {...props} initialJobId="job-7" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Prepare cancellation request" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    expect(requestSignal?.aborted).toBe(false);
+
+    view.rerender(<JobStatusLookup {...props} initialJobId="job-8" />);
+    expect((screen.getByLabelText("Exact Media job ID") as HTMLInputElement).value).toBe("job-8");
+    expect(requestSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveRead(new Response(JSON.stringify(processingJob({ jobId: "job-7", status: "RUNNING" })), {
+        status: 200, headers: { "content-type": "application/json" },
+      }));
+      await pendingRead;
+    });
+
+    expect(screen.queryByText(/Owner status RUNNING .* was observed for job job-7/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm cancellation request" })).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { DevProjectOutputsPanel } from "./DevProjectOutputsPanel";
@@ -445,6 +445,48 @@ describe("DevProjectOutputsPanel review", () => {
     const next = { ...revision, revisionId: "rev-6", parentRevisionId: "rev-5" };
     view.rerender(React.createElement(DevProjectOutputsPanel, { outputs: port as unknown as DevProjectOutputsPort, project: { ...project, headRevisionId: "rev-6" }, revision: next, timelineId: "main", clipCount: 1, locked: false, newRequestId: nextId }));
     await waitFor(() => expect(screen.getByText(/STALE · the reviewed version has changed/u)).toBeTruthy());
+  });
+
+  it("disables a project-revision decision immediately while currentness is being re-read after a head change", async () => {
+    const port = fakePort();
+    const view = render(React.createElement(DevProjectOutputsPanel, {
+      outputs: port as unknown as DevProjectOutputsPort, project, revision, timelineId: "main", clipCount: 1,
+      locked: false, newRequestId: nextId,
+    }));
+    click("Open review case");
+    await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u })).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Review the current version" } });
+    fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
+    fireEvent.click(screen.getByLabelText(/I confirm this records a DEV_ONLY ACCEPT decision/u));
+    const decision = screen.getByRole("button", { name: "Record DEV_ONLY decision" }) as HTMLButtonElement;
+    expect(decision.disabled).toBe(false);
+
+    let resolveReview!: (response: DevHostResponse) => void;
+    const pendingReview = new Promise<DevHostResponse>((resolve) => { resolveReview = resolve; });
+    port.getReview.mockImplementation(() => pendingReview);
+    const nextProject = { ...project, headRevisionId: "rev-6" };
+    const nextRevision = { ...revision, revisionId: "rev-6", parentRevisionId: revision.revisionId };
+    view.rerender(React.createElement(DevProjectOutputsPanel, {
+      outputs: port as unknown as DevProjectOutputsPort, project: nextProject, revision: nextRevision,
+      timelineId: "main", clipCount: 1, locked: false, newRequestId: nextId,
+    }));
+
+    expect(port.getReview).toHaveBeenCalledWith("devreview.1");
+    expect(decision.disabled).toBe(true);
+    expect((screen.getByLabelText("Decision") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Scope") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Reason") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText(/I confirm this records a DEV_ONLY ACCEPT decision/u) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/This case is for a different project revision/u)).toBeTruthy();
+    fireEvent.click(decision);
+    expect(port.recordReviewDecision).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveReview({ status: 200, body: reviewBody({ currentness: "STALE" }) });
+      await pendingReview;
+    });
+    expect(screen.getByText(/STALE · the reviewed version has changed/u)).toBeTruthy();
+    expect(decision.disabled).toBe(true);
   });
 
   it.each([

@@ -38,6 +38,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [accessDenied, setAccessDenied] = React.useState(false);
+  // A parent refresh that advances the exact head must reset the timeline's revision-local view/history.
+  const [timelineHeadRefreshVersion, setTimelineHeadRefreshVersion] = React.useState(0);
   const refreshGeneration = React.useRef(0);
   const currentHeadRef = React.useRef({
     projectId: project.projectId,
@@ -101,6 +103,10 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         || exact.revision.revisionId !== observed.project.headRevisionId) {
         throw new Error("The exact current project revision could not be confirmed.");
       }
+      if (project.headRevisionId !== exact.revision.revisionId
+        || revision.revisionId !== exact.revision.revisionId) {
+        setTimelineHeadRefreshVersion((version) => version + 1);
+      }
       onRevisionObserved(observed.project, exact.revision);
       setRefreshMessage(`Current project head refreshed at revision ${exact.revision.revisionId}.`);
     } catch (error) {
@@ -132,7 +138,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         <p>Current head: {project.headRevisionId}</p>
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
         {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
-        <DevProjectTimelineWorkspaceScreen client={client} outputs={outputs} project={project} revision={revision}
+        <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
       </>}
   </section>;

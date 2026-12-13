@@ -93,11 +93,22 @@ describe("Media Studio selected project workspace", () => {
       editTimeline: vi.fn(),
       restoreRevision: vi.fn(),
     };
-    const onRevisionObserved = vi.fn();
+    const HostBoundWorkspace = (): React.ReactElement => {
+      const [currentProject, setCurrentProject] = React.useState(project);
+      const [currentRevision, setCurrentRevision] = React.useState(revision);
+      const onRevisionObserved = (observedProject: DevProject, observedRevision: DevProjectRevision): void => {
+        recordObserved(observedProject, observedRevision);
+        setCurrentProject(observedProject);
+        setCurrentRevision(observedRevision);
+      };
+      return <MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+        projectReadbackBinding={bindProjectReadback(client, currentProject)}
+        project={currentProject} revision={currentRevision}
+        onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />;
+    };
+    const recordObserved = vi.fn();
 
-    render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
-      projectReadbackBinding={bindProjectReadback(client)}
-      project={project} revision={revision} onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
+    render(<HostBoundWorkspace />);
 
     const workspace = screen.getByRole("region", { name: "Selected project workspace" });
     const refresh = within(workspace).getByRole("button", { name: "Refresh project head for First cut" });
@@ -107,10 +118,13 @@ describe("Media Studio selected project workspace", () => {
     expect(document.activeElement).toBe(refresh);
     fireEvent.click(refresh);
 
-    await waitFor(() => expect(onRevisionObserved).toHaveBeenCalledWith(nextProject, nextRevision));
+    await waitFor(() => expect(recordObserved).toHaveBeenCalledWith(nextProject, nextRevision));
     expect(client.getProject).toHaveBeenCalledWith(project.projectId);
     expect(client.getRevision).toHaveBeenCalledWith(project.projectId, nextRevision.revisionId);
-    expect(within(workspace).getByText("Current project head refreshed at revision revision-2.", { exact: true })
+    expect(screen.getByText("Current head: revision-2")).toBeTruthy();
+    expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-2");
+    expect(screen.getByLabelText("Displayed project revision").textContent).toBe("revision-2");
+    expect(screen.getByText("Current project head refreshed at revision revision-2.", { exact: true })
       .closest('[role="status"]')).not.toBeNull();
   });
 

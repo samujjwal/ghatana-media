@@ -195,11 +195,16 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
   const allowedScopes = gate?.allowed ? gate.scopes : [];
   const effectiveScope: DevReviewScope | "" = scope !== "" && allowedScopes.includes(scope) ? scope : "";
   const stale = review?.currentness === "STALE";
-  const decisionsOff = !gate?.allowed || stale;
+  const subjectIsNotCurrentHead = review?.subjectKind === "PROJECT_REVISION"
+    && projectId !== null
+    && headKey !== null
+    && review.subjectReference !== `project_revision:${projectId}@${headKey}`;
+  const decisionsOff = !gate?.allowed || stale || subjectIsNotCurrentHead;
 
   const submitDecision = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!review || busy || !confirmed || reason.trim() === "" || review.currentness !== "CURRENT" || !gate?.allowed || effectiveScope === "") return;
+    if (!review || busy || !confirmed || reason.trim() === "" || review.currentness !== "CURRENT"
+      || subjectIsNotCurrentHead || !gate?.allowed || effectiveScope === "") return;
     const attempt = attemptFor(decisionAttempt, `${review.reviewCaseId}|${review.caseRevision}|${decision}|${effectiveScope}|${reason}`);
     setPending("decision"); setReviewOutcome(null);
     setReviewMessage(`Recording DEV_ONLY ${decision} decision (${effectiveScope})…`);
@@ -405,6 +410,9 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
           I confirm this records a DEV_ONLY {decision} decision on this exact version only. It is not human approval.</label>
         {gate && !gate.allowed && <p role="note" data-decision-gate={gate.reason}>{gate.text}</p>}
         {stale && <p role="note">Decisions are disabled because this case is STALE. Open a review case on the new exact version.</p>}
+        {subjectIsNotCurrentHead && !stale && <p role="note" data-decision-gate="HEAD_MISMATCH">
+          This case is for a different project revision. Decisions are disabled; open a review case on the current exact version.
+        </p>}
         <button type="submit" disabled={busy || decisionsOff || !confirmed || reason.trim() === "" || effectiveScope === "" || review.currentness !== "CURRENT"}>Record DEV_ONLY decision</button>
       </form>
     </article>}
