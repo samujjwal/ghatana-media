@@ -9,12 +9,12 @@ import type { DevErasurePort, DevErasureHostResponse } from "@audio-video/ui/scr
  */
 export function createDevErasureClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly fetch?: typeof fetch;
 }): DevErasurePort {
   const fetcher = options.fetch ?? fetch;
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<DevErasureHostResponse> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevErasureHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

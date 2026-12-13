@@ -31,6 +31,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.State;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 
 import java.math.BigInteger;
@@ -433,7 +434,8 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 .anyMatch(shot -> shot.kind() == Kind.ANIMATION);
         if (needsAnchor) {
             try {
-                support.requireProcessing(tenantId, principalId, version.artifact());
+                support.requireProcessing(tenantId, principalId, version.artifact(),
+                        MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
             } catch (SpeechRefusedException refused) {
                 anchor = new Blocker(rightsCode("AUTHORED_RIGHTS", refused), "$", null, null,
                         "the authored animation content needs a current ADMITTED PROCESSING rights statement for this exact "
@@ -664,7 +666,8 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     private void rights(String tenantId, String principalId, MediaArtifact artifact, String prefix, String path,
                         String sceneId, String shotId, List<Blocker> into) {
         try {
-            support.requireProcessing(tenantId, principalId, artifact);
+            support.requireProcessing(tenantId, principalId, artifact,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
         } catch (SpeechRefusedException refused) {
             into.add(new Blocker(rightsCode(prefix, refused), path, sceneId, shotId,
                     "source rights and consent do not admit PROCESSING of this exact version",

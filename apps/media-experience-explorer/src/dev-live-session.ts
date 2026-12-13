@@ -29,7 +29,7 @@ const field = (selector: string): HTMLElement => {
   return node;
 };
 
-let connection: { accessToken: () => string; controller: AbortController; maxSessionFrames: number | null } | null = null;
+let connection: { accessToken: () => string | Promise<string>; controller: AbortController; maxSessionFrames: number | null } | null = null;
 let oidcSession: OidcSession | null = null;
 const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
@@ -68,7 +68,9 @@ class HostFailure extends Error {
 async function call(method: "GET" | "POST", path: string, body?: BodyInit, contentType?: string, extra?: Record<string, string>): Promise<{ status: number; json: any }> {
   const owner = connection;
   if (!owner) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Sign in with the configured identity provider first." });
-  const headers: Record<string, string> = { Authorization: `Bearer ${owner.accessToken()}`, Accept: "application/json", ...extra };
+  const token = await owner.accessToken();
+  if (!token) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "The signed-in identity is no longer active." });
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json", ...extra };
   if (contentType) headers["Content-Type"] = contentType;
   const response = await fetch(`${origin}${path}`, {
     method, headers, body, credentials: "omit", redirect: "error", cache: "no-store", signal: owner.controller.signal,

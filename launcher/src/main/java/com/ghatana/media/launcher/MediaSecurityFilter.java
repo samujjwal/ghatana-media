@@ -297,21 +297,31 @@ public final class MediaSecurityFilter implements HttpHandler {
                 ? bearer : null;
     }
 
+    /** The OIDC client identity from signature-verified claims; never inferred from a request header. */
+    static String verifiedOidcAuthorizedParty(HttpExchange exchange) {
+        VerifiedOidcBearer bearer = verifiedOidcBearer(exchange);
+        return bearer == null ? null : bearer.authorizedParty();
+    }
+
     static final class VerifiedOidcBearer {
         private final String token;
         private final VerifiedIdentity identity;
         private final Long identityEpoch;
+        private final String authorizedParty;
 
-        private VerifiedOidcBearer(String token, VerifiedIdentity identity, Long identityEpoch) {
+        private VerifiedOidcBearer(String token, VerifiedIdentity identity, Long identityEpoch,
+                                   String authorizedParty) {
             this.token = java.util.Objects.requireNonNull(token, "token");
             this.identity = java.util.Objects.requireNonNull(identity, "identity");
             this.identityEpoch = identityEpoch;
+            this.authorizedParty = authorizedParty;
             if (!identity.idpVerified()) throw new IllegalArgumentException("OIDC identity required");
         }
 
         String token() { return token; }
         VerifiedIdentity identity() { return identity; }
         Long identityEpoch() { return identityEpoch; }
+        String authorizedParty() { return authorizedParty; }
 
         @Override public String toString() { return "VerifiedOidcBearer[token=redacted, identity=" + identity + "]"; }
     }
@@ -369,7 +379,8 @@ public final class MediaSecurityFilter implements HttpHandler {
             exchange.setAttribute(DEV_ONLY_AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
             exchange.setAttribute(DEV_ONLY_PERMISSIONS_ATTRIBUTE, Set.of(
                     "media:artifact:create", "media:artifact:write", "media:artifact:read",
-                    "media:job:read", "media:job:cancel", "media:job:reconcile").stream()
+                    "media:job:read", "media:job:cancel", "media:job:reconcile",
+                    MediaDevVerifiedLicenseCatalog.REGISTRATION_PERMISSION).stream()
                     .filter(result.permissions()::contains)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet()));
         }
@@ -378,7 +389,7 @@ public final class MediaSecurityFilter implements HttpHandler {
         exchange.setAttribute(AUTHENTICATED_PRINCIPAL_ATTRIBUTE, identity.toAuthenticatedPrincipal());
         exchange.setAttribute(VERIFIED_IDENTITY_ATTRIBUTE, identity);
         exchange.setAttribute(VERIFIED_OIDC_BEARER_ATTRIBUTE,
-                new VerifiedOidcBearer(token, identity, result.identityEpoch()));
+                new VerifiedOidcBearer(token, identity, result.identityEpoch(), result.authorizedParty()));
         exchange.getRequestHeaders().remove(SecurityFilterSupport.HEADER_AUTHORIZATION);
         // Admission is complete; the shared-secret support filter must not re-verify an identity-provider token.
         delegate.handle(exchange);

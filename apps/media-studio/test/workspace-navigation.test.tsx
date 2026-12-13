@@ -10,6 +10,11 @@ describe("Media Studio workspace navigation", () => {
   it("links to the authenticated workspaces with native keyboard-operable anchors", () => {
     render(<MediaStudioWorkspaceNavigation artifactVersionAvailable={false} />);
 
+    const skipLink = screen.getByRole("link", { name: "Skip to workspace content" });
+    expect(skipLink.getAttribute("href")).toBe("#studio-projects");
+    expect(skipLink.tagName).toBe("A");
+    expect(skipLink.tabIndex).toBe(0);
+
     const navigation = screen.getByRole("navigation", { name: "Studio workspaces" });
     const links = within(navigation).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([

@@ -5,14 +5,16 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -23,10 +25,14 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 
 /** Obtains a short-lived Keycloak service-account token without retaining its client secret in configuration. */
 final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegation.WorkerTokenSource {
@@ -41,6 +47,10 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
     static final String LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE_ENV =
             "MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE";
     static final String LIFECYCLE_SUBSCRIBER_CLIENT_ID = "media-lifecycle-subscriber";
+    static final String LICENSE_REGISTRAR_TOKEN_URL_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL";
+    static final String LICENSE_REGISTRAR_CLIENT_ID_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID";
+    static final String LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE";
+    static final String LICENSE_REGISTRAR_CLIENT_ID = "media-license-source-registrar";
 
     private static final int MAX_SECRET_BYTES = 4_096;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
@@ -79,6 +89,13 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
         return fromEnvironment(environment, LIFECYCLE_SUBSCRIBER_TOKEN_URL_ENV,
                 LIFECYCLE_SUBSCRIBER_CLIENT_ID_ENV, LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE_ENV,
                 LIFECYCLE_SUBSCRIBER_CLIENT_ID);
+    }
+
+    static Optional<MediaJobWorkloadAccessTokenSource> licenseRegistrarFromEnvironment(
+            Map<String, String> environment) {
+        return fromEnvironment(environment, LICENSE_REGISTRAR_TOKEN_URL_ENV,
+                LICENSE_REGISTRAR_CLIENT_ID_ENV, LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV,
+                LICENSE_REGISTRAR_CLIENT_ID);
     }
 
     private static Optional<MediaJobWorkloadAccessTokenSource> fromEnvironment(
@@ -136,37 +153,58 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
     /** Returns a cached short-lived token or obtains one from the dedicated service-account client. */
     @Override
     public synchronized String currentToken() {
+        return currentToken(null);
+    }
+
+    synchronized String currentToken(MediaOperationDeadline deadline) {
+        if (deadline != null) deadline.requireRemainingNanos();
         Instant now = clock.instant();
         if (cachedToken != null && cachedToken.expiresAt().isAfter(now.plus(REFRESH_SKEW))) {
             return cachedToken.value();
         }
-        String secret = readClientSecret();
+        String secret = readClientSecret(deadline);
+        if (deadline != null) deadline.requireRemainingNanos();
         String form = "grant_type=client_credentials&client_id=" + encode(clientId)
                 + "&client_secret=" + encode(secret);
-        HttpRequest request = HttpRequest.newBuilder(tokenUrl)
+        HttpRequest.Builder builder = HttpRequest.newBuilder(tokenUrl)
                 .header("Accept", "application/json")
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .timeout(Duration.ofSeconds(5))
-                .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8))
-                .build();
-        try {
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
-                if (response.statusCode() != 200) throw unavailable();
-                byte[] bytes = body.readNBytes(MAX_RESPONSE_BYTES + 1);
-                if (bytes.length > MAX_RESPONSE_BYTES || body.read() != -1) throw unavailable();
-                CachedToken issued = parseTokenResponse(bytes, now);
-                cachedToken = issued;
-                return issued.value();
+                .header("Content-Type", "application/x-www-form-urlencoded");
+        Duration timeout = Duration.ofSeconds(5);
+        boolean timeoutBoundByOperationDeadline = false;
+        if (deadline != null) {
+            long remainingNanos = deadline.remainingNanos();
+            if (remainingNanos <= 0) throw new MediaOperationDeadline.DeadlineExceededException();
+            Duration remaining = Duration.ofNanos(remainingNanos);
+            if (remaining.compareTo(timeout) < 0) {
+                timeout = remaining;
+                timeoutBoundByOperationDeadline = true;
             }
+        }
+        HttpRequest request = builder.timeout(timeout)
+                .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8)).build();
+        try {
+            HttpResponse<byte[]> response = http.send(request,
+                    ignored -> new BoundedBodySubscriber(MAX_RESPONSE_BYTES));
+            if (response.statusCode() != 200) throw unavailable();
+            CachedToken issued = parseTokenResponse(response.body(), now);
+            if (deadline != null) deadline.requireRemainingNanos();
+            cachedToken = issued;
+            return issued.value();
         } catch (IOException | InterruptedException | RuntimeException failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (timeoutBoundByOperationDeadline && failure instanceof HttpTimeoutException) {
+                throw new MediaOperationDeadline.DeadlineExceededException();
+            }
+            if (deadline != null) deadline.requireRemainingNanos();
             throw unavailable();
         }
     }
 
-    private String readClientSecret() {
+    private String readClientSecret() { return readClientSecret(null); }
+
+    private String readClientSecret(MediaOperationDeadline deadline) {
         try {
+            if (deadline != null) deadline.requireRemainingNanos();
             if (Files.isSymbolicLink(clientSecretFile) || !Files.isRegularFile(clientSecretFile)
                     || !Files.isReadable(clientSecretFile)
                     || Files.size(clientSecretFile) > MAX_SECRET_BYTES) {
@@ -188,8 +226,10 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
             else if (secret.endsWith("\n") || secret.endsWith("\r")) secret = secret.substring(0, secret.length() - 1);
             if (secret.isBlank() || secret.length() > MAX_SECRET_BYTES
                     || secret.chars().anyMatch(Character::isISOControl)) throw unavailable();
+            if (deadline != null) deadline.requireRemainingNanos();
             return secret;
         } catch (IOException | RuntimeException failure) {
+            if (deadline != null) deadline.requireRemainingNanos();
             throw unavailable();
         }
     }
@@ -241,4 +281,53 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
     }
 
     private record CachedToken(String value, Instant expiresAt) { }
+
+    /** Body completion is part of HttpRequest.timeout; the subscriber also enforces a strict byte ceiling. */
+    private static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+        private final int maxBytes;
+        private final ByteArrayOutputStream collected = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        private BoundedBodySubscriber(int maxBytes) { this.maxBytes = maxBytes; }
+
+        @Override public CompletionStage<byte[]> getBody() { return body; }
+
+        @Override public void onSubscribe(Flow.Subscription value) {
+            if (subscription != null) {
+                value.cancel();
+                return;
+            }
+            subscription = value;
+            value.request(1);
+        }
+
+        @Override public void onNext(List<ByteBuffer> buffers) {
+            if (body.isDone()) return;
+            try {
+                for (ByteBuffer buffer : buffers) {
+                    int length = buffer.remaining();
+                    if (length > maxBytes - collected.size()) {
+                        fail(new IOException("workload token response exceeds its byte ceiling"));
+                        return;
+                    }
+                    byte[] chunk = new byte[length];
+                    buffer.get(chunk);
+                    collected.write(chunk, 0, chunk.length);
+                }
+                subscription.request(1);
+            } catch (RuntimeException invalid) {
+                fail(new IOException("workload token response body could not be read", invalid));
+            }
+        }
+
+        @Override public void onError(Throwable failure) { body.completeExceptionally(failure); }
+
+        @Override public void onComplete() { body.complete(collected.toByteArray()); }
+
+        private void fail(IOException failure) {
+            if (subscription != null) subscription.cancel();
+            body.completeExceptionally(failure);
+        }
+    }
 }

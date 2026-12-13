@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentD
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,6 +66,9 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
             throw new SecurityException(
                     "Media source record must be registered by the actual source holder");
         }
+        if (request.sourceKind() == SourceKind.LICENSED_NONHUMAN || !request.licenseAttestationId().isBlank()) {
+            throw new SecurityException("licensed source rights must be provisioned by the license registrar workload");
+        }
         Instant registeredAt = Instant.now();
         SourceRecord record = new SourceRecord(
                 request.tenantId(), request.artifactId(), request.sourceVersion(), request.sourceSha256(),
@@ -74,7 +78,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 request.allowedRegions(),
                 request.allowedProviderRetentions(), request.sourceClockEvidenceRef(),
                 request.provenanceRef(), authenticated.principalId(), registeredAt,
-                request.expiresAt(), 0L, null, request.sourceWorkspaceId());
+                request.expiresAt(), 0L, null, request.sourceWorkspaceId(), "");
         String sql = """
                 INSERT INTO media_source_records
                     (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,source_workspace_id,
@@ -82,8 +86,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                      allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                      allowed_provider_retentions_csv,
                      source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
-                     revocation_epoch,revoked_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                     revocation_epoch,revoked_at,license_attestation_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)
                 """;
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -100,6 +104,125 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
     }
 
     @Override
+    public SourceRecord registerLicensed(
+            RegisterRequest request,
+            String licenseAttestationId,
+            VerifiedLicenseProvenance provenance,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal registrar) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(request, "request");
+        java.util.Objects.requireNonNull(provenance, "provenance");
+        java.util.Objects.requireNonNull(registrar, "registrar");
+        if (!registrar.idpVerified() || !registrar.tenantId().equals(request.tenantId())) {
+            throw new SecurityException("licensed source rights require the verified license registrar workload");
+        }
+
+        Set<OperationPurposePair> exactPairs = new LinkedHashSet<>();
+        if (provenance.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
+            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
+        }
+        if (provenance.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
+            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+        }
+        Set<String> expectedPurposes = exactPairs.stream().map(OperationPurposePair::purpose)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Set<String> expectedOperations = exactPairs.stream().map(OperationPurposePair::operation)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (exactPairs.isEmpty()
+                || request.sourceKind() != SourceKind.LICENSED_NONHUMAN
+                || request.humanConsentDisposition() != HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                || !request.consentDecisionId().isBlank()
+                || licenseAttestationId == null || !licenseAttestationId.matches("att-license-[a-f0-9]{64}")
+                || !licenseAttestationId.equals(request.licenseAttestationId())
+                || !request.principalId().equals(provenance.artifactOwnerPrincipalId())
+                || !request.sourceOwnerId().equals(provenance.sourceOwner())
+                || request.sourceOwnerId().equals(request.principalId())
+                || !request.sourceWorkspaceId().equals(provenance.workspaceId())
+                || !request.sourceSha256().equals(provenance.preparedArtifactSha256())
+                || !request.allowedPurposes().equals(expectedPurposes)
+                || !request.allowedOperations().equals(expectedOperations)
+                || !request.allowedOperationPurposePairs().equals(exactPairs)
+                || !request.allowedRegions().equals(Set.of("local"))
+                || !request.allowedProviderRetentions().equals(Set.of(ProviderDataRetention.NONE))
+                || !request.provenanceRef().equals("verified-license:" + licenseAttestationId)) {
+            throw new SecurityException("licensed source binding does not match its exact catalog provenance");
+        }
+
+        Instant registeredAt = Instant.now();
+        // Source-rights expires_at is stored as BIGINT epoch milliseconds (V024), so bind and
+        // compare the candidate at that exact PostgreSQL representation precision.
+        Instant storedExpiresAt = Instant.ofEpochMilli(request.expiresAt().toEpochMilli());
+        if (!storedExpiresAt.isAfter(registeredAt)) {
+            throw new SecurityException("licensed source registration expires before it can be durably admitted");
+        }
+        SourceRecord candidate = new SourceRecord(request.tenantId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.principalId(), provenance.sourceOwner(), SourceKind.LICENSED_NONHUMAN,
+                HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "", request.allowedOperations(),
+                request.allowedPurposes(), request.allowedOperationPurposePairs(), request.allowedRegions(),
+                request.allowedProviderRetentions(), request.sourceClockEvidenceRef(), request.provenanceRef(),
+                registrar.principalId(), registeredAt, storedExpiresAt, 0L, null,
+                request.sourceWorkspaceId(), licenseAttestationId);
+        String sql = """
+                INSERT INTO media_source_records
+                    (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,source_workspace_id,
+                     source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
+                     allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
+                     allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,registered_by,
+                     registered_at,expires_at,revocation_epoch,revoked_at,license_attestation_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)
+                """;
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            bind(statement, candidate);
+            statement.executeUpdate();
+        } catch (SQLException failure) {
+            if (!"23505".equals(failure.getSQLState())) {
+                throw databaseFailure("register licensed Media source record", failure);
+            }
+            SourceRecord existing = record(request.tenantId(), request.artifactId(), request.sourceVersion())
+                    .orElseThrow(() -> databaseFailure("read back licensed Media source record", failure));
+            if (!sameLicensedBinding(existing, candidate)) {
+                throw new IllegalStateException("licensed source version is already bound to different rights", failure);
+            }
+            return existing;
+        }
+        SourceRecord stored = record(request.tenantId(), request.artifactId(), request.sourceVersion())
+                .orElseThrow(() -> new IllegalStateException(
+                        "licensed source record insert was not durably readable"));
+        if (!sameLicensedBinding(stored, candidate)) {
+            throw new IllegalStateException("licensed source record readback did not match the exact candidate");
+        }
+        return stored;
+    }
+
+    private static boolean sameLicensedBinding(SourceRecord existing, SourceRecord expected) {
+        return existing.sourceKind() == SourceKind.LICENSED_NONHUMAN
+                && existing.tenantId().equals(expected.tenantId())
+                && existing.artifactId().equals(expected.artifactId())
+                && existing.sourceVersion().equals(expected.sourceVersion())
+                && existing.sourceSha256().equals(expected.sourceSha256())
+                && existing.principalId().equals(expected.principalId())
+                && existing.sourceOwnerId().equals(expected.sourceOwnerId())
+                && existing.sourceWorkspaceId().equals(expected.sourceWorkspaceId())
+                && existing.humanConsentDisposition() == expected.humanConsentDisposition()
+                && existing.consentDecisionId().equals(expected.consentDecisionId())
+                && existing.registeredBy().equals(expected.registeredBy())
+                && existing.licenseAttestationId().equals(expected.licenseAttestationId())
+                && existing.allowedOperations().equals(expected.allowedOperations())
+                && existing.allowedPurposes().equals(expected.allowedPurposes())
+                && existing.allowedOperationPurposePairs().equals(expected.allowedOperationPurposePairs())
+                && existing.allowedRegions().equals(expected.allowedRegions())
+                && existing.allowedProviderRetentions().equals(expected.allowedProviderRetentions())
+                && existing.sourceClockEvidenceRef().equals(expected.sourceClockEvidenceRef())
+                && existing.provenanceRef().equals(expected.provenanceRef())
+                && existing.expiresAt().equals(expected.expiresAt())
+                && existing.revocationEpoch() == expected.revocationEpoch()
+                && java.util.Objects.equals(existing.revokedAt(), expected.revokedAt());
+    }
+
+    @Override
     public Optional<SourceRecord> record(String tenantId, String artifactId, String sourceVersion) {
         ensureOpen();
         String sql = """
@@ -107,7 +230,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,
                        allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
-                       registered_by,registered_at,expires_at,revocation_epoch,revoked_at
+                       registered_by,registered_at,expires_at,revocation_epoch,revoked_at,license_attestation_id
                   FROM media_source_records
                  WHERE tenant_id=? AND artifact_id=? AND source_version=?
                 """;
@@ -134,7 +257,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                        allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,
                        source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
-                       expires_at,revocation_epoch,revoked_at
+                       expires_at,revocation_epoch,revoked_at,license_attestation_id
                   FROM media_source_records
                  WHERE tenant_id=? AND artifact_id=?
                  ORDER BY registered_at DESC
@@ -180,7 +303,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                                allowed_purposes_csv,allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                                allowed_provider_retentions_csv,
                                source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
-                               expires_at,revocation_epoch,revoked_at
+                               expires_at,revocation_epoch,revoked_at,license_attestation_id
                           FROM media_source_records
                          WHERE tenant_id=? AND artifact_id=? AND source_version=? FOR UPDATE
                         """)) {
@@ -234,7 +357,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                         current.allowedProviderRetentions(), current.sourceClockEvidenceRef(),
                         current.provenanceRef(), current.registeredBy(), current.registeredAt(),
                         current.expiresAt(), current.revocationEpoch() + 1, Instant.ofEpochMilli(now),
-                        current.sourceWorkspaceId());
+                        current.sourceWorkspaceId(), current.licenseAttestationId());
                 audit.info(
                         "MEDIA_SOURCE_REVOKED tenantId={} artifactId={} sourceVersion={} epoch={} correlationId={}",
                         tenantId, artifactId, sourceVersion, revoked.revocationEpoch(), correlationId);
@@ -302,6 +425,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
         statement.setLong(19, record.registeredAt().toEpochMilli());
         statement.setLong(20, record.expiresAt().toEpochMilli());
         statement.setLong(21, record.revocationEpoch());
+        statement.setString(22, record.licenseAttestationId());
     }
 
     static SourceRecord readRecord(ResultSet row, String tenantId, String artifactId, String sourceVersion)
@@ -330,7 +454,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 Instant.ofEpochMilli(row.getLong("expires_at")),
                 row.getLong("revocation_epoch"),
                 revokedAt,
-                row.getString("source_workspace_id"));
+                row.getString("source_workspace_id"),
+                row.getString("license_attestation_id"));
     }
 
     private static String csv(Set<String> values) {

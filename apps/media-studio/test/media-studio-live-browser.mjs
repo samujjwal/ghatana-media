@@ -8,6 +8,11 @@ import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import {
+  prepareRecentJobsTimestampMask,
+  RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR,
+  restoreRecentJobsTimestampMask,
+} from "./media-studio-visual-mask.mjs";
 
 const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(studioRoot, "../..");
@@ -82,6 +87,17 @@ async function selectBrowserExecutable() {
 
 const visualCandidateDirectory = process.env.MEDIA_STUDIO_VISUAL_CANDIDATE_DIR?.trim()
   ? resolve(process.env.MEDIA_STUDIO_VISUAL_CANDIDATE_DIR.trim()) : null;
+const visualMode = process.env.MEDIA_STUDIO_VISUAL_MODE?.trim()
+  ?? (visualCandidateDirectory ? "candidate" : "strict");
+assert.ok(["strict", "candidate", "off"].includes(visualMode),
+  "MEDIA_STUDIO_VISUAL_MODE must be strict, candidate, or off.");
+assert.equal(visualMode === "candidate", visualCandidateDirectory !== null,
+  "candidate mode requires MEDIA_STUDIO_VISUAL_CANDIDATE_DIR, and other modes must not set it.");
+if (visualMode === "strict") {
+  assert.equal(browserEvidence.kind, "PLAYWRIGHT_PINNED_CHROMIUM",
+    `strict visual verification requires Chromium ${chromiumVersion} revision ${chromiumRevision}; `
+      + `found ${browserEvidence.kind} ${browserEvidence.browserVersion}`);
+}
 
 const visualBaselineDirectory = resolve(studioRoot, "test/visual-baselines");
 const visualBaselineContractPath = resolve(visualBaselineDirectory, "media-studio.json");
@@ -108,17 +124,35 @@ const visualBaselineContract = {
 };
 const updateVisualBaselineSetting = process.env.MEDIA_STUDIO_UPDATE_VISUAL_BASELINE;
 const requestedBaselineUpdates = updateVisualBaselineSetting === undefined
-  || updateVisualBaselineSetting === "true" || updateVisualBaselineSetting === "false"
+  || updateVisualBaselineSetting === "false"
   ? new Set() : new Set(updateVisualBaselineSetting.split(",").map((name) => name.trim()));
 const knownSnapshotNames = new Set(visualBaselineContract.snapshots);
-assert.ok(updateVisualBaselineSetting === undefined || updateVisualBaselineSetting === "true"
-  || updateVisualBaselineSetting === "false"
+assert.ok(updateVisualBaselineSetting === undefined || updateVisualBaselineSetting === "false"
   || (requestedBaselineUpdates.size > 0
     && [...requestedBaselineUpdates].every((name) => knownSnapshotNames.has(name))),
-"MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, true, false, or a comma-separated list of named snapshots.");
-const updatesVisualBaseline = (name) => updateVisualBaselineSetting === "true" || requestedBaselineUpdates.has(name);
+"MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, false, or a comma-separated list of named snapshots.");
+const updatesVisualBaseline = (name) => requestedBaselineUpdates.has(name);
+
+async function readVisualBaselineContract() {
+  try {
+    return JSON.parse(await readFile(visualBaselineContractPath, "utf8"));
+  } catch (error) {
+    throw new Error(`Media Studio visual baseline contract is missing or unreadable at ${visualBaselineContractPath}.`,
+      { cause: error });
+  }
+}
+
+if (requestedBaselineUpdates.size > 0) {
+  assert.equal(visualMode, "strict", "baseline updates are allowed only in strict visual mode.");
+  assert.equal(browserEvidence.kind, "PLAYWRIGHT_PINNED_CHROMIUM",
+    "baseline updates require the installed Playwright-pinned Chromium binary.");
+  const recordedContract = await readVisualBaselineContract();
+  assert.deepEqual(recordedContract, visualBaselineContract,
+    "baseline updates must keep the approved browser, platform, viewport, and capture contract unchanged.");
+}
 
 async function checkVisualRegionBaseline(page, name, region, masks = []) {
+  if (visualMode === "off") return;
   await region.evaluate(async (element) => {
     await document.fonts.ready;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -132,7 +166,8 @@ async function checkVisualRegionBaseline(page, name, region, masks = []) {
 }
 
 async function compareVisualBaseline(name, image) {
-  if (visualCandidateDirectory) {
+  if (visualMode === "off") return;
+  if (visualMode === "candidate") {
     await mkdir(visualCandidateDirectory, { recursive: true });
     await writeFile(resolve(visualCandidateDirectory, name), image);
     await writeFile(resolve(visualCandidateDirectory, "media-studio.json"), `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
@@ -141,6 +176,7 @@ async function compareVisualBaseline(name, image) {
   }
   const imagePath = resolve(visualBaselineDirectory, name);
   if (updatesVisualBaseline(name)) {
+    assert.equal(visualMode, "strict", "baseline updates are allowed only in strict visual mode.");
     await mkdir(visualBaselineDirectory, { recursive: true });
     await writeFile(imagePath, image);
     await writeFile(visualBaselineContractPath, `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
@@ -148,14 +184,7 @@ async function compareVisualBaseline(name, image) {
     return;
   }
 
-  let recordedContract;
-  try {
-    recordedContract = JSON.parse(await readFile(visualBaselineContractPath, "utf8"));
-  } catch (error) {
-    throw new Error(`Media Studio visual baseline contract is missing or unreadable at ${visualBaselineContractPath}; `
-      + `run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=${name} to review and regenerate it.`,
-    { cause: error });
-  }
+  const recordedContract = await readVisualBaselineContract();
   assert.deepEqual(recordedContract, visualBaselineContract,
     "unsupported visual-baseline browser, platform, viewport, or render settings; use the pinned Linux x64 Chromium setup");
   let expected;
@@ -250,6 +279,26 @@ async function assertStudioLandmarks(page) {
   assert.equal(await navigation.count(), 1, "the authenticated host exposes one labeled workspace navigation");
   assert.deepEqual(await navigation.locator("a").allTextContents(), ["Projects", "Import media", "Job status", "Recent jobs"],
     "navigation covers the currently supported host workspaces");
+  const skipLink = page.getByRole("link", { name: "Skip to workspace content" });
+  assert.equal(await skipLink.getAttribute("href"), "#studio-projects");
+  await page.getByRole("button", { name: "Sign out" }).focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await skipLink.evaluate((link) => link === document.activeElement), true,
+    "keyboard users can skip the workspace navigation from the first host control");
+  const skipLinkFocus = await skipLink.evaluate((link) => {
+    const style = getComputedStyle(link);
+    const bounds = link.getBoundingClientRect();
+    return { focusVisible: link.matches(":focus-visible"), outlineStyle: style.outlineStyle,
+      outlineWidth: Number.parseFloat(style.outlineWidth), width: bounds.width, height: bounds.height };
+  });
+  assert.equal(skipLinkFocus.focusVisible, true, "the skip link is exposed by keyboard focus");
+  assert.equal(skipLinkFocus.outlineStyle, "solid");
+  assert.ok(skipLinkFocus.outlineWidth >= 2 && skipLinkFocus.width > 0 && skipLinkFocus.height > 0,
+    `the focused skip link is visible and outlined: ${JSON.stringify(skipLinkFocus)}`);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => location.hash), "#studio-projects");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "studio-projects",
+    "the skip link moves focus to the workspace content target");
 }
 
 async function tabToVisibleButton(page, start, target, label) {
@@ -768,11 +817,22 @@ try {
       "the owner OIDC fixture's media-dev-workspace composite grants media:job:read, so the live list must be observed");
     assert.equal(observed.requests.filter(({ path }) => path === "/api/v1/jobs").length, 1,
       "the read-only panel makes exactly one job-list request");
-    await checkVisualRegionBaseline(contextPage, "recent-jobs-observed.png", recentJobsRegion, [
-      recentJobsRegion.locator("code"),
-      recentJobsRegion.locator('[role="status"] time'),
-      recentJobsRegion.locator("tbody time"),
-    ]);
+    const recentJobsStatus = recentJobsRegion.locator('[role="status"][data-state="observed"]');
+    const originalStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
+    const originalTimestampAttributes = await recentJobsStatus.evaluate(prepareRecentJobsTimestampMask);
+    const timestampMask = recentJobsRegion.locator(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
+    try {
+      const maskedStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
+      assert.equal(maskedStatusLineBoxHeight, originalStatusLineBoxHeight,
+        "the fixed timestamp capture mask must not expand the recent-jobs status line box");
+      await checkVisualRegionBaseline(contextPage, "recent-jobs-observed.png", recentJobsRegion, [
+        recentJobsRegion.locator("code"),
+        timestampMask,
+        recentJobsRegion.locator("tbody time"),
+      ]);
+    } finally {
+      await timestampMask.evaluate(restoreRecentJobsTimestampMask, originalTimestampAttributes);
+    }
 
     await contextPage.getByLabel("Classification").selectOption("INTERNAL");
     await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");

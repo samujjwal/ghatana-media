@@ -34,11 +34,12 @@ type Pending = "list" | "create" | "open" | "confirm" | "revoke" | null;
 function matchesInspectedStatement(current: DevRightsAttestation, observed: DevRightsAttestation): boolean {
   const immutableFields = [
     "attestationId", "artifactId", "artifactVersionId", "contentSha256", "attestingPrincipalId",
-    "attestedAt", "statementKind", "basis", "supportingDocumentArtifactRef", "requestedConfirmerPrincipalId",
+    "attestedAt", "statementKind", "origin", "basis", "supportingDocumentArtifactRef", "requestedConfirmerPrincipalId",
     "expiresAt", "requiresSecondPersonConfirmation",
   ] as const;
   const scopes = new Set(current.scopes);
   return immutableFields.every((key) => current[key] === observed[key])
+    && JSON.stringify(current.licenseProvenance) === JSON.stringify(observed.licenseProvenance)
     && scopes.size === observed.scopes.length && new Set(observed.scopes).size === scopes.size
     && observed.scopes.every((scope) => scopes.has(scope));
 }
@@ -184,12 +185,21 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
   const renderRecord = (record: DevRightsAttestation): React.ReactElement => {
     const cGate = confirmGate(record, principalId);
     const rGate = revokeGate(record, principalId);
+    const license = record.licenseProvenance;
     return <li key={record.attestationId} data-attestation={record.attestationId} data-status={record.status}>
-      <p><strong>{record.status}</strong> · <code>{record.attestationId}</code> · {record.statementKind === "MEDIA_RIGHTS" ? "ownership or licence" : "consent of identifiable people"} · {record.scopes.join(", ")}</p>
+      <p><strong>{record.status}</strong> · <code>{record.attestationId}</code> · {record.origin === "VERIFIED_LICENSE"
+        ? "verified publisher license" : record.statementKind === "MEDIA_RIGHTS" ? "ownership or licence declaration" : "consent of identifiable people"} · {record.scopes.join(", ")}</p>
       <dl>
         <div><dt>Given by</dt><dd><code>{record.attestingPrincipalId}</code> at {record.attestedAt}</dd></div>
         <div><dt>Exact file</dt><dd><code>{record.artifactId}@{record.artifactVersionId}</code> · sha256 <code>{record.contentSha256}</code></dd></div>
         <div><dt>Basis</dt><dd>{record.basis}</dd></div>
+        {license && <>
+          <div><dt>Publisher license</dt><dd>{license.publisher} · {license.licenseId} {license.licenseVersion} · <a href={license.sourceUrl} target="_blank" rel="noreferrer">publisher source</a></dd></div>
+          <div><dt>Source holder</dt><dd>{license.sourceOwner}</dd></div>
+          <div><dt>Allowed processing purposes</dt><dd><code>{license.allowedProcessingPurposes.join(", ")}</code></dd></div>
+          <div><dt>Required attribution and changes</dt><dd>{license.requiredAttribution || "No attribution required by this catalog entry."}</dd></div>
+          <div><dt>Verified source evidence</dt><dd><code>{license.verificationEvidenceRef}</code> · sha256 <code>{license.verificationEvidenceSha256}</code></dd></div>
+        </>}
         {record.supportingDocumentArtifactRef && <div><dt>Supporting document</dt><dd><code>{record.supportingDocumentArtifactRef}</code></dd></div>}
         {record.expiresAt && <div><dt>Expires</dt><dd>{record.expiresAt}</dd></div>}
         {record.requestedConfirmerPrincipalId && <div><dt>Requested confirmer</dt><dd><code>{record.requestedConfirmerPrincipalId}</code></dd></div>}
@@ -222,7 +232,7 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
   return <section aria-labelledby={`${pfx}rights-title`} id={`${pfx}dev-rights`} data-rights-state={outcome ? outcome.tone : "ready"}>
     <h4 id={`${pfx}rights-title`}>Rights and consent</h4>
     <aside role="note" aria-label="Rights and consent disclaimer" data-approval="false">
-      <strong>Uploader plus reviewer.</strong> The uploader states rights and consent for each exact version. A second person must confirm before any voice or likeness use, or before any external delivery. Every statement records who gave it, when and for which exact file, and can be revoked. These are statements by DEV_ONLY identities: they are not a legal determination and not human approval.
+      <strong>Exact-version rights.</strong> First-party declarations and verified catalog licenses are recorded separately. Catalog licenses show their source, allowed processing purposes and attribution. A second person must confirm before any voice or likeness use, or before any external delivery. Records identify the authenticated actor, exact file and time; they are not a legal determination or human approval.
     </aside>
     <p id={`${pfx}rights-status`} role="status" aria-live="polite" aria-atomic="true" aria-busy={busy}
       data-state={outcome ? outcome.tone : "idle"}>{message}</p>
@@ -232,6 +242,10 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
       <h5>Statements for <code>{artifact.artifactVersionId}</code></h5>
       {view && <ul aria-label="Admission by scope" data-admission>{view.admission.map((entry) => <li key={entry.scope} data-scope={entry.scope} data-verdict={entry.verdict}>
         {entry.scope}: <strong>{entry.verdict}</strong>{entry.reasons.length > 0 ? ` (${entry.reasons.join(", ")})` : ""}</li>)}</ul>}
+      {view && view.processingAdmissionByPurpose.length > 0 && <ul aria-label="Processing admission by purpose" data-admission-by-purpose>
+        {view.processingAdmissionByPurpose.map((entry) => <li key={entry.purpose} data-purpose={entry.purpose} data-verdict={entry.verdict}>
+          PROCESSING · <code>{entry.purpose}</code>: <strong>{entry.verdict}</strong>{entry.reasons.length > 0 ? ` (${entry.reasons.join(", ")})` : ""}</li>)}
+      </ul>}
       {view && (view.attestations.length === 0 ? <p>No statement yet for this exact version. A new version never inherits an earlier version's statements.</p>
         : <ol aria-label="Rights statements">{view.attestations.map(renderRecord)}</ol>)}
       <button type="button" onClick={() => void load(false)} disabled={busy}>Re-read statements</button>

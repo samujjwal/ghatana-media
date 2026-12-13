@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MediaCanonicalClient, type CanonicalProcessingJob } from "@audio-video/client/canonical-operations";
 import { JobRecoveryScreen } from "@audio-video/ui/screens";
 import type { MediaTaskScreenProps } from "@audio-video/ui/screens";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -24,7 +24,6 @@ const flow: Omit<MediaTaskScreenProps, "children"> = {
   context: { locale: "en" },
 };
 let oidcSession: OidcSession | null = null;
-let sessionExpiryTimer: number | null = null;
 let sessionGeneration = 0;
 let contextRead: AbortController | null = null;
 let client: MediaCanonicalClient | null = null;
@@ -74,11 +73,9 @@ const stopWatching = (): void => {
   watchToggle.textContent = "Start watching";
   setWatchStatus("idle", "Not watching.");
 };
-const MAX_TIMEOUT_MS = 2_147_483_647;
 const clearSession = (message: string): void => {
   sessionGeneration += 1;
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = null;
+  sessionRenewal?.clear();
   contextRead?.abort();
   contextRead = null;
   stopWatching();
@@ -100,7 +97,11 @@ const clearSession = (message: string): void => {
   status.textContent = message;
   render();
 };
-const accessTokenFor = (session: OidcSession, generation: number): string => {
+const accessTokenFor = async (session: OidcSession, generation: number): Promise<string> => {
+  if (sessionGeneration !== generation || oidcSession !== session) {
+    throw new Error("The signed-in identity is no longer active.");
+  }
+  await sessionRenewal?.refreshIfNeeded(session);
   if (sessionGeneration !== generation || oidcSession !== session) {
     throw new Error("The signed-in identity is no longer active.");
   }
@@ -110,15 +111,6 @@ const accessTokenFor = (session: OidcSession, generation: number): string => {
   }
   return session.accessToken;
 };
-const scheduleSessionExpiry = (session: OidcSession, generation: number): void => {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = window.setTimeout(() => {
-    sessionExpiryTimer = null;
-    if (sessionGeneration !== generation || oidcSession !== session) return;
-    if (isOidcSessionExpired(session)) clearSession("Signed-in access token expired. Sign in again.");
-    else scheduleSessionExpiry(session, generation);
-  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
-};
 const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
   clearSession("Validating signed-in DEV_ONLY identity…");
   const generation = sessionGeneration;
@@ -127,14 +119,16 @@ const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
     return;
   }
   oidcSession = nextSession;
-  scheduleSessionExpiry(nextSession, generation);
+  sessionRenewal?.activate(nextSession, () => {
+    if (sessionGeneration === generation && oidcSession === nextSession) clearSession("Signed-in access token expired. Sign in again.");
+  });
   oidcButton.disabled = true;
   disconnectButton.disabled = false;
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   const controller = new AbortController();
   contextRead = controller;
   try {
-    const accessToken = accessTokenFor(nextSession, generation);
+    const accessToken = await accessTokenFor(nextSession, generation);
     const response = await fetch(`${origin}/dev/v1/context`, {
       headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store",
       signal: controller.signal,
@@ -150,7 +144,7 @@ const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
       throw new TypeError("Host returned an invalid DEV_ONLY context.");
     }
     if (controller.signal.aborted || generation !== sessionGeneration) return;
-    accessTokenFor(nextSession, generation);
+    await accessTokenFor(nextSession, generation);
     const tenantId = (value as { tenantId: string }).tenantId;
     const principalId = (value as { principalId: string }).principalId;
     connectedTenant = tenantId;
@@ -241,6 +235,7 @@ const oidcConfig = (() => {
     return null;
   }
 })();
+const sessionRenewal = oidcConfig ? new OidcSessionRenewal(oidcConfig, browserDeps()) : null;
 if (oidcConfig) {
   oidcButton.hidden = false;
   oidcHelp.hidden = false;
@@ -289,8 +284,7 @@ byId<HTMLFormElement>("job-form").addEventListener("submit", (event) => {
   render();
 });
 window.addEventListener("beforeunload", () => {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = null;
+  sessionRenewal?.clear();
   contextRead?.abort();
   contextRead = null;
   sessionGeneration += 1;

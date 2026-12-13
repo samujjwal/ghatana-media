@@ -49,6 +49,9 @@ final class MediaDevQualityRoutes {
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
 
+    /** Internal transport marker for bytes serialized under the optimizer deadline. */
+    record PreSerializedJson(byte[] bytes) { }
+
     private final MediaDevQualityOptimizationRuntime quality;
     private final MediaRuntime runtime;
     private final RegistrationContextResolver registrationContextResolver;
@@ -160,6 +163,9 @@ final class MediaDevQualityRoutes {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevRequestLedger.OutcomeUnknownException failure) {
+            out.error(exchange, 503, "QUALITY_SEARCH_OUTCOME_UNKNOWN", failure.getMessage(),
+                    Map.of("outcome", "UNKNOWN", "retrySameRequestId", true));
         } catch (MediaDevVideoRuntime.VideoRequestReusedException failure) {
             out.error(exchange, 409, "QUALITY_REQUEST_ID_REUSED",
                     "requestId was already used with a different optimization request", Map.of());
@@ -188,7 +194,30 @@ final class MediaDevQualityRoutes {
                     request.requestId());
             MediaDevQualityOptimizationRuntime.QualityResult result =
                     quality.optimize(context, tenantId, principalId, request);
-            out.json(exchange, result.replayed() ? 200 : 201, view(tenantId, principalId, result, lineageIdOf(body)));
+            MediaDevQualityOptimizationRuntime.Run operationRun = result.operationRun();
+            if (operationRun == null) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(503,
+                        "QUALITY_SEARCH_OUTCOME_UNKNOWN",
+                        "the completed optimization has no deadline-bound response context; retry the same requestId",
+                        Map.of("outcome", "UNKNOWN", "retrySameRequestId", true,
+                                "endToEndHardCap", false));
+            }
+            try {
+                operationRun.requireTime();
+                Map<String, Object> response = view(tenantId, principalId, result, lineageIdOf(body));
+                operationRun.requireTime();
+                byte[] responseBytes = JSON.writeValueAsBytes(response);
+                operationRun.requireTime();
+                // The final JDK HttpExchange socket write has no cancellable timeout API. Do not claim a hard
+                // end-to-end cap; if it blocks past this fence, recover by requestId replay.
+                out.json(exchange, result.replayed() ? 200 : 201, new PreSerializedJson(responseBytes), operationRun);
+            } catch (com.ghatana.media.runtime.MediaOperationDeadline.DeadlineExceededException expired) {
+                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(503,
+                        "QUALITY_SEARCH_OUTCOME_UNKNOWN",
+                        "the optimization completed but its response missed the deadline; retry the same requestId",
+                        Map.of("outcome", "UNKNOWN", "retrySameRequestId", true,
+                                "endToEndHardCap", false));
+            }
             return;
         }
         Matcher localChoice = LOCAL_CHOICE.matcher(path);
@@ -421,9 +450,17 @@ final class MediaDevQualityRoutes {
         } else {
             view.put("chosen", null);
         }
+        if (result.declineCandidate() != null) {
+            Map<String, Object> declineCandidate = new LinkedHashMap<>(artifactView(result.declineCandidate()));
+            declineCandidate.put("lineage", result.declineCandidateLineage());
+            view.put("declineCandidate", declineCandidate);
+        } else {
+            view.put("declineCandidate", null);
+        }
         if (result.applied() != null) view.put("applied", MediaDevQualityOptimizationRuntime.eventView(result.applied()));
         if (lineageId != null) {
-            quality.lineage(tenantId, principalId, lineageId).ifPresent(found -> view.put("lineage", lineageView(found)));
+            quality.lineage(tenantId, principalId, lineageId, result.operationRun())
+                    .ifPresent(found -> view.put("lineage", lineageView(found)));
         }
         view.put("replayed", result.replayed());
         if (result.admission() != null) {
@@ -438,8 +475,9 @@ final class MediaDevQualityRoutes {
                     "resolverId", result.referenceAdmission().resolverId()));
         }
         view.put("scope", "DEV_ONLY");
-        view.put("note", "DEV_ONLY measured luma SSIM/PSNR of real encodes; the chosen version is a new immutable "
-                + "artifact with no rights attestation of its own; no perceptual, rights, approval or production claim");
+        view.put("note", "DEV_ONLY measured luma SSIM/PSNR of real encodes; an eligible chosen version or an "
+                + "ineligible decline-review candidate is a new immutable artifact with no rights attestation of its own; "
+                + "only an explicit user action records selection or decline; no perceptual, rights, approval or production claim");
         return view;
     }
 

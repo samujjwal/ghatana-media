@@ -81,4 +81,19 @@ class MediaDevQualitySearchTest {
                 List.of(new Candidate(1, 30, 100, 0.5, false)))).isEmpty();
         assertThat(MediaDevQualitySearch.choose(Goal.MIN_BYTES_AT_QUALITY, List.of())).isEmpty();
     }
+
+    @Test
+    void declineReviewUsesOnlyAnActuallyMeasuredAttemptWithoutChangingFeasibility() {
+        List<Candidate> attempts = List.of(
+                new Candidate(1, 28, 1_000, 0.91, false),
+                new Candidate(2, 34, 600, 0.80, false),
+                new Candidate(3, 25, 1_100, 0.91, false),
+                new Candidate(4, 27, 900, 0.91, false));
+
+        assertThat(MediaDevQualitySearch.choose(Goal.MIN_BYTES_AT_QUALITY, attempts)).isEmpty();
+        // A candidate is nominated for decline review using observed quality and deterministic tie-breakers only;
+        // it remains infeasible, and this helper never changes the explicit user decision.
+        assertThat(MediaDevQualitySearch.bestObservedForDecline(attempts).orElseThrow().index()).isEqualTo(4);
+        assertThat(MediaDevQualitySearch.bestObservedForDecline(List.of())).isEmpty();
+    }
 }

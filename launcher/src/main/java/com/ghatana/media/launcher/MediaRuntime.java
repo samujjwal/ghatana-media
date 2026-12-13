@@ -5,6 +5,7 @@ import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts;
@@ -923,6 +924,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private MediaRuntimeContracts.UploadBeginResult beginUploadInternalWithDisposition(
             UploadRequest request, String idempotencyKey, String originCorrelationId,
             boolean deliveryPackage, String workspaceId) {
+        return beginUploadInternalWithDisposition(request, idempotencyKey, originCorrelationId,
+                deliveryPackage, workspaceId, null);
+    }
+
+    private MediaRuntimeContracts.UploadBeginResult beginUploadInternalWithDisposition(
+            UploadRequest request, String idempotencyKey, String originCorrelationId,
+            boolean deliveryPackage, String workspaceId, MediaOperationDeadline deadline) {
         requireIdempotencyKey(idempotencyKey);
         if (idempotencyKey.startsWith("recorder-render-output:")
                 || idempotencyKey.startsWith("recorder-render-companion:")
@@ -937,7 +945,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalArgumentException(
                     "Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
         }
-        var begin = deliveryPackage
+        if (deadline != null) deadline.requireRemainingNanos();
+        var begin = deadline != null
+                ? artifactStore.beginWithLifecycleIntent(request, idempotencyKey,
+                        acceptedEventClassification(request.classification()), originCorrelationId, workspaceId, deadline)
+                : deliveryPackage
                 ? artifactStore.beginDeliveryPackage(
                         request, idempotencyKey, acceptedEventClassification(request.classification()),
                         originCorrelationId, workspaceId)
@@ -980,14 +992,22 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private UploadSession appendChunkInternal(
             String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes) {
+        return appendChunkInternal(tenantId, principalId, uploadId, chunkIndex, bytes, null);
+    }
+
+    private UploadSession appendChunkInternal(
+            String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes,
+            MediaOperationDeadline deadline) {
         requirePrincipal(principalId);
         if (chunkIndex < 0) throw new IllegalArgumentException("chunkIndex must not be negative");
         if (bytes == null || bytes.length == 0 || bytes.length > config.maximumChunkBytes()) {
             throw new IllegalArgumentException(
                     "Chunk must contain between 1 and " + config.maximumChunkBytes() + " bytes");
         }
-        return artifactStore.append(
-                tenantId, principalId, uploadId, chunkIndex, bytes, config.maximumArtifactBytes());
+        return deadline == null
+                ? artifactStore.append(tenantId, principalId, uploadId, chunkIndex, bytes, config.maximumArtifactBytes())
+                : artifactStore.append(tenantId, principalId, uploadId, chunkIndex, bytes,
+                        config.maximumArtifactBytes(), deadline);
     }
 
     /** @deprecated Principal-less upload mutation cannot prove ownership and always fails closed. */
@@ -1123,6 +1143,27 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return artifact;
     }
 
+    private MediaArtifact completeUploadInternal(String tenantId, String principalId, String uploadId,
+                                                  MediaOperationDeadline deadline) {
+        UploadSession upload = requirePublicUpload(tenantId, principalId, uploadId, deadline);
+        if (upload.status() != UploadStatus.COMPLETED
+                && upload.expectedSizeBytes() > config.maximumArtifactBytes()) {
+            throw new IllegalArgumentException("Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
+        }
+        MediaArtifact artifact = artifactStore.supportsAtomicArtifactCompletedLifecycleEvent()
+                ? artifactStore.completeWithLifecycleIntent(tenantId, principalId, uploadId,
+                        acceptedEventClassification(upload.classification()), deadline).artifact()
+                : artifactStore.completeWithDisposition(tenantId, principalId, uploadId, deadline).artifact();
+        if (!upload.tenantId().equals(artifact.tenantId()) || !upload.principalId().equals(artifact.principalId())
+                || upload.expectedSizeBytes() != artifact.sizeBytes() || !upload.expectedSha256().equals(artifact.sha256())) {
+            throw new IllegalStateException("Completed upload does not bind the accepted owner, byte length and SHA-256");
+        }
+        audit.info("MEDIA_UPLOAD_COMPLETED tenantId={} uploadId={} artifactId={} size={} sha256={} classification={}",
+                tenantId, uploadId, artifact.artifactId(), artifact.sizeBytes(), artifact.sha256(),
+                artifact.classification());
+        return artifact;
+    }
+
     /** @deprecated Principal-less upload mutation cannot prove ownership and always fails closed. */
     @Deprecated
     public MediaArtifact completeUpload(String tenantId, String uploadId) {
@@ -1157,6 +1198,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return beginUploadInternal(request, idempotencyKey, originCorrelationId, false, workspaceId);
     }
 
+    UploadSession beginUpload(UploadRequest request, String idempotencyKey,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String originCorrelationId, String workspaceId, MediaOperationDeadline deadline) {
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        java.util.Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        if (!authenticated.tenantId().equals(request.tenantId())
+                || !authenticated.principalId().equals(request.principalId())) {
+            throw new SecurityException("Media upload request does not match the authenticated principal");
+        }
+        ensureOpen();
+        return beginUploadInternalWithDisposition(request, idempotencyKey, originCorrelationId,
+                false, workspaceId, deadline).session();
+    }
+
     @Override
     public UploadSession appendUploadChunk(
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
@@ -1168,12 +1223,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 chunkIndex, bytes);
     }
 
+    UploadSession appendUploadChunk(MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String uploadId, int chunkIndex, byte[] bytes, MediaOperationDeadline deadline) {
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        java.util.Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        ensureOpen();
+        requirePublicUpload(authenticated.tenantId(), authenticated.principalId(), uploadId, deadline);
+        return appendChunkInternal(authenticated.tenantId(), authenticated.principalId(), uploadId,
+                chunkIndex, bytes, deadline);
+    }
+
     @Override
     public MediaArtifact completeUpload(
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String uploadId) {
         java.util.Objects.requireNonNull(authenticated, "authenticated");
         ensureOpen();
         return completeUploadInternal(authenticated.tenantId(), authenticated.principalId(), uploadId);
+    }
+
+    MediaArtifact completeUpload(MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String uploadId, MediaOperationDeadline deadline) {
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        java.util.Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        ensureOpen();
+        return completeUploadInternal(authenticated.tenantId(), authenticated.principalId(), uploadId, deadline);
     }
 
     /** @deprecated A tenant-scoped upload read is insufficient where sessions belong to principals. */
@@ -1192,6 +1265,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(session -> !isLiveSessionOutput(session.metadata()));
     }
 
+    Optional<UploadSession> upload(String tenantId, String principalId, String uploadId,
+                                   MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        deadline.requireRemainingNanos();
+        return artifactStore.upload(tenantId, uploadId, deadline)
+                .filter(session -> session.tenantId().equals(tenantId) && session.uploadId().equals(uploadId)
+                        && session.principalId().equals(principalId))
+                .filter(session -> !RECORDER_OUTPUT_SCHEMA.equals(session.metadata().get("renderSchema")))
+                .filter(session -> !isLiveSessionOutput(session.metadata()));
+    }
+
     /** Reads immutable workspace attribution for one authenticated principal's persisted upload session. */
     public Optional<String> uploadWorkspaceId(String tenantId, String principalId, String uploadId) {
         ensureOpen();
@@ -1199,8 +1284,22 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return artifactStore.lifecycleWorkspaceId(tenantId, principalId, uploadId);
     }
 
+    Optional<String> uploadWorkspaceId(String tenantId, String principalId, String uploadId,
+                                       MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        deadline.requireRemainingNanos();
+        return artifactStore.lifecycleWorkspaceId(tenantId, principalId, uploadId, deadline);
+    }
+
     private UploadSession requirePublicUpload(String tenantId, String principalId, String uploadId) {
         return upload(tenantId, principalId, uploadId)
+                .orElseThrow(() -> new IllegalArgumentException("Media upload not found: " + uploadId));
+    }
+
+    private UploadSession requirePublicUpload(String tenantId, String principalId, String uploadId,
+                                               MediaOperationDeadline deadline) {
+        return upload(tenantId, principalId, uploadId, deadline)
                 .orElseThrow(() -> new IllegalArgumentException("Media upload not found: " + uploadId));
     }
 
@@ -1221,6 +1320,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(this::recorderOutputPublished);
     }
 
+    Optional<MediaArtifact> artifact(String tenantId, String principalId, String artifactId,
+                                    MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        deadline.requireRemainingNanos();
+        MediaArtifact found = artifactStore.artifact(tenantId, artifactId, deadline)
+                .filter(value -> value.tenantId().equals(tenantId)
+                        && value.principalId().equals(principalId)
+                        && value.artifactId().equals(artifactId))
+                .orElse(null);
+        deadline.requireRemainingNanos();
+        if (found != null && isRecorderOutput(found)) {
+            throw new UnsupportedOperationException("Deadline-bound recorder artifact publication read is not supported");
+        }
+        return Optional.ofNullable(found);
+    }
+
     /** Reads metadata only for one exact opaque artifact version in the authenticated owner scope. */
     public Optional<MediaArtifact> artifact(String tenantId, String principalId,
                                            MediaArtifactVersionReference reference) {
@@ -1234,6 +1350,46 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(this::recorderOutputPublished);
     }
 
+    Optional<MediaArtifact> artifact(String tenantId, String principalId, MediaArtifactVersionReference reference,
+                                     MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        Objects.requireNonNull(reference, "reference");
+        deadline.requireRemainingNanos();
+        MediaArtifact found = artifactStore.artifact(tenantId, reference, deadline)
+                .filter(value -> reference.artifactId().equals(value.artifactId())
+                        && reference.versionId().equals(value.versionId())
+                        && value.principalId().equals(principalId))
+                .orElse(null);
+        deadline.requireRemainingNanos();
+        if (found != null && isRecorderOutput(found)) {
+            throw new UnsupportedOperationException(
+                    "Deadline-bound recorder artifact publication read is not supported");
+        }
+        return Optional.ofNullable(found);
+    }
+
+    /** Exact artifact and immutable workspace binding used only after the license-registrar OIDC gate. */
+    record VerifiedLicenseArtifactBinding(MediaArtifact artifact, String workspaceId) { }
+
+    Optional<VerifiedLicenseArtifactBinding> verifiedLicenseArtifact(
+            String tenantId, String artifactId, String artifactVersionId) {
+        ensureOpen();
+        MediaArtifactVersionReference reference = new MediaArtifactVersionReference(artifactId, artifactVersionId);
+        Optional<MediaArtifact> found = artifactStore.artifact(tenantId, reference)
+                .filter(value -> value.tenantId().equals(tenantId)
+                        && value.artifactId().equals(artifactId)
+                        && value.versionId().equals(artifactVersionId)
+                        && value.expiresAt().isAfter(Instant.now()))
+                .filter(this::recorderOutputPublished);
+        if (found.isEmpty()) return Optional.empty();
+        MediaArtifact artifact = found.orElseThrow();
+        Optional<String> workspace = artifactStore.lifecycleWorkspaceId(
+                tenantId, artifact.principalId(), artifactId, artifactVersionId);
+        if (workspace.isEmpty() || workspace.orElseThrow().isBlank()) return Optional.empty();
+        return Optional.of(new VerifiedLicenseArtifactBinding(artifact, workspace.orElseThrow()));
+    }
+
     /** Reads the authenticated owner's exact digest-selected immutable source version. */
     public Optional<MediaArtifact> artifact(
             String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion) {
@@ -1245,12 +1401,37 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(this::recorderOutputPublished);
     }
 
+    Optional<MediaArtifact> artifact(String tenantId, String principalId, String artifactId,
+            ArtifactVersion expectedVersion, MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        Objects.requireNonNull(expectedVersion, "expectedVersion");
+        deadline.requireRemainingNanos();
+        MediaArtifact found = artifactStore.artifact(tenantId, artifactId, expectedVersion, deadline)
+                .filter(value -> value.principalId().equals(principalId))
+                .orElse(null);
+        deadline.requireRemainingNanos();
+        if (found != null && isRecorderOutput(found)) {
+            throw new UnsupportedOperationException(
+                    "Deadline-bound recorder artifact publication read is not supported");
+        }
+        return Optional.ofNullable(found);
+    }
+
     /** Reads immutable workspace attribution for one exact artifact version and authenticated principal. */
     public Optional<String> artifactWorkspaceId(
             String tenantId, String principalId, String artifactId, String artifactVersionId) {
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId);
+    }
+
+    Optional<String> artifactWorkspaceId(String tenantId, String principalId, String artifactId,
+            String artifactVersionId, MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        deadline.requireRemainingNanos();
+        return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId, deadline);
     }
 
     /** Owner/workspace-scoped immutable upload commit receipt for a registered creative output. */
@@ -1283,6 +1464,37 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         .filter(workspaceId::equals).isPresent()) {
             return Optional.empty();
         }
+        return Optional.of(value);
+    }
+
+    Optional<MediaRuntimeContracts.UploadReceipt> creativeUploadReceipt(
+            String tenantId, String principalId, String workspaceId, String idempotencyKey,
+            MediaOperationDeadline deadline) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        if (workspaceId == null || workspaceId.isBlank() || idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("creative upload receipt requires owner, workspace and idempotency key");
+        }
+        var receipt = artifactStore.findUploadReceipt(tenantId, principalId, idempotencyKey, deadline);
+        deadline.requireRemainingNanos();
+        if (receipt.isEmpty()) return Optional.empty();
+        var value = receipt.get();
+        if (!value.session().tenantId().equals(tenantId)
+                || !value.session().principalId().equals(principalId)
+                || !value.idempotencyKey().equals(idempotencyKey)
+                || value.session().status() != UploadStatus.COMPLETED) {
+            return Optional.empty();
+        }
+        MediaArtifact artifact = value.artifact().orElse(null);
+        if (artifact == null || !value.artifactId().equals(artifact.artifactId())
+                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifact.artifactId(),
+                        artifact.versionId(), deadline).filter(workspaceId::equals).isPresent()
+                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, value.session().uploadId(), deadline)
+                        .filter(workspaceId::equals).isPresent()) {
+            return Optional.empty();
+        }
+        deadline.requireRemainingNanos();
         return Optional.of(value);
     }
 
@@ -1842,11 +2054,47 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return copyVerifiedArtifactContent(tenantId, principalId, artifactId, expectedVersion, target, maxBytes);
     }
 
+    Optional<ArtifactContentReadReceipt> copyArtifactContent(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            java.io.OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws java.io.IOException {
+        ensureOpen();
+        requirePrincipal(principalId);
+        java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
+        java.util.Objects.requireNonNull(target, "target");
+        java.util.Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
+        if (config.productionLike()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "SOURCE_ARTIFACT",
+                    "authoritative source rights resolver is unavailable");
+        }
+        if (!publishedArtifactVersion(tenantId, principalId, artifactId, expectedVersion, deadline)) {
+            return Optional.empty();
+        }
+        return copyVerifiedArtifactContent(tenantId, principalId, artifactId, expectedVersion, target, maxBytes,
+                deadline);
+    }
+
     private boolean publishedArtifactVersion(String tenantId, String principalId, String artifactId,
                                              ArtifactVersion expectedVersion) {
         return artifactStore.artifact(tenantId, artifactId, expectedVersion)
                 .filter(artifact -> principalId.equals(artifact.principalId()))
                 .filter(this::recorderOutputPublished).isPresent();
+    }
+
+    private boolean publishedArtifactVersion(String tenantId, String principalId, String artifactId,
+                                             ArtifactVersion expectedVersion, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        MediaArtifact artifact = artifactStore.artifact(tenantId, artifactId, expectedVersion, deadline).orElse(null);
+        deadline.requireRemainingNanos();
+        if (artifact == null || !principalId.equals(artifact.principalId())) return false;
+        // Recorder publication validation reads a separate job authority that has no deadline contract. Fail closed
+        // before dispatching any source bytes rather than calling that unbounded authority on J19's path.
+        if (isRecorderOutput(artifact)) {
+            throw new UnsupportedOperationException(
+                    "Deadline-bound recorder artifact publication read is not supported");
+        }
+        return true;
     }
 
     /**
@@ -1918,6 +2166,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
+    private Optional<ArtifactContentReadReceipt> copyVerifiedArtifactContent(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            java.io.OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws java.io.IOException {
+        deadline.requireRemainingNanos();
+        beginArtifactCopy();
+        try {
+            return copyVerifiedArtifactContentRegistered(tenantId, principalId, artifactId, expectedVersion,
+                    target, maxBytes, () -> deadline.requireRemainingNanos(), deadline);
+        } finally {
+            endArtifactCopy();
+        }
+    }
+
     private Optional<ArtifactContentReadReceipt> copyVerifiedArtifactContentRegistered(
             String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
             java.io.OutputStream target, long maxBytes, Runnable beforeExposure) throws java.io.IOException {
@@ -1947,6 +2208,46 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             return Optional.of(receipt);
         } finally {
             java.nio.file.Files.deleteIfExists(staging);
+        }
+    }
+
+    private Optional<ArtifactContentReadReceipt> copyVerifiedArtifactContentRegistered(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            java.io.OutputStream target, long maxBytes, Runnable beforeExposure,
+            MediaOperationDeadline deadline) throws java.io.IOException {
+        deadline.requireRemainingNanos();
+        long effectiveMaxBytes = Math.min(maxBytes, config.maximumArtifactBytes());
+        java.nio.file.Path staging = privateStagingFile();
+        try (java.nio.channels.FileChannel stagedFile = java.nio.channels.FileChannel.open(staging,
+                java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            deadline.requireRemainingNanos();
+            Optional<ArtifactContentReadReceipt> copied;
+            try (java.io.OutputStream checked = new DeadlineCheckedOutputStream(
+                    new NonClosingOutputStream(java.nio.channels.Channels.newOutputStream(stagedFile)), deadline);
+                 java.io.OutputStream bounded = new BoundedArtifactReadOutputStream(checked, effectiveMaxBytes)) {
+                copied = artifactStore.copyContent(tenantId, principalId, artifactId, expectedVersion,
+                        bounded, effectiveMaxBytes, deadline);
+            }
+            deadline.requireRemainingNanos();
+            if (copied.isEmpty()) return Optional.empty();
+            ArtifactContentReadReceipt receipt = copied.orElseThrow();
+            long stagedBytes = stagedFile.size();
+            if (!receipt.version().equals(expectedVersion) || stagedBytes != receipt.bytesCopied()
+                    || stagedBytes > effectiveMaxBytes
+                    || !receipt.sha256().equals(expectedVersion.value().substring(7))
+                    || !sha256File(stagedFile, deadline).equals(receipt.sha256())) {
+                throw new java.io.IOException("Media artifact content did not match its verified read receipt");
+            }
+            beforeExposure.run();
+            deadline.requireRemainingNanos();
+            stagedFile.position(0);
+            transferVerified(stagedFile, target, deadline);
+            deadline.requireRemainingNanos();
+            return Optional.of(receipt);
+        } finally {
+            java.nio.file.Files.deleteIfExists(staging);
+            deadline.requireRemainingNanos();
         }
     }
 
@@ -1984,6 +2285,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     private static String sha256File(java.nio.channels.FileChannel stagedFile) throws java.io.IOException {
+        return sha256File(stagedFile, null);
+    }
+
+    private static String sha256File(java.nio.channels.FileChannel stagedFile,
+                                     MediaOperationDeadline deadline) throws java.io.IOException {
         final MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -1992,22 +2298,58 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         stagedFile.position(0);
         java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(64 * 1024);
-        while (stagedFile.read(buffer) != -1) {
+        while (true) {
+            if (deadline != null) deadline.requireRemainingNanos();
+            int count = stagedFile.read(buffer);
+            if (count == -1) break;
             buffer.flip();
             digest.update(buffer);
             buffer.clear();
         }
         stagedFile.position(0);
+        if (deadline != null) deadline.requireRemainingNanos();
         return java.util.HexFormat.of().formatHex(digest.digest());
     }
 
     private static void transferVerified(java.nio.channels.FileChannel stagedFile, java.io.OutputStream target)
             throws java.io.IOException {
+        transferVerified(stagedFile, target, null);
+    }
+
+    private static void transferVerified(java.nio.channels.FileChannel stagedFile, java.io.OutputStream target,
+                                        MediaOperationDeadline deadline) throws java.io.IOException {
         java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(64 * 1024);
-        while (stagedFile.read(buffer) != -1) {
+        while (true) {
+            if (deadline != null) deadline.requireRemainingNanos();
+            int count = stagedFile.read(buffer);
+            if (count == -1) break;
             buffer.flip();
             target.write(buffer.array(), buffer.position(), buffer.remaining());
+            if (deadline != null) deadline.requireRemainingNanos();
             buffer.clear();
+        }
+    }
+
+    private static final class DeadlineCheckedOutputStream extends java.io.FilterOutputStream {
+        private final MediaOperationDeadline deadline;
+        private DeadlineCheckedOutputStream(java.io.OutputStream target, MediaOperationDeadline deadline) {
+            super(target);
+            this.deadline = deadline;
+        }
+        @Override public void write(int value) throws java.io.IOException {
+            deadline.requireRemainingNanos();
+            out.write(value);
+            deadline.requireRemainingNanos();
+        }
+        @Override public void write(byte[] bytes, int offset, int length) throws java.io.IOException {
+            deadline.requireRemainingNanos();
+            out.write(bytes, offset, length);
+            deadline.requireRemainingNanos();
+        }
+        @Override public void flush() throws java.io.IOException {
+            deadline.requireRemainingNanos();
+            out.flush();
+            deadline.requireRemainingNanos();
         }
     }
 

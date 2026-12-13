@@ -9,10 +9,17 @@ final class MediaDevOnlyRoutePermissions {
     static final String DELIVERY_READ = "media:delivery:dev:read";
     static final String JOB_CANCEL = "media:job:cancel";
     static final String JOB_RECONCILE = "media:job:reconcile";
+    static final String LICENSE_REGISTER = MediaDevVerifiedLicenseCatalog.REGISTRATION_PERMISSION;
 
     private MediaDevOnlyRoutePermissions() { }
 
     static String requiredPermission(String method, String path) {
+        if ("POST".equals(method) && "/dev/v1/rights/license-registrations".equals(path)) {
+            return LICENSE_REGISTER;
+        }
+        if ("POST".equals(method) && path.matches("^/dev/v1/rights/license-registrations/[^/]+/revoke$")) {
+            return LICENSE_REGISTER;
+        }
         if ("GET".equals(method) && "/dev/v1/context".equals(path)) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/api/v2/streams/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/artifact-upload-policy".equals(path)) return "media:artifact:create";

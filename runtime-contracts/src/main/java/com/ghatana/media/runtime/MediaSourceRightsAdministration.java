@@ -37,6 +37,19 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             RegisterRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated);
 
+    /**
+     * Registers project-use scope derived from an exact, current verified-license record. This operation is reserved
+     * for the OIDC license-registration workload after the existing catalog and Media rights authority have admitted
+     * the exact artifact version. Implementations must preserve the external source holder from that catalog record.
+     */
+    default SourceRecord registerLicensed(
+            RegisterRequest request,
+            String licenseAttestationId,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance provenance,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal registrar) {
+        throw new UnsupportedOperationException("licensed source registration is not supported");
+    }
+
     Optional<SourceRecord> record(String tenantId, String artifactId, String sourceVersion);
 
     /**
@@ -96,7 +109,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             String provenanceRef,
             Instant expiresAt,
             String correlationId,
-            String sourceWorkspaceId) {
+            String sourceWorkspaceId,
+            String licenseAttestationId) {
         public RegisterRequest {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
@@ -109,17 +123,26 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             Objects.requireNonNull(sourceKind, "sourceKind");
             Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
             consentDecisionId = optional(consentDecisionId, "consentDecisionId");
+            licenseAttestationId = optional(licenseAttestationId, "licenseAttestationId");
             if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN) {
                 if (humanConsentDisposition
                         != MediaSourceAuthorizationContracts.HumanConsentDisposition
                                 .NOT_APPLICABLE_HUMAN_CONSENT
-                        || !consentDecisionId.isBlank()) {
+                        || !consentDecisionId.isBlank() || !licenseAttestationId.isBlank()) {
                     throw new IllegalArgumentException(
                             "nonhuman source records must explicitly exclude a human-consent decision");
                 }
+            } else if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN) {
+                if (humanConsentDisposition
+                                != MediaSourceAuthorizationContracts.HumanConsentDisposition
+                                        .NOT_APPLICABLE_HUMAN_CONSENT
+                        || !consentDecisionId.isBlank() || licenseAttestationId.isBlank()) {
+                    throw new IllegalArgumentException(
+                            "licensed nonhuman source records require an exact verified-license attestation");
+                }
             } else if (humanConsentDisposition
                             != MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
-                    || consentDecisionId.isBlank()) {
+                    || consentDecisionId.isBlank() || !licenseAttestationId.isBlank()) {
                 throw new IllegalArgumentException(
                         "human or third-party source records require a real consent decision reference");
             }
@@ -142,6 +165,22 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             }
         }
 
+        /** Source-compatible constructor for existing owner-registered source records. */
+        public RegisterRequest(
+                String tenantId, String principalId, String artifactId, String sourceVersion, String sourceSha256,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<OperationPurposePair> allowedOperationPurposePairs, Set<String> allowedRegions,
+                Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, Instant expiresAt, String correlationId,
+                String sourceWorkspaceId) {
+            this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    allowedOperationPurposePairs, allowedRegions, allowedProviderRetentions, sourceClockEvidenceRef,
+                    provenanceRef, expiresAt, correlationId, sourceWorkspaceId, "");
+        }
+
         /** Source-compatible constructor. Existing independent-set semantics are preserved for legacy callers. */
         public RegisterRequest(
                 String tenantId, String principalId, String artifactId, String sourceVersion, String sourceSha256,
@@ -154,7 +193,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, sourceOwnerId, sourceKind,
                     humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
                     legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
-                    sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, sourceWorkspaceId);
+                    sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, sourceWorkspaceId, "");
         }
 
         /** Existing registrations remain source-compatible; an absent workspace cannot authorize project rendering. */
@@ -166,8 +205,9 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
                 Set<String> allowedRegions, Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
                 String sourceClockEvidenceRef, String provenanceRef, Instant expiresAt, String correlationId) {
             this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, sourceOwnerId, sourceKind,
-                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes, allowedRegions,
-                    allowedProviderRetentions, sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, "");
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
+                    sourceClockEvidenceRef, provenanceRef, expiresAt, correlationId, "", "");
         }
     }
 
@@ -193,7 +233,8 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             Instant expiresAt,
             long revocationEpoch,
             Instant revokedAt,
-            String sourceWorkspaceId) {
+            String sourceWorkspaceId,
+            String licenseAttestationId) {
         public SourceRecord {
             tenantId = required(tenantId, "tenantId");
             artifactId = required(artifactId, "artifactId");
@@ -212,6 +253,26 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             Objects.requireNonNull(sourceKind, "sourceKind");
             Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
             consentDecisionId = optional(consentDecisionId, "consentDecisionId");
+            licenseAttestationId = optional(licenseAttestationId, "licenseAttestationId");
+            if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN) {
+                if (humanConsentDisposition
+                        != MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                        || !consentDecisionId.isBlank() || !licenseAttestationId.isBlank()) {
+                    throw new IllegalArgumentException("original nonhuman source record has an invalid consent binding");
+                }
+            } else if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN) {
+                if (humanConsentDisposition
+                        != MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                        || !consentDecisionId.isBlank() || licenseAttestationId.isBlank()) {
+                    throw new IllegalArgumentException("licensed source record requires an exact license binding");
+                }
+            } else if (sourceKind == MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING
+                    || sourceKind == MediaSourceAuthorizationContracts.SourceKind.THIRD_PARTY) {
+                if (humanConsentDisposition != MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                        || consentDecisionId.isBlank() || !licenseAttestationId.isBlank()) {
+                    throw new IllegalArgumentException("human or third-party source record requires consent");
+                }
+            }
             allowedOperations = normalizedRequired(allowedOperations, "allowedOperations");
             allowedPurposes = normalizedRequired(allowedPurposes, "allowedPurposes");
             allowedOperationPurposePairs = normalizedPairs(allowedOperationPurposePairs,
@@ -229,6 +290,23 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             }
         }
 
+        /** Source-compatible constructor for persisted records without a license-attestation binding. */
+        public SourceRecord(
+                String tenantId, String artifactId, String sourceVersion, String sourceSha256, String principalId,
+                String sourceOwnerId, MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, Set<String> allowedOperations, Set<String> allowedPurposes,
+                Set<OperationPurposePair> allowedOperationPurposePairs, Set<String> allowedRegions,
+                Set<MediaRuntimeContracts.ProviderDataRetention> allowedProviderRetentions,
+                String sourceClockEvidenceRef, String provenanceRef, String registeredBy, Instant registeredAt,
+                Instant expiresAt, long revocationEpoch, Instant revokedAt, String sourceWorkspaceId) {
+            this(tenantId, artifactId, sourceVersion, sourceSha256, principalId, sourceOwnerId, sourceKind,
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    allowedOperationPurposePairs, allowedRegions, allowedProviderRetentions, sourceClockEvidenceRef,
+                    provenanceRef, registeredBy, registeredAt, expiresAt, revocationEpoch, revokedAt,
+                    sourceWorkspaceId, "");
+        }
+
         /** Source-compatible constructor preserving the former set membership semantics. */
         public SourceRecord(
                 String tenantId, String artifactId, String sourceVersion, String sourceSha256, String principalId,
@@ -242,7 +320,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
                     humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
                     legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
                     sourceClockEvidenceRef, provenanceRef, registeredBy, registeredAt, expiresAt, revocationEpoch,
-                    revokedAt, sourceWorkspaceId);
+                    revokedAt, sourceWorkspaceId, "");
         }
 
         /** Existing persisted records without workspace attribution remain valid for non-project processing. */
@@ -255,9 +333,10 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
                 String sourceClockEvidenceRef, String provenanceRef, String registeredBy, Instant registeredAt,
                 Instant expiresAt, long revocationEpoch, Instant revokedAt) {
             this(tenantId, artifactId, sourceVersion, sourceSha256, principalId, sourceOwnerId, sourceKind,
-                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes, allowedRegions,
-                    allowedProviderRetentions, sourceClockEvidenceRef, provenanceRef, registeredBy, registeredAt,
-                    expiresAt, revocationEpoch, revokedAt, "");
+                    humanConsentDisposition, consentDecisionId, allowedOperations, allowedPurposes,
+                    legacyPairs(allowedOperations, allowedPurposes), allowedRegions, allowedProviderRetentions,
+                    sourceClockEvidenceRef, provenanceRef, registeredBy, registeredAt,
+                    expiresAt, revocationEpoch, revokedAt, "", "");
         }
 
         public boolean revoked() { return revokedAt != null; }

@@ -31,7 +31,7 @@ const auth = configureDevOidcConnection({
   status.textContent = "Validating DEV_ONLY identity…";
   try {
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      headers: { Authorization: `Bearer ${await auth.accessTokenFor(session)}` },
       credentials: "omit", redirect: "error", cache: "no-store", signal: attempt.signal,
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);

@@ -1,0 +1,934 @@
+{
+  "schema": "media.j19.source-fixture-provenance.v1",
+  "fixtureId": "J-19-BBB-360p-frames-02401-02448",
+  "purpose": "independent reference and degraded input preparation for J-19 quality comparison",
+  "source": {
+    "title": "Big Buck Bunny",
+    "creator": "Blender Foundation",
+    "sourceHost": "Xiph.org",
+    "sourceSequenceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
+    "sourceIndexUrl": "https://media.xiph.org/",
+    "originalSourceUrl": "https://peach.blender.org/",
+    "license": {
+      "name": "Creative Commons Attribution 3.0 Unported",
+      "shortName": "CC BY 3.0",
+      "url": "https://creativecommons.org/licenses/by/3.0/legalcode",
+      "creatorLicenseStatementUrl": "https://peach.blender.org/about/",
+      "attribution": "© copyright 2008, Blender Foundation / www.bigbuckbunny.org"
+    },
+    "selectedFrameNumbersInclusive": [
+      2401,
+      2448
+    ],
+    "frames": [
+      {
+        "file": "source/png/big_buck_bunny_02401.png",
+        "sourceFrameNumber": 2401,
+        "byteLength": 331660,
+        "sha256": "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+        "sequenceIndex": 0,
+        "assignedPresentationTime": {
+          "numerator": 0,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "97ede55a8f825cf7a01f7c4770966974"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02402.png",
+        "sourceFrameNumber": 2402,
+        "byteLength": 331447,
+        "sha256": "d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0",
+        "sequenceIndex": 1,
+        "assignedPresentationTime": {
+          "numerator": 1,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "cecd13fb2231e608ad42cce45469d1dd"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02403.png",
+        "sourceFrameNumber": 2403,
+        "byteLength": 331564,
+        "sha256": "945a88ff2cb9c56d732ac3558abd3c6920002a0c600a90341b20f4c4c08f5e27",
+        "sequenceIndex": 2,
+        "assignedPresentationTime": {
+          "numerator": 2,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "b491006a49af8c43d73d0e6bc97f9e03"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02404.png",
+        "sourceFrameNumber": 2404,
+        "byteLength": 331768,
+        "sha256": "7d907177cb0be8e1eea6a9f6c2454dae568b6972de82ed9117c70d30cce043f6",
+        "sequenceIndex": 3,
+        "assignedPresentationTime": {
+          "numerator": 3,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "9b7759d926a3a9c6fad3d548305e4f89"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02405.png",
+        "sourceFrameNumber": 2405,
+        "byteLength": 331608,
+        "sha256": "a86b10ee730bded94d5d7a3f64363ad4bcfe10f87ccbaf8f4e8a644f1b70a2e6",
+        "sequenceIndex": 4,
+        "assignedPresentationTime": {
+          "numerator": 4,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "d403e007ab0f098da35e9d1a05bc7498"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02406.png",
+        "sourceFrameNumber": 2406,
+        "byteLength": 331250,
+        "sha256": "a878c8c5dbf943cfc075196b58205af97094feabc2b71a6430bede6d89fafab4",
+        "sequenceIndex": 5,
+        "assignedPresentationTime": {
+          "numerator": 5,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "4223fb4956543957c3e0a7f3bb97775f"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02407.png",
+        "sourceFrameNumber": 2407,
+        "byteLength": 330905,
+        "sha256": "b1064bb0971f2e999c1a78a882d05a761e3ee88f5a2ffd7dc54ec1e9ccb229f8",
+        "sequenceIndex": 6,
+        "assignedPresentationTime": {
+          "numerator": 6,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "097cacca754cfc887fe9adb4f0803fab"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02408.png",
+        "sourceFrameNumber": 2408,
+        "byteLength": 331228,
+        "sha256": "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510",
+        "sequenceIndex": 7,
+        "assignedPresentationTime": {
+          "numerator": 7,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "5999b68cf893b7f8bd5d16e8012b4c7d"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02409.png",
+        "sourceFrameNumber": 2409,
+        "byteLength": 331306,
+        "sha256": "4da4e2ff53206a4588c0ea3391122a627611dc347e08fca95b049089f6815c12",
+        "sequenceIndex": 8,
+        "assignedPresentationTime": {
+          "numerator": 8,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "21a2ed812d61cc27342ab15f0c8ee0e0"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02410.png",
+        "sourceFrameNumber": 2410,
+        "byteLength": 331139,
+        "sha256": "9f4b3073a4b331dd139e1d29edb7e7c44a7adcf67bac7171a25bad66d5490f90",
+        "sequenceIndex": 9,
+        "assignedPresentationTime": {
+          "numerator": 9,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "454e5d36ccbef934f20dc2ebafe4c3e3"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02411.png",
+        "sourceFrameNumber": 2411,
+        "byteLength": 331110,
+        "sha256": "7e74126c837d303e1928edd32f9e2d2fc83de0527fd0ef09b16b9f2a2dc897c7",
+        "sequenceIndex": 10,
+        "assignedPresentationTime": {
+          "numerator": 10,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "de9d128d57e06251b605d3f94503031d"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02412.png",
+        "sourceFrameNumber": 2412,
+        "byteLength": 331160,
+        "sha256": "a4118334bbe80332595e7517b390cd9f0353eb49ddaa9d29f79e11546fbd337d",
+        "sequenceIndex": 11,
+        "assignedPresentationTime": {
+          "numerator": 11,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "1ee41e44d1e57aa3d14a110cfa0397e5"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02413.png",
+        "sourceFrameNumber": 2413,
+        "byteLength": 330910,
+        "sha256": "43a799e5b6407cd9136160ee211399bb3bd19e641bb92cd1c307f8b0031d2238",
+        "sequenceIndex": 12,
+        "assignedPresentationTime": {
+          "numerator": 12,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "b26fb6abf782d5871608defb60725325"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02414.png",
+        "sourceFrameNumber": 2414,
+        "byteLength": 331336,
+        "sha256": "07141ce23cced5d00a8c7354d64205d2fa4b7d6636814db3d77049d11c85d5ca",
+        "sequenceIndex": 13,
+        "assignedPresentationTime": {
+          "numerator": 13,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "a7c9360d9140596e59c84da7a3315003"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02415.png",
+        "sourceFrameNumber": 2415,
+        "byteLength": 331126,
+        "sha256": "22dc1930edf92cdd21569e0c9007287a3851f517f925f158459b171c903e3267",
+        "sequenceIndex": 14,
+        "assignedPresentationTime": {
+          "numerator": 14,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "90668c27369c69358f2990642bd89d95"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02416.png",
+        "sourceFrameNumber": 2416,
+        "byteLength": 331303,
+        "sha256": "9107d38636a51f7df3e5a8b156738020ed763268fe4cc60e948417722349898b",
+        "sequenceIndex": 15,
+        "assignedPresentationTime": {
+          "numerator": 15,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "4127a54f5c8b98fa04c098fba52c39b1"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02417.png",
+        "sourceFrameNumber": 2417,
+        "byteLength": 331445,
+        "sha256": "d5ce3da91a8be4e9c7cc6e6f48b2604aa9ab548e0663b89891a754986d10b873",
+        "sequenceIndex": 16,
+        "assignedPresentationTime": {
+          "numerator": 16,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "38d0a9f81ad635003b20d63bf62177ab"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02418.png",
+        "sourceFrameNumber": 2418,
+        "byteLength": 331465,
+        "sha256": "a53b0315a755aea87eda7f69ecdd2debfd6bc4e0d952e55a948f01b30af60755",
+        "sequenceIndex": 17,
+        "assignedPresentationTime": {
+          "numerator": 17,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "6017735046fc3c1b63339975b4e86adc"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02419.png",
+        "sourceFrameNumber": 2419,
+        "byteLength": 331584,
+        "sha256": "46333104a0ab1dc892b59a416b31ca12c8466bf8da49b4a579a8bd176d796181",
+        "sequenceIndex": 18,
+        "assignedPresentationTime": {
+          "numerator": 18,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "0566aefe10df0874d6ea1ea7dcfcfeb2"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02420.png",
+        "sourceFrameNumber": 2420,
+        "byteLength": 331519,
+        "sha256": "87140e1a1ea43f856a2d0a02768422ed0088ee88859404af9057181fc58ec18d",
+        "sequenceIndex": 19,
+        "assignedPresentationTime": {
+          "numerator": 19,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "35384a4cff0b07ee298a058758a4d5bf"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02421.png",
+        "sourceFrameNumber": 2421,
+        "byteLength": 331534,
+        "sha256": "84be7b14ecfddf57c0aa13ed479c1217b12a8ce86a9258bc4c7e0151102095e4",
+        "sequenceIndex": 20,
+        "assignedPresentationTime": {
+          "numerator": 20,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "f8b9ed56e3a2c1588fbb7f89258bd5df"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02422.png",
+        "sourceFrameNumber": 2422,
+        "byteLength": 331467,
+        "sha256": "e657573b9efc3e222bb44041291cc116606fb889ac60de1773ceea15c86707f2",
+        "sequenceIndex": 21,
+        "assignedPresentationTime": {
+          "numerator": 21,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "236a81fc7c861f3283b18d77c6a7dd95"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02423.png",
+        "sourceFrameNumber": 2423,
+        "byteLength": 331255,
+        "sha256": "0a81cf289aa2ee1cef05a92d30fa15faa56bd5f6b883a4ebadf60c83a1948777",
+        "sequenceIndex": 22,
+        "assignedPresentationTime": {
+          "numerator": 22,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "689b590d97947b28880e7b1e27d61517"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02424.png",
+        "sourceFrameNumber": 2424,
+        "byteLength": 331518,
+        "sha256": "3ced70f1b3540e81ceb0e763ca2d93ae34a1d0ad1a1132f9069eb1b5ed7d03e8",
+        "sequenceIndex": 23,
+        "assignedPresentationTime": {
+          "numerator": 23,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "b8cb5c5e58030882b5867b7a32c406e4"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02425.png",
+        "sourceFrameNumber": 2425,
+        "byteLength": 331299,
+        "sha256": "43263a799c00daf438d4702fe6076d054dc5d664a8816f87524469616172eb2e",
+        "sequenceIndex": 24,
+        "assignedPresentationTime": {
+          "numerator": 24,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "cfc3e32749a040e42220e1273042c8f8"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02426.png",
+        "sourceFrameNumber": 2426,
+        "byteLength": 331608,
+        "sha256": "7c038d2afeba8245e5106f92417211599dfbf7bfa2b05511a6fc6b6bf7668aea",
+        "sequenceIndex": 25,
+        "assignedPresentationTime": {
+          "numerator": 25,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "304d28bc31bbb917ddf261fd16190441"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02427.png",
+        "sourceFrameNumber": 2427,
+        "byteLength": 331441,
+        "sha256": "1a9c8cbc31ef961332fc5ef272833ccd74d40acc758691b11157c8cb08e142f6",
+        "sequenceIndex": 26,
+        "assignedPresentationTime": {
+          "numerator": 26,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "d08f4ec2d6a16af43ec8fdd5319be5cb"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02428.png",
+        "sourceFrameNumber": 2428,
+        "byteLength": 331701,
+        "sha256": "6cb0f5a0cee6894f3bc3c8b0252dc7874ac588bfceb41ac0ddcd21f828fe25ea",
+        "sequenceIndex": 27,
+        "assignedPresentationTime": {
+          "numerator": 27,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "79a5834e0c48381389d19abfabce4a2f"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02429.png",
+        "sourceFrameNumber": 2429,
+        "byteLength": 331794,
+        "sha256": "667fb5c4256f37eac4b91c362d581e4e92997aedb6e4023f102d31823ac0ba19",
+        "sequenceIndex": 28,
+        "assignedPresentationTime": {
+          "numerator": 28,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "89be1272bbdebcffc4c655cb21f6a169"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02430.png",
+        "sourceFrameNumber": 2430,
+        "byteLength": 331627,
+        "sha256": "6525127ddf0410ed16893405d92f51e219a4b1f764d9022e289e4567cd68778d",
+        "sequenceIndex": 29,
+        "assignedPresentationTime": {
+          "numerator": 29,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "f5c9aa880ca489ccb022f1a7b033334a"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02431.png",
+        "sourceFrameNumber": 2431,
+        "byteLength": 331683,
+        "sha256": "458740a1e4338ab7f62358f83fefe05fe5af5bc4f58a4ae381395d0acc011313",
+        "sequenceIndex": 30,
+        "assignedPresentationTime": {
+          "numerator": 30,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "35c3dbcd2713cd0cb7ab447883a7b869"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02432.png",
+        "sourceFrameNumber": 2432,
+        "byteLength": 331794,
+        "sha256": "521b32509eac6c89c36c20aebd18e2076ea4b4c0fabb94a1ad8b8658ed950cae",
+        "sequenceIndex": 31,
+        "assignedPresentationTime": {
+          "numerator": 31,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "5f8b04ae53c17808d8fb0912440e6667"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02433.png",
+        "sourceFrameNumber": 2433,
+        "byteLength": 331490,
+        "sha256": "7691d4ca1726be748958066d32cfbdff401b1bf2e2f5524c90690992604822b7",
+        "sequenceIndex": 32,
+        "assignedPresentationTime": {
+          "numerator": 32,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "c7a43494d47edc8aadd9e77f68aa2753"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02434.png",
+        "sourceFrameNumber": 2434,
+        "byteLength": 332087,
+        "sha256": "9bb523616d0fef69f1aeb5a65c67b5a1432e38f772aaf377f540880d3fce5e19",
+        "sequenceIndex": 33,
+        "assignedPresentationTime": {
+          "numerator": 33,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "03a263d7c800491f1a5141cd153e3500"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02435.png",
+        "sourceFrameNumber": 2435,
+        "byteLength": 331729,
+        "sha256": "d248838cd2d6b76f7350386c10bd966e24a52ec4825036e2175c34f825070d1c",
+        "sequenceIndex": 34,
+        "assignedPresentationTime": {
+          "numerator": 34,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "d39e35b01ccad2f77c05e97533eb81bf"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02436.png",
+        "sourceFrameNumber": 2436,
+        "byteLength": 331578,
+        "sha256": "f9683ed8addcb1239f5aa6fd9ee1448d793854650257dc50f994fa09e9ee2b2e",
+        "sequenceIndex": 35,
+        "assignedPresentationTime": {
+          "numerator": 35,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "832b35d21d1376f9e4466fcc4965e539"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02437.png",
+        "sourceFrameNumber": 2437,
+        "byteLength": 331274,
+        "sha256": "39170eaaa68adfb469b75cde5664bfaffac08febdc277e35af24bd5bddb70d1b",
+        "sequenceIndex": 36,
+        "assignedPresentationTime": {
+          "numerator": 36,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "39d57fa232762c5f8a4808752a9f1159"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02438.png",
+        "sourceFrameNumber": 2438,
+        "byteLength": 329550,
+        "sha256": "6d9726844e884b4efd4416969d724d9968e23ff57d54e445a4f2f9868a6a53bd",
+        "sequenceIndex": 37,
+        "assignedPresentationTime": {
+          "numerator": 37,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "7220edff3a0a815481e9a2123b53f65e"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02439.png",
+        "sourceFrameNumber": 2439,
+        "byteLength": 328176,
+        "sha256": "980f3641ba965c494472c91ed1cc102a5bbae08ce8b9c2b6918f524707a9b6b4",
+        "sequenceIndex": 38,
+        "assignedPresentationTime": {
+          "numerator": 38,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "7fbea209b3bf0c9dd6062fbe92712e52"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02440.png",
+        "sourceFrameNumber": 2440,
+        "byteLength": 329207,
+        "sha256": "43a1f7ce7b0f69eb902d15a8e74367c05368ae33688649f74b392289195d0fc6",
+        "sequenceIndex": 39,
+        "assignedPresentationTime": {
+          "numerator": 39,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "4df96b50187955b02b9e99b0175688d5"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02441.png",
+        "sourceFrameNumber": 2441,
+        "byteLength": 330383,
+        "sha256": "599f319c392db5ed3de1f5eb530804b274a2f10c20a379ca65f5bc5ff2bac2b5",
+        "sequenceIndex": 40,
+        "assignedPresentationTime": {
+          "numerator": 40,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "48f0cae94280b3c250fadc2f86ca071d"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02442.png",
+        "sourceFrameNumber": 2442,
+        "byteLength": 333871,
+        "sha256": "c6298dc3d9e8ad93999c325de66a11b779ec431c4ecc1c594cdf8a201f6124ed",
+        "sequenceIndex": 41,
+        "assignedPresentationTime": {
+          "numerator": 41,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "a86684d216539b5086858e60700629fe"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02443.png",
+        "sourceFrameNumber": 2443,
+        "byteLength": 347429,
+        "sha256": "b013e1561a84dc57ba26057f77f52f3815e3055a153aafa71f32efb56161c388",
+        "sequenceIndex": 42,
+        "assignedPresentationTime": {
+          "numerator": 42,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "5a47b5730b950a46f2fbd06e844b09c6"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02444.png",
+        "sourceFrameNumber": 2444,
+        "byteLength": 363638,
+        "sha256": "ab8012eb77bcd5e5d2563eba61012e10c4946350275aec95bc08604abdf9157e",
+        "sequenceIndex": 43,
+        "assignedPresentationTime": {
+          "numerator": 43,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "f6ff6ae78ec6faa98893090cbff7b701"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02445.png",
+        "sourceFrameNumber": 2445,
+        "byteLength": 389378,
+        "sha256": "2e3fac4c00822fd26a15a8130d09e160b000491ce223e38faab618cee649cd5a",
+        "sequenceIndex": 44,
+        "assignedPresentationTime": {
+          "numerator": 44,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "a68dba80397e7bd3d871f464351c81d3"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02446.png",
+        "sourceFrameNumber": 2446,
+        "byteLength": 397294,
+        "sha256": "db7e417d1551cab4b6b1e6b5b5c273f475f80684531ec699b18288bd75a42fba",
+        "sequenceIndex": 45,
+        "assignedPresentationTime": {
+          "numerator": 45,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "259ef74117841cc9070b131b1916f3f7"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02447.png",
+        "sourceFrameNumber": 2447,
+        "byteLength": 402837,
+        "sha256": "5ad0843d1d85669d8fa67cbcb86472b1d1839e8a4aa90892b05eb514123d075b",
+        "sequenceIndex": 46,
+        "assignedPresentationTime": {
+          "numerator": 46,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "b6b3b38f1693027374b9330bf34f0d34"
+      },
+      {
+        "file": "source/png/big_buck_bunny_02448.png",
+        "sourceFrameNumber": 2448,
+        "byteLength": 408576,
+        "sha256": "2a2b21f049113480010ff0d1847ca3969f013cd94ddf9be0efe1741b6385ae1b",
+        "sequenceIndex": 47,
+        "assignedPresentationTime": {
+          "numerator": 47,
+          "denominator": 24
+        },
+        "decodedRgbFrameMd5": "d1877f7a5ea5ef094a4c45bd846f2414"
+      }
+    ],
+    "modifications": [
+      "Selected 48 consecutive 640x360 PNG frames (02401–02448 inclusive).",
+      "Assembled the ordered PNGs at 24 frames per second with timestamps assigned from sequence index; the PNG files contain no source timestamps.",
+      "Produced a lossless FFV1 reference and one H.264 CRF 32 degraded input; no audio was included."
+    ],
+    "mediaRightsAuthorityRegistration": "not claimed by this local fixture preparation"
+  },
+  "timeline": {
+    "width": 640,
+    "height": 360,
+    "framesPerSecond": "24/1",
+    "frameCount": 48,
+    "durationSeconds": "2/1",
+    "audio": "none",
+    "sourceFrameOrderPreserved": true,
+    "outputFrameTimestampsMatch": true,
+    "outputPresentationTimesSeconds": [
+      "0",
+      "21/500",
+      "83/1000",
+      "1/8",
+      "167/1000",
+      "26/125",
+      "1/4",
+      "73/250",
+      "333/1000",
+      "3/8",
+      "417/1000",
+      "229/500",
+      "1/2",
+      "271/500",
+      "583/1000",
+      "5/8",
+      "667/1000",
+      "177/250",
+      "3/4",
+      "99/125",
+      "833/1000",
+      "7/8",
+      "917/1000",
+      "479/500",
+      "1",
+      "521/500",
+      "1083/1000",
+      "9/8",
+      "1167/1000",
+      "151/125",
+      "5/4",
+      "323/250",
+      "1333/1000",
+      "11/8",
+      "1417/1000",
+      "729/500",
+      "3/2",
+      "771/500",
+      "1583/1000",
+      "13/8",
+      "1667/1000",
+      "427/250",
+      "7/4",
+      "224/125",
+      "1833/1000",
+      "15/8",
+      "1917/1000",
+      "979/500"
+    ]
+  },
+  "preparedInputs": {
+    "losslessReference": {
+      "file": "prepared/big-buck-bunny-02401-02448-24fps-ffv1.mkv",
+      "byteLength": 13103294,
+      "sha256": "36105a975fb0fc2f0bd932e0ab2e33a6a39ccab6febfd6b5782676e7b15f61e3",
+      "probe": {
+        "codec": "ffv1",
+        "profile": null,
+        "width": 640,
+        "height": 360,
+        "pixelFormat": "bgr0",
+        "nominalFrameRate": "24/1",
+        "averageFrameRate": "24/1",
+        "timeBase": "1/1000",
+        "decodedFrameCount": 48,
+        "formatName": "matroska,webm",
+        "durationSeconds": "2.000000",
+        "framePtsTimeSeconds": [
+          "0",
+          "21/500",
+          "83/1000",
+          "1/8",
+          "167/1000",
+          "26/125",
+          "1/4",
+          "73/250",
+          "333/1000",
+          "3/8",
+          "417/1000",
+          "229/500",
+          "1/2",
+          "271/500",
+          "583/1000",
+          "5/8",
+          "667/1000",
+          "177/250",
+          "3/4",
+          "99/125",
+          "833/1000",
+          "7/8",
+          "917/1000",
+          "479/500",
+          "1",
+          "521/500",
+          "1083/1000",
+          "9/8",
+          "1167/1000",
+          "151/125",
+          "5/4",
+          "323/250",
+          "1333/1000",
+          "11/8",
+          "1417/1000",
+          "729/500",
+          "3/2",
+          "771/500",
+          "1583/1000",
+          "13/8",
+          "1667/1000",
+          "427/250",
+          "7/4",
+          "224/125",
+          "1833/1000",
+          "15/8",
+          "1917/1000",
+          "979/500"
+        ]
+      },
+      "decodedRgbFrameMd5": [
+        "97ede55a8f825cf7a01f7c4770966974",
+        "cecd13fb2231e608ad42cce45469d1dd",
+        "b491006a49af8c43d73d0e6bc97f9e03",
+        "9b7759d926a3a9c6fad3d548305e4f89",
+        "d403e007ab0f098da35e9d1a05bc7498",
+        "4223fb4956543957c3e0a7f3bb97775f",
+        "097cacca754cfc887fe9adb4f0803fab",
+        "5999b68cf893b7f8bd5d16e8012b4c7d",
+        "21a2ed812d61cc27342ab15f0c8ee0e0",
+        "454e5d36ccbef934f20dc2ebafe4c3e3",
+        "de9d128d57e06251b605d3f94503031d",
+        "1ee41e44d1e57aa3d14a110cfa0397e5",
+        "b26fb6abf782d5871608defb60725325",
+        "a7c9360d9140596e59c84da7a3315003",
+        "90668c27369c69358f2990642bd89d95",
+        "4127a54f5c8b98fa04c098fba52c39b1",
+        "38d0a9f81ad635003b20d63bf62177ab",
+        "6017735046fc3c1b63339975b4e86adc",
+        "0566aefe10df0874d6ea1ea7dcfcfeb2",
+        "35384a4cff0b07ee298a058758a4d5bf",
+        "f8b9ed56e3a2c1588fbb7f89258bd5df",
+        "236a81fc7c861f3283b18d77c6a7dd95",
+        "689b590d97947b28880e7b1e27d61517",
+        "b8cb5c5e58030882b5867b7a32c406e4",
+        "cfc3e32749a040e42220e1273042c8f8",
+        "304d28bc31bbb917ddf261fd16190441",
+        "d08f4ec2d6a16af43ec8fdd5319be5cb",
+        "79a5834e0c48381389d19abfabce4a2f",
+        "89be1272bbdebcffc4c655cb21f6a169",
+        "f5c9aa880ca489ccb022f1a7b033334a",
+        "35c3dbcd2713cd0cb7ab447883a7b869",
+        "5f8b04ae53c17808d8fb0912440e6667",
+        "c7a43494d47edc8aadd9e77f68aa2753",
+        "03a263d7c800491f1a5141cd153e3500",
+        "d39e35b01ccad2f77c05e97533eb81bf",
+        "832b35d21d1376f9e4466fcc4965e539",
+        "39d57fa232762c5f8a4808752a9f1159",
+        "7220edff3a0a815481e9a2123b53f65e",
+        "7fbea209b3bf0c9dd6062fbe92712e52",
+        "4df96b50187955b02b9e99b0175688d5",
+        "48f0cae94280b3c250fadc2f86ca071d",
+        "a86684d216539b5086858e60700629fe",
+        "5a47b5730b950a46f2fbd06e844b09c6",
+        "f6ff6ae78ec6faa98893090cbff7b701",
+        "a68dba80397e7bd3d871f464351c81d3",
+        "259ef74117841cc9070b131b1916f3f7",
+        "b6b3b38f1693027374b9330bf34f0d34",
+        "d1877f7a5ea5ef094a4c45bd846f2414"
+      ],
+      "encodingProfile": {
+        "codec": "FFV1",
+        "container": "Matroska",
+        "pixelFormat": "gbrp",
+        "level": 3
+      },
+      "decodedPixelsMatchSourcePngs": true
+    },
+    "degradedSource": {
+      "file": "prepared/big-buck-bunny-02401-02448-24fps-h264-crf32.mp4",
+      "byteLength": 42966,
+      "sha256": "f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43",
+      "probe": {
+        "codec": "h264",
+        "profile": "High",
+        "width": 640,
+        "height": 360,
+        "pixelFormat": "yuv420p",
+        "nominalFrameRate": "24/1",
+        "averageFrameRate": "24/1",
+        "timeBase": "1/1000",
+        "decodedFrameCount": 48,
+        "formatName": "mov,mp4,m4a,3gp,3g2,mj2",
+        "durationSeconds": "2.000000",
+        "framePtsTimeSeconds": [
+          "0",
+          "21/500",
+          "83/1000",
+          "1/8",
+          "167/1000",
+          "26/125",
+          "1/4",
+          "73/250",
+          "333/1000",
+          "3/8",
+          "417/1000",
+          "229/500",
+          "1/2",
+          "271/500",
+          "583/1000",
+          "5/8",
+          "667/1000",
+          "177/250",
+          "3/4",
+          "99/125",
+          "833/1000",
+          "7/8",
+          "917/1000",
+          "479/500",
+          "1",
+          "521/500",
+          "1083/1000",
+          "9/8",
+          "1167/1000",
+          "151/125",
+          "5/4",
+          "323/250",
+          "1333/1000",
+          "11/8",
+          "1417/1000",
+          "729/500",
+          "3/2",
+          "771/500",
+          "1583/1000",
+          "13/8",
+          "1667/1000",
+          "427/250",
+          "7/4",
+          "224/125",
+          "1833/1000",
+          "15/8",
+          "1917/1000",
+          "979/500"
+        ]
+      },
+      "decodedRgbFrameMd5": [
+        "3662306bb7a25576f44fdcd0b820dcb1",
+        "0a6b3e419e1c0500406409b97eb04c6a",
+        "6e2c0f687d7fb553971d44f2ac01a7f1",
+        "67fe0324b101047ae602530d385ff2f4",
+        "60f83e03685e7277485037a6b4d1a94f",
+        "0a1e0ee1503d30a268d3cc6d2277d183",
+        "63227576c0876b5e8db716bcc0328288",
+        "050e0750de1dc37ea9a7929347ce87f2",
+        "995dd656379233b680b46f278f2aed63",
+        "21d5c8a49c5d964a8a96e6fb8a526b26",
+        "71d73a155368f007f8b565fc1ea4bf1f",
+        "7c25d59a744a97c182a2092eedb130c6",
+        "20faf3049c8090583f195dee0ce75e2b",
+        "5da6ca031e28ce141eed8f15f9c6a1af",
+        "03b772f2f0277bac02cd0a881ca84c13",
+        "c5ad292a46f0536382b8a33479fcafec",
+        "99e21c3b9adc6b698cb4205849e775a8",
+        "ca8374d9df3148706b43046dfd15a1f5",
+        "3eff7b9bcd1f41f4c3467e1e33454354",
+        "57fc70acfb3f0cf98dc8b596f1f0385f",
+        "139c002ce329d6ac20395d322ed570b3",
+        "5f486e1f318bd14553ede73f32902092",
+        "9f320ee5a06b6924a18f406e2fc01f2a",
+        "53f238356c003fdfbd26c063e008aca6",
+        "5f14060c57ad7173a4990db327d422cf",
+        "2c26e1b06c9734725f424347e3247394",
+        "1117faf5270079a6362646e052189548",
+        "dc94aef81185a0fa72584297fc5cf7d9",
+        "11077370c6abfca29cec59064cc0e12e",
+        "ecc6794bdc777e41529f887eca0716ec",
+        "96359ca8785d1a60a604b30f15eebc7b",
+        "ed612981022400cd581708f11601022d",
+        "c3d1c308e951e3d511ba279ca5ca16b9",
+        "c15eabb4a1ece12680d7cc17f2f2526e",
+        "3bb2af5d3cf4dfae1601f1679e1dc5fe",
+        "44279d603f9413d6df42d7ba71cb9894",
+        "b65913d17f61403e3b3e0ceb9cecabeb",
+        "f168128de53baa3b062cb195ae80039d",
+        "f20c47b714189aa4cbec2065ea3ea7ae",
+        "6d9aef44f4235f4e10f7d3f983e7897d",
+        "ee3fd946205ce668682594f99d50df1b",
+        "52133087f29e2be9ef1c9a9874211d33",
+        "b3cb855ef12f82861af9ab72c68253a4",
+        "ec1ce2660de8586393ea5eee3f0930da",
+        "b2891917ec93f04e0e09efe057ab3df3",
+        "5abd2230c3638cdf678cc9973d213bde",
+        "0fcf9f30901048b40ef952cdb97e37ca",
+        "ac2872c029d799e16233e5c6d6da2fc2"
+      ],
+      "encodingProfile": {
+        "codec": "H.264/AVC",
+        "container": "MP4",
+        "encoder": "libx264",
+        "preset": "medium",
+        "crf": 32,
+        "pixelFormat": "yuv420p",
+        "colorPrimaries": "bt709",
+        "transfer": "bt709",
+        "matrix": "bt709",
+        "range": "tv",
+        "audio": "none"
+      },
+      "decodedPixelsDifferFromReference": true,
+      "qualityMetricOrOptimizationCandidateEvaluation": "not run"
+    }
+  },
+  "toolchain": {
+    "ffmpegVersionLine": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+    "ffprobeVersionLine": "ffprobe version 8.0.1-3ubuntu2 Copyright (c) 2007-2025 the FFmpeg developers",
+    "preparationScriptSha256": "f8e10d577641ac8ce88bea20de3b8748894f09ab7682cac17b6553086270ecf6",
+    "sourceChecksumFile": "SOURCE_SHA256SUMS"
+  }
+}

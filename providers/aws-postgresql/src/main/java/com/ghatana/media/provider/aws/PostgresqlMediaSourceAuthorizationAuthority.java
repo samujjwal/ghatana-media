@@ -10,6 +10,10 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
@@ -393,7 +397,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,
                        allowed_operation_purpose_pairs_csv,allowed_regions_csv,
                        allowed_provider_retentions_csv,source_clock_evidence_ref,provenance_ref,
-                       registered_by,registered_at,expires_at,revocation_epoch,revoked_at
+                       registered_by,registered_at,expires_at,revocation_epoch,revoked_at,license_attestation_id
                   FROM media_source_records
                  WHERE tenant_id=? AND artifact_id=? AND source_version=?
                 """ + (lock ? " FOR UPDATE" : "");
@@ -456,6 +460,13 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         if (record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN) {
             return MediaSourceAuthorizationContracts.Status.ALLOWED;
         }
+        if (record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN) {
+            try {
+                return currentVerifiedLicenseStatus(connection, record, request, now, lockForDecision);
+            } catch (SQLException failure) {
+                throw new IllegalStateException("Current verified-license lookup is unavailable", failure);
+            }
+        }
         if (record.humanConsentDisposition()
                         != MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
                 || record.consentDecisionId().isBlank()) {
@@ -495,6 +506,45 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         } catch (SQLException failure) {
             throw new IllegalStateException("Current source consent lookup is unavailable", failure);
         }
+    }
+
+    /** A licensed source-use grant remains subordinate to its exact revocable license attestation. */
+    private static MediaSourceAuthorizationContracts.Status currentVerifiedLicenseStatus(
+            Connection connection, SourceRecord source, MediaSourceAuthorizationContracts.Request request,
+            Instant now, boolean lockForDecision) throws SQLException {
+        String attestationId = source.licenseAttestationId();
+        if (attestationId.isBlank()) return MediaSourceAuthorizationContracts.Status.DENIED;
+        if (lockForDecision
+                && PostgresqlMediaRightsAttestationStore.lock(connection, request.tenantId(), attestationId) == null) {
+            return MediaSourceAuthorizationContracts.Status.DENIED;
+        }
+        AttestationRecord record = PostgresqlMediaRightsAttestationStore
+                .find(connection, request.tenantId(), attestationId).orElse(null);
+        if (record == null) return MediaSourceAuthorizationContracts.Status.DENIED;
+        if (record.revocation() != null) return MediaSourceAuthorizationContracts.Status.REVOKED;
+        var attestation = record.attestation();
+        VerifiedLicenseProvenance license = attestation.verifiedLicenseProvenance();
+        if (attestation.origin() != AttestationOrigin.VERIFIED_LICENSE
+                || !attestation.tenantId().equals(source.tenantId())
+                || !attestation.attestationId().equals(attestationId)
+                || !attestation.artifactId().equals(source.artifactId())
+                || !attestation.artifactVersion().equals(source.sourceVersion())
+                || !attestation.contentSha256().equals(source.sourceSha256())
+                || !attestation.scopes().contains(Scope.PROCESSING)
+                || !attestation.attestingPrincipalId().equals(source.registeredBy())
+                || license == null
+                || !license.preparedArtifactSha256().equals(source.sourceSha256())
+                || !license.artifactOwnerPrincipalId().equals(source.principalId())
+                || !license.workspaceId().equals(source.sourceWorkspaceId())
+                || !license.sourceOwner().equals(source.sourceOwnerId())) {
+            return MediaSourceAuthorizationContracts.Status.DENIED;
+        }
+        if (attestation.expiredAt(now) || !source.expiresAt().isAfter(now)) {
+            return MediaSourceAuthorizationContracts.Status.STALE;
+        }
+        return license.allowedProcessingPurposes().contains(request.purpose().toLowerCase(java.util.Locale.ROOT))
+                ? MediaSourceAuthorizationContracts.Status.ALLOWED
+                : MediaSourceAuthorizationContracts.Status.DENIED;
     }
 
     private static boolean containsScope(String csv, String requested) {
@@ -628,7 +678,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
                 verifiedAt, expiresAt, request.sourceVersionId(), request.useMode(),
-                request.projectReferenceBinding(), request.workspaceProcessingBinding());
+                request.projectReferenceBinding(), request.workspaceProcessingBinding(), record.licenseAttestationId());
     }
 
     private record DecisionRow(
@@ -688,6 +738,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     && evidence.sourceKind() == record.sourceKind()
                     && evidence.humanConsentDisposition() == record.humanConsentDisposition()
                     && evidence.consentDecisionId().equals(record.consentDecisionId())
+                    && evidence.licenseAttestationId().equals(record.licenseAttestationId())
                     && evidence.sourceClockEvidenceRef().equals(record.sourceClockEvidenceRef());
         }
     }
@@ -707,7 +758,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), decision.revocationEpoch(),
                 decision.decidedAt(), decision.expiresAt(), request.sourceVersionId(), decision.useMode(),
-                decision.projectReferenceBinding(), decision.workspaceProcessingBinding());
+                decision.projectReferenceBinding(), decision.workspaceProcessingBinding(), record.licenseAttestationId());
     }
 
     private static boolean matches(
@@ -844,6 +895,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             return new PolicyCheck(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
         }
         if (decision.outcome() == PolicyDecisionOutcome.DENY) {
+            if (policyVersionMismatch(decision, evaluation)) {
+                return new PolicyCheck(MediaSourceAuthorizationContracts.Status.STALE, null);
+            }
             return new PolicyCheck(MediaSourceAuthorizationContracts.Status.DENIED, null);
         }
         if (!authoritativeAllow(decision, authenticated, evaluation)) {
@@ -935,6 +989,13 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         attributes.put("purpose", request.purpose());
         attributes.put("processingRegion", request.processingRegion());
         attributes.put("providerRetention", request.providerRetention().name());
+        // A PROCESSING request has no caller-supplied workspace field. When the exact durable source
+        // record has workspace attribution, carry that trusted value into policy evaluation so an
+        // owner-authorized template can bind the real workspace without relying on request headers.
+        if (!record.sourceWorkspaceId().isBlank()) {
+            attributes.put("workspaceId", record.sourceWorkspaceId());
+            attributes.put("sourceWorkspaceId", record.sourceWorkspaceId());
+        }
         if (!request.providerId().isBlank()) attributes.put("providerId", request.providerId());
         if (!request.providerVersion().isBlank()) attributes.put("providerVersion", request.providerVersion());
         attributes.put("processingBoundary", request.processingBoundary().name());
@@ -998,6 +1059,14 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     /** A trusted ALLOW must attest to this exact policy request, not only the same identity. */
     static boolean matchesPolicyEvaluation(
             PolicyDecisionRecord decision, PolicyEvaluationRequest request) {
+        if (!matchesPolicyEvaluationContext(decision, request)) return false;
+        var context = decision.context();
+        return request.policyVersion() == null || request.policyVersion().isBlank()
+                || request.policyVersion().equals(decision.policyVersion());
+    }
+
+    private static boolean matchesPolicyEvaluationContext(
+            PolicyDecisionRecord decision, PolicyEvaluationRequest request) {
         if (decision == null || request == null || decision.context() == null) return false;
         var context = decision.context();
         return context.isTrusted()
@@ -1011,9 +1080,18 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 && context.reversibility().equals(request.reversibility())
                 && context.attributes().equals(request.attributes())
                 && Objects.equals(context.correlationId(), request.correlationId())
-                && Objects.equals(context.verifiedContext(), request.verifiedContext())
-                && (request.policyVersion() == null || request.policyVersion().isBlank()
-                        || request.policyVersion().equals(decision.policyVersion()));
+                && Objects.equals(context.verifiedContext(), request.verifiedContext());
+    }
+
+    /** A Shared current-snapshot mismatch is stale only when its denial binds this exact request context. */
+    private static boolean policyVersionMismatch(
+            PolicyDecisionRecord decision, PolicyEvaluationRequest request) {
+        return decision.outcome() == PolicyDecisionOutcome.DENY
+                && decision.reasonCodes().contains(com.ghatana.governance.PolicyReasonCode.POLICY_VERSION_MISMATCH)
+                && request.policyVersion() != null && !request.policyVersion().isBlank()
+                && decision.policyVersion() != null
+                && !request.policyVersion().equals(decision.policyVersion())
+                && matchesPolicyEvaluationContext(decision, request);
     }
 
     private static MediaSourceAuthorizationContracts.Decision decision(

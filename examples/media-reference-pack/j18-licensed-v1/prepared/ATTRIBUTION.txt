@@ -1,0 +1,8 @@
+Big Buck Bunny, © copyright 2008, Blender Foundation / www.bigbuckbunny.org.
+Licensed under CC BY 3.0 Unported: https://creativecommons.org/licenses/by/3.0/legalcode
+Source frames hosted by Xiph.org: https://media.xiph.org/BBB/BBB-360-png/
+
+Changes: two 48-frame source excerpts were retimed to 12 fps, resampled to 25 fps, encoded as H.264/AVC, paired with Kenney CC0 audio, and given original descriptive VTT cues.
+Kenney CC0 inputs: Music Jingles and Digital Audio. Kenney (Kenney Vleugels); no endorsement is implied.
+
+No human voice or recording is included. No owner-authored ov-1 artwork, owner approval, Media rights registration, canonical artifact identity, or J18 acceptance is claimed.

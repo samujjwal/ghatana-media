@@ -17,6 +17,7 @@ const REVIEWER = "test-principal-reviewer";
 const attestation = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   attestationId: "att-1", artifactId: "art-1", artifactVersionId: VERSION, contentSha256: DIGEST,
   attestingPrincipalId: UPLOADER, attestedAt: "2026-11-14T10:00:00Z", statementKind: "MEDIA_RIGHTS",
+  origin: "HUMAN_DECLARATION", licenseProvenance: null,
   scopes: ["PROCESSING", "EXTERNAL_DELIVERY"], basis: "TEST basis for a synthetic fixture", supportingDocumentArtifactRef: null,
   requestedConfirmerPrincipalId: null, expiresAt: null, requiresSecondPersonConfirmation: true, status: "PENDING_CONFIRMATION",
   confirmation: null, revocation: null, scope: "DEV_ONLY", establishesApproval: false, ...over,
@@ -24,8 +25,12 @@ const attestation = (over: Record<string, unknown> = {}): Record<string, unknown
 const admission = (verdicts: Partial<Record<string, string>> = {}): Record<string, unknown> => Object.fromEntries(
   ["PROCESSING", "VOICE_OR_LIKENESS_USE", "EXTERNAL_DELIVERY"].map((scope) => [scope, {
     scope, verdict: verdicts[scope] ?? "DENIED", reasons: [], attestationIds: [], requiresSecondPersonConfirmation: scope !== "PROCESSING" }]));
-const listing = (records: Record<string, unknown>[], verdicts: Partial<Record<string, string>> = {}): unknown => ({
-  artifactId: "art-1", artifactVersionId: VERSION, attestations: records, admission: admission(verdicts), scope: "DEV_ONLY", establishesApproval: false,
+const listing = (records: Record<string, unknown>[], verdicts: Partial<Record<string, string>> = {},
+  purposeVerdicts: Partial<Record<string, string>> = {}): unknown => ({
+  artifactId: "art-1", artifactVersionId: VERSION, attestations: records, admission: admission(verdicts),
+  processingAdmissionByPurpose: Object.fromEntries(Object.entries(purposeVerdicts).map(([purpose, verdict]) => [purpose, {
+    scope: "PROCESSING", verdict, reasons: [], attestationIds: [],
+  }])), scope: "DEV_ONLY", establishesApproval: false,
 });
 const confirmed = (over: Record<string, unknown> = {}): Record<string, unknown> => attestation({
   status: "CONFIRMED", confirmation: { confirmingPrincipalId: REVIEWER, confirmedAt: "2026-11-14T11:00:00Z", note: "TEST note" }, ...over });
@@ -63,7 +68,66 @@ describe("DevRightsSection", () => {
     const list = screen.getByLabelText("Admission by scope");
     expect(within(list).getAllByRole("listitem").map((item) => item.getAttribute("data-verdict"))).toEqual(["DENIED", "DENIED", "DENIED"]);
     expect(screen.getByText(/never inherits an earlier version/u)).toBeTruthy();
-    expect(screen.getByText(/not a legal determination and not human approval/u)).toBeTruthy();
+    expect(screen.getByText(/not a legal determination or human approval/u)).toBeTruthy();
+  });
+
+  it("shows a verified license's provenance and allowed processing purpose", async () => {
+    const licensed = attestation({
+      origin: "VERIFIED_LICENSE", licenseProvenance: {
+        catalogEntryId: "kenney-j07", catalogVersion: "1.0", artifactOwnerPrincipalId: UPLOADER,
+        workspaceId: "workspace-test", sourceOwner: "Kenney Vleugels", publisher: "Kenney",
+        licenseId: "CC0-1.0", licenseVersion: "1.0", sourceUrl: "https://kenney.nl/assets/music-jingles",
+        upstreamAssetSha256: "b".repeat(64), upstreamFileSha256s: ["c".repeat(64)], upstreamArchiveSha256: "d".repeat(64),
+        preparedArtifactSha256: DIGEST, verificationEvidenceRef: "repo:LICENSE.txt",
+        verificationEvidenceSha256: "e".repeat(64), requiredAttribution: "", allowedProcessingPurposes: ["audio.restore"],
+      }, scopes: ["PROCESSING"], requiresSecondPersonConfirmation: false,
+      status: "NOT_REQUIRED_TO_CONFIRM", expiresAt: "2099-12-31T23:59:59Z",
+    });
+    const outputs = port(UPLOADER, { listRightsAttestations: vi.fn(() => ok(200,
+      listing([licensed], { PROCESSING: "DENIED" }, { "audio.restore": "ADMITTED" }))) });
+    mount(outputs);
+    expect(await screen.findByText(/Kenney · CC0-1\.0 1\.0/u)).toBeTruthy();
+    expect(screen.getByText(/Allowed processing purposes/u).parentElement?.textContent).toContain("audio.restore");
+    expect(screen.getByLabelText("Processing admission by purpose").textContent)
+      .toContain("PROCESSING · audio.restore: ADMITTED");
+    const record = (await screen.findByText(/verified publisher license/u)).closest("li")!;
+    expect(record.textContent).toContain("PROCESSING");
+    expect(record.textContent).not.toContain("ownership or licence declaration");
+    expect(within(record).getByText("Source holder").parentElement?.textContent).toContain("Kenney Vleugels");
+    expect(within(record).getByText("Required attribution and changes").parentElement?.textContent)
+      .toContain("No attribution required by this catalog entry.");
+    expect(within(record).getByRole("link", { name: "publisher source" }).getAttribute("href"))
+      .toBe("https://kenney.nl/assets/music-jingles");
+  });
+
+  it("shows required attribution verbatim and keeps scope separate from its admitted purpose", async () => {
+    const requiredAttribution = "© copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the degraded source was encoded as H.264/AVC at CRF 32.";
+    const licensed = attestation({
+      origin: "VERIFIED_LICENSE", licenseProvenance: {
+        catalogEntryId: "bbb-j19-reference", catalogVersion: "1.0", artifactOwnerPrincipalId: UPLOADER,
+        workspaceId: "workspace-test", sourceOwner: "Blender Foundation", publisher: "Xiph.org",
+        licenseId: "CC-BY-3.0", licenseVersion: "3.0 Unported", sourceUrl: "https://media.xiph.org/BBB/BBB-360-png/",
+        upstreamAssetSha256: "b".repeat(64), upstreamFileSha256s: ["c".repeat(64)], upstreamArchiveSha256: null,
+        preparedArtifactSha256: DIGEST, verificationEvidenceRef: "repo:ATTRIBUTION.txt",
+        verificationEvidenceSha256: "e".repeat(64), requiredAttribution,
+        allowedProcessingPurposes: ["video.optimize"],
+      }, scopes: ["PROCESSING"], requiresSecondPersonConfirmation: false,
+      status: "NOT_REQUIRED_TO_CONFIRM", expiresAt: "2099-12-31T23:59:59Z",
+    });
+    const outputs = port(UPLOADER, { listRightsAttestations: vi.fn(() => ok(200,
+      listing([licensed], { PROCESSING: "DENIED" }, { "video.optimize": "ADMITTED" }))) });
+    mount(outputs);
+
+    const record = (await screen.findByText(/verified publisher license/u)).closest("li")!;
+    await waitFor(() => expect(record.textContent).toContain(requiredAttribution));
+    expect(record.textContent).not.toContain("ownership or licence declaration");
+    expect(record.textContent).toContain("Xiph.org");
+    expect(record.textContent).toContain("Blender Foundation");
+    expect(screen.getByLabelText("Admission by scope").textContent).toContain("PROCESSING:");
+    expect(screen.getByLabelText("Processing admission by purpose").textContent)
+      .toContain("PROCESSING · video.optimize: ADMITTED");
+    expect(screen.getByLabelText("Processing admission by purpose").textContent)
+      .not.toContain("audio.restore: ADMITTED");
   });
 
   it("lets the uploader state rights only with scopes, a basis and an explicit acknowledgement, and never sends a principal", async () => {
@@ -237,6 +301,16 @@ describe("devRights helpers", () => {
     expect(() => parseRightsAttestation(attestation({ confirmation: { confirmingPrincipalId: UPLOADER, confirmedAt: "x", note: null } }))).toThrow();
     expect(() => parseRightsAttestation(attestation({ scopes: [] }))).toThrow();
     expect(() => parseRightsAttestation(attestation({ status: "APPROVED" }))).toThrow();
+    expect(() => parseRightsAttestation(attestation({ origin: "VERIFIED_LICENSE" }))).toThrow(/provenance is missing/u);
+    const mismatchedLicense = attestation({ origin: "VERIFIED_LICENSE", licenseProvenance: {
+      catalogEntryId: "kenney-j07", catalogVersion: "1.0", artifactOwnerPrincipalId: UPLOADER,
+      workspaceId: "workspace-test", sourceOwner: "Kenney Vleugels", publisher: "Kenney",
+      licenseId: "CC0-1.0", licenseVersion: "1.0", sourceUrl: "https://kenney.nl/assets/music-jingles",
+      upstreamAssetSha256: "b".repeat(64), upstreamFileSha256s: ["c".repeat(64)], upstreamArchiveSha256: "d".repeat(64),
+      preparedArtifactSha256: "f".repeat(64), verificationEvidenceRef: "repo:LICENSE.txt",
+      verificationEvidenceSha256: "e".repeat(64), requiredAttribution: "", allowedProcessingPurposes: ["audio.restore"],
+    }, scopes: ["PROCESSING"], requiresSecondPersonConfirmation: false });
+    expect(() => parseRightsAttestation(mismatchedLicense)).toThrow(/digest does not match/u);
   });
 
   it("requires an admission entry for every scope and a matching version", () => {

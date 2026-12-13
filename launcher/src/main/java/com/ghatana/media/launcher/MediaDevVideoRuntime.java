@@ -8,8 +8,10 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -36,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -315,6 +318,11 @@ public final class MediaDevVideoRuntime {
         }
     }
 
+    /** Internal wrapper so a caller's typed pre-commit refusal is not misreported as a storage failure. */
+    private static final class RegistrationFenceException extends RuntimeException {
+        RegistrationFenceException(RuntimeException refusal) { super(refusal); }
+    }
+
     // ------------------------------------------------------------------ composition
 
     /** Runs one external process; the default is the bounded no-shell runner. Replaceable for fault injection. */
@@ -486,6 +494,20 @@ public final class MediaDevVideoRuntime {
         }
     }
 
+    boolean outputInWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact artifact,
+                              MediaOperationDeadline deadline) {
+        try {
+            deadline.requireRemainingNanos();
+            return context.workspaceId().equals(runtime.artifactWorkspaceId(artifact.tenantId(), artifact.principalId(),
+                    artifact.artifactId(), artifact.versionId(), deadline).orElse(null));
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            throw expired;
+        } catch (RuntimeException unavailable) {
+            throw new VideoRefusedException(503, "VIDEO_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "the exact video output workspace could not be confirmed");
+        }
+    }
+
     private VideoResult produceEnhancement(MediaDevProjectRenderRuntime.RegistrationContext context,
                                            String tenantId, String principalId, EnhanceRequest request,
                                            MediaArtifact source, Resolution resolution, String graph) {
@@ -580,6 +602,12 @@ public final class MediaDevVideoRuntime {
     }
 
     Map<String, Object> verifyAudio(Path in, Path out, Probe before, Probe after, Path dir) throws IOException {
+        return verifyAudio(in, out, before, after, dir, BoundedProcessRunner.CancellationToken.NEVER, null);
+    }
+
+    Map<String, Object> verifyAudio(Path in, Path out, Probe before, Probe after, Path dir,
+                                   BoundedProcessRunner.CancellationToken cancellation,
+                                   Function<Duration, Duration> remainingProcessTimeout) throws IOException {
         Map<String, Object> audio = new LinkedHashMap<>();
         if (before.audio.size() != after.audio.size() || !before.audio.equals(after.audio)) {
             throw new VideoRefusedException(422, "ENHANCEMENT_AUDIO_MISMATCH",
@@ -590,8 +618,8 @@ public final class MediaDevVideoRuntime {
             audio.put("mode", "NONE");
             return audio;
         }
-        String sourceMd5 = audioMd5(in, dir);
-        String outputMd5 = audioMd5(out, dir);
+        String sourceMd5 = audioMd5(in, dir, cancellation, remainingProcessTimeout);
+        String outputMd5 = audioMd5(out, dir, cancellation, remainingProcessTimeout);
         if (!sourceMd5.equals(outputMd5)) {
             throw new VideoRefusedException(422, "ENHANCEMENT_AUDIO_MISMATCH",
                     "the copied audio packets differ from the source; nothing was registered");
@@ -604,10 +632,12 @@ public final class MediaDevVideoRuntime {
         return audio;
     }
 
-    private String audioMd5(Path file, Path dir) throws IOException {
+    private String audioMd5(Path file, Path dir, BoundedProcessRunner.CancellationToken cancellation,
+                            Function<Duration, Duration> remainingProcessTimeout) throws IOException {
         BoundedProcessRunner.Result result = runProcess(List.of(ffmpeg.toString(), "-nostdin", "-hide_banner", "-v",
-                "error", "-i", file.toString(), "-map", "0:a", "-c", "copy", "-f", "md5", "-"), dir, PROBE_TIMEOUT,
-                4096, null, 0, "audio check");
+                "error", "-i", file.toString(), "-map", "0:a", "-c", "copy", "-f", "md5", "-"), dir,
+                boundedProcessTimeout(PROBE_TIMEOUT, remainingProcessTimeout), 4096, null, 0, "audio check",
+                cancellation);
         classify(result, "audio check", "ENHANCEMENT_AUDIO_MISMATCH");
         String text = new String(result.stdout(), StandardCharsets.US_ASCII).trim();
         if (!text.startsWith("MD5=") || text.length() != 36) {
@@ -758,12 +788,21 @@ public final class MediaDevVideoRuntime {
     /** Decodes the Y plane of an already staged and probed file into raw 8-bit grey frames in PTS order. */
     Decoded decodeLuma(Path in, Probe probe, Path dir, String name, BoundedProcessRunner.CancellationToken cancel)
             throws IOException {
+        return decodeLuma(in, probe, dir, name, cancel, null);
+    }
+
+    Decoded decodeLuma(Path in, Probe probe, Path dir, String name, BoundedProcessRunner.CancellationToken cancel,
+                       Function<Duration, Duration> remainingProcessTimeout) throws IOException {
         Path raw = dir.resolve(name + ".gray");
         long frameBytes = (long) probe.width * probe.height;
         long expected = frameBytes * probe.timeline.frames().size();
+        String lumaFilter = rgbOrGbr(probe)
+                ? "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,extractplanes=y"
+                : "extractplanes=y";
         BoundedProcessRunner.Result result = runProcess(List.of(ffmpeg.toString(), "-nostdin", "-hide_banner", "-v",
-                "error", "-xerror", "-i", in.toString(), "-map", "0:v:0", "-vf", "extractplanes=y", "-pix_fmt", "gray",
-                "-f", "rawvideo", "-fps_mode", "passthrough", "-y", raw.toString()), dir, DECODE_TIMEOUT, 1024, raw,
+                "error", "-xerror", "-i", in.toString(), "-map", "0:v:0", "-vf", lumaFilter, "-pix_fmt", "gray",
+                "-f", "rawvideo", "-fps_mode", "passthrough", "-y", raw.toString()), dir,
+                boundedProcessTimeout(DECODE_TIMEOUT, remainingProcessTimeout), 1024, raw,
                 expected + frameBytes, "decode", cancel);
         if (result.end() == BoundedProcessRunner.End.WATCHED_FILE_TOO_LARGE) {
             throw new VideoRefusedException(422, "SOURCE_VIDEO_CORRUPT",
@@ -775,6 +814,16 @@ public final class MediaDevVideoRuntime {
                     "the decoded frame count differs from the probed timeline");
         }
         return new Decoded(probe, raw);
+    }
+
+    private static boolean rgbOrGbr(Probe probe) {
+        String pixelFormat = probe.pixelFormat == null ? "" : probe.pixelFormat.toLowerCase(Locale.ROOT);
+        String colorSpace = probe.colorSpace == null ? "" : probe.colorSpace.toLowerCase(Locale.ROOT);
+        return colorSpace.equals("gbr") || colorSpace.equals("rgb")
+                || pixelFormat.startsWith("rgb") || pixelFormat.startsWith("bgr")
+                || pixelFormat.startsWith("gbr") || pixelFormat.startsWith("argb")
+                || pixelFormat.startsWith("abgr") || pixelFormat.startsWith("rgba")
+                || pixelFormat.startsWith("bgra") || pixelFormat.startsWith("xyz");
     }
 
     /** Reference frame position by exact rational instant, e.g. {@code "1/25"}. */
@@ -1025,6 +1074,8 @@ public final class MediaDevVideoRuntime {
         long timeBaseDen;
         long durationMicros;
         String videoCodec;
+        String pixelFormat;
+        String colorSpace;
         VideoTimeline timeline;
         List<Map<String, Object>> audio = new ArrayList<>();
     }
@@ -1035,9 +1086,15 @@ public final class MediaDevVideoRuntime {
 
     Probe probe(Path file, Path dir, long maxPixels, int maxFrames, BoundedProcessRunner.CancellationToken cancel)
             throws IOException {
+        return probe(file, dir, maxPixels, maxFrames, cancel, null);
+    }
+
+    Probe probe(Path file, Path dir, long maxPixels, int maxFrames, BoundedProcessRunner.CancellationToken cancel,
+                Function<Duration, Duration> remainingProcessTimeout) throws IOException {
         BoundedProcessRunner.Result streams = runProcess(List.of(ffprobe.toString(), "-v", "error", "-show_entries",
-                "stream=index,codec_type,codec_name,sample_rate,channels:stream_side_data=rotation:format=duration",
-                "-of", "json", file.toString()), dir, PROBE_TIMEOUT, 4 * 1024 * 1024, null, 0, "probe", cancel);
+                "stream=index,codec_type,codec_name,pix_fmt,color_space,sample_rate,channels:stream_side_data=rotation:format=duration",
+                "-of", "json", file.toString()), dir, boundedProcessTimeout(PROBE_TIMEOUT, remainingProcessTimeout),
+                4 * 1024 * 1024, null, 0, "probe", cancel);
         if (!streams.succeeded()) {
             if (streams.end() != BoundedProcessRunner.End.EXITED || streams.exitCode() >= 128) {
                 throw new VideoOutcomeUnknownException("probe");
@@ -1046,7 +1103,8 @@ public final class MediaDevVideoRuntime {
         }
         BoundedProcessRunner.Result frames = runProcess(List.of(ffprobe.toString(), "-v", "error", "-select_streams",
                 "v:0", "-show_entries", "frame=pts,best_effort_timestamp:stream=width,height,time_base:stream_side_data=rotation",
-                "-of", "json", file.toString()), dir, PROBE_TIMEOUT, 24 * 1024 * 1024, null, 0, "probe", cancel);
+                "-of", "json", file.toString()), dir, boundedProcessTimeout(PROBE_TIMEOUT, remainingProcessTimeout),
+                24 * 1024 * 1024, null, 0, "probe", cancel);
         if (!frames.succeeded()) {
             if (frames.end() != BoundedProcessRunner.End.EXITED || frames.exitCode() >= 128) {
                 throw new VideoOutcomeUnknownException("probe");
@@ -1061,7 +1119,11 @@ public final class MediaDevVideoRuntime {
                 String type = stream.path("codec_type").asString("");
                 if ("video".equals(type)) {
                     videoStreams++;
-                    if (videoStreams == 1) probe.videoCodec = stream.path("codec_name").asString("");
+                    if (videoStreams == 1) {
+                        probe.videoCodec = stream.path("codec_name").asString("");
+                        probe.pixelFormat = stream.path("pix_fmt").asString("");
+                        probe.colorSpace = stream.path("color_space").asString("");
+                    }
                     for (JsonNode side : stream.path("side_data_list")) {
                         if (side.has("rotation") && Math.round(side.path("rotation").asDouble(0)) != 0) {
                             throw new VideoRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
@@ -1102,6 +1164,16 @@ public final class MediaDevVideoRuntime {
 
     // ------------------------------------------------------------------ process and registration helpers
 
+    private static Duration boundedProcessTimeout(Duration maximum,
+                                                  Function<Duration, Duration> remainingProcessTimeout) {
+        if (remainingProcessTimeout == null) return maximum;
+        Duration remaining = Objects.requireNonNull(remainingProcessTimeout.apply(maximum), "remainingProcessTimeout");
+        if (remaining.isZero() || remaining.isNegative()) {
+            throw new IllegalStateException("the optimization search deadline has expired");
+        }
+        return remaining.compareTo(maximum) < 0 ? remaining : maximum;
+    }
+
     private BoundedProcessRunner.Result runProcess(List<String> command, Path dir, Duration timeout, int maxStdout,
                                                    Path watched, long watchedMax, String phase) throws IOException {
         return processes.run(command, dir, timeout, maxStdout, watched, watchedMax);
@@ -1127,11 +1199,17 @@ public final class MediaDevVideoRuntime {
     }
 
     String ffmpegVersion() {
+        return ffmpegVersion(BoundedProcessRunner.CancellationToken.NEVER, null);
+    }
+
+    String ffmpegVersion(BoundedProcessRunner.CancellationToken cancellation,
+                         Function<Duration, Duration> remainingProcessTimeout) {
         String known = ffmpegVersion;
         if (known != null) return known;
         try {
             BoundedProcessRunner.Result result = BOUNDED.run(List.of(ffmpeg.toString(), "-version"), null,
-                    Duration.ofSeconds(20), 8192, null, 0);
+                    boundedProcessTimeout(Duration.ofSeconds(20), remainingProcessTimeout), 8192, null, 0,
+                    cancellation);
             String first = new String(result.stdout(), StandardCharsets.UTF_8).lines().findFirst().orElse("ffmpeg");
             known = first.length() > 120 ? first.substring(0, 120) : first;
         } catch (IOException failure) {
@@ -1147,11 +1225,23 @@ public final class MediaDevVideoRuntime {
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
+    MediaArtifact source(String tenantId, String principalId, String artifactId, String versionId,
+                         MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        return runtime.artifact(tenantId, principalId,
+                        new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, versionId), deadline)
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+    }
+
     Resolution admit(String tenantId, MediaArtifact source) {
+        return admit(tenantId, source, "");
+    }
+
+    Resolution admit(String tenantId, MediaArtifact source, String purpose) {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
-                    source.sha256(), Scope.PROCESSING));
+                    source.sha256(), Scope.PROCESSING, purpose));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -1161,6 +1251,45 @@ public final class MediaDevVideoRuntime {
                     source.artifactId());
         }
         return resolution;
+    }
+
+    Resolution admit(String tenantId, MediaArtifact source, String purpose, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        Resolution resolution;
+        try {
+            resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
+                    source.sha256(), Scope.PROCESSING, purpose), deadline);
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            throw expired;
+        } catch (RuntimeException failure) {
+            Resolution unavailable = Resolution.unavailable(rights.resolverId());
+            throw new VideoRightsNotAdmittedException("RIGHTS_AUTHORITY_UNAVAILABLE", unavailable,
+                    source.artifactId());
+        }
+        deadline.requireRemainingNanos();
+        if (!resolution.admitted()) {
+            throw new VideoRightsNotAdmittedException(resolution.verdict() == Verdict.UNAVAILABLE
+                    ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_" + resolution.verdict().name(), resolution,
+                    source.artifactId());
+        }
+        return resolution;
+    }
+
+    List<VerifiedLicenseProvenance> rightsProvenance(
+            String tenantId, MediaArtifact source, Resolution resolution, String purpose) {
+        ResolutionRequest request = new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
+                source.sha256(), Scope.PROCESSING, purpose);
+        return rights.verifiedLicenseProvenance(request, resolution);
+    }
+
+    List<VerifiedLicenseProvenance> rightsProvenance(String tenantId, MediaArtifact source,
+            Resolution resolution, String purpose, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        ResolutionRequest request = new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
+                source.sha256(), Scope.PROCESSING, purpose);
+        List<VerifiedLicenseProvenance> result = rights.verifiedLicenseProvenance(request, resolution, deadline);
+        deadline.requireRemainingNanos();
+        return result;
     }
 
     static void requireVideo(MediaArtifact source) {
@@ -1175,6 +1304,19 @@ public final class MediaDevVideoRuntime {
             runtime.copyArtifactContent(tenantId, principalId, source.artifactId(), source.version(), out,
                     MAX_SOURCE_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         }
+    }
+
+    void stage(String tenantId, String principalId, MediaArtifact source, Path target,
+               MediaOperationDeadline deadline) throws IOException {
+        deadline.requireRemainingNanos();
+        try (OutputStream out = Files.newOutputStream(target)) {
+            deadline.requireRemainingNanos();
+            runtime.copyArtifactContent(tenantId, principalId, source.artifactId(), source.version(), out,
+                    MAX_SOURCE_BYTES, deadline)
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            deadline.requireRemainingNanos();
+        }
+        deadline.requireRemainingNanos();
     }
 
     static Map<String, Object> sourceRef(MediaArtifact source) {
@@ -1208,6 +1350,30 @@ public final class MediaDevVideoRuntime {
     VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
                          String tenantId, String principalId, String fileName, String contentType, String kind,
                          String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution) {
+        return register(context, tenantId, principalId, fileName, contentType, kind, requestId, bytes, lineage,
+                resolution, () -> { });
+    }
+
+    VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, String fileName, String contentType, String kind,
+                         String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution,
+                         Runnable beforeCommit) {
+        return register(context, tenantId, principalId, fileName, contentType, kind, requestId, bytes, lineage,
+                resolution, null, beforeCommit);
+    }
+
+    VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, String fileName, String contentType, String kind,
+                         String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution,
+                         MediaOperationDeadline deadline, Runnable beforeCommit) {
+        return register(context, tenantId, principalId, fileName, contentType, kind, requestId, bytes, lineage,
+                resolution, deadline, () -> { }, beforeCommit);
+    }
+
+    VideoResult register(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, String fileName, String contentType, String kind,
+                         String requestId, byte[] bytes, Map<String, Object> lineage, Resolution resolution,
+                         MediaOperationDeadline deadline, Runnable beforeRegistration, Runnable beforeCommit) {
         requireContext(context, tenantId, principalId, requestId);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
@@ -1221,9 +1387,18 @@ public final class MediaDevVideoRuntime {
                 "INTERNAL", Duration.ofDays(30), metadata);
         String idempotencyKey = "dev-video:" + kind + ":" + MediaDevProjectRenderRuntime.sha256Hex(
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
+        Runnable registrationFence = () -> {
+            try { Objects.requireNonNull(beforeCommit, "beforeCommit").run(); }
+            catch (RuntimeException refusal) { throw new RegistrationFenceException(refusal); }
+        };
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(context, upload, idempotencyKey, bytes);
+            registered = deadline == null
+                    ? registrar.register(context, upload, idempotencyKey, bytes, registrationFence)
+                    : registrar.register(context, upload, idempotencyKey, bytes, deadline,
+                            beforeRegistration, registrationFence);
+        } catch (RegistrationFenceException refusedBeforeCommit) {
+            throw (RuntimeException) refusedBeforeCommit.getCause();
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new VideoRequestReusedException();
@@ -1231,6 +1406,7 @@ public final class MediaDevVideoRuntime {
             logRegistrationFailure(kind, conflict);
             throw new VideoRegistrationFailedException(conflict);
         } catch (RuntimeException failure) {
+            if (failure instanceof MediaOperationDeadline.DeadlineExceededException) throw failure;
             if (failure instanceof MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
                 throw authorityFailure;
             }
@@ -1278,11 +1454,43 @@ public final class MediaDevVideoRuntime {
         }
     }
 
+    static Path privateTempDirectory(MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        Path dir = privateTempDirectory();
+        try {
+            deadline.requireRemainingNanos();
+            return dir;
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            deleteTree(dir, deadline);
+            throw expired;
+        }
+    }
+
     static void deleteTree(Path dir) {
         try (Stream<Path> walk = Files.walk(dir)) {
             walk.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
         } catch (IOException ignored) {
             // best effort: the directory is private (0700) under the OS temp root
+        }
+    }
+
+    /** Best-effort private scratch cleanup with checks between filesystem operations. */
+    static void deleteTree(Path dir, MediaOperationDeadline deadline) {
+        try { deadline.requireRemainingNanos(); }
+        catch (MediaOperationDeadline.DeadlineExceededException expired) { return; }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            var iterator = walk.iterator();
+            List<Path> paths = new ArrayList<>();
+            while (iterator.hasNext()) {
+                deadline.requireRemainingNanos();
+                paths.add(iterator.next());
+            }
+            for (int index = paths.size() - 1; index >= 0; index--) {
+                deadline.requireRemainingNanos();
+                Files.deleteIfExists(paths.get(index));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Private scratch cleanup is best effort; a later runtime sweep can remove leftovers.
         }
     }
 

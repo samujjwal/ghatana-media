@@ -1,0 +1,170 @@
+{
+  "canonicalArtifactIds": false,
+  "commonTimeline": {
+    "frameCount": 192000,
+    "gainsDb": {
+      "bass": -1.4116214857141454,
+      "kick": 0.0,
+      "pad": -1.938200260161128,
+      "texture": -2.4987747321659985
+    },
+    "gainsLinear": {
+      "bass": 0.85,
+      "kick": 1.0,
+      "pad": 0.8,
+      "texture": 0.75
+    },
+    "pan": {
+      "bass": 0.0,
+      "kick": 0.0,
+      "pad": 0.0,
+      "texture": 0.0
+    },
+    "startFrame": 0
+  },
+  "decoder": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+  "format": {
+    "channels": 2,
+    "codec": "PCM signed 16-bit little-endian",
+    "durationSeconds": 4,
+    "frames": 192000,
+    "sampleRateHz": 48000
+  },
+  "licenses": [
+    {
+      "attributionRequired": false,
+      "id": "CC0-1.0",
+      "licenseTextPath": "sources/kenney-impact-sounds-LICENSE.txt",
+      "licenseTextSha256": "b49aa9c56b04528b95913de13e506a0f7c5e807b9925db9bfef86af1f91120db",
+      "pack": "impact-sounds",
+      "url": "https://kenney.nl/assets/impact-sounds",
+      "version": "1.0"
+    },
+    {
+      "attributionRequired": false,
+      "id": "CC0-1.0",
+      "licenseTextPath": "sources/kenney-digital-audio-LICENSE.txt",
+      "licenseTextSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815",
+      "pack": "digital-audio",
+      "url": "https://kenney.nl/assets/digital-audio",
+      "version": "1.0"
+    }
+  ],
+  "masteringProfile": {
+    "integratedLoudnessLufs": -16.0,
+    "loudnessToleranceLu": 0.25,
+    "outputs": [
+      "WAV",
+      "FLAC",
+      "mastering-report"
+    ],
+    "truePeakCeilingDbtp": -1.0
+  },
+  "provenance": {
+    "attribution": "Kenney CC0; attribution is optional and no endorsement is implied",
+    "publisher": "Kenney (Kenney Vleugels)",
+    "transformationsDisclosed": true
+  },
+  "purpose": "J17 development mastering stems from publisher-declared CC0 sources",
+  "rightsRegistration": "not represented by this local manifest",
+  "rightsStatus": "LICENSE_BASIS_VERIFIED; exact Media PROCESSING registration is per uploaded artifact version",
+  "schemaVersion": "ghatana.media.reference-pack.j17-licensed-kenney.v1",
+  "stems": [
+    {
+      "arrangement": "repeat the source every 0.5 seconds",
+      "bytes": 768044,
+      "channels": 2,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4,
+      "frames": 192000,
+      "gainDb": 0.0,
+      "gainLinear": 1.0,
+      "pan": 0.0,
+      "path": "kick.wav",
+      "role": "kick",
+      "sampleRateHz": 48000,
+      "sha256": "7615421f3e89d16d3bbb0217052e79d9bcad21a778d3c3b15d6a281170cea491",
+      "source": {
+        "asset": "impactMetal_heavy_000.ogg",
+        "fileSha256": "e07045693e4a2b3d165c424e3dab4c781d9ff8880a386880ac89a51315d7f831",
+        "pack": "impact-sounds",
+        "sourceDescription": "Kenney Impact Sounds / Audio/impactMetal_heavy_000.ogg",
+        "sourceUrl": "https://kenney.nl/assets/impact-sounds"
+      },
+      "startFrame": 0
+    },
+    {
+      "arrangement": "repeat the source every 1 second",
+      "bytes": 768044,
+      "channels": 2,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4,
+      "frames": 192000,
+      "gainDb": -1.4116214857141454,
+      "gainLinear": 0.85,
+      "pan": 0.0,
+      "path": "bass.wav",
+      "role": "bass",
+      "sampleRateHz": 48000,
+      "sha256": "c7cc4b032f1c09ae7cab5a88a6fe3750461a2ac25308e38d8f873fcbf8a142fc",
+      "source": {
+        "asset": "lowDown.ogg",
+        "fileSha256": "e0215fcfd8b9d7877f74d5c46b239a13d7db0d25998da97b80404931ef9eef5d",
+        "pack": "digital-audio",
+        "sourceDescription": "Kenney Digital Audio / Audio/lowDown.ogg",
+        "sourceUrl": "https://kenney.nl/assets/digital-audio"
+      },
+      "startFrame": 0
+    },
+    {
+      "arrangement": "loop continuously with a 50 ms linear crossfade",
+      "bytes": 768044,
+      "channels": 2,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4,
+      "frames": 192000,
+      "gainDb": -1.938200260161128,
+      "gainLinear": 0.8,
+      "pan": 0.0,
+      "path": "pad.wav",
+      "role": "pad",
+      "sampleRateHz": 48000,
+      "sha256": "ff1dae2e2cf8f0d681369f839cb758fb4747c4c72403e7ba03576ea39ecd9a7e",
+      "source": {
+        "asset": "twoTone1.ogg",
+        "fileSha256": "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d",
+        "pack": "digital-audio",
+        "sourceDescription": "Kenney Digital Audio / Audio/twoTone1.ogg",
+        "sourceUrl": "https://kenney.nl/assets/digital-audio"
+      },
+      "startFrame": 0
+    },
+    {
+      "arrangement": "repeat the source at 0 and 2 seconds",
+      "bytes": 768044,
+      "channels": 2,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 4,
+      "frames": 192000,
+      "gainDb": -2.4987747321659985,
+      "gainLinear": 0.75,
+      "pan": 0.0,
+      "path": "texture.wav",
+      "role": "texture",
+      "sampleRateHz": 48000,
+      "sha256": "b250ce2bc501a40a26be99a0bc6f54ca81495b2bbd0df679f079533f04ec6abf",
+      "source": {
+        "asset": "spaceTrash1.ogg",
+        "fileSha256": "8f702781627c95cf9f91724dab3bcdb46bb87cc0ccf2a350748798dba6bc82aa",
+        "pack": "digital-audio",
+        "sourceDescription": "Kenney Digital Audio / Audio/spaceTrash1.ogg",
+        "sourceUrl": "https://kenney.nl/assets/digital-audio"
+      },
+      "startFrame": 0
+    }
+  ]
+}

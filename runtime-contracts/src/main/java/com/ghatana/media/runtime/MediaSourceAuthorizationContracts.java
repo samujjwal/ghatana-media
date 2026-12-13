@@ -79,7 +79,7 @@ public final class MediaSourceAuthorizationContracts {
 
     public enum Status { ALLOWED, DENIED, REVOKED, STALE, UNAVAILABLE }
 
-    public enum SourceKind { ORIGINAL_NONHUMAN, HUMAN_RECORDING, THIRD_PARTY, UNKNOWN }
+    public enum SourceKind { ORIGINAL_NONHUMAN, LICENSED_NONHUMAN, HUMAN_RECORDING, THIRD_PARTY, UNKNOWN }
 
     public enum HumanConsentDisposition { REQUIRED, NOT_APPLICABLE_HUMAN_CONSENT, UNRESOLVED }
 
@@ -258,7 +258,8 @@ public final class MediaSourceAuthorizationContracts {
             String sourceVersionId,
             UseMode useMode,
             ProjectReferenceBinding projectReferenceBinding,
-            WorkspaceProcessingBinding workspaceProcessingBinding) {
+            WorkspaceProcessingBinding workspaceProcessingBinding,
+            String licenseAttestationId) {
         public Evidence {
             authorityId = required(authorityId, "authorityId");
             decisionId = required(decisionId, "decisionId");
@@ -325,6 +326,7 @@ public final class MediaSourceAuthorizationContracts {
                     humanConsentDisposition, "humanConsentDisposition");
             consentDecisionId = optional(consentDecisionId);
             sourceClockEvidenceRef = required(sourceClockEvidenceRef, "sourceClockEvidenceRef");
+            licenseAttestationId = optional(licenseAttestationId);
             if (revocationEpoch < 0) throw new IllegalArgumentException("revocationEpoch cannot be negative");
             verifiedAt = Objects.requireNonNull(verifiedAt, "verifiedAt");
             expiresAt = Objects.requireNonNull(expiresAt, "expiresAt");
@@ -342,18 +344,46 @@ public final class MediaSourceAuthorizationContracts {
             }
             if (sourceKind == SourceKind.ORIGINAL_NONHUMAN) {
                 if (humanConsentDisposition != HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
-                        || !consentDecisionId.isBlank()) {
+                        || !consentDecisionId.isBlank() || !licenseAttestationId.isBlank()) {
                     throw new IllegalArgumentException(
                             "nonhuman source evidence must explicitly exclude a human-consent decision");
                 }
+            } else if (sourceKind == SourceKind.LICENSED_NONHUMAN) {
+                if (humanConsentDisposition != HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                        || !consentDecisionId.isBlank() || licenseAttestationId.isBlank()) {
+                    throw new IllegalArgumentException(
+                            "licensed nonhuman source evidence requires its exact verified-license attestation");
+                }
             } else if (sourceKind == SourceKind.HUMAN_RECORDING || sourceKind == SourceKind.THIRD_PARTY) {
-                if (humanConsentDisposition != HumanConsentDisposition.REQUIRED || consentDecisionId.isBlank()) {
+                if (humanConsentDisposition != HumanConsentDisposition.REQUIRED || consentDecisionId.isBlank()
+                        || !licenseAttestationId.isBlank()) {
                     throw new IllegalArgumentException(
                             "human or third-party source evidence requires a separate consent decision");
                 }
             } else {
                 throw new IllegalArgumentException("unknown source kind cannot produce ALLOWED evidence");
             }
+        }
+
+        /** Source-compatible constructor for evidence without a verified-license source-use binding. */
+        public Evidence(
+                String authorityId, String decisionId, String tenantId, String principalId, String sourceOwnerId,
+                String artifactId, ArtifactVersion sourceVersion, String sourceSha256, String operation, String purpose,
+                String providerId, String providerVersion, ProcessingBoundary processingBoundary,
+                String processingRegion, ProviderDataRetention providerRetention, Set<String> allowedOperations,
+                Set<String> allowedRegions, Set<ProviderDataRetention> allowedProviderRetentions,
+                String rightsDecisionId, String policyDecisionId, String projectPolicyDecisionId, String policyVersion,
+                SourceKind sourceKind, HumanConsentDisposition humanConsentDisposition, String consentDecisionId,
+                String sourceClockEvidenceRef, long revocationEpoch, Instant verifiedAt, Instant expiresAt,
+                String sourceVersionId, UseMode useMode, ProjectReferenceBinding projectReferenceBinding,
+                WorkspaceProcessingBinding workspaceProcessingBinding) {
+            this(authorityId, decisionId, tenantId, principalId, sourceOwnerId, artifactId, sourceVersion,
+                    sourceSha256, operation, purpose, providerId, providerVersion, processingBoundary,
+                    processingRegion, providerRetention, allowedOperations, allowedRegions,
+                    allowedProviderRetentions, rightsDecisionId, policyDecisionId, projectPolicyDecisionId,
+                    policyVersion, sourceKind, humanConsentDisposition, consentDecisionId, sourceClockEvidenceRef,
+                    revocationEpoch, verifiedAt, expiresAt, sourceVersionId, useMode, projectReferenceBinding,
+                    workspaceProcessingBinding, "");
         }
 
         /** Source-compatible constructor for existing canonical evidence callers. */

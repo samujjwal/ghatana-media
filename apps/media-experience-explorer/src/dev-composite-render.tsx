@@ -33,7 +33,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      headers: { Authorization: `Bearer ${await auth.accessTokenFor(session)}` },
       credentials: "omit", redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403
@@ -43,7 +43,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
       throw new TypeError("Host returned an invalid DEV_ONLY context.");
     }
     if (oidcSession !== session) return;
-    auth.accessTokenFor(session);
+    await auth.accessTokenFor(session);
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to current owner and artifact permissions.";
     root.render(<DevCompositeRenderPanel composite={createDevCompositeRenderClient({
       origin, bearerToken: () => oidcSession === session ? auth.accessTokenFor(session) : "",

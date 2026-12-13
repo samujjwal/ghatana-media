@@ -138,7 +138,7 @@ class MediaSecurityFilterOidcTest {
     @Test
     void productionAdmitsAValidOidcTokenAndBindsTenantAndPrincipalFromClaimsNotHeaders() throws Exception {
         HttpHandler delegate = mock(HttpHandler.class);
-        String bearerToken = token(claims().build());
+        String bearerToken = token(claims().claim("azp", "ghatana-media-explorer").build());
         HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(bearerToken));
 
         production(delegate).handle(exchange);
@@ -163,6 +163,7 @@ class MediaSecurityFilterOidcTest {
         assertThat(credential.token()).isEqualTo(bearerToken);
         assertThat(credential.identity()).isEqualTo(identity);
         assertThat(credential.identityEpoch()).isEqualTo(clock.instant().getEpochSecond());
+        assertThat(credential.authorizedParty()).isEqualTo("ghatana-media-explorer");
         assertThat(credential.toString()).doesNotContain(bearerToken);
     }
 
@@ -863,6 +864,34 @@ class MediaSecurityFilterOidcTest {
         assertThat(MediaSecurityFilter.verifiedIdentity(seen.getValue()).assurance())
                 .isEqualTo(AssuranceSource.OIDC_VERIFIED);
         assertThat(MediaSecurityFilter.authenticatedPrincipal(seen.getValue()).tenantId()).isEqualTo("tenant-a");
+    }
+
+    @Test
+    void licenseRegistrationRouteRequiresItsDedicatedOidcWorkloadPermission() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        String permission = MediaDevVerifiedLicenseCatalog.REGISTRATION_PERMISSION;
+        HttpExchange admitted = exchange("POST", "/dev/v1/rights/license-registrations", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of(permission))).build())));
+
+        oidcOnlyDev(delegate).handle(admitted);
+
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        HttpExchange authenticated = seen.getValue();
+        assertThat(MediaSecurityFilter.verifiedIdentity(authenticated).assurance()).isEqualTo(AssuranceSource.OIDC_VERIFIED);
+        assertThat(MediaSecurityFilter.verifiedOidcBearer(authenticated)).isNotNull();
+        assertThat(MediaSecurityFilter.hasDevOnlyPermission(authenticated, permission)).isTrue();
+
+        HttpHandler revokeDelegate = mock(HttpHandler.class);
+        HttpExchange revoke = exchange("POST", "/dev/v1/rights/license-registrations/att-license-id/revoke",
+                bearer(token(claims().claim("realm_access", Map.of("roles", List.of(permission))).build())));
+        oidcOnlyDev(revokeDelegate).handle(revoke);
+        verify(revokeDelegate).handle(any());
+
+        HttpExchange missingPermission = exchange("POST", "/dev/v1/rights/license-registrations",
+                bearer(token(claims().build())));
+        oidcOnlyDev(mock(HttpHandler.class)).handle(missingPermission);
+        verify(missingPermission).sendResponseHeaders(eq(403), anyLong());
     }
 
     @Test

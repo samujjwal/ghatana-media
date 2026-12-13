@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Replay;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedgerFactory;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -95,6 +96,11 @@ final class MediaDevRequestLedger implements AutoCloseable {
         int status() { return status; }
         String code() { return code; }
         Map<String, Object> details() { return details; }
+    }
+
+    /** A prior external effect exists but its exact outputs could not be reconciled; preserve IN_PROGRESS/UNKNOWN. */
+    static final class OutcomeUnknownException extends RuntimeException {
+        OutcomeUnknownException(String message) { super(message, null, false, false); }
     }
 
     private final RequestLedger ledger;
@@ -300,13 +306,26 @@ final class MediaDevRequestLedger implements AutoCloseable {
     <T> T run(String tenantId, String principalId, String lane, String requestId, String fingerprint,
               Function<List<OutputRef>, T> replay, Supplier<T> produce, Function<T, List<OutputRef>> outputs,
               Supplier<? extends RuntimeException> mismatch) {
+        return run(tenantId, principalId, lane, requestId, fingerprint, replay, produce, outputs, mismatch, null);
+    }
+
+    <T> T run(String tenantId, String principalId, String lane, String requestId, String fingerprint,
+              Function<List<OutputRef>, T> replay, Supplier<T> produce, Function<T, List<OutputRef>> outputs,
+              Supplier<? extends RuntimeException> mismatch, MediaOperationDeadline deadlineBudget) {
         Key key = new Key(tenantId, principalId, lane, requestId);
-        long deadline = System.nanoTime() + maxWait.toNanos();
+        long waitNanos = maxWait.toNanos();
+        if (deadlineBudget != null) waitNanos = Math.min(waitNanos, deadlineBudget.requireRemainingNanos());
+        long deadline = System.nanoTime() + waitNanos;
         while (true) {
+            if (deadlineBudget != null) deadlineBudget.requireRemainingNanos();
             Claim claim;
             try {
-                claim = ledger.claim(key, fingerprint, owner, lease);
+                claim = deadlineBudget == null ? ledger.claim(key, fingerprint, owner, lease)
+                        : ledger.claim(key, fingerprint, owner, lease, deadlineBudget);
             } catch (RuntimeException failure) {
+                if (deadlineBudget != null && deadlineBudget.remainingNanos() <= 0) {
+                    throw new MediaOperationDeadline.DeadlineExceededException();
+                }
                 throw unavailable(failure);
             }
             if (claim instanceof InProgress stuck && ownerProcessIsGone(stuck.leaseOwner())) {
@@ -314,8 +333,14 @@ final class MediaDevRequestLedger implements AutoCloseable {
                 // outcome is UNKNOWN, so take the run over now under a higher fencing token instead of waiting.
                 log.warn("DEV request ledger reclaiming a run owned by a dead local process lane={}", lane);
                 try {
-                    claim = ledger.reclaim(key, fingerprint, stuck.leaseOwner(), stuck.fence(), owner, lease);
+                    claim = deadlineBudget == null
+                            ? ledger.reclaim(key, fingerprint, stuck.leaseOwner(), stuck.fence(), owner, lease)
+                            : ledger.reclaim(key, fingerprint, stuck.leaseOwner(), stuck.fence(), owner, lease,
+                                    deadlineBudget);
                 } catch (RuntimeException failure) {
+                    if (deadlineBudget != null && deadlineBudget.remainingNanos() <= 0) {
+                        throw new MediaOperationDeadline.DeadlineExceededException();
+                    }
                     throw unavailable(failure);
                 }
             }
@@ -328,14 +353,18 @@ final class MediaDevRequestLedger implements AutoCloseable {
             if (claim instanceof Replay replayed) return replay.apply(replayed.outputs());
             if (claim instanceof Mismatch) throw mismatch.get();
             if (claim instanceof InProgress busy) {
-                if (System.nanoTime() >= deadline) {
+                long waitRemaining = deadline - System.nanoTime();
+                if (waitRemaining <= 0) {
                     throw new LedgerRefusedException(409, "REQUEST_IN_PROGRESS",
                             "the same requestId is still being processed by another call; retry the same requestId",
                             Map.of("lane", lane, "retryAfterSeconds",
                                     Math.max(1, Duration.between(java.time.Instant.now(), busy.leaseExpiresAt()).toSeconds())));
                 }
                 try {
-                    Thread.sleep(POLL_MILLIS);
+                    long pauseNanos = Math.min(Duration.ofMillis(POLL_MILLIS).toNanos(), waitRemaining);
+                    if (deadlineBudget != null) pauseNanos = Math.min(pauseNanos,
+                            deadlineBudget.requireRemainingNanos());
+                    java.util.concurrent.TimeUnit.NANOSECONDS.sleep(pauseNanos);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw new LedgerRefusedException(503, "REQUEST_INTERRUPTED",
@@ -351,21 +380,35 @@ final class MediaDevRequestLedger implements AutoCloseable {
             try {
                 result = produce.get();
             } catch (RuntimeException | Error failure) {
+                if (failure instanceof OutcomeUnknownException) throw failure;
                 try {
-                    ledger.release(key, acquired.fence(), failure.getClass().getSimpleName());
+                    if (deadlineBudget == null) {
+                        ledger.release(key, acquired.fence(), failure.getClass().getSimpleName());
+                    } else if (deadlineBudget.remainingNanos() > 0) {
+                        ledger.release(key, acquired.fence(), failure.getClass().getSimpleName(), deadlineBudget);
+                    }
                 } catch (RuntimeException releaseFailure) {
+                    if (deadlineBudget != null && deadlineBudget.remainingNanos() <= 0) {
+                        throw new MediaOperationDeadline.DeadlineExceededException();
+                    }
                     log.warn("DEV request ledger release failed lane={} reason={}", lane,
                             releaseFailure.getClass().getSimpleName());
                 }
                 throw failure;
             }
             try {
-                if (!ledger.complete(key, acquired.fence(), outputs.apply(result))) {
+                boolean completed = deadlineBudget == null
+                        ? ledger.complete(key, acquired.fence(), outputs.apply(result))
+                        : ledger.complete(key, acquired.fence(), outputs.apply(result), deadlineBudget);
+                if (!completed) {
                     log.warn("DEV request ledger lease was superseded before completion lane={}", lane);
                 }
             } catch (RuntimeException failure) {
                 // The output is registered (idempotently by its upload key); only the mapping is missing. The row
                 // stays IN_PROGRESS (outcome UNKNOWN) until its lease expires and a retry completes it.
+                if (deadlineBudget != null && deadlineBudget.remainingNanos() <= 0) {
+                    throw new MediaOperationDeadline.DeadlineExceededException();
+                }
                 throw unavailable(failure);
             }
             return result;

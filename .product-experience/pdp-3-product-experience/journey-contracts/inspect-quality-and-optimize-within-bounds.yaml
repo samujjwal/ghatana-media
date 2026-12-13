@@ -128,6 +128,13 @@ terminalOutcomeBinding:
     fields: [userChoice, originalArtifactVersionRef, candidateArtifactVersionRef, metricRefs, metricResults]
     selectSuccessor: Record the exact candidateArtifactVersionRef selected by the user and retain the exact paired metric rows and source-reported disclosures.
     declineSuccessor: Record DECLINE_SUCCESSOR with selectedArtifactVersionRef null, retain the exact originalArtifactVersionRef, and retain the declined candidate identity and paired metric rows.
+  declineReviewCandidate:
+    applicability: When the bounded optimizer finds no target-eligible successor but has at least one complete current measured attempt against the independent reference.
+    identity: Register the explicitly presented attempt as a distinct immutable candidate version through the existing Media artifact authority and bind its exact artifactVersionRef to the report and matching attempt row.
+    disposition: Mark INELIGIBLE_DECLINE_REVIEW_ONLY and preserve the observed failed feasibility reason; never expose it as a selected or target-eligible successor.
+    evidence: Retain the actual source/reference/candidate versions, OBSERVED and CURRENT paired metric values, measurement method, exact presentation clock, and input-rights provenance. No measured result or improvement may be fabricated.
+    authority: The decline-review candidate is a derived output of the already-admitted processing operation; it receives no inherited PROCESSING attestation. It does not move a project or optimization head.
+    choice: Only explicit user input on the comparison screen records DECLINE_SUCCESSOR; metrics, rankings, or the existence of the diagnostic artifact never record a choice.
   disclosure:
     preserveFields: [status, currentness, rawValue, applicability, disposition, method, methodVersion, unit, uncertainty, calibration, evidenceRefs]
     estimatedOrReconstructed: Disclose only when identified by the source observation; otherwise disclose provenance as UNKNOWN.

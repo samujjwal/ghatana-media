@@ -50,10 +50,16 @@ public final class OidcAccessTokenVerifier implements VerifiedIdentityPort {
 
     /** Outcome of one verification. {@code reason} is a stable internal code and is never echoed with token content. */
     public record Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason,
-                         Long identityEpoch) {
+                         Long identityEpoch, String authorizedParty) {
+        /** Source-compatible constructor for callers that consume the identity epoch but not OIDC client context. */
+        public Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason,
+                      Long identityEpoch) {
+            this(status, identity, permissions, reason, identityEpoch, null);
+        }
+
         /** Source-compatible constructor for callers that consume only legacy verification fields. */
         public Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason) {
-            this(status, identity, permissions, reason, null);
+            this(status, identity, permissions, reason, null, null);
         }
 
         static Result rejected(String reason) { return new Result(Status.REJECTED, null, Set.of(), reason, null); }
@@ -166,7 +172,10 @@ public final class OidcAccessTokenVerifier implements VerifiedIdentityPort {
         } catch (IllegalArgumentException invalid) {
             return Result.rejected("IDENTITY_INVALID");
         }
-        return new Result(Status.VERIFIED, identity, permissions, "OK", identityEpoch);
+        Object authorizedPartyClaim = claims.getClaim("azp");
+        String authorizedParty = authorizedPartyClaim instanceof String value && plain(value, 255)
+                ? value : null;
+        return new Result(Status.VERIFIED, identity, permissions, "OK", identityEpoch, authorizedParty);
     }
 
     private String tenant(Map<String, Object> claims) {

@@ -149,13 +149,14 @@ function readErrorEnvelope(payload: unknown): { code: string; message: string; d
 
 /** One same-origin DEV_ONLY adapter for project render, review, export and exact artifact bytes. */
 export function createMediaStudioDevProjectOutputsPort(
-  accessToken: string | null,
+  accessToken: string | null | (() => string | null | Promise<string | null>),
   tenantId: string | null,
   principalId: string | null,
   fetchImpl: typeof fetch,
 ): DevProjectOutputsPort {
-  const identity = (): { token: string; tenant: string } => {
-    const token = accessToken?.trim();
+  const identity = async (): Promise<{ token: string; tenant: string }> => {
+    const tokenValue = typeof accessToken === "function" ? await accessToken() : accessToken;
+    const token = tokenValue?.trim();
     const tenant = tenantId?.trim();
     if (!token || !tenant) {
       throw new DevOutputsHostError("UNAUTHENTICATED", 401, "This DEV_ONLY operation requires the host bearer and tenant context.");
@@ -164,7 +165,7 @@ export function createMediaStudioDevProjectOutputsPort(
   };
 
   const request = async (path: string, method: "GET" | "POST", body?: unknown) => {
-    const { token, tenant } = identity();
+    const { token, tenant } = await identity();
 
     const headers = new Headers({
       Accept: "application/json",
@@ -202,14 +203,14 @@ export function createMediaStudioDevProjectOutputsPort(
   };
 
   const readArtifactContent = async (content: DevArtifactContentRequest) => {
-    const { token, tenant } = (() => {
-      try { return identity(); }
-      catch (error) {
-        const failure = error instanceof DevOutputsHostError ? error : null;
-        throw new DevContentError(failure?.code ?? "UNAUTHENTICATED", failure?.status ?? 401,
-          failure?.message ?? "This DEV_ONLY content read requires the host bearer and tenant context.");
-      }
-    })();
+    let identityValue: { token: string; tenant: string };
+    try { identityValue = await identity(); }
+    catch (error) {
+      const failure = error instanceof DevOutputsHostError ? error : null;
+      throw new DevContentError(failure?.code ?? "UNAUTHENTICATED", failure?.status ?? 401,
+        failure?.message ?? "This DEV_ONLY content read requires the host bearer and tenant context.");
+    }
+    const { token, tenant } = identityValue;
     if (!OPAQUE_ID.test(content.artifactId)
       || !OPAQUE_ARTIFACT_VERSION.test(content.artifactVersionId)
       || /^(?:[0-9a-f]{64}|sha256:[0-9a-f]{64})$/u.test(content.artifactVersionId)

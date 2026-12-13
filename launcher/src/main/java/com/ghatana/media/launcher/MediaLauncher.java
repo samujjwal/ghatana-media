@@ -61,7 +61,7 @@ public final class MediaLauncher {
             devLedger = devModelLanes ? MediaDevRequestLedger.compose(environment) : null;
             MediaDevRequestLedger finalDevLedger = devLedger;
             devQuality = devLedger == null ? null : MediaDevQualityOptimizationRuntime.compose(runtime, environment,
-                    devRights == null ? null : devRights.resolver(), devLedger);
+                    devRights == null ? null : devRights.resolver(), devLedger, devRights);
             MediaDevQualityOptimizationRuntime finalDevQuality = devQuality;
             devRegionEdit = devLedger == null ? null : MediaDevRegionEditRuntime.compose(runtime, environment,
                     devRights == null ? null : devRights.resolver(), devLedger);
@@ -221,12 +221,12 @@ public final class MediaLauncher {
                                     .withDevAudio(finalDevProjectTimeline == null ? null
                                             : MediaDevAudioRestorationRuntime.compose(runtime, environment,
                                                     finalDevRights == null ? null : finalDevRights.resolver(),
-                                                    finalDevLedger))
+                                                    finalDevLedger, finalDevRights))
                                     .withDevLiveSessions(finalDevLive)
                                     .withDevMasters(finalDevLedger == null ? null
                                             : MediaDevMasterRuntime.compose(runtime, environment,
                                                     finalDevRights == null ? null : finalDevRights.resolver(),
-                                                    finalDevLedger))
+                                                    finalDevLedger, finalDevRights))
                                     .withDevCaptions(finalDevProjectTimeline == null ? null
                                             : MediaDevCaptionRuntime.compose(runtime,
                                                     finalDevRights == null ? null : finalDevRights.resolver(),

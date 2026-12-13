@@ -4,6 +4,7 @@ import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 
@@ -176,6 +177,14 @@ final class MediaSharedWorkspaceMembership {
     /** Resolves current membership for one server-selected operation scope and retained workspace. */
     DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
             HttpExchange exchange, String selectedWorkspaceId, String operationScope) {
+        return resolveCurrentSelectedWorkspaceResult(exchange, selectedWorkspaceId, operationScope, null);
+    }
+
+    /** Resolves current membership with a provider request timeout clamped to the caller's monotonic budget. */
+    DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            HttpExchange exchange, String selectedWorkspaceId, String operationScope,
+            MediaOperationDeadline deadline) {
+        if (deadline != null) deadline.requireRemainingNanos();
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
@@ -198,8 +207,17 @@ final class MediaSharedWorkspaceMembership {
         }
         final Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> result;
         try {
-            result = gateway.resolveMembership(request, credential.token(), identity.tenantId());
+            result = deadline == null
+                    ? gateway.resolveMembership(request, credential.token(), identity.tenantId())
+                    : gateway.resolveMembership(request, credential.token(), identity.tenantId(),
+                            deadline.requireRemainingDuration());
         } catch (RuntimeException unavailable) { return new DirectResolutionUnavailable(); }
+        if (deadline != null) {
+            try { deadline.requireRemainingNanos(); }
+            catch (MediaOperationDeadline.DeadlineExceededException expired) {
+                return new DirectResolutionUnavailable();
+            }
+        }
         if (result.isEmpty()) return new DirectResolutionUnavailable();
         AuthGatewayClient.WorkspaceMembershipResolutionOutcome outcome = result.orElseThrow();
         if (outcome.decision() == AuthGatewayClient.MembershipDecision.DENIED) {

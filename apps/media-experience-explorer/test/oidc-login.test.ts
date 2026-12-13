@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   OidcLoginError,
+  OidcSessionRenewal,
   beginLogin,
   completeLogin,
+  canRefreshOidcSession,
   createPkcePair,
+  discardOidcSession,
   discover,
   isCallback,
   isOidcSessionExpired,
   readOidcConfig,
+  refreshOidcSession,
   requireSecureEndpoint,
   type OidcLoginConfig,
   type OidcLoginDeps,
@@ -132,6 +136,96 @@ describe("authorization code flow", () => {
     expect(form.has("client_secret")).toBe(false);
   });
 
+  it("renews in place with a private rotating refresh token and sends no client secret", async () => {
+    const refreshTokens: string[] = [];
+    let refreshCount = 0;
+    const { value, storage } = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      if (url !== discoveryDocument.token_endpoint) throw new Error("unexpected token endpoint");
+      const form = new URLSearchParams(init?.body as string);
+      if (form.get("grant_type") === "authorization_code") {
+        return json({ access_token: "initial-access", refresh_token: "first-refresh-secret", token_type: "Bearer", expires_in: 300 });
+      }
+      refreshTokens.push(form.get("refresh_token") ?? "");
+      refreshCount += 1;
+      return refreshCount === 1
+        ? json({ access_token: "renewed-access", refresh_token: "rotated-refresh-secret", token_type: "Bearer", expires_in: 600 })
+        : json({ access_token: "renewed-again", token_type: "Bearer", expires_in: 600 });
+    });
+    const state = new URL(await beginLogin(config, value)).searchParams.get("state");
+    const session = await completeLogin(config, `?code=code&state=${state}`, value);
+
+    expect(canRefreshOidcSession(session)).toBe(true);
+    expect(Object.keys(session)).toEqual(["accessToken", "expiresAtMs"]);
+    expect(JSON.stringify(session)).not.toContain("first-refresh-secret");
+    expect(storage.map.size).toBe(0);
+    const initialHandle = session;
+
+    await expect(refreshOidcSession(config, session, value)).resolves.toBe(initialHandle);
+    expect(session.accessToken).toBe("renewed-access");
+    expect(refreshTokens).toEqual(["first-refresh-secret"]);
+    await refreshOidcSession(config, session, value);
+    expect(refreshTokens).toEqual(["first-refresh-secret", "rotated-refresh-secret"]);
+    expect(session.accessToken).toBe("renewed-again");
+    expect(JSON.stringify(session)).not.toContain("rotated-refresh-secret");
+    expect(storage.map.size).toBe(0);
+  });
+
+  it("rejects missing or denied refresh credentials without leaking provider details", async () => {
+    const noRefresh = deps(async (url) => url.endsWith("/.well-known/openid-configuration")
+      ? json(discoveryDocument) : json({ access_token: "still-valid", token_type: "Bearer", expires_in: 300 }));
+    const noRefreshState = new URL(await beginLogin(config, noRefresh.value)).searchParams.get("state");
+    const sessionWithoutRefresh = await completeLogin(config, `?code=code&state=${noRefreshState}`, noRefresh.value);
+    expect(canRefreshOidcSession(sessionWithoutRefresh)).toBe(false);
+    await expect(refreshOidcSession(config, sessionWithoutRefresh, noRefresh.value))
+      .rejects.toMatchObject({ code: "OIDC_REFRESH_UNAVAILABLE", retryable: false });
+    expect(sessionWithoutRefresh.accessToken).toBe("still-valid");
+
+    const denied = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      const form = new URLSearchParams(init?.body as string);
+      return form.get("grant_type") === "authorization_code"
+        ? json({ access_token: "before-denial", refresh_token: "refresh", expires_in: 300 })
+        : json({ error: "invalid_grant", error_description: "private provider detail" }, 400);
+    });
+    const deniedState = new URL(await beginLogin(config, denied.value)).searchParams.get("state");
+    const deniedSession = await completeLogin(config, `?code=code&state=${deniedState}`, denied.value);
+    const failure = await refreshOidcSession(config, deniedSession, denied.value).catch((error) => error);
+    expect(failure).toMatchObject({ code: "OIDC_REFRESH_REJECTED", retryable: false });
+    expect(failure.message).not.toContain("private provider detail");
+    expect(deniedSession.accessToken).toBe("before-denial");
+  });
+
+  it("shares one concurrent refresh and discards all token material on clear", async () => {
+    let resolveRefresh!: (response: Response) => void;
+    let refreshCalls = 0;
+    const delayed = new Promise<Response>((resolve) => { resolveRefresh = resolve; });
+    const harness = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      const form = new URLSearchParams(init?.body as string);
+      if (form.get("grant_type") === "authorization_code") {
+        return json({ access_token: "before", refresh_token: "private-refresh", expires_in: 300 });
+      }
+      refreshCalls += 1;
+      return delayed;
+    });
+    const state = new URL(await beginLogin(config, harness.value)).searchParams.get("state");
+    const session = await completeLogin(config, `?code=code&state=${state}`, harness.value);
+    const first = refreshOidcSession(config, session, harness.value);
+    const second = refreshOidcSession(config, session, harness.value);
+    expect(refreshCalls).toBe(1);
+    resolveRefresh(new Response(JSON.stringify({ access_token: "after", token_type: "Bearer", expires_in: 600 }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    }));
+    await expect(Promise.all([first, second])).resolves.toEqual([session, session]);
+    expect(session.accessToken).toBe("after");
+    discardOidcSession(session);
+    expect(session.accessToken).toBe("");
+    expect(session.expiresAtMs).toBe(0);
+    expect(canRefreshOidcSession(session)).toBe(false);
+    await expect(refreshOidcSession(config, session, harness.value)).rejects.toMatchObject({ code: "OIDC_SESSION_INACTIVE" });
+  });
+
   it("refuses a mismatched state, a missing pending login and an expired one, and clears the pending record", async () => {
     const happy = async (url: string) => url.endsWith("/.well-known/openid-configuration")
       ? json(discoveryDocument) : json({ access_token: "t", token_type: "Bearer", expires_in: 60 });
@@ -179,5 +273,76 @@ describe("session expiry", () => {
     expect(isOidcSessionExpired(session, 10_000)).toBe(true);
     expect(isOidcSessionExpired(session, 10_001)).toBe(true);
     expect(isOidcSessionExpired({ expiresAtMs: Number.NaN }, 9_999)).toBe(true);
+  });
+});
+
+describe("automatic in-memory session renewal", () => {
+  it("renews the same session handle before expiry without replacing page state", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const harness = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      const form = new URLSearchParams(init?.body as string);
+      return form.get("grant_type") === "authorization_code"
+        ? json({ access_token: "initial-access", refresh_token: "private-refresh", token_type: "Bearer", expires_in: 60 })
+        : json({ access_token: "renewed-access", refresh_token: "rotated-private-refresh", token_type: "Bearer", expires_in: 120 });
+    }, { now: () => Date.now() });
+    const state = new URL(await beginLogin(config, harness.value)).searchParams.get("state");
+    const session = await completeLogin(config, `?code=code&state=${state}`, harness.value);
+    const manager = new OidcSessionRenewal(config, harness.value);
+    const onExpired = vi.fn();
+    const activePageConnection = { session };
+    manager.activate(session, onExpired);
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(session.accessToken).toBe("renewed-access");
+      expect(session.expiresAtMs).toBe(1_150_000);
+      expect(activePageConnection.session).toBe(session);
+      expect(Object.keys(session)).toEqual(["accessToken", "expiresAtMs"]);
+      expect(JSON.stringify(session)).not.toContain("rotated-private-refresh");
+      expect(onExpired).not.toHaveBeenCalled();
+    } finally {
+      manager.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  it("expires cleanly after a terminal provider refusal and when no refresh token was issued", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const denied = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      const form = new URLSearchParams(init?.body as string);
+      return form.get("grant_type") === "authorization_code"
+        ? json({ access_token: "initial-access", refresh_token: "invalidated-refresh", token_type: "Bearer", expires_in: 60 })
+        : json({ error: "invalid_grant", error_description: "private provider detail" }, 400);
+    }, { now: () => Date.now() });
+    const deniedState = new URL(await beginLogin(config, denied.value)).searchParams.get("state");
+    const deniedSession = await completeLogin(config, `?code=code&state=${deniedState}`, denied.value);
+    const deniedManager = new OidcSessionRenewal(config, denied.value);
+    const onDeniedExpiry = vi.fn();
+    deniedManager.activate(deniedSession, onDeniedExpiry);
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(onDeniedExpiry).toHaveBeenCalledTimes(1);
+      expect(deniedSession.accessToken).toBe("");
+      expect(deniedSession.expiresAtMs).toBe(0);
+
+      const noRefresh = deps(async (url) => url.endsWith("/.well-known/openid-configuration")
+        ? json(discoveryDocument) : json({ access_token: "short-lived", token_type: "Bearer", expires_in: 1 }),
+      { now: () => Date.now() });
+      const noRefreshState = new URL(await beginLogin(config, noRefresh.value)).searchParams.get("state");
+      const sessionWithoutRefresh = await completeLogin(config, `?code=code&state=${noRefreshState}`, noRefresh.value);
+      const expiryManager = new OidcSessionRenewal(config, noRefresh.value);
+      const onNaturalExpiry = vi.fn();
+      expiryManager.activate(sessionWithoutRefresh, onNaturalExpiry);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(onNaturalExpiry).toHaveBeenCalledTimes(1);
+      expect(sessionWithoutRefresh.accessToken).toBe("");
+      expiryManager.clear();
+    } finally {
+      deniedManager.clear();
+      vi.useRealTimers();
+    }
   });
 });

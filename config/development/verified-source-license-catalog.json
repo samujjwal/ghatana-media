@@ -1,0 +1,298 @@
+{
+  "entries": [
+    {
+      "allowedProcessingPurposes": [
+        "audio.restore"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-music-jingles-j07-clean-reference",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "4b79d476123db27bbac38735fa59e8dbb13b4ad8317317990650a21851484a4e",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/music-jingles",
+      "upstreamAssetSha256": "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60",
+      "upstreamFileSha256s": [
+        "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
+      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "audio.restore"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-music-jingles-j07-degraded-source",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "d4c5a0140d873a2784ed1af58bb82fe9ba71f262e8bedae5e26eeb527d3e98bc",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/music-jingles",
+      "upstreamAssetSha256": "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60",
+      "upstreamFileSha256s": [
+        "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
+      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "master.mix"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-impact-sounds-j17-kick",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "7615421f3e89d16d3bbb0217052e79d9bcad21a778d3c3b15d6a281170cea491",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/impact-sounds",
+      "upstreamAssetSha256": "e07045693e4a2b3d165c424e3dab4c781d9ff8880a386880ac89a51315d7f831",
+      "upstreamFileSha256s": [
+        "e07045693e4a2b3d165c424e3dab4c781d9ff8880a386880ac89a51315d7f831"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-impact-sounds-LICENSE.txt",
+      "verificationEvidenceSha256": "b49aa9c56b04528b95913de13e506a0f7c5e807b9925db9bfef86af1f91120db"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "master.mix"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-digital-audio-j17-bass",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "c7cc4b032f1c09ae7cab5a88a6fe3750461a2ac25308e38d8f873fcbf8a142fc",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/digital-audio",
+      "upstreamAssetSha256": "e0215fcfd8b9d7877f74d5c46b239a13d7db0d25998da97b80404931ef9eef5d",
+      "upstreamFileSha256s": [
+        "e0215fcfd8b9d7877f74d5c46b239a13d7db0d25998da97b80404931ef9eef5d"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "master.mix"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-digital-audio-j17-pad",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "ff1dae2e2cf8f0d681369f839cb758fb4747c4c72403e7ba03576ea39ecd9a7e",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/digital-audio",
+      "upstreamAssetSha256": "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d",
+      "upstreamFileSha256s": [
+        "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "master.mix"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "kenney-digital-audio-j17-texture",
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "b250ce2bc501a40a26be99a0bc6f54ca81495b2bbd0df679f079533f04ec6abf",
+      "publisher": "Kenney",
+      "requiredAttribution": "",
+      "scope": "PROCESSING",
+      "sourceOwner": "Kenney Vleugels",
+      "sourceUrl": "https://kenney.nl/assets/digital-audio",
+      "upstreamAssetSha256": "8f702781627c95cf9f91724dab3bcdb46bb87cc0ccf2a350748798dba6bc82aa",
+      "upstreamFileSha256s": [
+        "8f702781627c95cf9f91724dab3bcdb46bb87cc0ccf2a350748798dba6bc82aa"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+    },
+    {
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-big-buck-bunny-frame-02401-storyboard-render",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+      "publisher": "Xiph.org",
+      "requiredAttribution": "Big Buck Bunny, © copyright 2008 Blender Foundation / www.bigbuckbunny.org. Source frame 02401: https://media.xiph.org/BBB/BBB-360-png/big_buck_bunny_02401.png. Licensed under CC BY 3.0 Unported: https://creativecommons.org/licenses/by/3.0/legalcode. Change made: frame 02401 was selected; the PNG bytes are preserved unmodified.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/big_buck_bunny_02401.png",
+      "upstreamAssetSha256": "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+      "upstreamFileSha256s": [
+        "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760"
+      ],
+      "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "allowedProcessingPurposes": [
+        "media.project.source-asset.attach",
+        "media.project.render"
+      ]
+    },
+    {
+      "allowedProcessingPurposes": [
+        "video.optimize"
+      ],
+      "catalogVersion": "1.1",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-big-buck-bunny-j19-reference",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "36105a975fb0fc2f0bd932e0ab2e33a6a39ccab6febfd6b5782676e7b15f61e3",
+      "publisher": "Xiph.org",
+      "requiredAttribution": "Big Buck Bunny excerpt; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
+      "upstreamAssetSha256": "c393089c7a9495ffe608d2ecac523c202107b21e86ee283224ff44681fac9823",
+      "upstreamFileSha256s": [
+        "07141ce23cced5d00a8c7354d64205d2fa4b7d6636814db3d77049d11c85d5ca",
+        "0a81cf289aa2ee1cef05a92d30fa15faa56bd5f6b883a4ebadf60c83a1948777",
+        "1a9c8cbc31ef961332fc5ef272833ccd74d40acc758691b11157c8cb08e142f6",
+        "22dc1930edf92cdd21569e0c9007287a3851f517f925f158459b171c903e3267",
+        "2a2b21f049113480010ff0d1847ca3969f013cd94ddf9be0efe1741b6385ae1b",
+        "2e3fac4c00822fd26a15a8130d09e160b000491ce223e38faab618cee649cd5a",
+        "39170eaaa68adfb469b75cde5664bfaffac08febdc277e35af24bd5bddb70d1b",
+        "3ced70f1b3540e81ceb0e763ca2d93ae34a1d0ad1a1132f9069eb1b5ed7d03e8",
+        "43263a799c00daf438d4702fe6076d054dc5d664a8816f87524469616172eb2e",
+        "43a1f7ce7b0f69eb902d15a8e74367c05368ae33688649f74b392289195d0fc6",
+        "43a799e5b6407cd9136160ee211399bb3bd19e641bb92cd1c307f8b0031d2238",
+        "458740a1e4338ab7f62358f83fefe05fe5af5bc4f58a4ae381395d0acc011313",
+        "46333104a0ab1dc892b59a416b31ca12c8466bf8da49b4a579a8bd176d796181",
+        "4da4e2ff53206a4588c0ea3391122a627611dc347e08fca95b049089f6815c12",
+        "521b32509eac6c89c36c20aebd18e2076ea4b4c0fabb94a1ad8b8658ed950cae",
+        "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+        "599f319c392db5ed3de1f5eb530804b274a2f10c20a379ca65f5bc5ff2bac2b5",
+        "5ad0843d1d85669d8fa67cbcb86472b1d1839e8a4aa90892b05eb514123d075b",
+        "6525127ddf0410ed16893405d92f51e219a4b1f764d9022e289e4567cd68778d",
+        "667fb5c4256f37eac4b91c362d581e4e92997aedb6e4023f102d31823ac0ba19",
+        "6cb0f5a0cee6894f3bc3c8b0252dc7874ac588bfceb41ac0ddcd21f828fe25ea",
+        "6d9726844e884b4efd4416969d724d9968e23ff57d54e445a4f2f9868a6a53bd",
+        "7691d4ca1726be748958066d32cfbdff401b1bf2e2f5524c90690992604822b7",
+        "7c038d2afeba8245e5106f92417211599dfbf7bfa2b05511a6fc6b6bf7668aea",
+        "7d907177cb0be8e1eea6a9f6c2454dae568b6972de82ed9117c70d30cce043f6",
+        "7e74126c837d303e1928edd32f9e2d2fc83de0527fd0ef09b16b9f2a2dc897c7",
+        "84be7b14ecfddf57c0aa13ed479c1217b12a8ce86a9258bc4c7e0151102095e4",
+        "87140e1a1ea43f856a2d0a02768422ed0088ee88859404af9057181fc58ec18d",
+        "9107d38636a51f7df3e5a8b156738020ed763268fe4cc60e948417722349898b",
+        "945a88ff2cb9c56d732ac3558abd3c6920002a0c600a90341b20f4c4c08f5e27",
+        "980f3641ba965c494472c91ed1cc102a5bbae08ce8b9c2b6918f524707a9b6b4",
+        "9bb523616d0fef69f1aeb5a65c67b5a1432e38f772aaf377f540880d3fce5e19",
+        "9f4b3073a4b331dd139e1d29edb7e7c44a7adcf67bac7171a25bad66d5490f90",
+        "a4118334bbe80332595e7517b390cd9f0353eb49ddaa9d29f79e11546fbd337d",
+        "a53b0315a755aea87eda7f69ecdd2debfd6bc4e0d952e55a948f01b30af60755",
+        "a86b10ee730bded94d5d7a3f64363ad4bcfe10f87ccbaf8f4e8a644f1b70a2e6",
+        "a878c8c5dbf943cfc075196b58205af97094feabc2b71a6430bede6d89fafab4",
+        "ab8012eb77bcd5e5d2563eba61012e10c4946350275aec95bc08604abdf9157e",
+        "b013e1561a84dc57ba26057f77f52f3815e3055a153aafa71f32efb56161c388",
+        "b1064bb0971f2e999c1a78a882d05a761e3ee88f5a2ffd7dc54ec1e9ccb229f8",
+        "c6298dc3d9e8ad93999c325de66a11b779ec431c4ecc1c594cdf8a201f6124ed",
+        "d248838cd2d6b76f7350386c10bd966e24a52ec4825036e2175c34f825070d1c",
+        "d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0",
+        "d5ce3da91a8be4e9c7cc6e6f48b2604aa9ab548e0663b89891a754986d10b873",
+        "db7e417d1551cab4b6b1e6b5b5c273f475f80684531ec699b18288bd75a42fba",
+        "e657573b9efc3e222bb44041291cc116606fb889ac60de1773ceea15c86707f2",
+        "f9683ed8addcb1239f5aa6fd9ee1448d793854650257dc50f994fa09e9ee2b2e",
+        "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
+      ],
+      "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "video.optimize"
+      ],
+      "catalogVersion": "1.1",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-big-buck-bunny-j19-degraded-source",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43",
+      "publisher": "Xiph.org",
+      "requiredAttribution": "Big Buck Bunny excerpt; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
+      "upstreamAssetSha256": "c393089c7a9495ffe608d2ecac523c202107b21e86ee283224ff44681fac9823",
+      "upstreamFileSha256s": [
+        "07141ce23cced5d00a8c7354d64205d2fa4b7d6636814db3d77049d11c85d5ca",
+        "0a81cf289aa2ee1cef05a92d30fa15faa56bd5f6b883a4ebadf60c83a1948777",
+        "1a9c8cbc31ef961332fc5ef272833ccd74d40acc758691b11157c8cb08e142f6",
+        "22dc1930edf92cdd21569e0c9007287a3851f517f925f158459b171c903e3267",
+        "2a2b21f049113480010ff0d1847ca3969f013cd94ddf9be0efe1741b6385ae1b",
+        "2e3fac4c00822fd26a15a8130d09e160b000491ce223e38faab618cee649cd5a",
+        "39170eaaa68adfb469b75cde5664bfaffac08febdc277e35af24bd5bddb70d1b",
+        "3ced70f1b3540e81ceb0e763ca2d93ae34a1d0ad1a1132f9069eb1b5ed7d03e8",
+        "43263a799c00daf438d4702fe6076d054dc5d664a8816f87524469616172eb2e",
+        "43a1f7ce7b0f69eb902d15a8e74367c05368ae33688649f74b392289195d0fc6",
+        "43a799e5b6407cd9136160ee211399bb3bd19e641bb92cd1c307f8b0031d2238",
+        "458740a1e4338ab7f62358f83fefe05fe5af5bc4f58a4ae381395d0acc011313",
+        "46333104a0ab1dc892b59a416b31ca12c8466bf8da49b4a579a8bd176d796181",
+        "4da4e2ff53206a4588c0ea3391122a627611dc347e08fca95b049089f6815c12",
+        "521b32509eac6c89c36c20aebd18e2076ea4b4c0fabb94a1ad8b8658ed950cae",
+        "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+        "599f319c392db5ed3de1f5eb530804b274a2f10c20a379ca65f5bc5ff2bac2b5",
+        "5ad0843d1d85669d8fa67cbcb86472b1d1839e8a4aa90892b05eb514123d075b",
+        "6525127ddf0410ed16893405d92f51e219a4b1f764d9022e289e4567cd68778d",
+        "667fb5c4256f37eac4b91c362d581e4e92997aedb6e4023f102d31823ac0ba19",
+        "6cb0f5a0cee6894f3bc3c8b0252dc7874ac588bfceb41ac0ddcd21f828fe25ea",
+        "6d9726844e884b4efd4416969d724d9968e23ff57d54e445a4f2f9868a6a53bd",
+        "7691d4ca1726be748958066d32cfbdff401b1bf2e2f5524c90690992604822b7",
+        "7c038d2afeba8245e5106f92417211599dfbf7bfa2b05511a6fc6b6bf7668aea",
+        "7d907177cb0be8e1eea6a9f6c2454dae568b6972de82ed9117c70d30cce043f6",
+        "7e74126c837d303e1928edd32f9e2d2fc83de0527fd0ef09b16b9f2a2dc897c7",
+        "84be7b14ecfddf57c0aa13ed479c1217b12a8ce86a9258bc4c7e0151102095e4",
+        "87140e1a1ea43f856a2d0a02768422ed0088ee88859404af9057181fc58ec18d",
+        "9107d38636a51f7df3e5a8b156738020ed763268fe4cc60e948417722349898b",
+        "945a88ff2cb9c56d732ac3558abd3c6920002a0c600a90341b20f4c4c08f5e27",
+        "980f3641ba965c494472c91ed1cc102a5bbae08ce8b9c2b6918f524707a9b6b4",
+        "9bb523616d0fef69f1aeb5a65c67b5a1432e38f772aaf377f540880d3fce5e19",
+        "9f4b3073a4b331dd139e1d29edb7e7c44a7adcf67bac7171a25bad66d5490f90",
+        "a4118334bbe80332595e7517b390cd9f0353eb49ddaa9d29f79e11546fbd337d",
+        "a53b0315a755aea87eda7f69ecdd2debfd6bc4e0d952e55a948f01b30af60755",
+        "a86b10ee730bded94d5d7a3f64363ad4bcfe10f87ccbaf8f4e8a644f1b70a2e6",
+        "a878c8c5dbf943cfc075196b58205af97094feabc2b71a6430bede6d89fafab4",
+        "ab8012eb77bcd5e5d2563eba61012e10c4946350275aec95bc08604abdf9157e",
+        "b013e1561a84dc57ba26057f77f52f3815e3055a153aafa71f32efb56161c388",
+        "b1064bb0971f2e999c1a78a882d05a761e3ee88f5a2ffd7dc54ec1e9ccb229f8",
+        "c6298dc3d9e8ad93999c325de66a11b779ec431c4ecc1c594cdf8a201f6124ed",
+        "d248838cd2d6b76f7350386c10bd966e24a52ec4825036e2175c34f825070d1c",
+        "d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0",
+        "d5ce3da91a8be4e9c7cc6e6f48b2604aa9ab548e0663b89891a754986d10b873",
+        "db7e417d1551cab4b6b1e6b5b5c273f475f80684531ec699b18288bd75a42fba",
+        "e657573b9efc3e222bb44041291cc116606fb889ac60de1773ceea15c86707f2",
+        "f9683ed8addcb1239f5aa6fd9ee1448d793854650257dc50f994fa09e9ee2b2e",
+        "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
+      ],
+      "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+    }
+  ],
+  "schemaVersion": 1
+}

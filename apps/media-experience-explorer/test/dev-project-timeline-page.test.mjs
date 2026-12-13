@@ -49,8 +49,10 @@ test("DEV_ONLY page exposes the local project/timeline lifecycle and configured 
   assert.match(source, /selectedAuthorizedWorkspaceId:\s*context\.selectedAuthorizedWorkspaceId/u);
   assert.match(workspace, /expectedHeadRevisionId:\s*pending\.baseRevisionId/u);
   assert.match(source, /function connectWithSession\(session: OidcSession\)/u);
-  assert.match(source, /function accessTokenFor\(session: OidcSession, generation: number\)/u);
-  assert.match(source, /function scheduleSessionExpiry\(session: OidcSession, generation: number\)/u);
+  assert.match(source, /async function accessTokenFor\(session: OidcSession, generation: number\): Promise<string>[\s\S]*?await sessionRenewal\?\.refreshIfNeeded\(session\)[\s\S]*?isOidcSessionExpired\(session\)/u);
+  assert.match(source, /const sessionRenewal = oidcConfig \? new OidcSessionRenewal\(oidcConfig, browserDeps\(\)\) : null/u);
+  assert.match(source, /sessionRenewal\?\.activate\(session/u);
+  assert.match(source, /sessionRenewal\?\.clear\(\)/u);
   assert.match(source, /isOidcSessionExpired\(session\)/u);
   assert.doesNotMatch(source, /id="dev-token"|tokenInput|connectWithToken/u);
   assert.match(source, /const title = projectTitleInput\.value;/u);

@@ -1,0 +1,68 @@
+{
+  "schema": "media.j19.held-out-calibration-config.v1",
+  "configurationId": "J-19-BBB-360p-frames-04801-04848-eval-v2",
+  "status": "FROZEN_BEFORE_MEASUREMENT",
+  "frozenAt": "2026-12-13T10:10:05Z",
+  "purpose": "held-out objective response calibration only; no optimizer search or candidate selection",
+  "heldOutFixtureId": "J-19-BBB-360p-frames-04801-04848",
+  "fixedInputProfile": {
+    "codec": "H.264/AVC",
+    "encoder": "libx264",
+    "preset": "medium",
+    "crf": 32,
+    "pixelFormat": "yuv420p"
+  },
+  "comparisonReferenceProfile": {
+    "codec": "FFV1",
+    "container": "Matroska",
+    "lossless": true
+  },
+  "measurement": {
+    "methodRef": "media.dev.quality-measurement.luma.v1",
+    "methodVersion": "1",
+    "scope": "LUMA_FRAME_SEQUENCE",
+    "qualityMetric": "mean luma SSIM (8x8 windows, stride 4)",
+    "threshold": 0.95,
+    "secondaryMetric": "global luma PSNR",
+    "secondaryMetricRole": "report-only",
+    "inputNormalization": {
+      "h264Yuv420p": "extract the encoded 8-bit Y plane directly",
+      "ffv1RgbReference": "BT.709 limited-range scale, format=yuv444p, then extract the 8-bit Y plane"
+    }
+  },
+  "heldOutCalibrationProbes": {
+    "sourceInput": "the exact fixed CRF-32 degraded H.264 file recorded in provenance.json",
+    "referenceInput": "the exact lossless FFV1 reference recorded in provenance.json",
+    "encoder": "libx264",
+    "preset": "medium",
+    "pixelFormat": "yuv420p",
+    "crfValues": [12, 18, 24, 28, 30, 32, 36, 45],
+    "maxProbeEncodes": 8,
+    "encoderConcurrency": 1,
+    "maxTotalExecutionSeconds": 300,
+    "maxCumulativeEncodedBytes": 67108864,
+    "selection": "NONE; report all fixed probes without choosing an output"
+  },
+  "optimizerPolicy": {
+    "goal": "MIN_BYTES_AT_QUALITY",
+    "candidateEncoder": "libx264",
+    "crfMin": 12,
+    "crfMax": 45,
+    "maxAttempts": 8,
+    "deadlineSeconds": 300,
+    "encoderConcurrency": 1,
+    "maxCumulativeCandidateBytes": 67108864,
+    "selection": "smallest valid eligible candidate",
+    "noEligibleCandidate": "DECLINE_SUCCESSOR"
+  },
+  "comparison": {
+    "width": 640,
+    "height": 360,
+    "framesPerSecond": "24/1",
+    "frameCount": 48,
+    "audio": "none",
+    "timestamps": "the reference and degraded outputs share the same recorded millisecond-quantized PTS sequence; 24/1 nominal and average frame rate; 48 frames over 2 seconds (see provenance.json preparedInputs.*.probe.framePtsTimeSeconds)"
+  },
+  "measurementScope": "predeclared CRF response probes re-encoded from the fixed CRF-32 degraded source and compared with the separate lossless held-out reference; do not run an optimizer or select a candidate",
+  "thresholdChangeAfterMeasurement": "prohibited"
+}

@@ -76,9 +76,9 @@ export interface DevDeliveryClient {
  * A mutation whose outcome cannot be observed rejects as OUTCOME_UNKNOWN so the page tells the owner to reconcile the
  * same request id rather than to export again.
  */
-export function createDevDeliveryClient(options: { readonly origin: string; readonly bearerToken: () => string; readonly signal?: AbortSignal }): DevDeliveryClient {
+export function createDevDeliveryClient(options: { readonly origin: string; readonly bearerToken: () => string | Promise<string>; readonly signal?: AbortSignal }): DevDeliveryClient {
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean, expected: ExpectedExport): Promise<{ status: number; view: DevExportView }> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevDeliveryHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

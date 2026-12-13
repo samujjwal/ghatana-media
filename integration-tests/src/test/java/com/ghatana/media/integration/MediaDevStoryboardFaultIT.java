@@ -9,18 +9,27 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevStoryboardSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,15 +51,36 @@ class MediaDevStoryboardFaultIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     private static final String BASE = "/dev/v1/storyboards";
+    private static final String LICENSE_REGISTRAR_SUBJECT = "storyboard-test-license-registrar";
+    private static final String BBB_LICENSE_CATALOG_ID = "blender-big-buck-bunny-frame-02401-storyboard-render";
 
-    private static Map<String, Object> assets(Host host, String a, String b, long ms) throws Exception {
+    private static Map<String, Object> assets(StoryboardOidcHost host, String a, String b, long ms) throws Exception {
         return board(List.of(scene("one", "One", null, shot("x1", ms, asset(host, a, 0)),
                 shot("x2", ms, asset(host, b, 0)))), null);
     }
 
+    private static String version(StoryboardOidcHost host, String principal, String artifactId) throws Exception {
+        return storedArtifact(host.postgres, host.tenant, principal, artifactId).versionId();
+    }
+
+    private static Map<String, Object> asset(StoryboardOidcHost host, String artifactId, long sourceInMs)
+            throws Exception {
+        return asset(host, artifactId, version(host, host.principal, artifactId), sourceInMs);
+    }
+
+    private static Map<String, Object> asset(StoryboardOidcHost host, String artifactId, String versionId,
+            long sourceInMs) {
+        return MediaDevStoryboardSupport.asset(artifactId, versionId, sourceInMs);
+    }
+
+    private static Map<String, Object> ref(StoryboardOidcHost host, String artifactId) throws Exception {
+        return Map.of("artifactId", artifactId, "artifactVersionId", version(host, host.principal, artifactId));
+    }
+
     @Test
     void refusesNarrationTimelineSubstitutionWithoutSourceUseGrantAndPreservesOriginalReceipt() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             String video = host.upload("storyboard.mp4", "video/mp4", media.videoA());
             byte[] narrationBytes = narration(host.work.resolve("gen"), 0.75);
@@ -91,13 +121,14 @@ class MediaDevStoryboardFaultIT {
             JsonNode replay = host.ownerPost(path, render("original-render", 1), 200);
             assertThat(replay.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
             assertThat(storyboardRenderRows(host, "narration-binding", 1)).isEqualTo(1);
-            host.passed = true;
+            host.markPassed();
         }
     }
 
     @Test
     void refusesInvalidStaleRacingAndRightsFaultsWithTypedOutcomes() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
             String b = host.upload("b.mp4", "video/mp4", media.videoB());
@@ -107,7 +138,7 @@ class MediaDevStoryboardFaultIT {
             host.attest(png, media.graphic());
             String unattested = host.upload("raw.mp4", "video/mp4", mutated(media.videoB()));
             // another principal's stored video in the same tenant
-            String foreign = MediaDevLiveFixtures.upload(host.port, host.tenant, host.other, host.otherToken(), host.run + "-foreign",
+            String foreign = host.uploadAsOther(host.run + "-foreign",
                     "foreign.mp4", "video/mp4", mutated(media.videoA(), 2));
 
             // ---- invalid storyboards: typed 422 with the JSON path ----
@@ -172,8 +203,8 @@ class MediaDevStoryboardFaultIT {
             Map<String, Object> mixed = board(List.of(
                     scene("one", "One", null, shot("png", 1000, asset(host, png, 0)),
                             shot("short", 1000, asset(host, a, 3480)), shot("none", 1000, asset(host, unattested, 0)),
-                            shot("gone", 1000, asset("no-such-artifact", "av1_missing_fixture", 0)),
-                            shot("theirs", 1000, asset(foreign, version(host, host.other, foreign), 0)), shot("ph", 1000, placeholder("later"))),
+                            shot("gone", 1000, asset(host, "no-such-artifact", "av1_missing_fixture", 0)),
+                            shot("theirs", 1000, asset(host, foreign, version(host, host.other, foreign), 0)), shot("ph", 1000, placeholder("later"))),
                     scene("two", "Two", ref(host, a), shot("fine", 1000, asset(host, b, 0)))), ref(host, a));
             JsonNode v3 = host.ownerPost(BASE + "/f1/versions", edit("mixed", 2, mixed), 201);
             assertThat(v3.path("versionNumber").asInt()).isEqualTo(3);
@@ -235,13 +266,13 @@ class MediaDevStoryboardFaultIT {
             assertThat(host.ownerGet(BASE + "/f1/versions/4/render", 200).path("renderId").asString()).isEqualTo(render.path("renderId").asString());
             assertThat(host.owner("POST", BASE, create("f1", good)).statusCode()).as("create replay after restart").isEqualTo(200);
             assertThat(host.owner("POST", BASE + "/f1/renders", render("rr-4", 4)).statusCode()).as("revoked still refused").isEqualTo(403);
-            host.passed = true;
+            host.markPassed();
         }
     }
 
     @Test
     void neverClaimsReadinessWithoutARendererOrWithinABudgetItCannotMeet() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(
                 Map.of("MEDIA_DEV_RENDER_FFMPEG", "", "MEDIA_DEV_RENDER_FFPROBE", "")))) {
             Media media = generate(host.work.resolve("gen"));
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
@@ -260,13 +291,14 @@ class MediaDevStoryboardFaultIT {
             HttpResponse<String> render = host.owner("POST", BASE + "/n1/renders", render("n-r", 1));
             assertThat(render.statusCode()).as(render.body()).isEqualTo(422);
             assertThat(code(render)).isEqualTo("STORYBOARD_NOT_RENDERABLE");
-            host.passed = true;
+            host.markPassed();
         }
     }
 
     @Test
     void narrationMustFitItsSceneAndTheRenderBudgetIsEnforced() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
             host.attest(a, media.videoA());
@@ -299,25 +331,26 @@ class MediaDevStoryboardFaultIT {
             HttpResponse<String> refused = host.owner("POST", BASE + "/m1/renders", render("m-r", 1));
             assertThat(refused.statusCode()).isEqualTo(422);
             assertThat(code(refused)).isEqualTo("STORYBOARD_NOT_RENDERABLE");
-            host.passed = true;
+            host.markPassed();
         }
     }
 
     @Test
     void readinessRefusesWorkspaceLessSourceBeforeContentInspectionOrRender() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             var unscoped = MediaDevUnscopedArtifactFixture.create(host.classpath, host.environment, host.services,
-                    host.tenant, host.owner, "unscoped-storyboard-source.mp4", "video/mp4", media.videoA());
+                    host.tenant, host.principal, "unscoped-storyboard-source.mp4", "video/mp4", media.videoA());
             host.attest(unscoped.artifactId(), media.videoA());
-            var stored = storedArtifact(host.postgres, host.tenant, host.owner, unscoped.artifactId());
+            var stored = storedArtifact(host.postgres, host.tenant, host.principal, unscoped.artifactId());
             String objectKey = stored.objectReference().substring(("s3://" + host.bucket + "/").length());
             try (var s3 = MediaDevLiveFixtures.s3(host.localstack)) {
                 s3.deleteObject(request -> request.bucket(host.bucket).key(objectKey));
             }
 
             Map<String, Object> storyboard = board(List.of(scene("one", "One", null,
-                    shot("unscoped", 1000, asset(unscoped.artifactId(), unscoped.artifactVersionId(), 0)))), null);
+                    shot("unscoped", 1000, asset(host, unscoped.artifactId(), unscoped.artifactVersionId(), 0)))), null);
             host.ownerPost(BASE, create("unscoped-source", storyboard), 201);
 
             JsonNode readiness = host.ownerGet(BASE + "/unscoped-source/readiness", 200);
@@ -331,7 +364,813 @@ class MediaDevStoryboardFaultIT {
             assertThat(render.statusCode()).as(render.body()).isEqualTo(503);
             assertThat(code(render)).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
             assertThat(storyboardRenderRows(host, "unscoped-source", 1)).isZero();
-            host.passed = true;
+            host.markPassed();
+        }
+    }
+
+    @Test
+    void persistedScenePlanRendersFromPostgresAfterLauncherRestart() throws Exception {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                licensedStoryboardEnvironment())) {
+            Path sourceFrame = mediaRepositoryRoot().resolve(
+                    "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/source/png/big_buck_bunny_02401.png");
+            byte[] sourceBytes = Files.readAllBytes(sourceFrame);
+            String sourceSha256 = sha256(sourceBytes);
+            assertThat(sourceSha256).isEqualTo("54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760");
+            String sourceArtifactId = host.upload("big_buck_bunny_02401.png", "image/png", sourceBytes);
+            var storedSource = storedArtifact(host.postgres, host.tenant, host.principal, sourceArtifactId);
+            String sourceVersionId = storedSource.versionId();
+            assertThat(storedSource.sha256()).isEqualTo(sourceSha256);
+            JsonNode license = host.registerLicensedFrame(sourceArtifactId, sourceVersionId);
+            String licenseAttestationId = license.path("attestationId").asString();
+            String sourceProvenanceRef = "verified-license:" + licenseAttestationId;
+            assertThat(license.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+            assertThat(license.path("contentSha256").asString()).isEqualTo(sourceSha256);
+            assertThat(license.path("licenseProvenance").path("sourceOwner").asString())
+                    .isEqualTo("Blender Foundation");
+            assertThat(license.path("licenseProvenance").path("publisher").asString()).isEqualTo("Xiph.org");
+            assertThat(license.path("licenseProvenance").path("licenseId").asString()).isEqualTo("CC-BY-3.0");
+            assertThat(license.path("licenseProvenance").path("requiredAttribution").asString())
+                    .contains("Blender Foundation", "CC BY 3.0", "frame 02401");
+            assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
+            assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                    licenseAttestationId, sourceProvenanceRef);
+
+            String workspaceId = host.ownerGet("/dev/v1/context", 200)
+                    .path("selectedAuthorizedWorkspaceId").asString();
+            String projectId = host.ownerPost("/dev/v1/projects", Map.of(
+                    "selectedAuthorizedWorkspaceId", workspaceId,
+                    "title", "Persisted storyboard " + host.run,
+                    "requestId", "persisted-storyboard-project-" + host.run), 201)
+                    .path("project").path("projectId").asString();
+            String initialHead = host.ownerGet("/dev/v1/projects/" + projectId, 200)
+                    .path("currentRevision").path("revisionId").asString();
+            JsonNode timelineCreated = host.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of(
+                    "expectedHeadRevisionId", initialHead, "timelineId", "timeline-main",
+                    "requestId", "persisted-storyboard-timeline-" + host.run), 201);
+            String headWithTimeline = timelineCreated.path("revision").path("revisionId").asString();
+            JsonNode timelineAuthored = host.ownerPost("/dev/v1/projects/" + projectId
+                    + "/timelines/timeline-main/edits", Map.of("expectedHeadRevisionId", headWithTimeline,
+                    "requestId", "persisted-storyboard-structure-" + host.run,
+                    "edits", List.of(Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                            track("video-main", "VIDEO", 0))), 201);
+            String headWithTrack = timelineAuthored.path("revision").path("revisionId").asString();
+            String timelineVersionBeforePlacement = timelineAuthored.path("revision").path("timelines")
+                    .get(0).path("semanticVersionId").asString();
+            writeStoryboardSourceUseSnapshot(host.environment,
+                    host.work.resolve("storyboard-attach-policy-" + host.run + ".json"), host.run, "attach",
+                    storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                            sourceProvenanceRef, projectId, "timeline-main", headWithTrack, headWithTrack,
+                            timelineVersionBeforePlacement, true));
+            host.restart();
+            assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
+            assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                    licenseAttestationId, sourceProvenanceRef);
+            JsonNode timelinePlaced = host.ownerPost("/dev/v1/projects/" + projectId
+                    + "/timelines/timeline-main/edits", Map.of("expectedHeadRevisionId", headWithTrack,
+                    "requestId", "persisted-storyboard-source-" + host.run,
+                    "edits", List.of(
+                            clip("clip-red", "video-main", sourceArtifactId, sourceVersionId, 0, 2000, 0, 2000),
+                            clip("clip-blue", "video-main", sourceArtifactId, sourceVersionId, 0, 2000, 1000, 2000),
+                            clip("clip-blue-extra", "video-main", sourceArtifactId, sourceVersionId, 0, 1000, 4000, 1000))), 201);
+            JsonNode revision = timelinePlaced.path("revision");
+            String projectRevisionId = revision.path("revisionId").asString();
+            JsonNode timeline = revision.path("timelines").get(0);
+            String timelineVersionId = timeline.path("semanticVersionId").asString();
+            seedExactSceneGraph(host.storage, projectId, projectRevisionId, List.of(
+                    Map.entry(sourceArtifactId, sourceVersionId)));
+            // Saving a plan with exact source references is authorized against the post-attachment project/timeline
+            // revision. Refresh the policy binding for those exact identities before the plan save is evaluated.
+            writeStoryboardSourceUseSnapshot(host.environment,
+                    host.work.resolve("storyboard-plan-save-policy-" + host.run + ".json"), host.run, "plan-save",
+                    storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                            sourceProvenanceRef, projectId, "timeline-main", projectRevisionId, projectRevisionId,
+                            timelineVersionId, true));
+            host.restart();
+
+            Map<String, Object> planRef = canonicalRef("media.domain.scene-plan", Map.of(
+                    "tenantId", host.tenant, "projectId", projectId,
+                    "scenePlanId", "persisted-plan", "semanticVersion", "v1"));
+            Map<String, Object> revisionRef = canonicalRef("media.domain.project-revision", Map.of(
+                    "tenantId", host.tenant, "projectId", projectId, "revisionId", projectRevisionId));
+            Map<String, Object> graphRef = canonicalRef("media.domain.scene-graph", Map.of(
+                    "tenantId", host.tenant, "projectId", projectId,
+                    "sceneGraphId", "persisted-graph", "semanticVersion", "graph-v1"));
+            Map<String, Object> timelineRef = canonicalRef("media.domain.timeline", Map.of(
+                    "tenantId", host.tenant, "projectId", projectId,
+                    "timelineId", "timeline-main", "semanticVersionId", timelineVersionId));
+            Map<String, Object> sourceRef = canonicalRef("media.domain.artifact-version", Map.of(
+                    "tenantId", host.tenant, "artifactId", sourceArtifactId, "versionId", sourceVersionId));
+            Map<String, Object> storyTimebase = Map.of("clockKind", "story", "clockId", "story-clock",
+                    "streamId", "story-stream", "originRef", "story-origin",
+                    "secondsPerTick", Map.of("numerator", "1", "denominator", "100"),
+                    "originTicks", "0", "unit", "tick");
+            Map<String, Object> redShot = Map.of("shotId", "planned-red", "order", 0, "intent", "BBB frame base shot",
+                    "sourceVersionRefs", List.of(sourceRef), "interval", storyInterval(0, 200));
+            Map<String, Object> blueShot = Map.of("shotId", "planned-blue", "order", 1, "intent", "BBB frame overlap shot",
+                    "sourceVersionRefs", List.of(sourceRef), "interval", storyInterval(100, 300));
+            Map<String, Object> gapShot = Map.of("shotId", "planned-after-gap", "order", 2,
+                    "intent", "BBB frame after authored gap", "sourceVersionRefs", List.of(sourceRef),
+                    "interval", storyInterval(400, 500));
+            Map<String, Object> scene = Map.of("sceneId", "planned-scene", "order", 0,
+                    "intent", "Single authored scene", "sourceVersionRefs", List.of(sourceRef),
+                    "interval", storyInterval(0, 500), "continuity", "needs-review",
+                    "shots", List.of(redShot, blueShot, gapShot));
+            Map<String, Object> brief = Map.of("briefId", "persisted-brief", "semanticVersion", "brief-v1",
+                    "purpose", "storyboard-preview", "narrative", "A single exact authorized test frame.",
+                    "exactReferences", List.of(sourceRef));
+            Map<String, Object> authoredDraft = Map.of("projectRevisionRef", revisionRef,
+                    "storyTimebase", storyTimebase, "brief", brief, "scenes", List.of(scene),
+                    "transitionSpecs", List.of());
+            Map<String, Object> payload = Map.of("scenePlanRef", planRef, "sceneRefs", List.of(graphRef),
+                    "timelineRef", timelineRef, "authoredDraft", authoredDraft);
+            String saveRequestId = "persisted-storyboard-save-" + host.run;
+            Map<String, Object> effect = new LinkedHashMap<>();
+            effect.put("operationRef", "media.operation.action.save-storyboard-revision");
+            effect.put("actionRef", "media.action.save-storyboard-revision");
+            effect.put("requestId", saveRequestId);
+            effect.put("exactTarget", planRef);
+            effect.put("expectedParentOrRevision", revisionRef);
+            effect.put("payload", payload);
+            String effectDigest = "sha256:" + sha256(com.ghatana.media.runtime.MediaJobRequestFingerprint
+                    .canonicalJson(effect).getBytes(StandardCharsets.UTF_8));
+            Map<String, Object> saveCommand = new LinkedHashMap<>(effect);
+            saveCommand.put("explicitConfirmation", Map.of("confirmed", true, "targetRef", planRef,
+                    "effectDigest", effectDigest));
+            JsonNode saved = host.ownerPost("/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand, 200);
+            assertThat(saved.path("outcome").asString()).isEqualTo("ACKNOWLEDGED");
+            assertThat(saved.path("persistedEdition").path("state").asString()).isEqualTo("PERSISTED_DRAFT");
+            assertThat(saved.path("boundRefs").path("orderedSceneRefs").get(0).path("identity")
+                    .path("semanticVersion").asString()).isEqualTo("graph-v1");
+            JsonNode ownerReceipt = saved.path("ownerReceipt");
+            String targetDigest = "sha256:" + sha256(com.ghatana.media.runtime.MediaJobRequestFingerprint
+                    .canonicalJson(planRef).getBytes(StandardCharsets.UTF_8));
+            String storeReceiptRef = ownerReceipt.path("storeReceiptRef").asString();
+            String acceptedAt = ownerReceipt.path("acceptedAt").asString();
+            assertThat(ownerReceipt.path("requestId").asString()).isEqualTo(saveRequestId);
+            assertThat(ownerReceipt.path("targetDigest").asString()).isEqualTo(targetDigest);
+            assertThat(storeReceiptRef).isNotBlank();
+            assertThat(acceptedAt).isNotBlank();
+            assertThat(ownerReceipt.path("receiptDigest").asString()).isEqualTo("sha256:" + sha256((saveRequestId
+                    + "\u0000" + targetDigest + "\u0000" + storeReceiptRef + "\u0000" + acceptedAt)
+                    .getBytes(StandardCharsets.UTF_8)));
+
+            // The new process has to reopen the same PostgreSQL plan before the existing renderer can use it.
+            host.restart();
+            JsonNode saveReplay = host.ownerPost("/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand, 200);
+            assertThat(saveReplay.path("ownerReceipt")).as("exact durable save receipt survives restart")
+                    .isEqualTo(ownerReceipt);
+            assertThat(saveReplay.path("persistedEdition")).isEqualTo(saved.path("persistedEdition"));
+            assertThat(saveReplay.path("boundRefs")).isEqualTo(saved.path("boundRefs"));
+            writeStoryboardSourceUseSnapshot(host.environment,
+                    host.work.resolve("storyboard-render-policy-" + host.run + ".json"), host.run, "render",
+                    storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                            sourceProvenanceRef, projectId, "timeline-main", projectRevisionId, projectRevisionId,
+                            timelineVersionId, false));
+            host.restart();
+            assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
+            assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                    licenseAttestationId, sourceProvenanceRef);
+            assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                    "LOCAL_METADATA_REFERENCE", "", "", host.auth.workspace(), host.auth.workspace(), projectId,
+                    headWithTrack, headWithTrack, "timeline-main", timelineVersionBeforePlacement);
+            Map<String, Object> renderRequest = Map.of("requestId", "persisted-storyboard-render-" + host.run,
+                    "revisionId", projectRevisionId, "timelineId", "timeline-main", "width", 32,
+                    "height", 32, "framesPerSecond", 25, "storyboardRenderBinding", Map.of(
+                            "scenePlanId", "persisted-plan", "semanticVersion", "v1", "gapPolicy", "BLACK",
+                            "shotBindings", List.of(
+                                    Map.of("sceneId", "planned-scene", "shotId", "planned-red", "clipId", "clip-red", "layerOrder", 2),
+                                    Map.of("sceneId", "planned-scene", "shotId", "planned-blue", "clipId", "clip-blue", "layerOrder", 1),
+                                    Map.of("sceneId", "planned-scene", "shotId", "planned-after-gap", "clipId", "clip-blue-extra", "layerOrder", 0))));
+            String renderPath = "/dev/v1/projects/" + projectId + "/renders";
+            JsonNode rendered = host.ownerPost(renderPath, renderRequest, 201);
+            assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                    "WORKSPACE_BOUND_PROCESSING",
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION,
+                    host.auth.workspace(), host.auth.workspace(), projectId,
+                    projectRevisionId, projectRevisionId, "timeline-main", timelineVersionId);
+            String renderId = rendered.path("renderId").asString();
+            JsonNode lineage = rendered.path("lineage");
+            assertThat(lineage.path("storyboardPlanId").asString()).isEqualTo("persisted-plan");
+            assertThat(lineage.path("storyboardPlanSemanticVersion").asString()).isEqualTo("v1");
+            assertThat(lineage.path("storyboardRenderDisposition").asString()).isEqualTo("DEV_ONLY_PREVIEW");
+            assertThat(lineage.path("timelineSemanticVersionId").asString()).isEqualTo(timelineVersionId);
+            assertThat(lineage.path("storyboardSceneGraphs").get(0).path("sceneGraphId").asString())
+                    .isEqualTo("persisted-graph");
+            assertThat(lineage.path("storyboardSceneGraphs").get(0).path("semanticVersion").asString())
+                    .isEqualTo("graph-v1");
+            assertThat(lineage.path("storyboardSceneGraphs").get(0).path("tenantId").asString()).isEqualTo(host.tenant);
+            assertThat(lineage.path("storyboardSceneGraphs").get(0).path("projectId").asString()).isEqualTo(projectId);
+            assertThat(lineage.path("storyboardTimebase").path("clockId").asString()).isEqualTo("story-clock");
+            assertThat(lineage.path("storyboardTimebase").path("streamId").asString()).isEqualTo("story-stream");
+            assertThat(lineage.path("storyboardTimebase").path("originRef").asString()).isEqualTo("story-origin");
+            assertThat(lineage.path("storyboardTimebase").path("ticksPerSecondNumerator").asString()).isEqualTo("100");
+            assertThat(lineage.path("storyboardTimebase").path("ticksPerSecondDenominator").asString()).isEqualTo("1");
+            assertThat(lineage.path("storyboardShots").get(0).path("shotId").asString()).isEqualTo("planned-red");
+            assertThat(lineage.path("storyboardShots").get(0).path("authoredStoryStart").path("ticks").asString())
+                    .isEqualTo("0");
+            assertThat(lineage.path("storyboardShots").get(0).path("authoredStoryStart").path("clock").asString())
+                    .isEqualTo("STORY");
+            assertThat(lineage.path("storyboardShots").get(0).path("authoredStoryDuration").path("ticks").asString())
+                    .isEqualTo("200");
+            assertThat(lineage.path("storyboardShots").get(1).path("authoredStoryStart").path("ticks").asString())
+                    .isEqualTo("100");
+            assertThat(lineage.path("storyboardShots").get(1).path("authoredStoryDuration").path("ticks").asString())
+                    .isEqualTo("200");
+            assertThat(lineage.path("storyboardShots").get(2).path("authoredStoryStart").path("ticks").asString())
+                    .isEqualTo("400");
+            assertThat(lineage.path("storyboardShots").get(2).path("authoredStoryDuration").path("ticks").asString())
+                    .isEqualTo("100");
+            assertThat(lineage.path("storyboardShots").get(2).path("outputStoryStart").path("ticks").asString())
+                    .isEqualTo("400");
+            assertThat(lineage.path("storyboardShots").get(2).path("outputStoryStart").path("clock").asString())
+                    .isEqualTo("STORY");
+            assertThat(lineage.path("frameCount").asInt()).isEqualTo(125);
+            assertThat(lineage.path("sources").get(0).path("shotId").asString()).isEqualTo("planned-after-gap");
+            assertThat(lineage.path("sources").get(0).path("artifactId").asString()).isEqualTo(sourceArtifactId);
+            assertThat(lineage.path("sources").get(0).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
+            assertThat(lineage.path("sources").get(1).path("shotId").asString()).isEqualTo("planned-blue");
+            assertThat(lineage.path("sources").get(1).path("artifactId").asString()).isEqualTo(sourceArtifactId);
+            assertThat(lineage.path("sources").get(1).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
+            assertThat(lineage.path("sources").get(2).path("shotId").asString()).isEqualTo("planned-red");
+            assertThat(lineage.path("sources").get(2).path("artifactId").asString()).isEqualTo(sourceArtifactId);
+            assertThat(lineage.path("sources").get(2).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
+            byte[] renderedBytes = host.artifactBytes(renderId);
+            assertThat(sha256(renderedBytes)).isEqualTo(rendered.path("artifact").path("sha256").asString());
+            try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(renderedBytes))) {
+                var reader = ImageIO.getImageReadersByFormatName("gif").next();
+                try {
+                    reader.setInput(input, false, false);
+                    assertThat(reader.getNumImages(true)).isEqualTo(125);
+                    BufferedImage baseFrame = reader.read(0);
+                    int activePixel = baseFrame.getRGB(16, 16);
+                    assertThat(activePixel).as("the licensed BBB frame is visible in the rendered image")
+                            .isNotEqualTo(0xff000000);
+                    for (int frame = 0; frame < 125; frame++) {
+                        BufferedImage decoded = reader.read(frame);
+                        int expected = frame >= 75 && frame < 100 ? 0xff000000 : activePixel;
+                        assertThat(decoded.getRGB(16, 16)).as("authored interval at frame %d", frame)
+                                .isEqualTo(expected);
+                    }
+                } finally {
+                    reader.dispose();
+                }
+            }
+
+            JsonNode replay = host.ownerPost(renderPath, renderRequest, 200);
+            assertThat(replay.path("renderId").asString()).isEqualTo(renderId);
+            assertThat(replay.path("artifact").path("sha256").asString())
+                    .as("exact request replay returns the same immutable rendered bytes")
+                    .isEqualTo(rendered.path("artifact").path("sha256").asString());
+            JsonNode readbackLineage = host.ownerGet(renderPath + "/" + renderId, 200).path("lineage");
+            assertThat(readbackLineage.path("storyboardPlanId").asString()).isEqualTo("persisted-plan");
+            assertThat(readbackLineage).as("durable output lineage is unchanged on exact replay")
+                    .isEqualTo(lineage);
+            assertThat(readbackLineage.path("storyboardSceneGraphs").get(0))
+                    .isEqualTo(lineage.path("storyboardSceneGraphs").get(0));
+            assertThat(projectRenderRows(host, renderRequest.get("requestId").toString())).isEqualTo(1);
+
+            // A current rights revocation blocks a new use of the same persisted plan and cannot create a second output.
+            host.licenseRegistrarPost("/dev/v1/rights/license-registrations/" + licenseAttestationId + "/revoke",
+                    Map.of("reason", "TEST: revoke exact BBB licensed source"), 200);
+            Map<String, Object> deniedRequest = new LinkedHashMap<>(renderRequest);
+            deniedRequest.put("requestId", "persisted-storyboard-denied-render-" + host.run);
+            HttpResponse<String> denied = host.owner("POST", renderPath, deniedRequest);
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+            assertThat(code(denied)).isEqualTo("SOURCE_USE_REVOKED");
+            assertThat(projectRenderRows(host, deniedRequest.get("requestId").toString())).isZero();
+            assertThat(projectRenderRows(host, renderRequest.get("requestId").toString())).isEqualTo(1);
+
+            host.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+                    "expectedHeadRevisionId", projectRevisionId,
+                    "requestId", "persisted-storyboard-stale-head-" + host.run,
+                    "edits", List.of(track("later-track", "OVERLAY", 1))), 201);
+            Map<String, Object> staleRequest = new LinkedHashMap<>(renderRequest);
+            staleRequest.put("requestId", "persisted-storyboard-stale-render-" + host.run);
+            HttpResponse<String> stale = host.owner("POST", renderPath, staleRequest);
+            assertThat(stale.statusCode()).as(stale.body()).isEqualTo(422);
+            assertThat(code(stale)).isEqualTo("STORYBOARD_BINDING_STALE");
+            assertThat(projectRenderRows(host, staleRequest.get("requestId").toString())).isZero();
+            host.markPassed();
+        }
+    }
+
+    /** OIDC-only local test identities for generated media; claims and declarations are TEST_ONLY fixtures. */
+    private static final class StoryboardOidcHost implements AutoCloseable {
+        private static final String TEST_ONLY_BASIS = "TEST_ONLY: source bytes generated by this integration test; "
+                + "synthetic test-principal statement, not external, owner, or legal rights evidence.";
+        private static final List<String> PERMISSIONS = List.of("media:project:dev:read", "media:project:dev:write",
+                "media:project:dev:create", "media:artifact:create", "media:artifact:read", "media:artifact:write");
+        private static final Set<String> MEMBERSHIP_SCOPES = Set.of(
+                "media.operation-slice.create-project.v1",
+                "media.operation.artifact.derive.v1",
+                "media.operation.project-timeline.read.v1",
+                "media.operation.project-timeline.write.v1",
+                "media.operation.action.submit-render.v1");
+
+        final Host storage;
+        final MediaDevIssuerHeadlessAuthFixture auth;
+        final String principal;
+        final String other;
+        final String token;
+        final String otherToken;
+        final String foreignTenant;
+        final String foreignToken;
+        final MediaDevIssuerHeadlessAuthFixture.TestMember otherMember;
+        final MediaDevIssuerHeadlessAuthFixture.TestMember foreignMember;
+        final String tenant;
+        final String run;
+        final String bucket;
+        final String schema;
+        final PostgreSQLContainer<?> postgres;
+        final LocalStackContainer localstack;
+        final int port;
+        final Path work;
+        final Path services;
+        final Path log;
+        final String classpath;
+        final Map<String, String> environment;
+
+        private StoryboardOidcHost(Host storage, MediaDevIssuerHeadlessAuthFixture auth, String token,
+                MediaDevIssuerHeadlessAuthFixture.TestMember otherMember, String otherToken,
+                MediaDevIssuerHeadlessAuthFixture.TestMember foreignMember, String foreignToken) {
+            this.storage = storage;
+            this.auth = auth;
+            this.principal = auth.principal();
+            this.otherMember = otherMember;
+            this.other = otherMember.principal();
+            this.token = token;
+            this.otherToken = otherToken;
+            this.foreignMember = foreignMember;
+            this.foreignTenant = foreignMember.tenant();
+            this.foreignToken = foreignToken;
+            this.tenant = storage.tenant;
+            this.run = storage.run;
+            this.bucket = storage.bucket;
+            this.schema = storage.schema;
+            this.postgres = storage.postgres;
+            this.localstack = storage.localstack;
+            this.port = storage.port;
+            this.work = storage.work;
+            this.services = storage.services;
+            this.log = storage.log;
+            this.classpath = storage.classpath;
+            this.environment = storage.environment;
+        }
+
+        static StoryboardOidcHost start(PostgreSQLContainer<?> postgres, LocalStackContainer localstack,
+                Map<String, String> extraEnvironment) throws Exception {
+            Host storage = new Host(postgres, localstack, extraEnvironment);
+            MediaDevIssuerHeadlessAuthFixture auth = null;
+            try {
+                String authRun = UUID.randomUUID().toString().replace("-", "");
+                auth = new MediaDevIssuerHeadlessAuthFixture(postgres, storage.services.resolve("shared-auth"),
+                        authRun, storage.tenant, "storyboard-test-owner-" + storage.run, MEMBERSHIP_SCOPES);
+                MediaDevIssuerHeadlessAuthFixture.TestMember otherMember = auth.addMember(storage.tenant,
+                        "storyboard-test-other-" + storage.run, MEMBERSHIP_SCOPES);
+                String otherToken = auth.syntheticHumanExplorerToken(otherMember.tenant(), otherMember.subject(),
+                        PERMISSIONS, 840);
+                MediaDevIssuerHeadlessAuthFixture.TestMember foreignMember = auth.addMember(
+                        "tenant-storyboard-foreign-" + storage.run, "storyboard-test-foreign-" + storage.run,
+                        MEMBERSHIP_SCOPES);
+                String foreignToken = auth.syntheticHumanExplorerToken(foreignMember.tenant(),
+                        foreignMember.subject(), PERMISSIONS, 840);
+                auth.configure(storage.environment);
+                if (storage.environment.containsKey("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE")) {
+                    auth.configureLicenseRegistrar(storage.environment, LICENSE_REGISTRAR_SUBJECT,
+                            storage.work.resolve("storyboard-license-registrar-secret"));
+                }
+                String token = auth.syntheticHumanExplorerToken(PERMISSIONS, 840);
+                storage.launcher = startLauncher(storage.classpath, storage.environment, storage.log);
+                awaitReady(storage.launcher, storage.port);
+                auth.selectWorkspaceContext(storage.port, token);
+                auth.selectWorkspaceContext(storage.port, otherToken, otherMember.tenant(), otherMember.workspace());
+                auth.selectWorkspaceContext(storage.port, foreignToken, foreignMember.tenant(), foreignMember.workspace());
+                auth.selectWorkspaceContext(storage.port, token);
+                return new StoryboardOidcHost(storage, auth, token, otherMember, otherToken, foreignMember, foreignToken);
+            } catch (Exception failure) {
+                if (storage.launcher != null && storage.launcher.isAlive()) {
+                    try { stopLauncher(storage.launcher); }
+                    catch (Exception closeFailure) { failure.addSuppressed(closeFailure); }
+                }
+                if (auth != null) {
+                    try { auth.close(); }
+                    catch (Exception closeFailure) { failure.addSuppressed(closeFailure); }
+                }
+                try { storage.close(); }
+                catch (Exception closeFailure) { failure.addSuppressed(closeFailure); }
+                throw failure;
+            }
+        }
+
+        JsonNode ownerPost(String path, Object body, int status) throws Exception {
+            return MediaDevLiveFixtures.post(port, tenant, token, path, body, status);
+        }
+
+        JsonNode ownerGet(String path, int status) throws Exception {
+            return MediaDevLiveFixtures.get(port, tenant, token, path, status);
+        }
+
+        JsonNode registerLicensedFrame(String artifactId, String versionId) throws Exception {
+            return licenseRegistrarPost("/dev/v1/rights/license-registrations", Map.of(
+                    "catalogEntryId", BBB_LICENSE_CATALOG_ID,
+                    "artifactId", artifactId,
+                    "artifactVersionId", versionId), 201);
+        }
+
+        JsonNode licenseRegistrarPost(String path, Object body, int status) throws Exception {
+            String registrarToken = auth.syntheticLicenseRegistrarToken(
+                    tenant, LICENSE_REGISTRAR_SUBJECT, 840);
+            return MediaDevLiveFixtures.post(port, tenant, registrarToken, path, body, status);
+        }
+
+        HttpResponse<String> owner(String method, String path, Object body) throws Exception {
+            return MediaDevLiveFixtures.send(port, tenant, token, method, path,
+                    body == null ? null : JSON.writeValueAsString(body));
+        }
+
+        HttpResponse<String> other(String method, String path, Object body) throws Exception {
+            auth.selectWorkspaceContext(port, otherToken, otherMember.tenant(), otherMember.workspace());
+            return MediaDevLiveFixtures.send(port, tenant, otherToken, method, path,
+                    body == null ? null : JSON.writeValueAsString(body));
+        }
+
+        HttpResponse<String> foreignTenant(String method, String path, Object body) throws Exception {
+            auth.selectWorkspaceContext(port, foreignToken, foreignMember.tenant(), foreignMember.workspace());
+            return MediaDevLiveFixtures.send(port, foreignMember.tenant(), foreignToken, method, path,
+                    body == null ? null : JSON.writeValueAsString(body));
+        }
+
+        String upload(String fileName, String contentType, byte[] bytes) throws Exception {
+            return MediaDevLiveFixtures.upload(port, tenant, principal, token, run + "-" + fileName,
+                    fileName, contentType, bytes);
+        }
+
+        String uploadAsOther(String key, String fileName, String contentType, byte[] bytes) throws Exception {
+            auth.selectWorkspaceContext(port, otherToken, otherMember.tenant(), otherMember.workspace());
+            return MediaDevLiveFixtures.upload(port, tenant, other, otherToken, key, fileName, contentType, bytes);
+        }
+
+        String attest(String artifactId, byte[] bytes) throws Exception {
+            var stored = storedArtifact(postgres, tenant, principal, artifactId);
+            assertThat(stored.sha256()).as("the TEST_ONLY declaration names the exact generated media bytes")
+                    .isEqualTo(sha256(bytes));
+            JsonNode declaration = ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", artifactId,
+                    "artifactVersionId", stored.versionId(), "statementKind", "MEDIA_RIGHTS",
+                    "scopes", List.of("PROCESSING"), "basis", TEST_ONLY_BASIS), 201);
+            assertThat(declaration.path("artifactVersionId").asString()).isEqualTo(stored.versionId());
+            assertThat(declaration.path("contentSha256").asString()).isEqualTo(stored.sha256());
+            assertThat(declaration.path("basis").asString()).isEqualTo(TEST_ONLY_BASIS);
+            assertThat(declaration.path("attestingPrincipalId").asString()).isEqualTo(principal);
+            return declaration.path("attestationId").asString();
+        }
+
+        byte[] artifactBytes(String artifactId) throws Exception {
+            return s3Bytes(localstack, bucket, storedArtifact(postgres, tenant, principal, artifactId));
+        }
+
+        void restart() throws Exception {
+            storage.restart();
+            auth.selectWorkspaceContext(port, token);
+            auth.selectWorkspaceContext(port, otherToken, otherMember.tenant(), otherMember.workspace());
+            auth.selectWorkspaceContext(port, foreignToken, foreignMember.tenant(), foreignMember.workspace());
+            auth.selectWorkspaceContext(port, token);
+        }
+
+        void markPassed() { storage.passed = true; }
+
+        @Override public void close() throws Exception {
+            Exception failure = null;
+            if (storage.launcher != null && storage.launcher.isAlive()) {
+                try { stopLauncher(storage.launcher); }
+                catch (Exception closeFailure) { failure = closeFailure; }
+            }
+            try { auth.close(); }
+            catch (Exception closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
+            try { storage.close(); }
+            catch (Exception closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
+            if (failure != null) throw failure;
+        }
+    }
+
+    private static Map<String, Object> canonicalRef(String objectType, Map<String, Object> identity) {
+        return Map.of("objectType", objectType, "identity", identity);
+    }
+
+    private static Map<String, Object> storyInterval(long start, long end) {
+        return Map.of("start", storyTime(start), "end", storyTime(end));
+    }
+
+    private static Map<String, Object> storyTime(long ticks) {
+        return Map.of("clockKind", "story", "clockId", "story-clock", "streamId", "story-stream",
+                "originRef", "story-origin", "ticks", Long.toString(ticks),
+                "secondsPerTick", Map.of("numerator", "1", "denominator", "100"));
+    }
+
+    private static void seedExactSceneGraph(Host host, String projectId, String revisionId,
+            List<Map.Entry<String, String>> artifactVersions) throws Exception {
+        byte[] graphBytes = "{\"source\":\"exact-version-test-fixture\"}".getBytes(StandardCharsets.UTF_8);
+        String graphDigest = sha256(graphBytes);
+        try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(),
+                host.postgres.getUsername(), host.postgres.getPassword())) {
+            connection.setSchema(host.schema);
+            try (var membership = connection.prepareStatement("""
+                    INSERT INTO media_project_revision_asset_memberships
+                      (tenant_id,project_id,revision_id,evidence_state) VALUES (?,?,?,'EXACT')
+                    """);
+                 var revisionRef = connection.prepareStatement("""
+                    INSERT INTO media_project_revision_asset_version_refs
+                      (tenant_id,project_id,revision_id,ref_order,media_asset_id,artifact_id,artifact_version_id)
+                    VALUES (?,?,?,?,?,?,?)
+                    """);
+                 var graph = connection.prepareStatement("""
+                    INSERT INTO media_scene_graph_versions
+                      (tenant_id,project_id,scene_graph_id,semantic_version,content_bytes,content_sha256)
+                    VALUES (?,?,?,'graph-v1',?,?)
+                    """);
+                 var graphRef = connection.prepareStatement("""
+                    INSERT INTO media_scene_graph_asset_version_refs
+                      (tenant_id,project_id,scene_graph_id,semantic_version,ref_order,media_asset_id,artifact_id,artifact_version_id)
+                    VALUES (?,?,?,'graph-v1',?,?,?,?)
+                    """)) {
+                membership.setString(1, host.tenant); membership.setString(2, projectId); membership.setString(3, revisionId);
+                membership.executeUpdate();
+                graph.setString(1, host.tenant); graph.setString(2, projectId); graph.setString(3, "persisted-graph");
+                graph.setBytes(4, graphBytes); graph.setString(5, graphDigest); graph.executeUpdate();
+                for (int index = 0; index < artifactVersions.size(); index++) {
+                    Map.Entry<String, String> artifactVersion = artifactVersions.get(index);
+                    String mediaAssetId = "media-asset-" + artifactVersion.getKey();
+                    revisionRef.setString(1, host.tenant); revisionRef.setString(2, projectId);
+                    revisionRef.setString(3, revisionId); revisionRef.setInt(4, index);
+                    revisionRef.setString(5, mediaAssetId); revisionRef.setString(6, artifactVersion.getKey());
+                    revisionRef.setString(7, artifactVersion.getValue()); revisionRef.executeUpdate();
+                    graphRef.setString(1, host.tenant); graphRef.setString(2, projectId);
+                    graphRef.setString(3, "persisted-graph"); graphRef.setInt(4, index);
+                    graphRef.setString(5, mediaAssetId); graphRef.setString(6, artifactVersion.getKey());
+                    graphRef.setString(7, artifactVersion.getValue()); graphRef.executeUpdate();
+                }
+            }
+        }
+    }
+
+    private static Map<String, String> licensedStoryboardEnvironment() {
+        Path catalog = mediaRepositoryRoot().resolve("config/development/verified-source-license-catalog.json");
+        return MediaDevStoryboardJourneyIT.withEnv(Map.of(
+                "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalog.toAbsolutePath().toString()));
+    }
+
+    private static Path mediaRepositoryRoot() {
+        Path candidate = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (candidate != null && !Files.isRegularFile(
+                candidate.resolve("config/development/verified-source-license-catalog.json"))) {
+            candidate = candidate.getParent();
+        }
+        if (candidate == null) throw new AssertionError("Could not locate Media catalog and fixture root");
+        return candidate;
+    }
+
+    private static void assertLicensedSourceRecord(StoryboardOidcHost host, String artifactId, String versionId,
+            String sha256, String licenseAttestationId, String provenanceRef) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     host.postgres.getJdbcUrl(), host.postgres.getUsername(), host.postgres.getPassword())) {
+            // License-backed source-use records live in the Flyway-managed runtime schema; host.schema
+            // isolates the project/timeline rows for this journey and does not own the canonical rights table.
+            connection.setSchema("public");
+            try (var query = connection.prepareStatement("""
+                    SELECT source_kind,source_owner_id,principal_id,source_version,source_sha256,
+                           license_attestation_id,allowed_operation_purpose_pairs_csv,provenance_ref,
+                           source_workspace_id,revocation_epoch,revoked_at
+                      FROM media_source_records
+                     WHERE tenant_id=? AND artifact_id=? AND source_version=?
+                    """)) {
+                query.setString(1, host.tenant);
+                query.setString(2, artifactId);
+                query.setString(3, versionId);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).as("durable licensed source-use registration exists").isTrue();
+                    assertThat(row.getString("source_kind")).isEqualTo("LICENSED_NONHUMAN");
+                    assertThat(row.getString("source_owner_id")).isEqualTo("Blender Foundation");
+                    assertThat(row.getString("principal_id")).isEqualTo(host.principal);
+                    assertThat(row.getString("source_version")).isEqualTo(versionId);
+                    assertThat(row.getString("source_sha256")).isEqualTo(sha256);
+                    assertThat(row.getString("license_attestation_id")).isEqualTo(licenseAttestationId);
+                    assertThat(row.getString("allowed_operation_purpose_pairs_csv"))
+                            .isEqualTo("PAIR_V1:media.operation-slice.attach-source-asset=media.project.source-asset.attach,"
+                                    + "media.operation.action.submit-render=media.project.render");
+                    assertThat(row.getString("provenance_ref")).isEqualTo(provenanceRef);
+                    assertThat(row.getString("source_workspace_id")).isEqualTo(host.auth.workspace());
+                    assertThat(row.getLong("revocation_epoch")).isZero();
+                    assertThat(row.getObject("revoked_at")).isNull();
+                    assertThat(row.next()).as("exact version has one durable source-use binding").isFalse();
+                }
+            }
+        }
+    }
+
+    private static void assertProjectSourceDecision(StoryboardOidcHost host, String artifactId, String versionId,
+            String operation, String purpose, String useMode, String providerId, String providerVersion,
+            String workspaceId, String sourceWorkspaceId, String projectId, String expectedHeadRevisionId,
+            String projectRevisionId, String timelineId, String timelineSemanticVersionId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     host.postgres.getJdbcUrl(), host.postgres.getUsername(), host.postgres.getPassword())) {
+            // Source authorization decisions share the canonical rights schema with source-use registrations.
+            connection.setSchema("public");
+            try (var query = connection.prepareStatement("""
+                    SELECT use_mode,workspace_id,source_workspace_id,project_id,expected_head_revision_id,
+                           project_revision_id,timeline_id,timeline_semantic_version_id,provider_id,provider_version,
+                           policy_decision_id,project_policy_decision_id
+                      FROM media_source_rights_decisions
+                     WHERE tenant_id=? AND artifact_id=? AND source_version=? AND operation=? AND purpose=?
+                       AND use_mode=? AND workspace_id=? AND source_workspace_id=? AND project_id=?
+                       AND expected_head_revision_id=? AND project_revision_id=? AND timeline_id=?
+                       AND timeline_semantic_version_id=? AND provider_id=? AND provider_version=?
+                     ORDER BY decided_at DESC
+                     LIMIT 1
+                    """)) {
+                query.setString(1, host.tenant);
+                query.setString(2, artifactId);
+                query.setString(3, versionId);
+                query.setString(4, operation);
+                query.setString(5, purpose);
+                query.setString(6, useMode);
+                query.setString(7, workspaceId);
+                query.setString(8, sourceWorkspaceId);
+                query.setString(9, projectId);
+                query.setString(10, expectedHeadRevisionId);
+                query.setString(11, projectRevisionId);
+                query.setString(12, timelineId);
+                query.setString(13, timelineSemanticVersionId);
+                query.setString(14, providerId);
+                query.setString(15, providerVersion);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).as("durable %s source decision exists after restart", useMode).isTrue();
+                    assertThat(row.getString("use_mode")).isEqualTo(useMode);
+                    assertThat(row.getString("workspace_id")).isEqualTo(workspaceId);
+                    assertThat(row.getString("source_workspace_id")).isEqualTo(sourceWorkspaceId);
+                    assertThat(row.getString("project_id")).isEqualTo(projectId);
+                    assertThat(row.getString("expected_head_revision_id")).isEqualTo(expectedHeadRevisionId);
+                    assertThat(row.getString("project_revision_id")).isEqualTo(projectRevisionId);
+                    assertThat(row.getString("timeline_id")).isEqualTo(timelineId);
+                    assertThat(row.getString("timeline_semantic_version_id")).isEqualTo(timelineSemanticVersionId);
+                    assertThat(row.getString("provider_id")).isEqualTo(providerId);
+                    assertThat(row.getString("provider_version")).isEqualTo(providerVersion);
+                    String sourcePolicyId = row.getString("policy_decision_id");
+                    String projectPolicyId = row.getString("project_policy_decision_id");
+                    assertThat(sourcePolicyId).isNotBlank();
+                    assertThat(projectPolicyId).isNotBlank().isNotEqualTo(sourcePolicyId);
+                    assertThat(row.next()).isFalse();
+                }
+            }
+        }
+    }
+
+    private static void assertLicenseReadback(StoryboardOidcHost host, String artifactId, String versionId,
+            String licenseAttestationId, String sha256) throws Exception {
+        JsonNode readback = host.ownerGet("/dev/v1/rights/artifacts/" + artifactId + "/versions/"
+                + versionId + "/attestations", 200);
+        assertThat(readback.path("attestations")).hasSize(1);
+        JsonNode attestation = readback.path("attestations").get(0);
+        assertThat(attestation.path("attestationId").asString()).isEqualTo(licenseAttestationId);
+        assertThat(attestation.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(attestation.path("contentSha256").asString()).isEqualTo(sha256);
+        assertThat(attestation.path("licenseProvenance").path("sourceOwner").asString())
+                .isEqualTo("Blender Foundation");
+        assertThat(attestation.path("licenseProvenance").path("publisher").asString()).isEqualTo("Xiph.org");
+        assertThat(attestation.path("licenseProvenance").path("requiredAttribution").asString())
+                .contains("Blender Foundation", "02401", "CC BY 3.0");
+    }
+
+    private static List<Map<String, Object>> storyboardSourceUseRules(
+            StoryboardOidcHost host, String artifactId, String sourceVersion, String sourceSha256,
+            String provenanceRef, String projectId, String timelineId, String expectedHeadRevisionId,
+            String projectRevisionId, String timelineSemanticVersionId, boolean attach) {
+        String operation = attach
+                ? com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION
+                : com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION;
+        String purpose = attach
+                ? com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE
+                : com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE;
+        String effectMode = attach ? "LOCAL_METADATA_REFERENCE" : "WORKSPACE_BOUND_PROCESSING";
+        String sourceAction = "READ";
+        String projectAction = attach ? "WRITE_REVERSIBLE" : "WRITE_IRREVERSIBLE";
+        Map<String, Object> sourceConditions = storyboardSourceUseConditions(host, artifactId, sourceVersion,
+                sourceSha256, provenanceRef, projectId, timelineId, expectedHeadRevisionId, projectRevisionId,
+                timelineSemanticVersionId, operation, purpose, effectMode, "MEDIA_SOURCE_ARTIFACT", artifactId);
+        Map<String, Object> projectConditions = storyboardSourceUseConditions(host, artifactId, sourceVersion,
+                sourceSha256, provenanceRef, projectId, timelineId, expectedHeadRevisionId, projectRevisionId,
+                timelineSemanticVersionId, operation, purpose, effectMode, "MEDIA_PROJECT", projectId);
+        return List.of(storyboardSourceUseRule("storyboard-source-" + host.run, host.tenant,
+                        sourceAction, sourceConditions),
+                storyboardSourceUseRule("storyboard-project-" + host.run, host.tenant,
+                        projectAction, projectConditions));
+    }
+
+    private static Map<String, Object> storyboardSourceUseConditions(
+            StoryboardOidcHost host, String artifactId, String sourceVersion, String sourceSha256,
+            String provenanceRef, String projectId, String timelineId, String expectedHeadRevisionId,
+            String projectRevisionId, String timelineSemanticVersionId, String operation, String purpose,
+            String effectMode, String targetType, String targetId) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", host.principal);
+        conditions.put("workspaceId", host.auth.workspace());
+        conditions.put("operation", operation);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("effectMode", effectMode);
+        conditions.put("sourceWorkspaceId", host.auth.workspace());
+        conditions.put("projectWorkspaceId", host.auth.workspace());
+        conditions.put("projectId", projectId);
+        conditions.put("expectedHeadRevisionId", expectedHeadRevisionId);
+        conditions.put("projectRevisionId", projectRevisionId);
+        conditions.put("timelineId", timelineId);
+        conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
+        conditions.put("sourceVersion", sourceVersion);
+        conditions.put("sourceSha256", sourceSha256);
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("purpose", purpose);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", "NONE");
+        conditions.put("provenanceRef", provenanceRef);
+        conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+        conditions.put("revocationEpoch", "0");
+        if (!"LOCAL_METADATA_REFERENCE".equals(effectMode)) {
+            conditions.put("providerId",
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER);
+            conditions.put("providerVersion",
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION);
+        }
+        return Map.copyOf(conditions);
+    }
+
+    private static Map<String, Object> storyboardSourceUseRule(
+            String id, String tenant, String actionClass, Map<String, Object> conditions) {
+        return Map.of("id", id, "name", "TEST exact verified-license storyboard source use",
+                "priority", 1, "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(tenant),
+                "decision", "ALLOW", "conditions", conditions, "enabled", true);
+    }
+
+    private static void writeStoryboardSourceUseSnapshot(
+            Map<String, String> environment, Path path, String run, String phase,
+            List<Map<String, Object>> rules) throws Exception {
+        byte[] bytes = JSON.writeValueAsBytes(Map.of("schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:exact-verified-license-storyboard-source-use",
+                "version", "storyboard-" + run + "-" + phase,
+                "rules", List.copyOf(rules)));
+        Files.write(path, bytes);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", path.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private static int projectRenderRows(StoryboardOidcHost host, String requestId) throws Exception {
+        try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(),
+                host.postgres.getUsername(), host.postgres.getPassword())) {
+            connection.setSchema("public");
+            try (var query = connection.prepareStatement("""
+                    SELECT count(*) FROM media_artifacts
+                    WHERE tenant_id=? AND principal_id=?
+                      AND metadata_json::jsonb ->> 'renderSchema' = 'media.dev.project-render.v1'
+                      AND metadata_json::jsonb ->> 'requestId' = ?
+                    """)) {
+                query.setString(1, host.tenant);
+                query.setString(2, host.principal);
+                query.setString(3, requestId);
+                try (var row = query.executeQuery()) {
+                    row.next();
+                    return row.getInt(1);
+                }
+            }
+        }
+    }
+
+    private static int storyboardRenderRows(StoryboardOidcHost host, String storyboardId, int version)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(), host.postgres.getUsername(),
+                host.postgres.getPassword());
+             var statement = connection.prepareStatement("SELECT count(*) FROM media_artifacts WHERE tenant_id=? AND principal_id=? "
+                     + "AND metadata_json LIKE ? "
+                     + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardId' = ? "
+                     + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardVersion' = ?")) {
+            statement.setString(1, host.tenant);
+            statement.setString(2, host.principal);
+            statement.setString(3, "%media.dev.composite-render.v1%");
+            statement.setString(4, storyboardId);
+            statement.setString(5, Integer.toString(version));
+            try (var row = statement.executeQuery()) {
+                row.next();
+                return row.getInt(1);
+            }
         }
     }
 

@@ -40,7 +40,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   const scopedFetch: typeof fetch = (input, options) => fetch(input, { ...options, signal: attempt.signal });
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
-    const accessToken = auth.accessTokenFor(session);
+    const accessToken = await auth.accessTokenFor(session);
     const response = await scopedFetch(`${origin}/dev/v1/context`, {
       headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store",
     });
@@ -51,7 +51,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
       throw new TypeError("Host returned an invalid DEV_ONLY context.");
     }
     if (connection !== attempt || attempt.signal.aborted) return;
-    auth.accessTokenFor(session);
+    await auth.accessTokenFor(session);
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to current owner and artifact permissions.";
     root.render(<DevMasterPanel masters={createDevMasterClient({
       origin, bearerToken: () => connection === attempt ? auth.accessTokenFor(session) : "", fetch: scopedFetch,

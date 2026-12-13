@@ -30,6 +30,22 @@ class InMemoryMediaRequestLedgerTest {
     private static final Key KEY = new Key("tenant-1", "principal-1", "speech.transcribe", "req-1");
     private static final List<OutputRef> OUT = List.of(new OutputRef("transcript", "artifact-1", "sha256:" + "c".repeat(64)));
 
+    @Test
+    void boundedClaimRefusesExpiredBudgetBeforeCreatingRequestAndCompletesWithinLiveBudget() {
+        try (var ledger = new InMemoryMediaRequestLedger()) {
+            assertThatThrownBy(() -> ledger.claim(KEY, FP_A, "owner", LEASE, () -> 0L))
+                    .isInstanceOf(MediaOperationDeadline.DeadlineExceededException.class);
+            assertThat(ledger.find(KEY)).isEmpty();
+
+            MediaOperationDeadline live = () -> Long.MAX_VALUE;
+            Claim claim = ledger.claim(KEY, FP_A, "owner", LEASE, live);
+            assertThat(claim).isInstanceOf(Acquired.class);
+            long fence = ((Acquired) claim).fence();
+            assertThat(ledger.complete(KEY, fence, OUT, live)).isTrue();
+            assertThat(ledger.claim(KEY, FP_A, "owner", LEASE, live)).isInstanceOf(Replay.class);
+        }
+    }
+
     private static final class MutableClock extends Clock {
         private Instant now = Instant.parse("2026-11-14T00:00:00Z");
         @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }

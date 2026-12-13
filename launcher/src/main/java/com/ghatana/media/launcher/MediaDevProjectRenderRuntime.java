@@ -19,6 +19,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import javax.imageio.ImageIO;
@@ -70,7 +71,7 @@ public final class MediaDevProjectRenderRuntime {
     private static final List<String> LINEAGE_KEYS = List.of("renderSchema", "scope", "engine", "projectId",
             "revisionId", "timelineId", "timelineSemanticVersionId", "requestId", "width", "height",
             "framesPerSecond", "frameCount", "sources", "format", "encoding", "audioMix",
-            "storyboardPlanId", "storyboardPlanSemanticVersion", "storyboardTimebase", "storyboardShots",
+            "storyboardPlanId", "storyboardPlanSemanticVersion", "storyboardSceneGraphs", "storyboardTimebase", "storyboardShots",
             "storyboardGapPolicy", "storyboardRenderDisposition");
     private static final Set<TrackKind> VISUAL_TRACKS = Set.of(TrackKind.VIDEO, TrackKind.OVERLAY);
     private static final java.util.regex.Pattern SEMANTIC_VERSION =
@@ -88,6 +89,28 @@ public final class MediaDevProjectRenderRuntime {
                                     String idempotencyKey, byte[] bytes, Runnable beforeCommit) {
             Objects.requireNonNull(beforeCommit, "beforeCommit").run();
             return register(context, request, idempotencyKey, bytes);
+        }
+
+        default Registered register(RegistrationContext context, UploadRequest request, String idempotencyKey,
+                                    byte[] bytes, MediaOperationDeadline deadline, Runnable beforeCommit) {
+            throw new UnsupportedOperationException("Deadline-bound output registration is not supported");
+        }
+
+        default Registered register(RegistrationContext context, UploadRequest request, String idempotencyKey,
+                                    byte[] bytes, MediaOperationDeadline deadline, Runnable beforeRegistration,
+                                    Runnable beforeCommit) {
+            throw new UnsupportedOperationException("Deadline-bound output registration is not supported");
+        }
+    }
+
+    /** Resolver variant whose external checks receive the optimizer's remaining monotonic budget. */
+    @FunctionalInterface
+    interface DeadlineRegistrationAuthorityResolver extends Function<String, RegistrationAuthority> {
+        RegistrationAuthority resolve(String operationScope, MediaOperationDeadline deadline);
+
+        @Override
+        default RegistrationAuthority apply(String operationScope) {
+            return resolve(operationScope, null);
         }
     }
 
@@ -143,6 +166,27 @@ public final class MediaDevProjectRenderRuntime {
         RegistrationAuthority authorize(String operationScope) {
             RegistrationAuthority authority = Objects.requireNonNull(
                     authorityResolver.apply(operationScope), "registration authority");
+            return validateAuthority(operationScope, authority);
+        }
+
+        RegistrationAuthority authorize(String operationScope, MediaOperationDeadline deadline) {
+            Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+            if (!(authorityResolver instanceof DeadlineRegistrationAuthorityResolver resolver)) {
+                if (deadline instanceof MediaDevQualityOptimizationRuntime.Run) {
+                    throw new WorkspaceRegistrationAuthorityException(
+                            "quality optimization requires a deadline-aware workspace authority resolver");
+                }
+                // Keep the pre-existing resolver contract for non-J19 deadline callers. J19 supplies its dedicated
+                // Run type and fails closed rather than invoking an unbounded callback.
+                return authorize(operationScope);
+            }
+            RegistrationAuthority authority = Objects.requireNonNull(
+                    resolver.resolve(operationScope, deadline), "registration authority");
+            deadline.requireRemainingNanos();
+            return validateAuthority(operationScope, authority);
+        }
+
+        private RegistrationAuthority validateAuthority(String operationScope, RegistrationAuthority authority) {
             if (!tenantId().equals(authority.tenantId()) || !principalId().equals(authority.principalId())
                     || !workspaceId.equals(authority.workspaceId())
                     || !operationScope.equals(authority.operationScope())) {
@@ -603,6 +647,17 @@ public final class MediaDevProjectRenderRuntime {
             throw new RenderNotSupportedException("STORYBOARD_PLAN_UNAVAILABLE",
                     "the exact persisted ScenePlan edition is not available in this owner scope");
         }
+        StoryboardPlanner.ScenePlanRef exactPlanRef = new StoryboardPlanner.ScenePlanRef(
+                context.tenantId(), project.projectId(), plan.scenePlanId(), plan.semanticVersion());
+        if (!exactPlanRef.equals(planBinding.scenePlanRef())
+                || planBinding.sceneRefs().size() != plan.scenes().size()
+                || planBinding.sceneRefs().stream().anyMatch(ref -> !context.tenantId().equals(ref.tenantId())
+                        || !project.projectId().equals(ref.projectId()))
+                || !context.tenantId().equals(planBinding.timelineRef().tenantId())
+                || !project.projectId().equals(planBinding.timelineRef().projectId())) {
+            throw new RenderNotSupportedException("STORYBOARD_BINDING_STALE",
+                    "the persisted ScenePlan does not retain its exact ordered plan, SceneGraph, and Timeline identities");
+        }
         if (!project.headRevisionId().equals(plan.expectedProjectRevisionId())
                 || !request.revisionId().equals(planBinding.expectedProjectRevisionId())
                 || !request.revisionId().equals(plan.expectedProjectRevisionId())
@@ -707,6 +762,14 @@ public final class MediaDevProjectRenderRuntime {
         StoryboardPlanner.StoryTimebase timebase = plan.storyTimebase();
         lineage.put("storyboardPlanId", plan.scenePlanId());
         lineage.put("storyboardPlanSemanticVersion", plan.semanticVersion());
+        lineage.put("storyboardSceneGraphs", java.util.stream.IntStream.range(0, plan.binding().sceneRefs().size())
+                .mapToObj(index -> {
+                    StoryboardPlanner.SceneGraphRef ref = plan.binding().sceneRefs().get(index);
+                    StoryboardPlanner.PlannedScene scene = plan.scenes().get(index);
+                    return Map.of("tenantId", ref.tenantId(), "projectId", ref.projectId(),
+                            "sceneGraphId", ref.sceneGraphId(), "semanticVersion", ref.semanticVersion(),
+                            "sceneId", scene.sceneId(), "authoredSceneOrder", scene.authoredOrder());
+                }).toList());
         lineage.put("storyboardGapPolicy", selection.gapPolicy());
         lineage.put("storyboardRenderDisposition", "DEV_ONLY_PREVIEW");
         lineage.put("storyboardTimebase", Map.of("clockId", timebase.clockId(), "streamId", timebase.streamId(),
@@ -1259,10 +1322,26 @@ public final class MediaDevProjectRenderRuntime {
             @Override
             public Registered register(RegistrationContext context, UploadRequest request,
                                        String idempotencyKey, byte[] bytes, Runnable beforeCommit) {
+                return register(context, request, idempotencyKey, bytes, null, beforeCommit);
+            }
+
+            @Override
+            public Registered register(RegistrationContext context, UploadRequest request,
+                                       String idempotencyKey, byte[] bytes, MediaOperationDeadline deadline,
+                                       Runnable beforeCommit) {
+                return register(context, request, idempotencyKey, bytes, deadline, () -> { }, beforeCommit);
+            }
+
+            @Override
+            public Registered register(RegistrationContext context, UploadRequest request,
+                                       String idempotencyKey, byte[] bytes, MediaOperationDeadline deadline,
+                                       Runnable beforeRegistration, Runnable beforeCommit) {
                 Objects.requireNonNull(context, "context");
                 Objects.requireNonNull(request, "request");
                 Objects.requireNonNull(bytes, "bytes");
                 Objects.requireNonNull(beforeCommit, "beforeCommit");
+                Objects.requireNonNull(beforeRegistration, "beforeRegistration");
+                if (deadline != null) deadline.requireRemainingNanos();
                 // Content-addressed outputs may be shared by distinct request-ledger entries. The context remains the
                 // authoritative origin correlation and workspace; if metadata declares requestId, it must agree.
                 if (!context.tenantId().equals(request.tenantId())
@@ -1272,22 +1351,34 @@ public final class MediaDevProjectRenderRuntime {
                     throw new SecurityException("output request does not match its server-resolved registration context");
                 }
                 var principal = context.authenticatedPrincipal();
-                context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
-                UploadSession session = runtime.beginUpload(request, idempotencyKey, principal,
-                        context.requestId(), context.workspaceId());
-                requireUploadWorkspace(runtime, context, session.uploadId());
+                if (deadline == null) context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                else context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE, deadline);
+                beforeRegistration.run();
+                if (deadline != null) deadline.requireRemainingNanos();
+                UploadSession session = deadline == null
+                        ? runtime.beginUpload(request, idempotencyKey, principal,
+                                context.requestId(), context.workspaceId())
+                        : runtime.beginUpload(request, idempotencyKey, principal,
+                                context.requestId(), context.workspaceId(), deadline);
+                requireUploadWorkspace(runtime, context, session.uploadId(), deadline);
                 boolean replayed = session.status() == UploadStatus.COMPLETED;
                 if (session.status() == UploadStatus.OPEN) {
-                    appendBytes(runtime, context, session.uploadId(), bytes);
+                    appendBytes(runtime, context, session.uploadId(), bytes, deadline);
                 }
-                context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
-                requireUploadWorkspace(runtime, context, session.uploadId());
+                if (deadline == null) context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
+                else context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE, deadline);
+                requireUploadWorkspace(runtime, context, session.uploadId(), deadline);
                 beforeCommit.run();
-                var artifact = runtime.completeUpload(principal, session.uploadId());
-                requireUploadWorkspace(runtime, context, session.uploadId());
-                context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
-                var receipt = runtime.creativeUploadReceipt(context.tenantId(), context.principalId(),
-                        context.workspaceId(), idempotencyKey);
+                var artifact = deadline == null ? runtime.completeUpload(principal, session.uploadId())
+                        : runtime.completeUpload(principal, session.uploadId(), deadline);
+                requireUploadWorkspace(runtime, context, session.uploadId(), deadline);
+                if (deadline == null) context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
+                else context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE, deadline);
+                var receipt = deadline == null
+                        ? runtime.creativeUploadReceipt(context.tenantId(), context.principalId(),
+                                context.workspaceId(), idempotencyKey)
+                        : runtime.creativeUploadReceipt(context.tenantId(), context.principalId(),
+                                context.workspaceId(), idempotencyKey, deadline);
                 return new Registered(artifact, replayed, receipt);
             }
         };
@@ -1305,18 +1396,31 @@ public final class MediaDevProjectRenderRuntime {
     }
 
     private static void appendBytes(MediaRuntime runtime, RegistrationContext context, String uploadId, byte[] bytes) {
+        appendBytes(runtime, context, uploadId, bytes, null);
+    }
+
+    private static void appendBytes(MediaRuntime runtime, RegistrationContext context, String uploadId, byte[] bytes,
+                                    MediaOperationDeadline deadline) {
         int chunk = Math.max(1, runtime.config().maximumChunkBytes());
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
-            context.authorize(MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE);
-            requireUploadWorkspace(runtime, context, uploadId);
+            if (deadline == null) context.authorize(MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE);
+            else context.authorize(MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE, deadline);
+            requireUploadWorkspace(runtime, context, uploadId, deadline);
             byte[] part = java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk));
-            runtime.appendUploadChunk(context.authenticatedPrincipal(), uploadId, index, part);
+            if (deadline == null) runtime.appendUploadChunk(context.authenticatedPrincipal(), uploadId, index, part);
+            else runtime.appendUploadChunk(context.authenticatedPrincipal(), uploadId, index, part, deadline);
         }
     }
 
     private static void requireUploadWorkspace(MediaRuntime runtime, RegistrationContext context, String uploadId) {
-        String persisted = runtime.uploadWorkspaceId(context.tenantId(), context.principalId(), uploadId)
+        requireUploadWorkspace(runtime, context, uploadId, null);
+    }
+
+    private static void requireUploadWorkspace(MediaRuntime runtime, RegistrationContext context, String uploadId,
+                                               MediaOperationDeadline deadline) {
+        String persisted = (deadline == null ? runtime.uploadWorkspaceId(context.tenantId(), context.principalId(), uploadId)
+                : runtime.uploadWorkspaceId(context.tenantId(), context.principalId(), uploadId, deadline))
                 .orElseThrow(() -> new SecurityException("output upload has no persisted workspace attribution"));
         if (!context.workspaceId().equals(persisted)) {
             throw new SecurityException("output upload workspace differs from its original authorized target");

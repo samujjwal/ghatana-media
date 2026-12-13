@@ -9,6 +9,27 @@
 }
 .media-studio > header { margin-bottom: 2rem; }
 .media-studio button { margin: .35rem; }
+.media-studio-skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.media-studio-skip-link:focus-visible {
+  position: fixed;
+  z-index: 1000;
+  inset-block-start: 1rem;
+  inset-inline-start: 1rem;
+  width: auto;
+  height: auto;
+  padding: .5rem .75rem;
+  overflow: visible;
+  clip-path: none;
+  background: Canvas;
+  color: CanvasText;
+}
 .media-studio-workspace-nav { display: flex; flex-wrap: wrap; gap: .35rem .65rem; margin-block: 1rem 1.5rem; }
 .media-studio-workspace-nav a { border-radius: .25rem; color: inherit; padding: .35rem .5rem; text-underline-offset: .2em; }
 .media-studio-workspace { scroll-margin-block-start: 1rem; }

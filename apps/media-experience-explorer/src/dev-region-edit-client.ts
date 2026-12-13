@@ -9,13 +9,13 @@ import { createDevArtifactContentClient } from "./dev-artifact-content-client";
  */
 export function createDevRegionEditClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly fetch?: typeof fetch;
 }): DevRegionEditPort {
   const fetcher = options.fetch ?? fetch;
 
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<DevRegionEditHostResponse> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevRegionEditHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

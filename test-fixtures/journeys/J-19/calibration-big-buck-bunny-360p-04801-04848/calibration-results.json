@@ -1,0 +1,225 @@
+{
+  "schema": "media.j19.held-out-calibration-result.v2",
+  "fixtureId": "J-19-BBB-360p-frames-04801-04848",
+  "status": "OBJECTIVE_RESPONSE_CURVE_MEASURED_NO_SELECTION",
+  "purpose": "held-out objective response calibration only; no optimizer search, selection, or perceptual claim",
+  "evaluationConfigSha256": "de771424509fd7d9ef601b7f7226c8c8d1120402c56677fcca4cc32552e51f68",
+  "priorFixedInputCheck": {
+    "configurationId": "J-19-BBB-360p-frames-04801-04848-eval-v1",
+    "evaluationConfigSha256": "f5d40be4b0c66e69177d38145e77b19bbcef603b1e0419e6f68d635546fdef61",
+    "resultSha256": "77b340c9cfbbf9a31453eaac6a061d7a31a16735e40dada2a58cfe889330b74a",
+    "status": "MEASURED_FIXED_INPUT_ONLY",
+    "configurationSummary": {
+      "status": "FROZEN_BEFORE_MEASUREMENT",
+      "fixedInputProfile": {
+        "codec": "H.264/AVC",
+        "encoder": "libx264",
+        "preset": "medium",
+        "crf": 32,
+        "pixelFormat": "yuv420p"
+      },
+      "qualityMetric": "mean luma SSIM (8x8 windows, stride 4)",
+      "threshold": 0.95,
+      "secondaryMetric": "global luma PSNR",
+      "secondaryMetricRole": "report-only",
+      "measurementScope": "fixed CRF-32 degraded source versus separate lossless reference; no candidate encodes"
+    },
+    "measurements": {
+      "meanSsimY": 0.949256,
+      "minSsimY": 0.936863,
+      "meanPsnrY": 36.0884,
+      "globalPsnrY": 36.0107,
+      "minPsnrY": 34.2837,
+      "threshold": 0.95,
+      "fixedInputMeetsThreshold": false
+    },
+    "interpretation": "The v1 run was a fixed CRF-32 feasibility measurement, not a threshold response calibration."
+  },
+  "provenance": {
+    "sourceManifestSha256": "08879e2641a53b895a3f7d0463ae8c824ef6ea9454ef33007c08ad5bd0dd2c1d",
+    "sourceChecksumFileSha256": "ee8bc5a9eceaf1f29e30108ab88306db5a6138235617c4fe26f0bce8dda42ec3",
+    "preparationScriptSha256": "6cf34930b2347ed7b0a8a1e4d0162621f95bf3ca7f1a0f6b9390d6cebeddcfea",
+    "measurementScriptSha256": "3f27b30b64ede6fe7236c374d0e34b86b07651043bd104d284dc6168c4e557ed"
+  },
+  "measurementMethod": {
+    "methodRef": "media.dev.quality-measurement.luma.v1",
+    "methodVersion": "1",
+    "scope": "LUMA_FRAME_SEQUENCE",
+    "ssim": "mean per-frame SSIM using 8x8 uniform windows, stride 4, C1=(0.01*255)^2, C2=(0.03*255)^2",
+    "psnr": "10*log10(255^2 / global mean luma MSE); report-only",
+    "inputNormalization": {
+      "h264Yuv420p": "extract the encoded 8-bit Y plane directly",
+      "ffv1RgbReference": "BT.709 limited-range scale, format=yuv444p, then extract the 8-bit Y plane"
+    },
+    "independentOfEncoder": true,
+    "probeEncode": "Sequential libx264 medium CRF probes re-encoded from the exact fixed degraded input; no adaptive search or output selection"
+  },
+  "inputs": {
+    "reference": {
+      "file": "prepared/big-buck-bunny-04801-04848-24fps-ffv1.mkv",
+      "sha256": "1fc5f6d0090fa281f0825b6c934448089a67360f2848fd40ee8b4c6d7b25b010"
+    },
+    "fixedDegradedInput": {
+      "file": "prepared/big-buck-bunny-04801-04848-24fps-h264-crf32.mp4",
+      "sha256": "c854aba376ce4a3d44ee10071d9ca8701ee880cd3bbf2d01e6756193bd80ffdc",
+      "codec": "H.264/AVC",
+      "encoder": "libx264",
+      "crf": 32
+    }
+  },
+  "alignment": {
+    "width": 640,
+    "height": 360,
+    "framesPerSecond": "24/1",
+    "alignedFrames": 48,
+    "audio": "none",
+    "presentationTimesMatch": true,
+    "presentationClockSha256": "f104075172b040cf41baea3047e6b4a067ea7c15589a7522292458ee44dc2931"
+  },
+  "measurements": {
+    "fixedInput": {
+      "meanSsimY": 0.949256,
+      "minSsimY": 0.936863,
+      "meanPsnrY": 36.0884,
+      "globalPsnrY": 36.0107,
+      "minPsnrY": 34.2837,
+      "identicalFrames": 0
+    },
+    "threshold": 0.95,
+    "fixedInputMeetsThreshold": false,
+    "probeCount": 8,
+    "probeGrid": [
+      {
+        "probe": 1,
+        "crf": 12,
+        "bytes": 237432,
+        "sha256": "9bece2a53a4e46b7dc533ca00e6368c812b0ea23eef6ba8b59234e15831cbc80",
+        "alignmentVerified": true,
+        "meanSsimY": 0.948541,
+        "minSsimY": 0.936003,
+        "meanPsnrY": 36.0374,
+        "globalPsnrY": 35.9603,
+        "minPsnrY": 34.2289,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 2,
+        "crf": 18,
+        "bytes": 120631,
+        "sha256": "9cdf40612a6936feeea5237e832f3e41ed7f1de79dd36b60ad04c91047927eef",
+        "alignmentVerified": true,
+        "meanSsimY": 0.947757,
+        "minSsimY": 0.934659,
+        "meanPsnrY": 35.96,
+        "globalPsnrY": 35.8811,
+        "minPsnrY": 34.1152,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 3,
+        "crf": 24,
+        "bytes": 68528,
+        "sha256": "15ec46c2a2dad5b93e4a5ed176c4f53a1545d82883d49172008fa011a511198f",
+        "alignmentVerified": true,
+        "meanSsimY": 0.945504,
+        "minSsimY": 0.931905,
+        "meanPsnrY": 35.7261,
+        "globalPsnrY": 35.6483,
+        "minPsnrY": 33.8871,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 4,
+        "crf": 28,
+        "bytes": 52354,
+        "sha256": "3897f28d6bc0c3cfc8c94356117805943d6bd7a6d55e4ed02d2fc3324da2d769",
+        "alignmentVerified": true,
+        "meanSsimY": 0.942509,
+        "minSsimY": 0.928329,
+        "meanPsnrY": 35.4259,
+        "globalPsnrY": 35.3458,
+        "minPsnrY": 33.558,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 5,
+        "crf": 30,
+        "bytes": 46403,
+        "sha256": "54e7396c70e1cfb428978d2cbd0ea9ab51f9193bfe49295b23d2541665419df5",
+        "alignmentVerified": true,
+        "meanSsimY": 0.939458,
+        "minSsimY": 0.92433,
+        "meanPsnrY": 35.1567,
+        "globalPsnrY": 35.074,
+        "minPsnrY": 33.3141,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 6,
+        "crf": 32,
+        "bytes": 40847,
+        "sha256": "f03291a00cd2386de42e579c6c445a321a583d2596eb6e466593db04f53d3222",
+        "alignmentVerified": true,
+        "meanSsimY": 0.936703,
+        "minSsimY": 0.920539,
+        "meanPsnrY": 34.9151,
+        "globalPsnrY": 34.82,
+        "minPsnrY": 32.9781,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 7,
+        "crf": 36,
+        "bytes": 30065,
+        "sha256": "9796259f8e66662580920b136ef7baa88fe67d47631f2daae11d4a2c64bf0d3b",
+        "alignmentVerified": true,
+        "meanSsimY": 0.919119,
+        "minSsimY": 0.902065,
+        "meanPsnrY": 33.4242,
+        "globalPsnrY": 33.3367,
+        "minPsnrY": 31.6582,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      },
+      {
+        "probe": 8,
+        "crf": 45,
+        "bytes": 14983,
+        "sha256": "781efa0d3ac1eb9cf4c64db6297c6718a61e4972c4477b774e47f293e0c6fe59",
+        "alignmentVerified": true,
+        "meanSsimY": 0.834886,
+        "minSsimY": 0.810122,
+        "meanPsnrY": 29.4652,
+        "globalPsnrY": 29.3928,
+        "minPsnrY": 28.007,
+        "identicalFrames": 0,
+        "meetsFrozenMeanSsimThreshold": false
+      }
+    ],
+    "optimizerSearchInvoked": false,
+    "candidateSelection": "NONE",
+    "objectiveOnlyCalibration": true,
+    "perceptualThresholdCalibration": "NOT_ESTABLISHED; no human-labeled quality judgments were used"
+  },
+  "execution": {
+    "optimizerInvoked": false,
+    "optimizerCandidatesGenerated": 0,
+    "fixedCalibrationProbesGenerated": 8,
+    "maxProbeEncodes": 8,
+    "maxTotalExecutionSeconds": 300,
+    "maxCumulativeEncodedBytes": 67108864,
+    "cumulativeEncodedBytes": 611243,
+    "encoderConcurrency": 1,
+    "selectedEvaluationSequenceExamined": false,
+    "measurementScriptSha256": "3f27b30b64ede6fe7236c374d0e34b86b07651043bd104d284dc6168c4e557ed",
+    "ffmpegVersion": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers"
+  },
+  "elapsedSeconds": 164.341,
+  "interpretation": "The held-out grid maps fixed libx264 CRF probes to encoder-independent luma SSIM, PSNR, and byte measurements against a separate lossless reference. The user-frozen 0.95 objective was not changed. This is objective response calibration only, not perceptual calibration, optimizer execution, candidate selection, or evaluation-sequence evidence."
+}

@@ -1,5 +1,5 @@
 import "./dev-project-timeline-react";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, discardOidcSession, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 import {
   J01_RETURN_TARGET,
   J01ApiError,
@@ -165,9 +165,7 @@ const reviewerRoot = byId<HTMLDivElement>("review-workspace-root");
 const restorePanel = byId<HTMLElement>("offline-restore-panel");
 const restoreRoot = byId<HTMLDivElement>("offline-restore-root");
 
-const MAX_SESSION_TIMEOUT_MS = 2_147_483_647;
 let oidcSession: OidcSession | null = null;
-let sessionExpiryTimer: number | null = null;
 let sessionGeneration = 0;
 let client: MediaDevProjectTimelineClient | null = null;
 let context: DevProjectContext | null = null;
@@ -181,6 +179,7 @@ let projectListNextPageToken: string | null = null;
 let projectListBusy = false;
 let projectListGeneration = 0;
 let j01Session: J01AccessSession | null = null;
+let j01OidcSession: OidcSession | null = null;
 let j01Client = new J01FirstUseClient(() => j01Session);
 let j01WorkspaceId: string | null = null;
 let j01PageState: J01PageState = EMPTY_J01_PAGE;
@@ -189,9 +188,11 @@ let j01Generation = 0;
 
 hostChip.textContent = origin;
 
-function activeAccessToken(): string {
+async function activeAccessToken(): Promise<string> {
   const session = oidcSession;
   if (!session) return "";
+  await sessionRenewal?.refreshIfNeeded(session);
+  if (oidcSession !== session) return "";
   if (isOidcSessionExpired(session)) {
     disconnectProject("Signed-in access token expired. Sign in again.", false);
     return "";
@@ -199,7 +200,11 @@ function activeAccessToken(): string {
   return session.accessToken;
 }
 
-function accessTokenFor(session: OidcSession, generation: number): string {
+async function accessTokenFor(session: OidcSession, generation: number): Promise<string> {
+  if (sessionGeneration !== generation || oidcSession !== session) {
+    throw new Error("The signed-in identity is no longer active.");
+  }
+  await sessionRenewal?.refreshIfNeeded(session);
   if (sessionGeneration !== generation || oidcSession !== session) {
     throw new Error("The signed-in identity is no longer active.");
   }
@@ -208,16 +213,6 @@ function accessTokenFor(session: OidcSession, generation: number): string {
     throw new Error("The signed-in access token expired.");
   }
   return session.accessToken;
-}
-
-function scheduleSessionExpiry(session: OidcSession, generation: number): void {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = window.setTimeout(() => {
-    sessionExpiryTimer = null;
-    if (sessionGeneration !== generation || oidcSession !== session) return;
-    if (isOidcSessionExpired(session)) disconnectProject("Signed-in access token expired. Sign in again.", false);
-    else scheduleSessionExpiry(session, generation);
-  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_SESSION_TIMEOUT_MS));
 }
 
 // ---- offline drafts: last-opened-project pointer, head observation, offline reload restore ----
@@ -229,7 +224,7 @@ function createRecentJobsClient(activeClient: MediaDevProjectTimelineClient, act
   return new MediaCanonicalClient({
     baseUrl: origin,
     tenantId: activeContext.tenantId,
-    getAccessToken: () => client === activeClient ? activeAccessToken() || undefined : undefined,
+    getAccessToken: async () => client === activeClient ? (await activeAccessToken()) || undefined : undefined,
     defaultHeaders: { "X-Principal-Id": activeContext.principalId },
   });
 }
@@ -280,10 +275,11 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     announce("The identity-provider sign-in expired before the host could be connected. Sign in again.", "error");
     return;
   }
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
   const generation = ++sessionGeneration;
   oidcSession = session;
-  scheduleSessionExpiry(session, generation);
+  sessionRenewal?.activate(session, () => {
+    if (oidcSession === session && sessionGeneration === generation) disconnectProject("Signed-in access token expired. Sign in again.", false);
+  });
   let connectedClient: ObservingClient;
   try {
     connectedClient = new ObservingClient({
@@ -343,6 +339,7 @@ const oidcConfig = (() => {
   try { return readOidcConfig(import.meta.env, window.location); }
   catch (error) { announce(errorMessage(error), "error"); return null; }
 })();
+const sessionRenewal = oidcConfig ? new OidcSessionRenewal(oidcConfig, browserDeps()) : null;
 if (oidcConfig) {
   oidcButton.hidden = false;
   j01OidcButton.hidden = false;
@@ -416,9 +413,11 @@ function renderJ01ProjectList(): void {
   }
 }
 
-function startJ01Session(session: { accessToken: string; expiresAtMs: number }): void {
+function startJ01Session(session: OidcSession): void {
   const identity = readOidcIdentityAssertion(session.accessToken);
   if (!identity) {
+    discardOidcSession(session);
+    j01OidcSession = null;
     j01Session = null;
     j01WorkspaceForm.hidden = true;
     j01OidcButton.hidden = false;
@@ -426,7 +425,23 @@ function startJ01Session(session: { accessToken: string; expiresAtMs: number }):
     clearJ01ProjectList("No current project observation.");
     return;
   }
-  j01Session = { ...identity, accessToken: session.accessToken, expiresAtMs: session.expiresAtMs };
+  j01OidcSession = session;
+  j01Session = {
+    ...identity,
+    accessToken: session.accessToken,
+    get expiresAtMs() { return session.expiresAtMs; },
+    getAccessToken: async () => {
+      if (j01OidcSession !== session) throw new Error("The signed-in identity is no longer active.");
+      await sessionRenewal?.refreshIfNeeded(session);
+      if (j01OidcSession !== session || isOidcSessionExpired(session)) {
+        throw new Error("The signed-in identity is no longer active.");
+      }
+      return session.accessToken;
+    },
+  };
+  sessionRenewal?.activate(session, () => {
+    if (j01OidcSession === session) disconnectProject("Signed-in access token expired. Sign in again.", false);
+  });
   j01WorkspaceId = null;
   j01PageState = EMPTY_J01_PAGE;
   j01ProjectsPanel.hidden = true;
@@ -530,8 +545,7 @@ j01LoadMoreButton.addEventListener("click", () => { void loadJ01Projects(false);
 forgetButton.addEventListener("click", () => disconnectProject("Disconnected.", true));
 
 function disconnectProject(message: string, focusLogin: boolean): void {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = null;
+  sessionRenewal?.clear();
   sessionGeneration += 1;
   oidcSession = null;
   client = null;
@@ -539,6 +553,7 @@ function disconnectProject(message: string, focusLogin: boolean): void {
   lastCreateRequest = null;
   unresolvedProjectCreate = false;
   j01Session = null;
+  j01OidcSession = null;
   j01WorkspaceId = null;
   j01WorkspaceForm.hidden = true;
   j01ProjectsPanel.hidden = true;

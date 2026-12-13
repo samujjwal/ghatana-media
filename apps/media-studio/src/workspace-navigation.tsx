@@ -22,7 +22,10 @@ export function MediaStudioWorkspaceNavigation({ artifactVersionAvailable }: Med
     ? [...BASE_WORKSPACES, { href: "#studio-exact-artifact-version", label: "Artifact version" }]
     : BASE_WORKSPACES;
 
-  return <nav className="media-studio-workspace-nav" aria-label="Studio workspaces">
-    {workspaces.map((workspace) => <a key={workspace.href} href={workspace.href}>{workspace.label}</a>)}
-  </nav>;
+  return <>
+    <a className="media-studio-skip-link" href="#studio-projects">Skip to workspace content</a>
+    <nav className="media-studio-workspace-nav" aria-label="Studio workspaces">
+      {workspaces.map((workspace) => <a key={workspace.href} href={workspace.href}>{workspace.label}</a>)}
+    </nav>
+  </>;
 }

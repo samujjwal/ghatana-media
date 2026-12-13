@@ -37,7 +37,7 @@ async function timelineEditRequestId(clipId: string): Promise<string> {
  */
 export function createDevVoiceSynthesisClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly fetch?: typeof fetch;
 }): DevVoiceSynthesisPort & { readonly projectId: () => string | null } {
   const fetcher = options.fetch ?? fetch;
@@ -52,7 +52,7 @@ export function createDevVoiceSynthesisClient(options: {
   const timelineCreateRequestId = `voice-timeline-${randomId()}`;
 
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<DevVoiceHostResponse> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevVoiceHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

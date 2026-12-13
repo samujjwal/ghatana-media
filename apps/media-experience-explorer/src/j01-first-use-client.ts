@@ -36,6 +36,8 @@ export interface J01IdentityAssertion {
 export interface J01AccessSession extends J01IdentityAssertion {
   readonly accessToken: string;
   readonly expiresAtMs: number;
+  /** Resolves the current in-memory OIDC token after any required renewal. */
+  readonly getAccessToken?: () => Promise<string>;
 }
 
 export interface J01ProjectRecord {
@@ -189,7 +191,7 @@ export class J01FirstUseClient {
   ) {}
 
   async confirmWorkspaceSelection(workspaceId: string): Promise<void> {
-    const session = this.currentSession();
+    const session = await this.currentSession();
     if (!OPAQUE_ID.test(workspaceId)) throw new J01ApiError("UNKNOWN", "Enter a valid workspace ID before continuing.");
     let response: Response;
     try {
@@ -217,7 +219,7 @@ export class J01FirstUseClient {
   async listProjects(workspaceId: string, pageToken?: string): Promise<J01ProjectPage> {
     let session: J01AccessSession;
     try {
-      session = this.currentSession();
+      session = await this.currentSession();
     } catch {
       return { outcome: "UNKNOWN", reason: "AUTHORITY_UNAVAILABLE" };
     }
@@ -252,12 +254,18 @@ export class J01FirstUseClient {
       ?? { outcome: "UNKNOWN", reason: "QUERY_UNAVAILABLE" };
   }
 
-  private currentSession(): J01AccessSession {
+  private async currentSession(): Promise<J01AccessSession> {
     const session = this.session();
-    if (!session || !session.accessToken || !session.tenantId || !session.principalId || this.now() >= session.expiresAtMs) {
+    if (!session || !session.tenantId || !session.principalId) {
       throw new J01ApiError("UNKNOWN", "Sign in again before using the project list.");
     }
-    return session;
+    let accessToken = "";
+    try { accessToken = session.getAccessToken ? await session.getAccessToken() : session.accessToken; }
+    catch { throw new J01ApiError("UNKNOWN", "Sign in again before using the project list."); }
+    if (!accessToken || this.now() >= session.expiresAtMs) {
+      throw new J01ApiError("UNKNOWN", "Sign in again before using the project list.");
+    }
+    return { ...session, accessToken };
   }
 }
 

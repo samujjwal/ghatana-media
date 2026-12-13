@@ -40,10 +40,79 @@ function selected(reportTarget: { type: string; metric: string; minQuality?: num
   };
 }
 
+function abstainedWithDeclineReviewCandidate() {
+  const response = selected();
+  const candidate = response.chosen;
+  const candidateRef = response.report.candidateArtifactVersionRef;
+  const attempt = { ...response.report.attempts[0]!, feasible: false, qualityValue: 0.8,
+    meanSsimY: 0.8, verdict: "BELOW_QUALITY_TARGET",
+    status: "OBSERVED", currentness: "CURRENT" };
+  const report = {
+    ...response.report,
+    schema: "media.dev.quality-optimization-report.v4",
+    comparisonBasis: "INDEPENDENT_REFERENCE",
+    objective: { ...response.report.objective, comparisonBasis: "INDEPENDENT_REFERENCE" },
+    outcome: "ABSTAINED",
+    chosenAttempt: null,
+    declineCandidateAttempt: 1,
+    candidateDisposition: "INELIGIBLE_DECLINE_REVIEW_ONLY",
+    abstainReason: "NO_ATTEMPT_MET_TARGET",
+    attempts: [attempt],
+  };
+  const candidateLineage = {
+    requestId: request.requestId,
+    source: { ...source },
+    resultSha256: candidate.sha256,
+    comparisonBasis: "INDEPENDENT_REFERENCE",
+    candidateDisposition: "INELIGIBLE_DECLINE_REVIEW_ONLY",
+    objectiveSha256: report.objectiveSha256,
+    optimization: { attempt: 1, target, candidateDisposition: "INELIGIBLE_DECLINE_REVIEW_ONLY",
+      measured: { ...attempt, candidateArtifactVersionRef: candidateRef } },
+  };
+  const declineCandidate = { ...candidate, lineage: candidateLineage };
+  attempt.candidateArtifactVersionRef = candidateRef;
+  return {
+    ...response,
+    outcome: "ABSTAINED",
+    chosen: null,
+    declineCandidate,
+    report,
+    resourceConsumption: {
+      ...response.resourceConsumption,
+      scope: "CHILD_SEARCH_AND_DEADLINE_AWARE_CANONICAL_PROVIDER_CALLS",
+      totalSearchElapsedMillis: 250,
+      maxSearchDurationMillis: 300_000,
+      maxConcurrentSearches: 1,
+      finalizationReserveMillis: 10_000,
+      maxCandidateStorageBytes: 64 * 1024 * 1024,
+    },
+  };
+}
+
 describe("quality optimization comparison evidence", () => {
   it("accepts a selection measured against the submitted target", () => {
     const response = selected();
     expect(readOptimization(response, request)).toBe(response);
+  });
+
+  it("retains an exact measured ineligible candidate for explicit decline only", () => {
+    const response = abstainedWithDeclineReviewCandidate();
+    expect(readOptimization(response, request)).toBe(response);
+    expect(readPairedQualityMetricResults(response.report, response.declineCandidate)).toMatchObject([{
+      candidateArtifactVersionRef: response.report.candidateArtifactVersionRef,
+      originalArtifactVersionRef: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+        sha256: source.sha256 },
+      candidate: { rawValue: 0.8, status: "OBSERVED", currentness: "CURRENT" },
+    }]);
+
+    const fabricated = abstainedWithDeclineReviewCandidate();
+    fabricated.declineCandidate.lineage.optimization.measured.candidateArtifactVersionRef.sha256 = "f".repeat(64);
+    expect(() => readOptimization(fabricated, request))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
+    const selectedIneligible = abstainedWithDeclineReviewCandidate();
+    selectedIneligible.report.attempts[0]!.feasible = true;
+    expect(() => readOptimization(selectedIneligible, request))
+      .toThrow(expect.objectContaining({ code: "OUTCOME_UNKNOWN" }));
   });
 
   it.each([

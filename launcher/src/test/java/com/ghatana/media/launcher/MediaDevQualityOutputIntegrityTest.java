@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -27,5 +28,14 @@ class MediaDevQualityOutputIntegrityTest {
                     .isInstanceOfSatisfying(MediaDevQualityOptimizationRuntime.QualityRefusedException.class,
                             failure -> assertThat(failure.code()).isEqualTo("QUALITY_CANDIDATE_INTEGRITY_FAILED"));
         }
+
+        byte[] largeCandidate = new byte[128 * 1024];
+        Files.write(candidate, largeCandidate);
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> MediaDevQualityOptimizationRuntime.verifiedChosenBytes(candidate,
+                largeCandidate.length, MediaDevProjectRenderRuntime.sha256Hex(largeCandidate),
+                () -> checks.getAndIncrement() < 2 ? 10L : 0L))
+                .isInstanceOf(com.ghatana.media.runtime.MediaOperationDeadline.DeadlineExceededException.class);
+        assertThat(checks.get()).isEqualTo(3);
     }
 }

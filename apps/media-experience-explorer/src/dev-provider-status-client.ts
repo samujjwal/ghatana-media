@@ -10,14 +10,14 @@ const CATALOG_READ_TIMEOUT_MS = 5_000;
  */
 export function createDevProviderCatalogClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly connectionSignal: AbortSignal;
   readonly fetch?: typeof fetch;
 }): DevProviderCatalogPort {
   const fetcher = options.fetch ?? fetch;
   return {
     async get(): Promise<DevProviderCatalogHostResponse> {
-      const token = options.bearerToken();
+      const token = await options.bearerToken();
       if (!token || token.startsWith("Bearer ")) throw new DevProviderCatalogHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
       const timeout = AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS);
       const signal = AbortSignal.any([options.connectionSignal, timeout]);

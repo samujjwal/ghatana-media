@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hashFileSha256 } from "./dev-artifact-hasher";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 
 /**
  * DEV_ONLY resumable upload page. The OIDC access token lives in page memory only. Progress is what the SERVER acknowledged: after
@@ -54,10 +54,7 @@ class HostError extends Error {
   constructor(readonly code: string, readonly status: number, message: string) { super(message); }
 }
 
-let token: string | null = null;
-let tokenExpiresAtMs: number | null = null;
-let tokenExpiryTimer: number | null = null;
-let tokenExpiryGeneration = 0;
+let oidcSession: OidcSession | null = null;
 let connection = new AbortController();
 let context: HostContext | null = null;
 let maxChunkBytes = 0;
@@ -72,53 +69,45 @@ let latestVersion: Version | null = null;
 let readingVersions = false;
 let lineageId = "";
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
-function clearTokenExpiry(): void {
-  tokenExpiryGeneration += 1;
-  if (tokenExpiryTimer !== null) window.clearTimeout(tokenExpiryTimer);
-  tokenExpiryTimer = null;
-  tokenExpiresAtMs = null;
-}
-
-function expireSession(expectedExpiry?: number): void {
-  if (expectedExpiry !== undefined && tokenExpiresAtMs !== expectedExpiry) return;
+function expireSession(): void {
   forget();
   connectionStatus.textContent = "Signed-in access token expired. Sign in again.";
 }
 
-function scheduleTokenExpiry(expiresAtMs: number): void {
-  if (tokenExpiryTimer !== null) window.clearTimeout(tokenExpiryTimer);
-  const generation = tokenExpiryGeneration;
-  tokenExpiryTimer = window.setTimeout(() => {
-    tokenExpiryTimer = null;
-    if (tokenExpiryGeneration !== generation || tokenExpiresAtMs !== expiresAtMs) return;
-    if (isOidcSessionExpired({ expiresAtMs })) expireSession(expiresAtMs);
-    else scheduleTokenExpiry(expiresAtMs);
-  }, Math.min(Math.max(0, expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
-}
-
-function requireFreshAccessToken(signal: AbortSignal): void {
+async function requireFreshAccessToken(signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
-  if (!token) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
-  const expiresAtMs = tokenExpiresAtMs;
-  if (expiresAtMs === null || isOidcSessionExpired({ expiresAtMs })) {
-    expireSession(expiresAtMs ?? undefined);
+  const activeSession = oidcSession;
+  if (!activeSession) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
+  try { await sessionRenewal?.refreshIfNeeded(activeSession); }
+  catch {
+    signal.throwIfAborted();
+    if (oidcSession !== activeSession) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
+    if (isOidcSessionExpired(activeSession)) {
+      if (oidcSession === activeSession) expireSession();
+      throw new HostError("OIDC_SESSION_EXPIRED", 401, "The signed-in access token expired; sign in again.");
+    }
+    throw new HostError("OIDC_REFRESH_FAILED", 0, "The identity provider could not renew the sign-in.");
+  }
+  signal.throwIfAborted();
+  if (oidcSession !== activeSession) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
+  if (!activeSession.accessToken || isOidcSessionExpired(activeSession)) {
+    if (oidcSession === activeSession) expireSession();
     throw new HostError("OIDC_SESSION_EXPIRED", 401, "The signed-in access token expired; sign in again.");
   }
+  return activeSession.accessToken;
 }
 
 async function call(method: string, path: string, body?: unknown, extra: Record<string, string> = {}, raw?: Uint8Array): Promise<unknown> {
-  if (!token || !context) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
+  if (!oidcSession || !context) throw new HostError("NOT_CONNECTED", 0, "Sign in to the DEV_ONLY host first.");
   const { signal } = connection;
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json",
+  const accessToken = await requireFreshAccessToken(signal);
+  const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}`, Accept: "application/json",
     "X-Tenant-Id": context.tenantId, "X-Principal-Id": context.principalId, ...extra };
   let payload: BodyInit | undefined;
   if (raw) { headers["Content-Type"] = "application/octet-stream"; payload = raw as unknown as BodyInit; }
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
   let response: Response;
   try {
-    requireFreshAccessToken(signal);
     response = await fetch(`${origin}${path}`, { method, headers, body: payload, credentials: "omit", redirect: "error", cache: "no-store", signal });
   } catch {
     signal.throwIfAborted();
@@ -418,23 +407,23 @@ function enableForm(on: boolean): void {
 }
 
 async function connectWithSession(session: OidcSession): Promise<void> {
-  clearTokenExpiry();
   if (!session.accessToken || isOidcSessionExpired(session)) {
     forget();
     connectionStatus.textContent = "The sign-in expired before the host could be connected. Sign in again.";
     return;
   }
   const { signal } = connection;
-  token = session.accessToken;
-  tokenExpiresAtMs = session.expiresAtMs;
-  scheduleTokenExpiry(session.expiresAtMs);
+  oidcSession = session;
+  sessionRenewal?.activate(session, () => {
+    if (oidcSession === session) expireSession();
+  });
   oidcButton.disabled = true;
   disconnectButton.disabled = false;
   connectionStatus.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
-    requireFreshAccessToken(signal);
+    const accessToken = await requireFreshAccessToken(signal);
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${token}` }, credentials: "omit", redirect: "error", cache: "no-store", signal,
+      headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store", signal,
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const ctx = await response.json() as { scope?: string; tenantId?: string; principalId?: string; capabilities?: { artifactUpload?: boolean } };
@@ -470,6 +459,7 @@ const oidcConfig = (() => {
     return null;
   }
 })();
+const sessionRenewal = oidcConfig ? new OidcSessionRenewal(oidcConfig, browserDeps()) : null;
 if (oidcConfig) {
   oidcButton.hidden = false;
   oidcHelp.hidden = false;
@@ -501,10 +491,10 @@ if (oidcConfig) {
 }
 
 function forget(): void {
-  clearTokenExpiry();
+  sessionRenewal?.clear();
   connection.abort();
   connection = new AbortController();
-  token = null; context = null; session = null; paused = false; running = false; readingVersions = false;
+  oidcSession = null; context = null; session = null; paused = false; running = false; readingVersions = false;
   file = null; fileSha = ""; fileInput.value = "";
   latestVersion = null; lineageId = "";
   versionsBody.replaceChildren();
@@ -514,7 +504,7 @@ function forget(): void {
   enableForm(false);
 }
 disconnectButton.addEventListener("click", () => { forget(); connectionStatus.textContent = "Disconnected. In-memory identity cleared."; });
-window.addEventListener("beforeunload", () => { clearTokenExpiry(); token = null; context = null; });
+window.addEventListener("beforeunload", () => { sessionRenewal?.clear(); oidcSession = null; context = null; });
 fileInput.addEventListener("change", () => { file = fileInput.files?.[0] ?? null; session = null; fileSha = ""; progress.value = 0; setButtons(); });
 basisInput.addEventListener("input", setButtons);
 

@@ -163,6 +163,9 @@ final class MediaRuntimeSttRightsSourceResolver
             case ORIGINAL_NONHUMAN -> record.humanConsentDisposition()
                     == HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
                     && record.consentDecisionId().isBlank();
+            // This STT composition does not resolve current verified-license attestations. Keep licensed
+            // inputs unavailable here instead of treating a publisher grant as organization ownership.
+            case LICENSED_NONHUMAN -> false;
             case HUMAN_RECORDING, THIRD_PARTY -> record.humanConsentDisposition()
                     == HumanConsentDisposition.REQUIRED
                     && !record.consentDecisionId().isBlank();

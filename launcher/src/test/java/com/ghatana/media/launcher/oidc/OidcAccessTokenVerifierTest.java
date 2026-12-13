@@ -62,6 +62,20 @@ class OidcAccessTokenVerifierTest {
                 .startsWith("oidc:");
         assertThat(result.permissions()).containsExactlyInAnyOrder(
                 "media:job:read", "media:artifact:read", "media:job:cancel");
+        assertThat(result.authorizedParty()).isNull();
+    }
+
+    @Test
+    void returnsOnlyAWellFormedAuthorizedPartyFromTheVerifiedClaims() {
+        var result = verify(OidcTestSupport.signRs256(rsa,
+                claims().claim("azp", "ghatana-media-explorer").build()));
+        assertThat(result.verified()).isTrue();
+        assertThat(result.authorizedParty()).isEqualTo("ghatana-media-explorer");
+
+        var malformed = verify(OidcTestSupport.signRs256(rsa, claims().claim("azp", List.of("ghatana-media-explorer"))
+                .build()));
+        assertThat(malformed.verified()).isTrue();
+        assertThat(malformed.authorizedParty()).isNull();
     }
 
     @Test

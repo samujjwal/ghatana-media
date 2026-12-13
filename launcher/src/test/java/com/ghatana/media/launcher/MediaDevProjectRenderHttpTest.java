@@ -68,6 +68,31 @@ class MediaDevProjectRenderHttpTest {
     private static final String PRINCIPAL = "principal-local";
     static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, PRINCIPAL);
     private static final String OTHER = "principal-other";
+
+    @Test
+    void deadlineBoundRegistrationRejectsLegacyResolverAndFencesResolverCompletion() {
+        var principal = new AuthenticatedPrincipal(TENANT, PRINCIPAL, CLOCK.instant());
+        var authority = new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, PRINCIPAL, WORKSPACE,
+                MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                null, null, null, null);
+        var legacy = new MediaDevProjectRenderRuntime.RegistrationContext(principal, WORKSPACE, "quality-request",
+                ignored -> authority);
+        assertThatThrownBy(() -> legacy.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                new MediaDevQualityOptimizationRuntime.Run()))
+                .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class);
+
+        AtomicInteger remainingChecks = new AtomicInteger();
+        MediaDevProjectRenderRuntime.DeadlineRegistrationAuthorityResolver resolver = (scope, deadline) -> authority;
+        var bounded = new MediaDevProjectRenderRuntime.RegistrationContext(
+                principal, WORKSPACE, "quality-request", resolver);
+        assertThat(bounded.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE, () -> 10L))
+                .isSameAs(authority);
+        assertThatThrownBy(() -> bounded.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+                () -> remainingChecks.getAndIncrement() == 0 ? 10L : 0L))
+                .isInstanceOf(com.ghatana.media.runtime.MediaOperationDeadline.DeadlineExceededException.class);
+        assertThat(remainingChecks).hasValue(2);
+    }
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final String ISSUER = "urn:ghatana:media:dev-only";
     private static final String AUDIENCE = "ghatana-media-dev";
@@ -80,6 +105,37 @@ class MediaDevProjectRenderHttpTest {
             .addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
     private static final int RED = 0xffff0000;
     private static final int BLUE = 0xff0000ff;
+
+    @Test
+    void deadlineBoundRegistrationFailsClosedForLegacyCustomRegistrarsBeforeEffects() {
+        AtomicInteger effects = new AtomicInteger();
+        MediaDevProjectRenderRuntime.OutputRegistrar legacy = (context, request, key, bytes) -> {
+            effects.incrementAndGet();
+            return null;
+        };
+
+        assertThatThrownBy(() -> legacy.register(null, null, "deadline-test", new byte[] {1}, () -> Long.MAX_VALUE,
+                () -> { }))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("Deadline-bound output registration");
+        assertThat(effects).hasValue(0);
+    }
+
+    @Test
+    void localFileStoreRefusesDeadlineBoundBeginBeforeCreatingUploadFiles() throws Exception {
+        Path root = Files.createTempDirectory("media-deadline-local-store-");
+        try (var store = new LocalMediaRuntimeSupport.FileArtifactStore(root)) {
+            UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "bounded.bin", "application/octet-stream",
+                    1, "a".repeat(64), "INTERNAL", Duration.ofDays(1), Map.of(), null);
+            assertThatThrownBy(() -> store.beginWithLifecycleIntent(request, "bounded-upload", "INTERNAL",
+                    "bounded-origin", WORKSPACE, () -> Long.MAX_VALUE))
+                    .isInstanceOf(UnsupportedOperationException.class)
+                    .hasMessageContaining("Deadline-bound upload begin");
+            try (var files = Files.list(root.resolve("uploads"))) {
+                assertThat(files).isEmpty();
+            }
+        }
+    }
 
     @Test
     void renderIsBlockedBeforeSourceReadWhenWorkspaceScopedAuthorityIsUnavailable() throws Exception {
@@ -235,6 +291,11 @@ class MediaDevProjectRenderHttpTest {
                     .containsEntry("storyboardGapPolicy", "BLACK")
                     .containsEntry("storyboardRenderDisposition", "DEV_ONLY_PREVIEW")
                     .containsEntry("frameCount", 125);
+            List<?> storyboardSceneGraphs = (List<?>) lineage.get("storyboardSceneGraphs");
+            assertThat(storyboardSceneGraphs).hasSize(1);
+            assertThat(storyboardSceneGraphs.get(0)).isEqualTo(Map.of(
+                    "tenantId", TENANT, "projectId", fixture.projectId(), "sceneGraphId", "graph",
+                    "semanticVersion", "graph-v1", "sceneId", "scene-story", "authoredSceneOrder", 0));
             assertThat(((List<?>) lineage.get("storyboardShots")).stream()
                     .map(value -> object(value).get("shotId")).toList())
                     .containsExactly("shot-red", "shot-blue", "shot-gap");

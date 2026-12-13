@@ -354,12 +354,44 @@ try {
   await page.getByRole("heading", { name: "Abstained: no attempt met the target", level: 3 }).waitFor();
   assert.equal(await page.locator("[data-attempt-table] tr[data-chosen='true']").count(), 0, "no attempt is marked chosen");
   assert.equal(await page.locator("[data-quality-chosen]").count(), 0);
+  assert.equal(abstained.report.candidateDisposition, "INELIGIBLE_DECLINE_REVIEW_ONLY");
+  assert.equal(abstained.report.attempts[abstained.report.declineCandidateAttempt - 1].feasible, false);
+  assert.equal(await page.locator("[data-quality-decline-candidate]").count(), 1);
+  assert.equal(await page.locator("[data-decline-candidate-artifact]").textContent(),
+    abstained.declineCandidate.artifactId);
+  assert.equal(await page.locator("[data-decline-candidate-version]").textContent(),
+    abstained.declineCandidate.artifactVersionId);
+  assert.equal(await page.locator("[data-attempt-table] tr[data-decline-review-candidate='true']").count(), 1,
+    "the exact ineligible measured attempt is marked for decline review only");
+  assert.equal(await page.locator("[data-quality-metric-results] tbody tr").count(), 1,
+    "the paired original and decline-candidate metrics remain visible");
+  assert.equal(await page.getByRole("button", { name: "Select this measured candidate" }).count(), 0,
+    "an ineligible review candidate cannot be selected");
+  const declinePost = page.waitForResponse(isPost(`/dev/v1/quality/optimizations/${abstained.reportArtifact.artifactId}/local-choice`),
+    { timeout: 60_000 });
+  await page.getByRole("button", { name: "Decline this candidate" }).click();
+  const declineResponse = await declinePost;
+  assert.equal(declineResponse.status(), 200, await declineResponse.text());
+  const declineReceipt = await declineResponse.json();
+  assert.equal(declineReceipt.choice, "DECLINE_SUCCESSOR");
+  assert.equal(declineReceipt.selectedArtifactVersionRef, null);
+  assert.deepEqual(declineReceipt.declinedCandidateArtifactVersionRef, {
+    artifactId: abstained.declineCandidate.artifactId,
+    artifactVersionId: abstained.declineCandidate.artifactVersionId,
+    sha256: abstained.declineCandidate.sha256,
+  });
+  assert.equal(declineReceipt.metricResults[0].candidateArtifactVersionRef.artifactVersionId,
+    abstained.declineCandidate.artifactVersionId);
+  assert.equal(await page.locator("[data-local-choice-result]").textContent(),
+    "DECLINE_SUCCESSOR · LOCAL_ONLY · no project changed. This choice is fixed for this page session.");
   assert.equal(await page.locator("[data-quality-lineage]").count(), 0, "an abstention creates no lineage");
   assert.equal(await rows().count(), abstained.report.attempts.length);
   for (const row of await rows().all()) assert.equal(await row.getAttribute("data-feasible"), "false");
   assert.ok((await page.locator("[data-quality-summary]").textContent()).includes("NO_ATTEMPT_MET_TARGET"));
   assert.ok((await page.locator("[data-quality-summary]").textContent()).includes("head did not move"));
-  emit({ event: "abstained", reportArtifactId: abstained.reportArtifact.artifactId, attempts: abstained.report.attempts.length });
+  emit({ event: "abstained", reportArtifactId: abstained.reportArtifact.artifactId,
+    declinedCandidateArtifactId: abstained.declineCandidate.artifactId, choice: declineReceipt.choice,
+    attempts: abstained.report.attempts.length });
 
   // ---- 6. Cancel mid-search: the host kills the encode, nothing is registered, the failure is a typed alert ----
   const cancelLineage = `ui-cancel-${runId}`;

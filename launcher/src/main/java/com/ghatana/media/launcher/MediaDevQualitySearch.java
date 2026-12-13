@@ -65,4 +65,15 @@ final class MediaDevQualitySearch {
                         .thenComparingInt(Candidate::crf);
         return attempts.stream().filter(Candidate::feasible).min(order);
     }
+
+    /**
+     * A real measured attempt to present for explicit decline when an independent-reference search found no eligible
+     * successor. This chooses only which observed encode is shown for review; it never changes feasibility or records
+     * a user choice. Highest measured target quality is preferred, with bytes and CRF as deterministic tie-breakers.
+     */
+    static Optional<Candidate> bestObservedForDecline(List<Candidate> attempts) {
+        Comparator<Candidate> reviewOrder = Comparator.comparingDouble(Candidate::quality).reversed()
+                .thenComparingLong(Candidate::bytes).thenComparingInt(Candidate::crf);
+        return attempts.stream().min(reviewOrder);
+    }
 }

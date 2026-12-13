@@ -1,3 +1,8 @@
 # Preserve exact verification output and its recorded digest, including diagnostic
 # diff whitespace. Source files continue to use ordinary whitespace checks.
 docs/implementation/verification/pdp-38/*.log -whitespace
+# Preserve publisher-supplied Kenney license declarations byte-for-byte. These
+# archives contain CRLF lines and tab-only blanks; their manifests pin the raw
+# text hashes, so Git should not normalize or flag that upstream formatting.
+examples/media-reference-pack/j07-licensed-kenney-v1/sources/*-LICENSE.txt -text whitespace=cr-at-eol,-blank-at-eol
+examples/media-reference-pack/j17-licensed-kenney-v1/sources/*-LICENSE.txt -text whitespace=cr-at-eol,-blank-at-eol

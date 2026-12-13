@@ -27,6 +27,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobListUnavailableException;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
@@ -4054,6 +4055,12 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
             HttpExchange exchange, String workspaceId, String operationScope) {
+        return resolveCurrentWorkspaceProducerAuthority(exchange, workspaceId, operationScope, null);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
+            HttpExchange exchange, String workspaceId, String operationScope, MediaOperationDeadline deadline) {
+        if (deadline != null) deadline.requireRemainingNanos();
         if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
@@ -4064,7 +4071,7 @@ public final class MediaHttpHandler implements HttpHandler {
         final MediaSharedWorkspaceMembership.DirectResolutionResult resolution;
         try {
             resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
-                    exchange, workspaceId, operationScope);
+                    exchange, workspaceId, operationScope, deadline);
         } catch (RuntimeException unavailable) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
@@ -4079,6 +4086,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 requestIdentity.identity(), workspaceId, requestIdentity.identityEpoch(), operationScope)) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
+        if (deadline != null) deadline.requireRemainingNanos();
         return new MediaDevProjectRenderRuntime.RegistrationAuthority(
                 requestIdentity.identity().tenantId(), requestIdentity.identity().principalId(), membership.workspaceId(),
                 operationScope, MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.SHARED_MEMBERSHIP,
@@ -4153,7 +4161,8 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         String targetWorkspace = workspaceId;
         return new MediaDevProjectRenderRuntime.RegistrationContext(principal, targetWorkspace, requestId,
-                operationScope -> {
+                (MediaDevProjectRenderRuntime.DeadlineRegistrationAuthorityResolver) (operationScope, deadline) -> {
+                    if (deadline != null) deadline.requireRemainingNanos();
                     if (localDevOwnerAuthority(exchange)) {
                         if (devProjectTimeline == null
                                 || !targetWorkspace.equals(devProjectTimeline.workspaceId(tenantId, principalId))
@@ -4161,12 +4170,13 @@ public final class MediaHttpHandler implements HttpHandler {
                                 || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
                             throw new WorkspaceProducerAuthorityDeniedException();
                         }
+                        if (deadline != null) deadline.requireRemainingNanos();
                         return new MediaDevProjectRenderRuntime.RegistrationAuthority(
                                 tenantId, principalId, targetWorkspace, operationScope,
                                 MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
                                 null, null, null, null);
                     }
-                    return resolveCurrentWorkspaceProducerAuthority(exchange, targetWorkspace, operationScope);
+                    return resolveCurrentWorkspaceProducerAuthority(exchange, targetWorkspace, operationScope, deadline);
                 });
     }
 
@@ -4182,7 +4192,8 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new WorkspaceProducerAuthorityDeniedException();
         }
         return new MediaDevProjectRenderRuntime.RegistrationContext(principal, projectWorkspaceId, requestId,
-                operationScope -> {
+                (MediaDevProjectRenderRuntime.DeadlineRegistrationAuthorityResolver) (operationScope, deadline) -> {
+                    if (deadline != null) deadline.requireRemainingNanos();
                     if (localDevOwnerAuthority(exchange)) {
                         if (devProjectTimeline == null
                                 || !projectWorkspaceId.equals(devProjectTimeline.workspaceId(tenantId, principalId))
@@ -4190,12 +4201,14 @@ public final class MediaHttpHandler implements HttpHandler {
                                 || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
                             throw new WorkspaceProducerAuthorityDeniedException();
                         }
+                        if (deadline != null) deadline.requireRemainingNanos();
                         return new MediaDevProjectRenderRuntime.RegistrationAuthority(
                                 tenantId, principalId, projectWorkspaceId, operationScope,
                                 MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
                                 null, null, null, null);
                     }
-                    return resolveCurrentWorkspaceProducerAuthority(exchange, projectWorkspaceId, operationScope);
+                    return resolveCurrentWorkspaceProducerAuthority(exchange, projectWorkspaceId, operationScope,
+                            deadline);
                 });
     }
 
@@ -4714,7 +4727,8 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void json(HttpExchange exchange, int status, Object body) throws IOException {
-        byte[] bytes = mapper.writeValueAsBytes(body);
+        byte[] bytes = body instanceof MediaDevQualityRoutes.PreSerializedJson encoded
+                ? encoded.bytes() : mapper.writeValueAsBytes(body);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         if (!"private, no-store".equals(exchange.getResponseHeaders().getFirst("Cache-Control"))) {
             exchange.getResponseHeaders().set("Cache-Control", "no-store");

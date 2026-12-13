@@ -62,11 +62,11 @@ export interface DevReviewClient {
   readContent(caseId: string): Promise<{ readonly bytes: ArrayBuffer; readonly contentType: string; readonly sha256: string }>;
 }
 
-export function createDevReviewClient(options: { readonly origin: string; readonly bearerToken: () => string; readonly fetch?: typeof fetch }): DevReviewClient {
+export function createDevReviewClient(options: { readonly origin: string; readonly bearerToken: () => string | Promise<string>; readonly fetch?: typeof fetch }): DevReviewClient {
   const fetcher = options.fetch ?? fetch;
 
   async function raw(method: "GET" | "POST", path: string, body: unknown): Promise<Response> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevReviewHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     try {
       return await fetcher.call(globalThis, `${options.origin}${path}`, {

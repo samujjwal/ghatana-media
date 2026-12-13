@@ -70,6 +70,14 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
         return new Acquired(fence, attempt, true);
     }
 
+    @Override public synchronized Claim claim(Key key, String fingerprint, String owner, Duration lease,
+                                              MediaOperationDeadline deadline) {
+        Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        Claim result = claim(key, fingerprint, owner, lease);
+        deadline.requireRemainingNanos();
+        return result;
+    }
+
     @Override public synchronized Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
                                                 String newOwner, Duration lease) {
         ensureOpen();
@@ -88,6 +96,14 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
         return claim(key, fingerprint, newOwner, lease);
     }
 
+    @Override public synchronized Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
+            String newOwner, Duration lease, MediaOperationDeadline deadline) {
+        Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        Claim result = reclaim(key, fingerprint, expectedOwner, expectedFence, newOwner, lease);
+        deadline.requireRemainingNanos();
+        return result;
+    }
+
     @Override public synchronized boolean complete(Key key, long fence, List<OutputRef> outputs) {
         ensureOpen();
         if (outputs == null || outputs.isEmpty()) throw new IllegalArgumentException("a completed request needs an output");
@@ -99,6 +115,14 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
         return true;
     }
 
+    @Override public synchronized boolean complete(Key key, long fence, List<OutputRef> outputs,
+                                                   MediaOperationDeadline deadline) {
+        Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        boolean result = complete(key, fence, outputs);
+        deadline.requireRemainingNanos();
+        return result;
+    }
+
     @Override public synchronized boolean release(Key key, long fence, String failureCode) {
         ensureOpen();
         Entry current = rows.get(key);
@@ -107,6 +131,14 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
                 current.leaseExpiresAt(), current.attempts(), List.of(), failureCode == null ? "" : failureCode,
                 current.createdAt(), clock.instant(), null));
         return true;
+    }
+
+    @Override public synchronized boolean release(Key key, long fence, String failureCode,
+                                                  MediaOperationDeadline deadline) {
+        Objects.requireNonNull(deadline, "deadline").requireRemainingNanos();
+        boolean result = release(key, fence, failureCode);
+        deadline.requireRemainingNanos();
+        return result;
     }
 
     @Override public synchronized Optional<Entry> find(Key key) {

@@ -4,6 +4,7 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -370,6 +371,7 @@ public final class MediaDevAudioRestorationRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevRequestLedger ledger;
     private final LocalWhisperCppSttProvider stt;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
     private final Path ffmpeg;
     private final Path rmsBlockGateBinary;
     private final Duration timeout;
@@ -379,6 +381,13 @@ public final class MediaDevAudioRestorationRuntime {
     MediaDevAudioRestorationRuntime(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar,
                                     RightsConsentResolver rights, MediaDevRequestLedger ledger,
                                     LocalWhisperCppSttProvider stt, Path ffmpeg, Path rmsBlockGateBinary, Duration timeout) {
+        this(runtime, registrar, rights, ledger, stt, ffmpeg, rmsBlockGateBinary, timeout, null);
+    }
+
+    MediaDevAudioRestorationRuntime(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar,
+                                    RightsConsentResolver rights, MediaDevRequestLedger ledger,
+                                    LocalWhisperCppSttProvider stt, Path ffmpeg, Path rmsBlockGateBinary,
+                                    Duration timeout, MediaDevRightsRuntime derivedRightsRegistrar) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
@@ -391,10 +400,16 @@ public final class MediaDevAudioRestorationRuntime {
         }
         this.rmsBlockGateBinary = rmsBlockGateBinary;
         this.timeout = Objects.requireNonNull(timeout, "timeout");
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
     }
 
     static MediaDevAudioRestorationRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                                    RightsConsentResolver rights, MediaDevRequestLedger ledger) {
+        return compose(runtime, environment, rights, ledger, null);
+    }
+
+    static MediaDevAudioRestorationRuntime compose(MediaRuntime runtime, Map<String, String> environment,
+            RightsConsentResolver rights, MediaDevRequestLedger ledger, MediaDevRightsRuntime derivedRightsRegistrar) {
         String configured = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         Path ffmpeg = configured == null || configured.isBlank() ? null : Path.of(configured);
         String gateConfigured = environment.get(ENV_RMS_GATE);
@@ -411,7 +426,7 @@ public final class MediaDevAudioRestorationRuntime {
         }
         return new MediaDevAudioRestorationRuntime(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
                 rights, ledger, LocalWhisperCppSttProvider.fromEnvironment(environment), ffmpeg, rmsBlockGateBinary,
-                Duration.ofSeconds(seconds));
+                Duration.ofSeconds(seconds), derivedRightsRegistrar);
     }
 
     // ---- status ----
@@ -876,7 +891,17 @@ public final class MediaDevAudioRestorationRuntime {
                 "audio/wav", restored.length, sha, source.classification(), Duration.ofDays(30), metadata);
         MediaArtifact artifact = register(context, tenantId, principalId, upload, "restore", request.requestId(),
                 restored, sha);
-        return new AudioOutput("RESTORATION", artifact, lineage, null, false);
+        MediaDevDerivedLicenseSupport.Result derivedRights;
+        try {
+            derivedRights = registerRestorationDerivedRights(context, artifact, lineage, source, rightsAdmission,
+                    MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+        } catch (RuntimeException refused) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "restoration output was published but exact derived-rights finalization is unresolved");
+        }
+        Map<String, Object> responseLineage = new LinkedHashMap<>(lineage);
+        responseLineage.put("derivedOutputRights", derivedRights.view());
+        return new AudioOutput("RESTORATION", artifact, responseLineage, null, false);
     }
 
     /** Stages the source privately, runs the bounded FFmpeg graph and returns the exact output bytes. */
@@ -1263,9 +1288,64 @@ public final class MediaDevAudioRestorationRuntime {
                 .filter(artifact -> MediaDevRequestLedger.matchesOutput(artifact, ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         requireArtifactWorkspace(context, output, lane);
-        return reopen(tenantId, principalId, ref.artifactId())
+        AudioOutput replayed = reopen(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
+        if (LANE_RESTORE.equals(lane) && "RESTORATION".equals(replayed.kind())) {
+            return revalidateReplayDerivedRights(context, tenantId, principalId, replayed);
+        }
+        return replayed;
+    }
+
+    private AudioOutput revalidateReplayDerivedRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, AudioOutput replayed) {
+        MediaOperationDeadline deadline = MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30));
+        try {
+            Map<String, Object> sourceRef = mapValue(replayed.lineage().get("source"), "source");
+            String sourceId = stringValue(sourceRef.get("artifactId"), "source.artifactId");
+            String sourceVersion = stringValue(sourceRef.get("artifactVersionId"), "source.artifactVersionId");
+            String sourceSha = stringValue(sourceRef.get("sha256"), "source.sha256");
+            MediaArtifact source = runtime.artifact(tenantId, principalId,
+                    new com.ghatana.media.runtime.MediaArtifactVersionReference(sourceId, sourceVersion), deadline)
+                    .filter(found -> found.sha256().equals(sourceSha))
+                    .orElseThrow(() -> new MediaDevRequestLedger.OutcomeUnknownException(
+                            "restoration source exact version is unavailable during rights recovery"));
+            Resolution admission = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(),
+                    source.versionId(), source.sha256(), Scope.PROCESSING, LANE_RESTORE), deadline);
+            if (!admission.admitted()) throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "restoration source PROCESSING admission is no longer current during rights recovery");
+            MediaDevDerivedLicenseSupport.Result registration = registerRestorationDerivedRights(context,
+                    replayed.artifact(), replayed.lineage(), source, admission, deadline);
+            Map<String, Object> lineage = new LinkedHashMap<>(replayed.lineage());
+            lineage.put("derivedOutputRights", registration.view());
+            return new AudioOutput(replayed.kind(), replayed.artifact(), lineage, replayed.document(), true);
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "restoration output exists but exact derived-rights recovery is unresolved");
+        }
+    }
+
+    private MediaDevDerivedLicenseSupport.Result registerRestorationDerivedRights(
+            MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact output,
+            Map<String, Object> lineage, MediaArtifact source, Resolution sourceAdmission,
+            MediaOperationDeadline deadline) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("requestId", lineage.get("requestId"));
+        parameters.put("source", lineage.get("source"));
+        parameters.put("operations", lineage.get("operations"));
+        parameters.put("filterGraph", lineage.get("filterGraph"));
+        parameters.put("engine", lineage.get("engine"));
+        parameters.put("format", lineage.get("format"));
+        String filterGraph = stringValue(lineage.get("filterGraph"), "filterGraph");
+        String profile = "AUDIO_RESTORE_FILTER_" + MediaDevProjectRenderRuntime.sha256Hex(
+                filterGraph.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
+        Map<String, Object> engine = mapValue(lineage.get("engine"), "engine");
+        return MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
+                derivedRightsRegistrar, output,
+                List.of(new MediaDevDerivedLicenseSupport.Input(source, sourceAdmission)), LANE_RESTORE,
+                profile, "ffmpeg", MediaDevDerivedLicenseSupport.engineVersion(String.valueOf(engine.get("version"))),
+                parameters, deadline);
     }
 
     private void requireArtifactWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -1372,7 +1452,7 @@ public final class MediaDevAudioRestorationRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(), artifact.versionId(),
-                    artifact.sha256(), Scope.PROCESSING));
+                    artifact.sha256(), Scope.PROCESSING, LANE_RESTORE));
         } catch (RuntimeException unavailable) {
             throw new AudioRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
                     "source rights and consent could not be resolved; no output was registered", Map.of("scope", "PROCESSING"));

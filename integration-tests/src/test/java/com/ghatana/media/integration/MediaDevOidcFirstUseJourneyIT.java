@@ -534,6 +534,7 @@ class MediaDevOidcFirstUseJourneyIT {
             studioEnv.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             studioEnv.put("MEDIA_DEV_VITE_VERSION", viteVersion);
             studioEnv.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+            configureMediaStudioVisualMode(studioEnv);
             if (!Files.exists(studioNodeModules)
                     && Files.isDirectory(repoRoot.resolve("apps/media-experience-explorer/node_modules"))) {
                 // Use the already installed workspace dependency links only for this live browser process.
@@ -978,6 +979,30 @@ class MediaDevOidcFirstUseJourneyIT {
                 .isTrue();
         assertThat(packageVersion(globalVite)).as("documented host Vite fallback pin").isEqualTo("8.3.0");
         return globalVite;
+    }
+
+    private static void configureMediaStudioVisualMode(Map<String, String> studioEnv) {
+        String diagnostic = studioEnv.get("MEDIA_STUDIO_VISUAL_DIAGNOSTIC");
+        String candidateDirectory = studioEnv.get("MEDIA_STUDIO_VISUAL_CANDIDATE_DIR");
+        String baselineUpdate = studioEnv.get("MEDIA_STUDIO_UPDATE_VISUAL_BASELINE");
+        if ("true".equals(diagnostic)) {
+            if (candidateDirectory == null || candidateDirectory.isBlank()) {
+                throw new IllegalStateException(
+                        "MEDIA_STUDIO_VISUAL_DIAGNOSTIC=true requires MEDIA_STUDIO_VISUAL_CANDIDATE_DIR.");
+            }
+            if (baselineUpdate != null) {
+                throw new IllegalStateException(
+                        "Media Studio visual diagnostics require MEDIA_STUDIO_UPDATE_VISUAL_BASELINE to be unset.");
+            }
+            studioEnv.put("MEDIA_STUDIO_VISUAL_MODE", "candidate");
+            System.err.println("MEDIA_STUDIO_VISUAL_DIAGNOSTIC: capturing candidates only; "
+                    + "this first-use run is NOT strict visual acceptance.");
+        } else {
+            studioEnv.put("MEDIA_STUDIO_VISUAL_MODE", "strict");
+            studioEnv.remove("MEDIA_STUDIO_VISUAL_CANDIDATE_DIR");
+            studioEnv.remove("MEDIA_STUDIO_UPDATE_VISUAL_BASELINE");
+        }
+        studioEnv.remove("MEDIA_STUDIO_VISUAL_DIAGNOSTIC");
     }
 
     private static Path findPlaywrightModule(Path repoRoot) throws Exception {

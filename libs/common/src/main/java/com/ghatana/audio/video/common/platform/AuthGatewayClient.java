@@ -12,12 +12,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.URLEncoder;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
@@ -27,6 +29,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Singleton HTTP client for the platform auth-gateway service.
@@ -413,6 +418,85 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
             LOG.warn("Auth Gateway membership resolution unavailable ({})", failure.getClass().getSimpleName());
             return Optional.empty();
         }
+    }
+
+    @Override
+    public Optional<WorkspaceMembershipResolutionOutcome> resolveMembership(
+            WorkspaceMembershipResolveRequest membershipRequest, String bearerToken, String tenantId,
+            Duration timeout) {
+        if (!enabled || membershipRequest == null || !usableToken(bearerToken) || !bounded(tenantId, 255)
+                || timeout == null || timeout.isZero() || timeout.isNegative()) {
+            return Optional.empty();
+        }
+        try {
+            ObjectNode body = JSON_MAPPER.createObjectNode();
+            body.put("workspaceId", membershipRequest.workspaceId());
+            ArrayNode scopes = body.putArray("requestedScopes");
+            membershipRequest.requestedScopes().forEach(scopes::add);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v1/auth/membership/resolve"))
+                    .header("Authorization", "Bearer " + bearerToken)
+                    .header("X-Tenant-ID", tenantId)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .timeout(timeout)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
+                    .build();
+            HttpResponse<byte[]> response = http.send(request,
+                    ignored -> new BoundedByteArraySubscriber(MAX_CONTINUATION_RESPONSE_BYTES));
+            if (!isNoStore(response)) return Optional.empty();
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                return Optional.of(new WorkspaceMembershipResolutionOutcome(
+                        MembershipDecision.DENIED, null, List.of(), null, null));
+            }
+            if (response.statusCode() != 200) return Optional.empty();
+            return parseMembershipResolution(response.body(), membershipRequest);
+        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.warn("Auth Gateway deadline-bound membership resolution unavailable ({})",
+                    failure.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /** Collects at most the protocol's small fixed response limit while the HTTP request timeout is active. */
+    private static final class BoundedByteArraySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+        private final int maximumBytes;
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        private BoundedByteArraySubscriber(int maximumBytes) { this.maximumBytes = maximumBytes; }
+
+        @Override public CompletionStage<byte[]> getBody() { return body; }
+
+        @Override public void onSubscribe(Flow.Subscription value) {
+            subscription = value;
+            value.request(1);
+        }
+
+        @Override public void onNext(List<ByteBuffer> buffers) {
+            try {
+                for (ByteBuffer buffer : buffers) {
+                    if (buffer.remaining() > maximumBytes - output.size()) {
+                        subscription.cancel();
+                        body.completeExceptionally(new IOException("membership response exceeds its size limit"));
+                        return;
+                    }
+                    byte[] chunk = new byte[buffer.remaining()];
+                    buffer.get(chunk);
+                    output.writeBytes(chunk);
+                }
+                subscription.request(1);
+            } catch (RuntimeException failure) {
+                subscription.cancel();
+                body.completeExceptionally(failure);
+            }
+        }
+
+        @Override public void onError(Throwable failure) { body.completeExceptionally(failure); }
+        @Override public void onComplete() { body.complete(output.toByteArray()); }
     }
 
     @Override

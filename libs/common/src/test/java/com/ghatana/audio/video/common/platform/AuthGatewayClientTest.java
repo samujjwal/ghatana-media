@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -88,6 +89,8 @@ class AuthGatewayClientTest {
             var completion = client.completeContinuation(continuationId, requestId, nonce, "signed-user-token", "tenant-a");
             var readback = client.readContinuation(continuationId, "signed-user-token", "tenant-a");
             var resolvedMembership = client.resolveMembership(resolve, "signed-user-token", "tenant-a");
+            var deadlineBoundMembership = client.resolveMembership(resolve, "signed-user-token", "tenant-a",
+                    Duration.ofSeconds(1));
 
             assertThat(client.isEnabled()).isTrue();
             assertThat(challenge).isPresent();
@@ -99,6 +102,9 @@ class AuthGatewayClientTest {
             assertThat(resolvedMembership).isPresent();
             assertThat(resolvedMembership.orElseThrow().decision()).isEqualTo(AuthGatewayClient.MembershipDecision.ALLOWED);
             assertThat(resolvedMembership.orElseThrow().membershipRevision()).isEqualTo("revision-8");
+            assertThat(deadlineBoundMembership).isPresent();
+            assertThat(deadlineBoundMembership.orElseThrow().decision())
+                    .isEqualTo(AuthGatewayClient.MembershipDecision.ALLOWED);
             assertThat(resolveBody.get()).isEqualTo("{\"workspaceId\":\"workspace-a\","
                     + "\"requestedScopes\":[\"media.operation-slice.list-projects.v1\"]}");
             assertThat(resolveAuthorization.get()).isEqualTo("Bearer signed-user-token");
@@ -163,6 +169,37 @@ class AuthGatewayClientTest {
             resolveResponseStatus.set(200);
             resolveResponseBody.set("x".repeat(32 * 1024 + 1));
             assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a", Duration.ofSeconds(1)))
+                    .as("deadline-aware membership lookup caps the complete response body")
+                    .isEmpty();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void deadlineBoundMembershipResolutionUsesTheSuppliedTimeout() throws Exception {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/auth/membership/resolve", exchange -> {
+            try { Thread.sleep(250); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            try {
+                respond(exchange, 200, "{\"decision\":\"ALLOWED\",\"membershipRevision\":\"rev\","
+                        + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\"],\"checkedAt\":\""
+                        + now + "\",\"membershipExpiresAt\":\"" + now.plusSeconds(60) + "\"}");
+            } catch (IOException clientTimedOut) {
+                // The request under test uses a shorter deadline and closes its response before this write.
+            }
+        });
+        server.start();
+        try {
+            AuthGatewayClient client = new AuthGatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), true);
+            var request = new AuthGatewayClient.WorkspaceMembershipResolveRequest("workspace-a",
+                    java.util.List.of("media.operation-slice.list-projects.v1"));
+            assertThat(client.resolveMembership(request, "signed-user-token", "tenant-a", Duration.ofMillis(20)))
+                    .isEmpty();
         } finally {
             server.stop(0);
         }

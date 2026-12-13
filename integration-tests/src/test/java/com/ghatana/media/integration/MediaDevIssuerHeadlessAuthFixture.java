@@ -1,16 +1,26 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.http.HttpResponse;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.LinkedHashSet;
@@ -40,6 +50,8 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     private String workspace;
     private RSAKey signingKey;
     private HttpServer idp;
+    private HttpServer registrarTokenEndpoint;
+    private String registrarSecret;
     private MediaSharedAuthGatewayFixture authGateway;
 
     MediaDevIssuerHeadlessAuthFixture(
@@ -110,6 +122,54 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
         return tokenForTenant(tenant, subject, permissions, validitySeconds);
     }
 
+    /**
+     * Issues a synthetic, locally signed token with the human explorer client claim for route integration tests.
+     * This simulates a verified claim shape; it is not evidence of an actual PKCE login or human rights.
+     */
+    String syntheticHumanExplorerToken(List<String> permissions, long validitySeconds) {
+        return syntheticHumanExplorerToken(tenant, subject, permissions, validitySeconds);
+    }
+
+    String syntheticHumanExplorerToken(String tokenTenant, String tokenSubject, List<String> permissions,
+            long validitySeconds) {
+        if (validitySeconds <= 0) throw new IllegalArgumentException("OIDC test-token lifetime must be positive");
+        try {
+            Instant now = Instant.now();
+            JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(tokenSubject)
+                    .issueTime(java.util.Date.from(now))
+                    .expirationTime(java.util.Date.from(now.plusSeconds(validitySeconds)))
+                    .notBeforeTime(java.util.Date.from(now.minusSeconds(1)))
+                    .claim("typ", "Bearer").claim("tenant_id", tokenTenant).claim("tenantId", tokenTenant)
+                    .claim("media_tenant", List.of(tokenTenant)).claim("purpose", "workspace-membership")
+                    .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions)
+                    .claim("azp", "ghatana-media-explorer").build();
+            SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
+                    .type(JOSEObjectType.JWT).keyID(signingKey.getKeyID()).build(), claims);
+            signed.sign(new RSASSASigner(signingKey));
+            return signed.serialize();
+        } catch (Exception failure) {
+            throw new IllegalStateException("Could not issue synthetic explorer OIDC test token", failure);
+        }
+    }
+
+    TestMember addMember(String memberTenant, String memberSubject, Set<String> additionalMembershipScopes)
+            throws Exception {
+        String memberPrincipal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, memberSubject);
+        String memberWorkspace = com.ghatana.media.launcher.MediaDevProjectTimelineRuntime
+                .developmentWorkspaceId(memberTenant, memberPrincipal);
+        Instant issuedAt = Instant.now().minusSeconds(1);
+        Set<String> scopes = new LinkedHashSet<>(JOURNEY_MEMBERSHIP_SCOPES);
+        scopes.addAll(additionalMembershipScopes);
+        MediaSharedAuthGatewayFixture.insertMembershipRevision(schemaJdbcUrl(authSchema),
+                postgres.getUsername(), postgres.getPassword(), memberTenant, memberPrincipal, memberWorkspace,
+                UUID.nameUUIDFromBytes(("media-dev-headless-membership:" + authSchema + ":" + memberTenant + ":"
+                        + memberSubject).getBytes(StandardCharsets.UTF_8)).toString(),
+                1, "ACTIVE", issuedAt, issuedAt.plusSeconds(3600), null, scopes);
+        return new TestMember(memberTenant, memberSubject, memberPrincipal, memberWorkspace);
+    }
+
+    record TestMember(String tenant, String subject, String principal, String workspace) { }
+
     String tokenForTenant(String tokenTenant, String tokenSubject, List<String> permissions) {
         return tokenForTenant(tokenTenant, tokenSubject, permissions, 300);
     }
@@ -143,6 +203,66 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
         environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
     }
 
+    void configureLicenseRegistrar(Map<String, String> environment, String registrarSubject, Path secretFile)
+            throws Exception {
+        if (registrarTokenEndpoint != null) throw new IllegalStateException("license registrar fixture already configured");
+        registrarSecret = "test-only-license-registrar-secret-" + UUID.randomUUID();
+        Files.writeString(secretFile, registrarSecret, StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(secretFile, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException ignored) {
+            // Test hosts without POSIX ACLs still use an isolated temporary file.
+        }
+        registrarTokenEndpoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        registrarTokenEndpoint.createContext("/token", exchange -> {
+            try {
+                String form = new String(exchange.getRequestBody().readNBytes(8193), StandardCharsets.UTF_8);
+                Map<String, String> fields = new java.util.HashMap<>();
+                for (String pair : form.split("&", -1)) {
+                    int separator = pair.indexOf('=');
+                    if (separator < 0) continue;
+                    fields.put(URLDecoder.decode(pair.substring(0, separator), StandardCharsets.UTF_8),
+                            URLDecoder.decode(pair.substring(separator + 1), StandardCharsets.UTF_8));
+                }
+                if (!"POST".equals(exchange.getRequestMethod())
+                        || !"client_credentials".equals(fields.get("grant_type"))
+                        || !"media-license-source-registrar".equals(fields.get("client_id"))
+                        || !registrarSecret.equals(fields.get("client_secret"))) {
+                    exchange.sendResponseHeaders(401, -1);
+                    return;
+                }
+                String token = MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant,
+                        registrarSubject, List.of("media:source-rights:dev:license-register"), 300,
+                        "media-license-source-registrar");
+                byte[] response = ("{\"access_token\":\"" + token
+                        + "\",\"token_type\":\"Bearer\",\"expires_in\":300}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                try (var output = exchange.getResponseBody()) { output.write(response); }
+            } catch (Exception failure) {
+                try { exchange.sendResponseHeaders(500, -1); }
+                catch (Exception ignored) { }
+            } finally {
+                exchange.close();
+            }
+        });
+        registrarTokenEndpoint.start();
+        environment.put("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", registrarSubject);
+        environment.put("MEDIA_DEV_LICENSE_INPUT_SUBJECT", "storyboard-test-license-ingester-unused");
+        environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID", "media-license-source-registrar");
+        environment.put("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL",
+                "http://127.0.0.1:" + registrarTokenEndpoint.getAddress().getPort() + "/token");
+        environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE", secretFile.toAbsolutePath().toString());
+    }
+
+    String syntheticLicenseRegistrarToken(String tokenTenant, String registrarSubject, long validitySeconds)
+            throws Exception {
+        return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tokenTenant, registrarSubject,
+                List.of("media:source-rights:dev:license-register"), validitySeconds,
+                "media-license-source-registrar");
+    }
+
     void assertExactSubmitScope(String token) throws Exception {
         HttpResponse<String> submit = authGateway.resolveMembership(
                 token, tenant, workspace, "media.operation-slice.submit-job.v1");
@@ -164,6 +284,10 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
         MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspace);
     }
 
+    void selectWorkspaceContext(int port, String token, String tokenTenant, String tokenWorkspace) throws Exception {
+        MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tokenTenant, token, tokenWorkspace);
+    }
+
     @Override
     public void close() throws Exception {
         Exception failure = null;
@@ -171,6 +295,14 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
             try { authGateway.close(); }
             catch (Exception closeFailure) { failure = closeFailure; }
             authGateway = null;
+        }
+        if (registrarTokenEndpoint != null) {
+            try { registrarTokenEndpoint.stop(0); }
+            catch (RuntimeException closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
+            registrarTokenEndpoint = null;
         }
         if (idp != null) {
             try { idp.stop(0); }

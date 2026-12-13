@@ -15,6 +15,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersi
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
@@ -110,6 +111,135 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     authenticated("tenant-reg", "principal-a"));
             assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThat(revalidated.evidence()).isEqualTo(evidence);
+        }
+    }
+
+    @Test
+    void licensedSourceRegistrationCanonicalizesSubMillisecondExpiryAndReadsBackExactStoredBinding()
+            throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-licensed-expiry";
+            String principal = "artifact-uploader";
+            String artifact = "artifact-licensed-expiry";
+            String workspace = "workspace-licensed-expiry";
+            String sourceOwner = "Blender Foundation";
+            String licenseId = "att-license-" + "a".repeat(64);
+            var registrar = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    tenant, "oidc:media-license-registrar", Instant.now(),
+                    com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+            Instant requestedExpiry = Instant.now().plus(Duration.ofHours(1))
+                    .truncatedTo(java.time.temporal.ChronoUnit.MILLIS).plusNanos(123_456);
+            Instant persistedExpiry = Instant.ofEpochMilli(requestedExpiry.toEpochMilli());
+            Set<OperationPurposePair> pairs = Set.of(
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                            MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE),
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                            MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+            Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            Set<String> purposes = pairs.stream().map(OperationPurposePair::purpose)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            var provenance = new com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance(
+                    "catalog-bbb-frame-02401", "catalog-v1", principal, workspace, sourceOwner, "Xiph.org",
+                    "CC-BY-3.0", "3.0", "https://peach.blender.org/about/", "b".repeat(64),
+                    Set.of("c".repeat(64)), "", DIGEST, "test/license-verification", "d".repeat(64),
+                    "Big Buck Bunny, Blender Foundation, CC BY 3.0; modified for testing.", purposes);
+            var request = new RegisterRequest(
+                    tenant, principal, artifact, versionId(DIGEST), DIGEST, sourceOwner,
+                    MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    operations, purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                    "source-clock:not-applicable:license:" + licenseId, "verified-license:" + licenseId,
+                    requestedExpiry, "corr-licensed-expiry", workspace, licenseId);
+
+            var registered = fixture.administration().registerLicensed(
+                    request, licenseId, provenance, registrar);
+            var readback = fixture.administration().record(tenant, artifact, versionId(DIGEST)).orElseThrow();
+
+            assertThat(requestedExpiry.getNano() % 1_000_000).isNotZero();
+            assertThat(registered.expiresAt()).isEqualTo(persistedExpiry).isNotEqualTo(requestedExpiry);
+            assertThat(readback).isEqualTo(registered);
+            assertThat(readback.licenseAttestationId()).isEqualTo(licenseId);
+            assertThat(readback.sourceOwnerId()).isEqualTo(sourceOwner);
+
+            String operationsCsv = operations.stream().sorted().collect(java.util.stream.Collectors.joining(","));
+            String purposesCsv = purposes.stream().sorted().collect(java.util.stream.Collectors.joining(","));
+            setSourceRecordCsv(fixture.state(), tenant, artifact, "allowed_operations_csv", "unrelated-operation");
+            assertThatThrownBy(() -> fixture.administration().registerLicensed(
+                    request, licenseId, provenance, registrar))
+                    .isInstanceOfAny(IllegalArgumentException.class, IllegalStateException.class);
+            setSourceRecordCsv(fixture.state(), tenant, artifact, "allowed_operations_csv", operationsCsv);
+            setSourceRecordCsv(fixture.state(), tenant, artifact, "allowed_purposes_csv", "unrelated-purpose");
+            assertThatThrownBy(() -> fixture.administration().registerLicensed(
+                    request, licenseId, provenance, registrar))
+                    .isInstanceOfAny(IllegalArgumentException.class, IllegalStateException.class);
+            setSourceRecordCsv(fixture.state(), tenant, artifact, "allowed_purposes_csv", purposesCsv);
+
+            try (var rightsStore = new PostgresqlMediaRightsAttestationStore()) {
+                rightsStore.append(new com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation(
+                        tenant, licenseId, artifact, versionId(DIGEST), DIGEST, registrar.principalId(),
+                        Instant.now(), com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind.MEDIA_RIGHTS,
+                        Set.of(com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING),
+                        "publisher-declared CC BY 3.0 license", "", "", requestedExpiry,
+                        com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin.VERIFIED_LICENSE,
+                        provenance));
+                var context = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                        workspace, workspace, "project-licensed-expiry", "revision-v1", "revision-v1",
+                        "timeline-main", "timeline-v1");
+                var sourceUse = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                        MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "",
+                        ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, versionId(DIGEST),
+                        MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, context);
+                var owner = authenticated(tenant, principal);
+                var admitted = fixture.authority().resolve(sourceUse, owner);
+                assertThat(admitted.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+                rightsStore.revoke(tenant, licenseId,
+                        new com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation(
+                                registrar.principalId(), Instant.now(), "test revocation"));
+                assertThat(fixture.authority().resolve(sourceUse, owner).status())
+                        .as("licensed source-use authorization follows the linked license revocation")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+                assertThat(fixture.authority().revalidate(sourceUse, admitted.evidence(), owner).status())
+                        .as("already-issued source-use evidence is invalidated by license revocation")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+            }
+        }
+    }
+
+    @Test
+    void processingPolicyUsesWorkspaceFromExactSourceRecordAndRejectsMismatchedDecisionContext()
+            throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-processing-workspace";
+            String principal = "principal-a";
+            String artifact = "artifact-workspace-bound";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(new RegisterRequest(
+                    tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
+                    MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
+                    Set.of(ProviderDataRetention.NONE), "source-clock-workspace", "provenance://workspace/1",
+                    Instant.now().plus(Duration.ofHours(1)), "corr-workspace-register", "workspace-source-a"), actor);
+            var request = request(tenant, principal, artifact);
+
+            fixture.engine().attributeOverride.set(Map.entry("workspaceId", "workspace-source-b"));
+            var mismatched = fixture.authority().resolve(request, actor);
+            assertThat(mismatched.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            assertThat(mismatched.evidence()).isNull();
+            assertThat(decisionCount(fixture.state(), tenant)).isZero();
+
+            fixture.engine().attributeOverride.set(null);
+            var allowed = fixture.authority().resolve(request, actor);
+            assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(fixture.engine().lastRequest().attributes())
+                    .containsEntry("workspaceId", "workspace-source-a")
+                    .containsEntry("sourceWorkspaceId", "workspace-source-a");
+            assertThat(fixture.authority().revalidate(request, allowed.evidence(), actor).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
         }
     }
 
@@ -262,8 +392,48 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             var decision = wrongVersion.resolve(request("tenant-policy-pin", "principal-a", "artifact-a"),
                     authenticated("tenant-policy-pin", "principal-a"));
             assertThat(fixture.engine().lastRequest().policyVersion()).isEqualTo("policy-v2");
-            assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.STALE);
             assertThat(decision.evidence()).isNull();
+        }
+    }
+
+    @Test
+    void policySnapshotAdvanceMakesPreviouslyIssuedSourceEvidenceStale() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-policy-advance";
+            String principal = "principal-a";
+            String artifact = "artifact-policy-advance";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(register(tenant, principal, artifact), actor);
+            var request = request(tenant, principal, artifact);
+            var allowed = fixture.authority().resolve(request, actor);
+            assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            fixture.engine().currentPolicyVersion.set("policy-v2");
+            var stale = fixture.authority().revalidate(request, allowed.evidence(), actor);
+
+            assertThat(stale.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.STALE);
+            assertThat(stale.evidence()).isNull();
+            assertThat(decisionCount(fixture.state(), tenant)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void mismatchedPolicyVersionContextCannotBeReportedAsStale() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-policy-mismatch-context";
+            String principal = "principal-a";
+            String artifact = "artifact-policy-mismatch-context";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(register(tenant, principal, artifact), actor);
+
+            fixture.engine().currentPolicyVersion.set("policy-v2");
+            fixture.engine().targetIdOverride.set("different-artifact");
+            var denied = fixture.authority().resolve(request(tenant, principal, artifact), actor);
+
+            assertThat(denied.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(denied.evidence()).isNull();
+            assertThat(decisionCount(fixture.state(), tenant)).isZero();
         }
     }
 
@@ -1515,6 +1685,20 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         }
     }
 
+    private static void setSourceRecordCsv(MediaAwsPostgresqlRuntimeState state, String tenant,
+            String artifact, String column, String value) throws Exception {
+        if (!Set.of("allowed_operations_csv", "allowed_purposes_csv").contains(column)) {
+            throw new IllegalArgumentException("unsupported source record column");
+        }
+        try (Connection connection = state.connection(); PreparedStatement statement = connection.prepareStatement(
+                "UPDATE media_source_records SET " + column + "=? WHERE tenant_id=? AND artifact_id=?")) {
+            statement.setString(1, value);
+            statement.setString(2, tenant);
+            statement.setString(3, artifact);
+            assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+    }
+
     private static long decisionCount(MediaAwsPostgresqlRuntimeState state, String tenant)
             throws Exception {
         try (Connection c = state.connection(); PreparedStatement s = c.prepareStatement(
@@ -1608,6 +1792,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         private final AtomicReference<PolicyDecisionOutcome> outcome = new AtomicReference<>(PolicyDecisionOutcome.ALLOW);
         private final AtomicReference<Boolean> throwOnEvaluate = new AtomicReference<>(false);
         private final AtomicReference<String> targetIdOverride = new AtomicReference<>();
+        private final AtomicReference<Map.Entry<String, String>> attributeOverride = new AtomicReference<>();
+        private final AtomicReference<String> currentPolicyVersion = new AtomicReference<>("policy-v1");
         private final AtomicReference<Runnable> beforeNextDecision = new AtomicReference<>();
         private final AtomicReference<PolicyEvaluationRequest> lastRequest = new AtomicReference<>();
         private final List<PolicyEvaluationRequest> requests = new CopyOnWriteArrayList<>();
@@ -1616,19 +1802,27 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             lastRequest.set(request);
             requests.add(request);
             if (throwOnEvaluate.get()) throw new IllegalStateException("policy engine unavailable");
+            Map<String, String> attributes = new HashMap<>(request.attributes());
+            Map.Entry<String, String> overriddenAttribute = attributeOverride.get();
+            if (overriddenAttribute != null) attributes.put(overriddenAttribute.getKey(), overriddenAttribute.getValue());
             PolicyEvaluationContext context = new PolicyEvaluationContext(
                     request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),
                     targetIdOverride.get() == null ? request.targetId() : targetIdOverride.get(),
                     request.toolId(), request.criticality(), request.reversibility(),
-                    request.attributes(), Instant.now(), request.correlationId(), request.verifiedContext());
-            PolicyDecisionOutcome actual = outcome.get();
+                    attributes, Instant.now(), request.correlationId(), request.verifiedContext());
+            String policyVersion = currentPolicyVersion.get();
+            boolean versionMismatch = request.policyVersion() != null
+                    && !request.policyVersion().equals(policyVersion);
+            PolicyDecisionOutcome actual = versionMismatch ? PolicyDecisionOutcome.DENY : outcome.get();
             PolicyDecisionRecord decision = new PolicyDecisionRecord(
                     "CALL_EXTERNAL".equals(request.actionClass()) ? "policy-decision-fixture"
                             : "policy-decision-fixture-" + request.actionClass().toLowerCase(java.util.Locale.ROOT), actual,
-                    List.of("policy-v1:rule-allow-media"), List.of("rule-allow-media"),
-                    List.of("fixture policy evaluation"), context, Instant.now(), null, "policy-v1",
-                    List.of(actual == PolicyDecisionOutcome.ALLOW
-                            ? PolicyReasonCode.POLICY_ALLOWED : PolicyReasonCode.POLICY_DENIED));
+                    versionMismatch ? List.of() : List.of(policyVersion + ":rule-allow-media"),
+                    versionMismatch ? List.of() : List.of("rule-allow-media"),
+                    List.of("fixture policy evaluation"), context, Instant.now(), null, policyVersion,
+                    List.of(versionMismatch ? PolicyReasonCode.POLICY_VERSION_MISMATCH
+                            : actual == PolicyDecisionOutcome.ALLOW
+                                    ? PolicyReasonCode.POLICY_ALLOWED : PolicyReasonCode.POLICY_DENIED));
             Runnable beforeDecision = beforeNextDecision.getAndSet(null);
             if (beforeDecision != null) beforeDecision.run();
             return CompletableFuture.completedFuture(decision);

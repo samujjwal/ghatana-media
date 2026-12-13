@@ -73,6 +73,24 @@ class MediaDevQualityOptimizationHttpTest {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final Set<String> sourceUseDeniedArtifacts = ConcurrentHashMap.newKeySet();
 
+    @Test
+    void unreconciledCommittedHeadKeepsRequestLedgerOutcomeUnknown() {
+        try (MediaDevRequestLedger requests = MediaDevRequestLedger.inMemory()) {
+            try {
+                requests.run(TENANT, OWNER, "quality", "recover-apply", "a".repeat(64),
+                        outputs -> outputs, () -> {
+                            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                                    "committed head APPLY outputs are not readable");
+                        }, result -> List.of(), RuntimeException::new);
+                throw new AssertionError("an unreconciled committed head must stay UNKNOWN");
+            } catch (MediaDevRequestLedger.OutcomeUnknownException expected) {
+                // The durable head may exist even though request completion could not be reconciled.
+            }
+            var entry = requests.find(TENANT, OWNER, "quality", "recover-apply").orElseThrow();
+            assertThat(entry.state().name()).isEqualTo("IN_PROGRESS");
+        }
+    }
+
     private static Path ffmpeg;
     private static Path ffprobe;
     private static Path work;
@@ -162,6 +180,40 @@ class MediaDevQualityOptimizationHttpTest {
     // ------------------------------------------------------------------ the journey
 
     @Test
+    void searchDeadlineClampsChildTimeoutsAndFailsClosedInsideFinalizationReserve() {
+        MediaDevQualityOptimizationRuntime.Run bounded =
+                new MediaDevQualityOptimizationRuntime.Run(Duration.ofSeconds(30));
+        Duration childTimeout = bounded.remainingProcessTimeout(Duration.ofMinutes(10));
+        assertThat(childTimeout).isGreaterThan(Duration.ZERO).isLessThan(Duration.ofSeconds(20));
+
+        MediaDevQualityOptimizationRuntime.Run exhausted =
+                new MediaDevQualityOptimizationRuntime.Run(Duration.ofSeconds(1));
+        assertThat(exhausted.token.isCancelled()).isTrue();
+        try {
+            exhausted.remainingProcessTimeout(Duration.ofSeconds(1));
+            throw new AssertionError("an exhausted search budget must refuse child process startup");
+        } catch (MediaDevQualityOptimizationRuntime.QualityRefusedException refused) {
+            assertThat(refused.status()).isEqualTo(408);
+            assertThat(refused.code()).isEqualTo("QUALITY_SEARCH_DEADLINE_EXCEEDED");
+            assertThat(refused.details()).containsEntry("maxSearchDurationMillis", 300_000L);
+        }
+
+        MediaDevQualityOptimizationRuntime.Run publishedLate =
+                new MediaDevQualityOptimizationRuntime.Run(Duration.ofNanos(1));
+        try {
+            publishedLate.markOutputPublished();
+            throw new AssertionError("a late durable output must report an unknown outcome");
+        } catch (MediaDevQualityOptimizationRuntime.QualityRefusedException refused) {
+            assertThat(refused.status()).isEqualTo(503);
+            assertThat(refused.code()).isEqualTo("QUALITY_SEARCH_OUTCOME_UNKNOWN");
+            assertThat(refused.details()).containsEntry("publishedOutputCount", 1)
+                    .containsEntry("storeCallTimeoutEnforced", false)
+                    .containsEntry("mediaPersistencePerCallTimeoutsEnforced", true)
+                    .containsEntry("endToEndHardCap", false);
+        }
+    }
+
+    @Test
     void minBytesAtSsimSelectsAMeasuredAttemptAndUndoRestoresThePreviousHeadExactly() throws Exception {
         Path root = Files.createTempDirectory("media-dev-quality-http-store-");
         var store = spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
@@ -185,17 +237,45 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(attempts.size()).isBetween(2, 6);
             assertThat(port.encodes.get()).as("one real encode per reported attempt").isEqualTo(attempts.size());
             assertThat(report).containsEntry("outcome", "SELECTED").containsEntry("stopReason", "RANGE_EXHAUSTED");
+            assertThat(object(report.get("method")).get("lumaNormalization"))
+                    .isEqualTo("YUV inputs use their decoded Y plane directly; RGB/GBR inputs are converted "
+                            + "from full-range RGB to BT.709 limited-range YUV before Y extraction, preserving frame PTS");
             Map<String, Object> resourceConsumption = object(view.get("resourceConsumption"));
             List<Map<String, Object>> attemptResources = ((List<?>) resourceConsumption.get("attempts")).stream()
                     .map(row -> object(row)).toList();
             assertThat(resourceConsumption.get("scope"))
-                    .isEqualTo("ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA");
+                    .isEqualTo("CHILD_SEARCH_AND_DEADLINE_AWARE_CANONICAL_PROVIDER_CALLS");
             assertThat(attemptResources).hasSize(attempts.size());
             assertThat(resourceConsumption.get("attemptCount")).isEqualTo(attempts.size());
+            assertThat(((Number) resourceConsumption.get("totalSearchElapsedMillis")).longValue())
+                    .isBetween(0L, 300_000L);
+            assertThat(resourceConsumption.get("maxSearchDurationMillis")).isEqualTo(300_000L);
+            assertThat(resourceConsumption.get("maxConcurrentSearches")).isEqualTo(1);
+            assertThat(object(resourceConsumption.get("durableFinalization")))
+                    .containsEntry("entryFence", "BEFORE_BEGIN_UPLOAD")
+                    .containsEntry("storeCallTimeoutEnforced", false)
+                    .containsEntry("mediaPersistencePerCallTimeoutsEnforced", true)
+                    .containsEntry("endToEndHardCap", false)
+                    .containsEntry("lateCompletionOutcome", "UNKNOWN");
+            assertThat(((Number) object(report.get("bounds")).get("maxSearchDurationMillis")).longValue())
+                    .isEqualTo(300_000L);
+            assertThat(((Number) object(report.get("bounds")).get("maxConcurrentSearches")).longValue())
+                    .isEqualTo(1L);
+            assertThat(object(object(report.get("bounds")).get("durableFinalization")))
+                    .containsEntry("storeCallTimeoutEnforced", false)
+                    .containsEntry("mediaPersistencePerCallTimeoutsEnforced", true)
+                    .containsEntry("endToEndHardCap", false);
             assertThat(((Number) resourceConsumption.get("totalEncodeElapsedMillis")).longValue())
                     .isGreaterThanOrEqualTo(0L);
             assertThat(((Number) resourceConsumption.get("totalCandidateOutputBytes")).longValue())
                     .isEqualTo(attempts.stream().mapToLong(row -> ((Number) row.get("bytes")).longValue()).sum());
+            long maxCandidateStorageBytes = 64L * 1024L * 1024L;
+            assertThat(((Number) resourceConsumption.get("maxCandidateStorageBytes")).longValue())
+                    .isEqualTo(maxCandidateStorageBytes);
+            assertThat(((Number) resourceConsumption.get("totalCandidateOutputBytes")).longValue())
+                    .isLessThanOrEqualTo(maxCandidateStorageBytes);
+            assertThat(((Number) object(report.get("bounds")).get("maxCandidateStorageBytes")).longValue())
+                    .isEqualTo(maxCandidateStorageBytes);
             assertThat(((Number) resourceConsumption.get("peakCandidateOutputBytes")).longValue())
                     .isEqualTo(attempts.stream().mapToLong(row -> ((Number) row.get("bytes")).longValue()).max().orElse(0));
             assertThat(((Number) resourceConsumption.get("totalComparedFrames")).longValue())
@@ -426,6 +506,7 @@ class MediaDevQualityOptimizationHttpTest {
             }
             assertThat(object(view.get("chosen")).get("sizeBytes")).isEqualTo(chosenAttempt.get("bytes"));
             int storedBySelection = artifactCount(runtime) - beforeSelected;
+            assertThat(storedBySelection).as("the selected candidate and report are registered once each").isEqualTo(2);
 
             // The derived version has no attestation of its own: optimizing it again is refused for rights.
             String chosenId = (String) object(view.get("chosen")).get("artifactId");
@@ -447,15 +528,49 @@ class MediaDevQualityOptimizationHttpTest {
                     .containsEntry("abstainReason", "NO_ATTEMPT_MET_TARGET");
             assertThat(attemptsOf(noneReport)).isNotEmpty().allSatisfy(a -> assertThat(a)
                     .containsEntry("feasible", false).containsEntry("verdict", "OVER_BYTE_BUDGET"));
+            assertThat(noneReport).containsEntry("candidateDisposition", "INELIGIBLE_DECLINE_REVIEW_ONLY");
+            int reviewAttemptIndex = (Integer) noneReport.get("declineCandidateAttempt");
+            Map<String, Object> reviewAttempt = attemptsOf(noneReport).get(reviewAttemptIndex - 1);
+            assertThat(reviewAttempt.get("candidateArtifactVersionRef")).isEqualTo(noneReport.get("candidateArtifactVersionRef"));
+            assertThat(reviewAttempt.get("feasible")).isEqualTo(false);
+            Map<String, Object> declineCandidate = object(noneView.get("declineCandidate"));
+            assertThat(declineCandidate.get("sizeBytes")).isEqualTo(reviewAttempt.get("bytes"));
+            assertThat(declineCandidate.get("sha256")).isEqualTo(
+                    object(noneReport.get("candidateArtifactVersionRef")).get("sha256"));
             assertThat(noneView).doesNotContainKey("lineage").doesNotContainKey("applied");
-            assertThat(artifactCount(runtime) - storedBefore).as("only the report was registered, no video version")
-                    .isPositive().isLessThan(storedBySelection);
+            assertThat(artifactCount(runtime) - storedBefore)
+                    .as("the report and measured decline candidate are registered without a head movement")
+                    .isEqualTo(2);
             assertThat(send(base, "GET", "/dev/v1/quality/lineages/lin-none", null, OWNER, PERMISSIONS).statusCode())
                     .as("an abstention creates no lineage and moves no head").isEqualTo(404);
+            String abstainedReportId = (String) object(noneView.get("reportArtifact")).get("artifactId");
+            String abstainedReportVersion = (String) object(noneView.get("reportArtifact")).get("artifactVersionId");
+            HttpResponse<String> declinedChoice = send(base, "POST",
+                    OPTIMIZATIONS + "/" + abstainedReportId + "/local-choice",
+                    JSON.writeValueAsString(Map.of("reportArtifactVersionId", abstainedReportVersion,
+                            "choice", "DECLINE_SUCCESSOR")), OWNER, PERMISSIONS);
+            assertThat(declinedChoice.statusCode()).as(declinedChoice.body()).isEqualTo(200);
+            Map<String, Object> declineReceipt = read(declinedChoice.body());
+            assertThat(declineReceipt).containsEntry("choice", "DECLINE_SUCCESSOR")
+                    .containsEntry("selectedArtifactVersionRef", null)
+                    .containsEntry("declinedCandidateArtifactVersionRef", noneReport.get("candidateArtifactVersionRef"))
+                    .containsEntry("effect", "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
+            HttpResponse<String> invalidSelection = send(base, "POST",
+                    OPTIMIZATIONS + "/" + abstainedReportId + "/local-choice",
+                    JSON.writeValueAsString(Map.of("reportArtifactVersionId", abstainedReportVersion,
+                            "choice", "SELECT_SUCCESSOR")), OWNER, PERMISSIONS);
+            assertThat(invalidSelection.statusCode()).isEqualTo(409);
+            assertThat(invalidSelection.body()).contains("QUALITY_CANDIDATE_UNAVAILABLE");
             HttpResponse<String> replay = send(base, "POST", OPTIMIZATIONS, body("budget-none", "lin-none", source,
                     maxQuality("ssim", 4_096), 20, 40, 4), OWNER, PERMISSIONS);
             assertThat(replay.statusCode()).isEqualTo(200);
-            assertThat(read(replay.body())).containsEntry("outcome", "ABSTAINED").containsEntry("replayed", true);
+            Map<String, Object> noneReplay = read(replay.body());
+            assertThat(noneReplay).containsEntry("outcome", "ABSTAINED").containsEntry("replayed", true);
+            assertThat(noneReplay.get("declineCandidate")).isEqualTo(noneView.get("declineCandidate"));
+            HttpResponse<String> reopenedAbstention = send(base, "GET", OPTIMIZATIONS + "/" + abstainedReportId,
+                    null, OWNER, PERMISSIONS);
+            assertThat(reopenedAbstention.statusCode()).isEqualTo(200);
+            assertThat(read(reopenedAbstention.body()).get("declineCandidate")).isEqualTo(noneView.get("declineCandidate"));
 
             // An unreachable quality target within the bounds abstains as well, and says why the search stopped.
             HttpResponse<String> unreachable = send(base, "POST", OPTIMIZATIONS, body("q-none", "lin-q", source,
@@ -971,6 +1086,54 @@ class MediaDevQualityOptimizationHttpTest {
             // Once finished it can no longer be cancelled.
             assertThat(send(base, "POST", "/dev/v1/quality/optimizations/cancel-1/cancel", "{}", OWNER, PERMISSIONS)
                     .statusCode()).isEqualTo(404);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void onlyOneSearchCanOwnTheRuntimeOptimizerSlot() throws Exception {
+        MediaRuntime runtime = runtime();
+        Port port = new Port();
+        port.holdFirstEncode.set(true);
+        HttpServer server = server(runtime, port);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "source.mp4", "video/mp4", sourceBytes);
+            admitted.add(source.artifactId());
+            int artifactCountBeforeSearch = artifactCount(runtime);
+            String firstRequest = body("single-flight-1", "lin-single-flight-1", source,
+                    minBytes("ssim", 0.9), 16, 40, 4);
+            var running = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { return send(base, "POST", OPTIMIZATIONS, firstRequest, OWNER, PERMISSIONS); }
+                catch (Exception failure) { throw new IllegalStateException(failure); }
+            });
+            assertThat(port.encodeStarted.await(60, TimeUnit.SECONDS)).as("first encode started").isTrue();
+
+            HttpResponse<String> status = send(base, "GET", "/dev/v1/quality/status", null, OWNER, PERMISSIONS);
+            assertThat(status.statusCode()).isEqualTo(200);
+            Map<String, Object> statusView = read(status.body());
+            assertThat(statusView.get("activeSearches")).isEqualTo(1);
+            assertThat(((Number) object(statusView.get("bounds")).get("maxConcurrentSearches")).intValue()).isEqualTo(1);
+            assertThat(((Number) object(statusView.get("bounds")).get("maxSearchDurationMillis")).longValue())
+                    .isEqualTo(300_000L);
+
+            String secondRequest = body("single-flight-2", "lin-single-flight-2", source,
+                    minBytes("ssim", 0.9), 16, 40, 4);
+            HttpResponse<String> busy = send(base, "POST", OPTIMIZATIONS, secondRequest, OWNER, PERMISSIONS);
+            assertThat(busy.statusCode()).as(busy.body()).isEqualTo(409);
+            assertThat(busy.body()).contains("QUALITY_OPTIMIZATION_IN_PROGRESS");
+            assertThat(port.encodes).hasValue(1);
+            assertThat(artifactCount(runtime)).isEqualTo(artifactCountBeforeSearch);
+
+            HttpResponse<String> cancel = send(base, "POST",
+                    "/dev/v1/quality/optimizations/single-flight-1/cancel", "{}", OWNER, PERMISSIONS);
+            assertThat(cancel.statusCode()).isEqualTo(200);
+            assertThat(running.get(60, TimeUnit.SECONDS).statusCode()).isEqualTo(409);
+            assertThat(artifactCount(runtime)).isEqualTo(artifactCountBeforeSearch);
+            HttpResponse<String> idleStatus = send(base, "GET", "/dev/v1/quality/status", null, OWNER, PERMISSIONS);
+            assertThat(read(idleStatus.body()).get("activeSearches")).isEqualTo(0);
         } finally {
             server.stop(0);
             runtime.close();

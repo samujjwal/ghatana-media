@@ -38,11 +38,25 @@ public final class InMemoryMediaRightsAttestationStore implements AttestationSto
         }
     }
 
+    @Override public synchronized void append(Attestation attestation, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        append(attestation);
+        deadline.requireRemainingNanos();
+    }
+
     @Override public synchronized Optional<AttestationRecord> find(String tenantId, String attestationId) {
         Key key = new Key(tenantId, attestationId);
         Attestation attestation = attestations.get(key);
         return attestation == null ? Optional.empty()
                 : Optional.of(new AttestationRecord(attestation, confirmations.get(key), revocations.get(key)));
+    }
+
+    @Override public synchronized Optional<AttestationRecord> find(String tenantId, String attestationId,
+                                                                   MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        Optional<AttestationRecord> found = find(tenantId, attestationId);
+        deadline.requireRemainingNanos();
+        return found;
     }
 
     @Override public synchronized List<AttestationRecord> listForArtifact(String tenantId, String artifactId) {

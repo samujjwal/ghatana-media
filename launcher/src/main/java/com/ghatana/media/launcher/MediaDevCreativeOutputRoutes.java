@@ -4,6 +4,7 @@ import com.ghatana.media.production.simulation.PhysicalSimulation;
 import com.ghatana.media.production.simulation.SimulationSemanticValidator;
 import com.ghatana.media.production.spatial.SpatialRigEngine;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.sun.net.httpserver.HttpExchange;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
@@ -39,6 +40,12 @@ final class MediaDevCreativeOutputRoutes {
     /** Response writers owned by {@link MediaHttpHandler}, so envelopes and headers stay identical. */
     interface Responder {
         void json(HttpExchange exchange, int status, Object body) throws IOException;
+        /** Refuses to begin JSON response serialization once the caller's operation budget has elapsed. */
+        default void json(HttpExchange exchange, int status, Object body, MediaOperationDeadline deadline)
+                throws IOException {
+            deadline.requireRemainingNanos();
+            json(exchange, status, body);
+        }
         void error(HttpExchange exchange, int status, String code, String message, Map<String, ?> details)
                 throws IOException;
     }

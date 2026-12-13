@@ -6,6 +6,7 @@ import com.ghatana.media.AudioVideoLibrary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.stt.core.grpc.proto.TranscribeRequest;
 import com.ghatana.stt.core.grpc.proto.TranscribeResponse;
 import com.ghatana.stt.grpc.SharedPolicySttRequestAuthorization.MediaRightsSourceResolver.Request;
@@ -96,6 +97,16 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED,
                 "consent-decision-fixture"));
+
+        Resolution resolution = await(resolver.resolve(request(IDENTITY)));
+
+        assertThat(resolution.status()).isEqualTo(Status.UNAVAILABLE);
+        assertThat(resolution.facts()).isNull();
+    }
+
+    @Test
+    void licensedSourceIsUnavailableWithoutVerifiedLicenseResolution() throws Exception {
+        administration.add(licensedRecord());
 
         Resolution resolution = await(resolver.resolve(request(IDENTITY)));
 
@@ -356,6 +367,19 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 Set.of("transcription"), Set.of("local"), Set.of(ProviderDataRetention.NONE),
                 "clock-evidence", "provenance://test/1", PRINCIPAL, Instant.now(),
                 NOW.instant().plusSeconds(600), 0, null);
+    }
+
+    private static MediaSourceRightsAdministration.SourceRecord licensedRecord() {
+        String licenseId = "att-license-" + "c".repeat(64);
+        OperationPurposePair pair = new OperationPurposePair("speech_to_text", "transcription");
+        return new MediaSourceRightsAdministration.SourceRecord(
+                TENANT, ARTIFACT, recordVersion(), "a".repeat(64), PRINCIPAL, "Licensed Publisher",
+                MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of("speech_to_text"), Set.of("transcription"), Set.of(pair), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "clock-evidence", "verified-license:" + licenseId,
+                "license-registrar", NOW.instant(), NOW.instant().plusSeconds(600), 0, null,
+                "workspace-a", licenseId);
     }
 
     /** Minimal in-memory administration: every record read is fresh so revocation is visible. */

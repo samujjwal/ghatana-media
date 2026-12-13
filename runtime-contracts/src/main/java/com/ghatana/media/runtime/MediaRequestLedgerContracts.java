@@ -101,6 +101,12 @@ public final class MediaRequestLedgerContracts {
          */
         Claim claim(Key key, String fingerprint, String owner, Duration lease);
 
+        /** Optimizer-only bounded claim; unsupported ledgers must fail closed. */
+        default Claim claim(Key key, String fingerprint, String owner, Duration lease,
+                            MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound request claim is not supported");
+        }
+
         /**
          * Takes over an IN_PROGRESS run before its lease expires, only when it is still held by exactly
          * {@code expectedOwner} at {@code expectedFence} with the same fingerprint (a compare-and-set). The caller must
@@ -111,14 +117,30 @@ public final class MediaRequestLedgerContracts {
         Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence, String newOwner,
                       Duration lease);
 
+        /** Optimizer-only bounded takeover; unsupported ledgers must fail closed. */
+        default Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
+                              String newOwner, Duration lease, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound request reclaim is not supported");
+        }
+
         /**
          * Records the registered outputs and marks the request COMPLETED. Returns false, changing nothing, when the
          * caller's lease was superseded (the fence no longer matches) or the request is not IN_PROGRESS.
          */
         boolean complete(Key key, long fence, List<OutputRef> outputs);
 
+        /** Optimizer-only bounded completion; unsupported ledgers must fail closed. */
+        default boolean complete(Key key, long fence, List<OutputRef> outputs, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound request completion is not supported");
+        }
+
         /** Gives up a run that registered nothing so a retry may run again. False when the fence no longer matches. */
         boolean release(Key key, long fence, String failureCode);
+
+        /** Optimizer-only bounded release; unsupported ledgers must fail closed. */
+        default boolean release(Key key, long fence, String failureCode, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound request release is not supported");
+        }
 
         Optional<Entry> find(Key key);
 

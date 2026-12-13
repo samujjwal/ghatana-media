@@ -1,0 +1,73 @@
+{
+  "canonicalArtifactIds": false,
+  "files": [
+    {
+      "bytes": 384044,
+      "channels": 1,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 8,
+      "frames": 192000,
+      "path": "clean-reference.wav",
+      "role": "clean reference decoded from the exact licensed source range",
+      "sampleRateHz": 24000,
+      "sha256": "4b79d476123db27bbac38735fa59e8dbb13b4ad8317317990650a21851484a4e"
+    },
+    {
+      "bytes": 384044,
+      "channels": 1,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 8,
+      "frames": 192000,
+      "path": "degraded-source.wav",
+      "role": "deterministic degraded derivative of clean-reference.wav",
+      "sampleRateHz": 24000,
+      "sha256": "d4c5a0140d873a2784ed1af58bb82fe9ba71f262e8bedae5e26eeb527d3e98bc"
+    }
+  ],
+  "license": {
+    "attributionRequired": false,
+    "id": "CC0-1.0",
+    "licenseTextPath": "sources/kenney-music-jingles-LICENSE.txt",
+    "licenseTextSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4",
+    "version": "1.0"
+  },
+  "measuredInput": {
+    "cleanClippedPlateauSamples": 0,
+    "degradedClippedPlateauSamples": 2362,
+    "degradedSnrAgainstCleanDb": 12.439617441308632
+  },
+  "provenance": {
+    "attribution": "Kenney CC0; attribution is optional and no endorsement is implied",
+    "publisher": "Kenney (Kenney Vleugels)",
+    "sourceAsset": "Preview.ogg",
+    "sourceFileSha256": "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60",
+    "sourceUrl": "https://kenney.nl/assets/music-jingles",
+    "transformationsDisclosed": true
+  },
+  "purpose": "J07 development restoration input from a publisher-declared CC0 source",
+  "recipe": {
+    "cleanConversion": "FFmpeg decode of source interval [0,8) seconds; mono PCM16 at 24000 Hz; metadata removed; exact 192000 frames",
+    "clipFraction": 0.6,
+    "decoder": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+    "degradation": "SplitMix64-seeded noise, 50/100 Hz hum, then hard clipping at 60% of the unbounded peak",
+    "hum100HzAmplitudePcm": 528.0,
+    "hum50HzAmplitudePcm": 1320.0,
+    "seed": 20261207,
+    "targetNoiseSnrDbBeforeHumAndClipping": 18.0
+  },
+  "rightsRegistration": "not represented by this local manifest",
+  "rightsStatus": "LICENSE_BASIS_VERIFIED; exact Media PROCESSING registration is per uploaded artifact version",
+  "schemaVersion": "ghatana.media.reference-pack.j07-licensed-kenney.v1",
+  "upstream": {
+    "assetName": "Preview.ogg",
+    "publisher": "Kenney (Kenney Vleugels)",
+    "selectedSourceRangeSeconds": {
+      "end": 8,
+      "start": 0
+    },
+    "upstreamFileSha256": "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60",
+    "url": "https://kenney.nl/assets/music-jingles"
+  }
+}

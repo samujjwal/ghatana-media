@@ -55,6 +55,15 @@ public final class PostgresqlMediaHeadLedger implements HeadLedger {
     }
 
     @Override
+    public Applied apply(String tenantId, String principalId, String lineageId, String requestId,
+                         String baseArtifactId, String baseVersion, String artifactId, String version,
+                         String reportArtifactId, com.ghatana.media.runtime.MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        return execute(tenantId, lineageId, log -> Planner.apply(log, tenantId, principalId, lineageId, requestId,
+                baseArtifactId, baseVersion, artifactId, version, reportArtifactId, clock.instant()), deadline);
+    }
+
+    @Override
     public Applied undo(String tenantId, String principalId, String lineageId, String requestId,
                         String expectedHeadVersionId) {
         return execute(tenantId, lineageId, log -> Planner.undo(log, tenantId, principalId, lineageId, requestId,
@@ -62,10 +71,15 @@ public final class PostgresqlMediaHeadLedger implements HeadLedger {
     }
 
     private Applied execute(String tenantId, String lineageId, Decision decision) {
+        return execute(tenantId, lineageId, decision, null);
+    }
+
+    private Applied execute(String tenantId, String lineageId, Decision decision,
+                            com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
         SQLException last = null;
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
-            try (Connection connection = state.connection()) {
+            try (Connection connection = deadline == null ? state.connection() : state.connection(deadline)) {
                 connection.setAutoCommit(false);
                 try {
                     List<Event> log = load(connection, tenantId, lineageId);
@@ -118,6 +132,20 @@ public final class PostgresqlMediaHeadLedger implements HeadLedger {
             List<Event> all = load(connection, tenantId, lineageId);
             return all.isEmpty() || !all.getFirst().principalId().equals(principalId) ? List.of() : all;
         } catch (SQLException failure) {
+            throw new IllegalStateException("head ledger read failed", failure);
+        }
+    }
+
+    @Override
+    public List<Event> events(String tenantId, String principalId, String lineageId,
+                              com.ghatana.media.runtime.MediaOperationDeadline deadline) {
+        ensureOpen();
+        deadline.requireRemainingNanos();
+        try (Connection connection = state.connection(deadline)) {
+            List<Event> all = load(connection, tenantId, lineageId);
+            return all.isEmpty() || !all.getFirst().principalId().equals(principalId) ? List.of() : all;
+        } catch (SQLException failure) {
+            deadline.requireRemainingNanos();
             throw new IllegalStateException("head ledger read failed", failure);
         }
     }

@@ -1,0 +1,12 @@
+Big Buck Bunny excerpt
+
+© copyright 2008, Blender Foundation / www.bigbuckbunny.org
+Licensed under the Creative Commons Attribution 3.0 Unported license
+(CC BY 3.0): https://creativecommons.org/licenses/by/3.0/legalcode
+
+Source frame files are from Xiph.org, Big Buck Bunny 360p PNG sequence:
+https://media.xiph.org/BBB/BBB-360-png/
+
+This fixture selects frames 02401 through 02448 inclusive and assembles them at
+24 frames per second without audio. It includes a lossless FFV1 reference and a
+single H.264 CRF 32 degraded input. The PNGs are preserved byte-for-byte.

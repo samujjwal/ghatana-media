@@ -4,6 +4,7 @@ import com.ghatana.launcher.config.RuntimeSecretReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.zaxxer.hikari.HikariConfig;
@@ -24,7 +25,10 @@ import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
@@ -301,27 +305,195 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     String key(String relative) { ensureConfigured(); return prefix + "/" + relative; }
 
     @Override public Connection connection() {
+        return connection(null);
+    }
+
+    Connection connection(MediaOperationDeadline deadline) {
         ensureConfigured();
+        Connection connection = null;
         try {
-            Connection connection = dataSource.getConnection();
-            if (connectionDecorator == null) return connection;
-            try {
-                Connection decorated = connectionDecorator.apply(connection);
-                return (Connection) Proxy.newProxyInstance(MediaAwsPostgresqlRuntimeState.class.getClassLoader(),
-                        new Class<?>[] {Connection.class, PooledConnectionHandle.class}, (proxy, method, arguments) -> {
-                            if (method.getDeclaringClass() == PooledConnectionHandle.class) return connection;
-                            try {
-                                return method.invoke(decorated, arguments);
-                            } catch (InvocationTargetException failure) {
-                                throw failure.getCause();
-                            }
-                        });
-            } catch (RuntimeException failure) {
+            connection = checkoutConnection(dataSource, deadline);
+            Connection decorated = connection;
+            if (connectionDecorator != null) decorated = connectionDecorator.apply(connection);
+            if (deadline == null) return decorated == connection ? connection : pooledHandleProxy(decorated, connection);
+            deadline.requireRemainingNanos();
+            int previousNetworkTimeout = decorated.getNetworkTimeout();
+            int networkTimeout = Math.toIntExact(Math.min(Integer.MAX_VALUE, remainingMillis(deadline)));
+            decorated.setNetworkTimeout(Runnable::run, networkTimeout);
+            return deadlineConnectionProxy(decorated, connection, previousNetworkTimeout, deadline);
+        } catch (Exception failure) {
+            if (connection != null) {
                 try { connection.close(); } catch (SQLException closeFailure) { failure.addSuppressed(closeFailure); }
-                throw failure;
+            }
+            if (failure instanceof RuntimeException runtime) throw runtime;
+            throw new IllegalStateException("Media PostgreSQL state is unavailable", failure);
+        }
+    }
+
+    /** Hikari has one pool-wide checkout timeout; refuse when it cannot fit the operation's remaining budget. */
+    static Connection checkoutConnection(HikariDataSource dataSource, MediaOperationDeadline deadline)
+            throws SQLException {
+        if (deadline == null) return dataSource.getConnection();
+        long remainingMillis = remainingMillis(deadline);
+        if (remainingMillis < dataSource.getConnectionTimeout()) {
+            throw new MediaOperationDeadline.DeadlineExceededException();
+        }
+        return dataSource.getConnection();
+    }
+
+    private static long remainingMillis(MediaOperationDeadline deadline) {
+        long remaining = deadline.requireRemainingNanos();
+        long millis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remaining);
+        if (millis <= 0) throw new MediaOperationDeadline.DeadlineExceededException();
+        return millis;
+    }
+
+    private static Connection pooledHandleProxy(Connection decorated, Connection pooled) {
+        if (decorated == pooled) return pooled;
+        return (Connection) Proxy.newProxyInstance(MediaAwsPostgresqlRuntimeState.class.getClassLoader(),
+                new Class<?>[] {Connection.class, PooledConnectionHandle.class}, (proxy, method, arguments) -> {
+                    if (method.getDeclaringClass() == PooledConnectionHandle.class) return pooled;
+                    try {
+                        return method.invoke(decorated, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
+
+    private Connection deadlineConnectionProxy(Connection target, Connection pooled, int previousNetworkTimeout,
+                                               MediaOperationDeadline deadline) {
+        DeadlineConnectionGuard guard = new DeadlineConnectionGuard(target, pooled, previousNetworkTimeout, deadline);
+        return (Connection) Proxy.newProxyInstance(MediaAwsPostgresqlRuntimeState.class.getClassLoader(),
+                new Class<?>[] {Connection.class, PooledConnectionHandle.class}, (proxy, method, arguments) -> {
+                    if (method.getDeclaringClass() == PooledConnectionHandle.class) return pooled;
+                    if (method.getName().equals("close") && method.getParameterCount() == 0) {
+                        guard.close();
+                        return null;
+                    }
+                    guard.refreshNetworkTimeout();
+                    try {
+                        Object result = method.invoke(target, arguments);
+                        if (result instanceof Statement statement) return guard.wrapStatement(statement);
+                        if (method.getName().equals("commit") || method.getName().equals("rollback")) {
+                            deadline.requireRemainingNanos();
+                        }
+                        return result;
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
+
+    private final class DeadlineConnectionGuard {
+        private final Connection target;
+        private final Connection pooled;
+        private final int previousNetworkTimeout;
+        private final MediaOperationDeadline deadline;
+        private String priorStatementTimeout;
+        private boolean sessionTimeoutChanged;
+        private boolean evict;
+
+        DeadlineConnectionGuard(Connection target, Connection pooled, int previousNetworkTimeout,
+                                MediaOperationDeadline deadline) {
+            this.target = target;
+            this.pooled = pooled;
+            this.previousNetworkTimeout = previousNetworkTimeout;
+            this.deadline = deadline;
+        }
+
+        void refreshNetworkTimeout() throws SQLException {
+            int millis = Math.toIntExact(Math.min(Integer.MAX_VALUE, remainingMillis(deadline)));
+            target.setNetworkTimeout(Runnable::run, millis);
+        }
+
+        Statement wrapStatement(Statement statement) {
+            Class<?>[] interfaces = statement instanceof PreparedStatement
+                    ? new Class<?>[] {PreparedStatement.class} : new Class<?>[] {Statement.class};
+            return (Statement) Proxy.newProxyInstance(MediaAwsPostgresqlRuntimeState.class.getClassLoader(), interfaces,
+                    (proxy, method, arguments) -> {
+                        if (!method.getName().startsWith("execute")) {
+                            try { return method.invoke(statement, arguments); }
+                            catch (InvocationTargetException failure) { throw failure.getCause(); }
+                        }
+                        boolean autoCommit = target.getAutoCommit();
+                        setStatementTimeout(autoCommit);
+                        try {
+                            refreshNetworkTimeout();
+                            Object result = method.invoke(statement, arguments);
+                            deadline.requireRemainingNanos();
+                            if (result instanceof ResultSet rows) return wrapResultSet(rows);
+                            return result;
+                        } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                        } finally {
+                            if (autoCommit) restoreSessionStatementTimeout();
+                        }
+                    });
+        }
+
+        private ResultSet wrapResultSet(ResultSet rows) {
+            return (ResultSet) Proxy.newProxyInstance(MediaAwsPostgresqlRuntimeState.class.getClassLoader(),
+                    new Class<?>[] {ResultSet.class}, (proxy, method, arguments) -> {
+                        if (method.getName().equals("next") || method.getName().equals("getBytes")
+                                || method.getName().equals("getString") || method.getName().equals("getLong")
+                                || method.getName().equals("getInt") || method.getName().equals("getTimestamp")) {
+                            refreshNetworkTimeout();
+                        }
+                        try {
+                            Object result = method.invoke(rows, arguments);
+                            if (method.getName().equals("next") || method.getName().startsWith("get")) {
+                                deadline.requireRemainingNanos();
+                            }
+                            return result;
+                        }
+                        catch (InvocationTargetException failure) { throw failure.getCause(); }
+                    });
+        }
+
+        private void setStatementTimeout(boolean autoCommit) throws SQLException {
+            long millis = remainingMillis(deadline);
+            refreshNetworkTimeout();
+            if (autoCommit && priorStatementTimeout == null) {
+                try (Statement show = target.createStatement(); ResultSet value = show.executeQuery("SHOW statement_timeout")) {
+                    if (!value.next()) throw new SQLException("PostgreSQL statement_timeout was unavailable");
+                    priorStatementTimeout = value.getString(1);
+                }
+            }
+            String scope = autoCommit ? "SET statement_timeout = '" : "SET LOCAL statement_timeout = '";
+            try (Statement set = target.createStatement()) {
+                set.execute(scope + millis + "ms'");
+            }
+            if (autoCommit) sessionTimeoutChanged = true;
+        }
+
+        private void restoreSessionStatementTimeout() {
+            if (!sessionTimeoutChanged) return;
+            try {
+                if (deadline.remainingNanos() <= 0) {
+                    evict = true;
+                    return;
+                }
+                refreshNetworkTimeout();
+                try (Statement restore = target.createStatement()) {
+                    restore.execute("SET statement_timeout = '" + priorStatementTimeout + "'");
+                }
+                sessionTimeoutChanged = false;
+            } catch (Exception restoreFailure) {
+                evict = true;
             }
         }
-        catch (Exception failure) { throw new IllegalStateException("Media PostgreSQL state is unavailable", failure); }
+
+        void close() throws SQLException {
+            restoreSessionStatementTimeout();
+            if (evict || deadline.remainingNanos() <= 0) {
+                evictConnection(pooled);
+            } else {
+                try { target.setNetworkTimeout(Runnable::run, previousNetworkTimeout); }
+                catch (SQLException restoreFailure) { evictConnection(pooled); }
+            }
+            target.close();
+        }
     }
 
     void evictConnection(Connection connection) {
@@ -396,6 +568,21 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         catch (RuntimeException failure) { return false; }
     }
 
+    boolean ready(MediaOperationDeadline deadline) {
+        if (!configured()) return false;
+        deadline.requireRemainingNanos();
+        try {
+            verifyReady(deadline);
+            deadline.requireRemainingNanos();
+            return true;
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            throw expired;
+        } catch (RuntimeException failure) {
+            deadline.requireRemainingNanos();
+            return false;
+        }
+    }
+
     /** Probe the V070 audit table without checking unrelated Media tables or S3. */
     boolean policyAuditReady() {
         if (!configured()) return false;
@@ -440,6 +627,33 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         } catch (RuntimeException failure) {
             throw new IllegalStateException("Media S3 bucket is not ready", failure);
         }
+    }
+
+    void verifyReady(MediaOperationDeadline deadline) {
+        ensureConfigured();
+        deadline.requireRemainingNanos();
+        try (Connection connection = connection(deadline)) {
+            for (String table : List.of("media_upload_sessions", "media_artifacts", "media_processing_jobs",
+                    "media_stream_sessions")) {
+                deadline.requireRemainingNanos();
+                try (PreparedStatement probe = connection.prepareStatement("SELECT tenant_id FROM " + table + " WHERE 1=0");
+                     var rows = probe.executeQuery()) {
+                    deadline.requireRemainingNanos();
+                }
+            }
+        } catch (java.sql.SQLException failure) {
+            deadline.requireRemainingNanos();
+            throw new IllegalStateException("Media PostgreSQL schema is not ready", failure);
+        }
+        deadline.requireRemainingNanos();
+        try {
+            s3.headBucket(S3PostgresqlMediaArtifactStore.withDeadlineForScanner(
+                    HeadBucketRequest.builder().bucket(bucket).build(), deadline));
+        } catch (RuntimeException failure) {
+            deadline.requireRemainingNanos();
+            throw new IllegalStateException("Media S3 bucket is not ready", failure);
+        }
+        deadline.requireRemainingNanos();
     }
 
     private void ensureConfigured() {

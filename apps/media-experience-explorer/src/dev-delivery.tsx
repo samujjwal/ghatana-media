@@ -149,14 +149,14 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
     const response = await fetch(`${origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` }, signal: attempt.signal,
+      headers: { Authorization: `Bearer ${await auth.accessTokenFor(session)}` }, signal: attempt.signal,
       credentials: "omit", redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
     if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
     if (connection !== attempt || oidcSession !== session) return;
-    auth.accessTokenFor(session);
+    await auth.accessTokenFor(session);
     status.textContent = "Connected to local DEV_ONLY host. Exports are subject to current owner, delivery and rights permissions.";
     root.render(<DeliveryPanel client={createDevDeliveryClient({
       origin, bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "", signal: attempt.signal,

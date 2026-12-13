@@ -67,7 +67,7 @@ class MediaArtifactVersionTest {
         assertThat(store.artifact("tenant-a", "artifact-a", current.version())).contains(current);
         assertThat(store.artifact("tenant-a", "artifact-a", ArtifactVersion.fromSha256("b".repeat(64))))
                 .isEmpty();
-        assertThatThrownBy(() -> store.artifact("tenant-a", "artifact-a", null))
+        assertThatThrownBy(() -> store.artifact("tenant-a", "artifact-a", (ArtifactVersion) null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("expectedVersion");
     }

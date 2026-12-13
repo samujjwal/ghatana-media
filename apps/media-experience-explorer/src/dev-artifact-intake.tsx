@@ -19,7 +19,7 @@ import {
 } from "@audio-video/ui/screens";
 import type { MediaTaskScreenProps } from "@audio-video/ui/screens";
 import { hashFileSha256 } from "./dev-artifact-hasher.js";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 
 type ArtifactUploadHostState = Parameters<NonNullable<ArtifactIntakeScreenProps["onUploadStateChange"]>>[0];
 
@@ -55,7 +55,6 @@ const baseScreenProps: Omit<MediaTaskScreenProps, "children"> = {
   context: { locale: "en" },
 };
 let oidcSession: OidcSession | null = null;
-let sessionExpiryTimer: number | null = null;
 let sessionGeneration = 0;
 let contextRead: AbortController | null = null;
 let boundIdentity: { readonly tenantId: string; readonly principalId: string } | null = null;
@@ -66,14 +65,12 @@ let verifiedUploadPolicy: DevArtifactUploadPolicy | null = null;
 let uploadHostState: ArtifactUploadHostState = "idle";
 byId<HTMLSpanElement>("host-origin").textContent = origin;
 
-const MAX_TIMEOUT_MS = 2_147_483_647;
 const clearExpiryTimer = (): void => {
   sessionGeneration += 1;
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = null;
 };
 const clearConnection = (message: string, clearBoundIdentity = false, error = false): void => {
   clearExpiryTimer();
+  sessionRenewal?.clear();
   contextRead?.abort();
   contextRead = null;
   oidcSession = null;
@@ -93,22 +90,15 @@ const clearConnection = (message: string, clearBoundIdentity = false, error = fa
   renderScreens();
   announce(message, error);
 };
-const accessTokenFor = (session: OidcSession, generation: number): string => {
+const accessTokenFor = async (session: OidcSession, generation: number): Promise<string> => {
+  if (sessionGeneration !== generation || oidcSession !== session) throw new Error("The signed-in identity is no longer active.");
+  await sessionRenewal?.refreshIfNeeded(session);
   if (sessionGeneration !== generation || oidcSession !== session) throw new Error("The signed-in identity is no longer active.");
   if (isOidcSessionExpired(session)) {
     clearConnection("Signed-in access token expired. Sign in again.", false, true);
     throw new Error("The signed-in access token expired.");
   }
   return session.accessToken;
-};
-const scheduleSessionExpiry = (session: OidcSession, generation: number): void => {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = window.setTimeout(() => {
-    sessionExpiryTimer = null;
-    if (sessionGeneration !== generation || oidcSession !== session) return;
-    if (isOidcSessionExpired(session)) clearConnection("Signed-in access token expired. Sign in again.", false, true);
-    else scheduleSessionExpiry(session, generation);
-  }, Math.min(Math.max(0, session.expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
 };
 const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
   clearConnection("Validating signed-in DEV_ONLY identity…");
@@ -118,13 +108,15 @@ const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
     return;
   }
   oidcSession = nextSession;
-  scheduleSessionExpiry(nextSession, generation);
+  sessionRenewal?.activate(nextSession, () => {
+    if (sessionGeneration === generation && oidcSession === nextSession) clearConnection("Signed-in access token expired. Sign in again.", false, true);
+  });
   oidcButton.disabled = true;
   forgetButton.disabled = !mayDisconnect();
   const controller = new AbortController();
   contextRead = controller;
   try {
-    const accessToken = accessTokenFor(nextSession, generation);
+    const accessToken = await accessTokenFor(nextSession, generation);
     const response = await fetch(`${origin}/dev/v1/context`, {
       headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store", signal: controller.signal,
     });
@@ -139,13 +131,13 @@ const connectWithSession = async (nextSession: OidcSession): Promise<void> => {
     if (boundIdentity && (boundIdentity.tenantId !== context.tenantId || boundIdentity.principalId !== context.principalId)) {
       throw new Error("This page has an unresolved upload identity. Sign in as the same DEV_ONLY tenant and principal to continue.");
     }
-    accessTokenFor(nextSession, generation);
+    await accessTokenFor(nextSession, generation);
     hostClient = new MediaDevProjectTimelineClient({ baseUrl: origin, bearerToken: () => accessTokenFor(nextSession, generation) });
     verifiedUploadPolicy = context.capabilities.artifactUpload
       ? await hostClient.getArtifactUploadPolicy().catch(() => null)
       : null;
     if (controller.signal.aborted || generation !== sessionGeneration) return;
-    accessTokenFor(nextSession, generation);
+    await accessTokenFor(nextSession, generation);
     verifiedContext = context;
     operationClient = createMediaOperationClient({
       baseUrl: origin,
@@ -173,6 +165,7 @@ const oidcConfig = (() => {
     return null;
   }
 })();
+const sessionRenewal = oidcConfig ? new OidcSessionRenewal(oidcConfig, browserDeps()) : null;
 if (oidcConfig) {
   oidcButton.hidden = false;
   oidcHelp.hidden = false;
@@ -215,7 +208,6 @@ forgetButton.addEventListener("click", () => {
 for (const id of ["classification", "retention"]) byId<HTMLSelectElement>(id).addEventListener("change", renderScreens);
 
 window.addEventListener("beforeunload", (event) => {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
   if (mayDisconnect()) return;
   event.preventDefault();
   event.returnValue = "";

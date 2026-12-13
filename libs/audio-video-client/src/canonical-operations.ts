@@ -2630,7 +2630,7 @@ export class MediaCanonicalClient {
 
     return this.projectListTransport.request(
       "GET",
-      `/api/v1/projects?${query.toString()}`,
+      `${canonicalMediaHttpRoutes.listProjects}?${query.toString()}`,
       undefined,
       {
         parse: (input) => parseCanonicalProjectListResult(input, {

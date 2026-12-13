@@ -5,13 +5,28 @@ import com.ghatana.media.production.delivery.InMemoryDeliveryOperationStore;
 import com.ghatana.media.production.delivery.MediaDeliveryEngine;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseRegistration;
+import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
+import com.ghatana.media.launcher.oidc.OidcConfig;
+import com.ghatana.media.launcher.oidc.OidcJwksCache;
+import com.ghatana.media.launcher.oidc.OidcTestSupport;
+import com.ghatana.media.launcher.oidc.OidcTestSupport.FakeIdp;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jwt.JWTClaimsSet;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -32,6 +47,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Date;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -64,8 +80,15 @@ class MediaDevDeliveryHttpTest {
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final String ISSUER = "urn:ghatana:media:dev-only";
     private static final String AUDIENCE = "ghatana-media-dev";
+    private static final String OIDC_ISSUER = OidcTestSupport.ISSUER;
+    private static final String OIDC_AUDIENCE = OidcTestSupport.AUDIENCE;
     private static final java.time.Clock CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC);
+    private static final RSAKey OIDC_SIGNING_KEY = OidcTestSupport.rsa("delivery-rights-test-rsa");
+    private static final OidcConfig OIDC_CONFIG = OidcConfig.of(OIDC_ISSUER, OIDC_AUDIENCE, null);
+    private static final OidcAccessTokenVerifier OIDC_VERIFIER = new OidcAccessTokenVerifier(OIDC_CONFIG,
+            new OidcJwksCache(OIDC_CONFIG,
+                    new FakeIdp(OidcTestSupport.jwks(OIDC_SIGNING_KEY.toPublicJWK())), CLOCK), CLOCK);
     private static final Set<String> EXPORT_PERMISSIONS = Set.of(
             "media:delivery:dev:export", "media:delivery:dev:read", "media:artifact:read", "media:artifact:create");
     private static final Set<PosixFilePermission> PRIVATE_FILE_PERMISSIONS = Set.of(
@@ -503,16 +526,20 @@ class MediaDevDeliveryHttpTest {
             assertThat(none.body()).contains("EXPORT_RIGHTS_NOT_ADMITTED").contains("NO_ATTESTATION");
             assertThat(fixture.destinationCalls.get()).isZero();
 
-            // The principal comes from the token, never the body.
+            // A DEV_ONLY identity cannot make a human rights declaration, even when it
+            // supplies a body field that tries to name another attester.
             HttpResponse<String> spoofed = fixture.send("POST", "/dev/v1/rights/attestations",
                     attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]").replace("{", "{\"attestingPrincipalId\":\"someone-else\","),
                     PRINCIPAL, RIGHTS_PERMISSIONS);
-            assertThat(spoofed.statusCode()).as(spoofed.body()).isEqualTo(400);
-            HttpResponse<String> created = fixture.send("POST", "/dev/v1/rights/attestations",
-                    attestBody(artifact, "[\"PROCESSING\",\"EXTERNAL_DELIVERY\"]"), PRINCIPAL, RIGHTS_PERMISSIONS);
-            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
-            Map<String, Object> attestation = read(created.body());
-            String id = (String) attestation.get("attestationId");
+            assertThat(spoofed.statusCode()).as(spoofed.body()).isEqualTo(403);
+            assertThat(spoofed.body()).contains("HUMAN_ATTESTER_REQUIRED");
+            var created = fixture.rights.attest(TENANT, PRINCIPAL, new MediaDevRightsRuntime.Statement(
+                    artifact.artifactId(), artifact.versionId(), StatementKind.MEDIA_RIGHTS,
+                    Set.of(Scope.PROCESSING, Scope.EXTERNAL_DELIVERY),
+                    "TEST statement for a synthetic fixture", null, null, null));
+            String id = created.attestation().attestationId();
+            Map<String, Object> attestation = read(fixture.send("GET", "/dev/v1/rights/attestations/" + id,
+                    null, PRINCIPAL, RIGHTS_PERMISSIONS).body());
             assertThat(attestation).containsEntry("attestingPrincipalId", PRINCIPAL)
                     .containsEntry("status", "PENDING_CONFIRMATION").containsEntry("establishesApproval", false)
                     .containsEntry("artifactVersionId", artifact.versionId())
@@ -590,37 +617,114 @@ class MediaDevDeliveryHttpTest {
     }
 
     @Test
-    void attestationRequiresTheExactVersionTheCallerOwnsAndAValidShape() throws Exception {
+    void humanAttestationsRequireVerifiedExplorerClientAndRejectOtherClients() throws Exception {
         Fixture fixture = new Fixture(null);
         fixture.autoGrantDelivery = false;
         try {
-            MediaArtifact artifact = fixture.upload("shape.bin", bytes(1_000, 23), "shape");
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]"),
-                    OTHER, RIGHTS_PERMISSIONS).statusCode()).isEqualTo(404);
-            String wrongVersion = MediaArtifact.issueVersionId();
-            assertThat(wrongVersion).isNotEqualTo(artifact.versionId());
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations",
-                    attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]").replace(artifact.versionId(), wrongVersion),
-                    PRINCIPAL, RIGHTS_PERMISSIONS).statusCode()).isEqualTo(404);
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[]"), PRINCIPAL,
-                    RIGHTS_PERMISSIONS).statusCode()).isEqualTo(400);
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[\"NOPE\"]"), PRINCIPAL,
-                    RIGHTS_PERMISSIONS).statusCode()).isEqualTo(400);
-            // Without artifact read the uploader cannot attest.
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[\"PROCESSING\"]"), PRINCIPAL,
-                    Set.of("media:project:dev:write")).statusCode()).isEqualTo(403);
-            // The requested confirmer restricts who may read and confirm.
-            String body = attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]").replace("\"basis\"",
-                    "\"requestedConfirmerPrincipalId\":\"" + CONFIRMER + "\",\"basis\"");
-            HttpResponse<String> created = fixture.send("POST", "/dev/v1/rights/attestations", body, PRINCIPAL, RIGHTS_PERMISSIONS);
+            String subject = "human-browser-user";
+            String oidcPrincipal = MediaVerifiedIdentityContracts.oidcPrincipalId(OIDC_ISSUER, subject);
+            MediaArtifact artifact = fixture.uploadOwnedBy(oidcPrincipal, "human-rights.bin", bytes(1_000, 23), "human-rights");
+            String path = "/dev/v1/rights/attestations";
+            String body = attestBody(artifact, "[\"PROCESSING\"]");
+
+            HttpResponse<String> ingesterClient = fixture.sendOidc("POST", path, body, "licensed-source-ingester-sub",
+                    RIGHTS_PERMISSIONS, "media-licensed-source-ingester");
+            assertThat(ingesterClient.statusCode()).as(ingesterClient.body()).isEqualTo(403);
+            assertThat(ingesterClient.body()).contains("HUMAN_ATTESTER_REQUIRED");
+            assertThat(fixture.rights.listForVersion(TENANT, oidcPrincipal, artifact.artifactId(), artifact.versionId())
+                    .attestations()).isEmpty();
+
+            HttpResponse<String> otherClient = fixture.sendOidc("POST", path, body, subject,
+                    RIGHTS_PERMISSIONS, "another-public-client", "ghatana-media-explorer");
+            assertThat(otherClient.statusCode()).as(otherClient.body()).isEqualTo(403);
+            assertThat(otherClient.body()).contains("HUMAN_ATTESTER_REQUIRED");
+            assertThat(fixture.rights.listForVersion(TENANT, oidcPrincipal, artifact.artifactId(), artifact.versionId())
+                    .attestations()).isEmpty();
+
+            HttpResponse<String> created = fixture.sendOidc("POST", path, body, subject,
+                    RIGHTS_PERMISSIONS, "ghatana-media-explorer");
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
-            String id = (String) read(created.body()).get("attestationId");
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations/" + id + "/confirm", "{}", "test-principal-third",
-                    RIGHTS_PERMISSIONS).statusCode()).isEqualTo(403);
-            assertThat(fixture.send("GET", "/dev/v1/rights/attestations/" + id, null, "test-principal-third",
-                    RIGHTS_PERMISSIONS).statusCode()).isEqualTo(404);
-            assertThat(fixture.send("POST", "/dev/v1/rights/attestations/" + id + "/confirm", "{}", CONFIRMER,
-                    RIGHTS_PERMISSIONS).statusCode()).isEqualTo(200);
+            assertThat(read(created.body())).containsEntry("attestingPrincipalId", oidcPrincipal)
+                    .containsEntry("artifactVersionId", artifact.versionId());
+        } finally {
+            fixture.close();
+        }
+    }
+
+    @Test
+    void licenseRegistrarRevokesOnlyItsOwnVerifiedLicenseRecords() throws Exception {
+        Fixture fixture = new Fixture(null);
+        try {
+            String registrarSubject = "license-registrar-workload";
+            VerifiedIdentity registrar = new VerifiedIdentity(ISSUER, registrarSubject, TENANT, CLOCK.instant(),
+                    AssuranceSource.OIDC_VERIFIED);
+            MediaDevRightsRuntime rights = new MediaDevRightsRuntime(fixture.runtime, fixture.rightsStore, CLOCK,
+                    MediaDevVerifiedLicenseCatalog.load(Map.of()), registrarSubject);
+
+            MediaArtifact humanArtifact = fixture.upload("human-rights.bin", bytes(200, 71), "human-rights");
+            var human = fixture.rights.attest(TENANT, PRINCIPAL, new MediaDevRightsRuntime.Statement(
+                    humanArtifact.artifactId(), humanArtifact.versionId(), StatementKind.MEDIA_RIGHTS,
+                    Set.of(Scope.PROCESSING), "TEST human declaration", null, null, null));
+            var humanId = human.attestation().attestationId();
+            assertThatThrownBy(() -> rights.revokeLicense(registrar, humanId, "TEST: not a license"))
+                    .isInstanceOfSatisfying(MediaDevRightsRuntime.LicenseRegistrationException.class,
+                            failure -> assertThat(failure.code()).isEqualTo(
+                                    MediaDevRightsRuntime.LicenseRegistrationCode.LICENSE_RECORD_NOT_FOUND));
+
+            VerifiedIdentity otherRegistrar = new VerifiedIdentity(ISSUER, "other-license-registrar", TENANT,
+                    CLOCK.instant(), AssuranceSource.OIDC_VERIFIED);
+            assertThatThrownBy(() -> rights.revokeLicense(otherRegistrar, humanId, "TEST: wrong workload"))
+                    .isInstanceOfSatisfying(MediaDevRightsRuntime.LicenseRegistrationException.class,
+                            failure -> assertThat(failure.code()).isEqualTo(
+                                    MediaDevRightsRuntime.LicenseRegistrationCode.UNAUTHORIZED_REGISTRAR));
+
+            String artifactId = "catalog-artifact";
+            String versionId = MediaArtifact.issueVersionId();
+            String digest = "7".repeat(64);
+            VerifiedLicenseProvenance provenance = new VerifiedLicenseProvenance("fixture-licensed-asset", "v1",
+                    "artifact-owner-from-store", "workspace-from-store", "Public Source Owner", "Public Publisher",
+                    "CC-BY-3.0", "3.0", "https://example.test/asset", "a".repeat(64),
+                    Set.of("b".repeat(64)), "c".repeat(64), digest, "evidence:fixture/license-and-modifications",
+                    "d".repeat(64), "Attribution: Public Publisher", Set.of("audio.restore"));
+            VerifiedLicenseRegistration registration = new VerifiedLicenseRegistration(artifactId, versionId, digest,
+                    CLOCK.instant().plusSeconds(600), provenance);
+            var registered = new MediaRightsConsentAuthority(fixture.rightsStore, CLOCK)
+                    .registerVerifiedLicense(registrar.toAuthenticatedPrincipal(), registration);
+            String id = registered.record().attestation().attestationId();
+            var revoked = rights.revokeLicense(registrar, id, "TEST: public license registration withdrawn");
+            assertThat(revoked.revocation().revokedByPrincipalId()).isEqualTo(registrar.principalId());
+            assertThat(new MediaRightsConsentAuthority(fixture.rightsStore, CLOCK).resolve(
+                    new com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest(
+                            TENANT, artifactId, versionId, digest, Scope.PROCESSING, "audio.restore")).verdict())
+                    .isEqualTo(Verdict.REVOKED);
+        } finally {
+            fixture.close();
+        }
+    }
+
+    @Test
+    void verifiedLicenseReadbackIsVisibleOnlyToExactArtifactOwnerOrRegistrar() throws Exception {
+        Fixture fixture = new Fixture(null);
+        try {
+            String registrarSubject = "license-registrar-readback-workload";
+            VerifiedIdentity registrar = new VerifiedIdentity(ISSUER, registrarSubject, TENANT, CLOCK.instant(),
+                    AssuranceSource.OIDC_VERIFIED);
+            MediaDevRightsRuntime rights = new MediaDevRightsRuntime(fixture.runtime, fixture.rightsStore, CLOCK,
+                    MediaDevVerifiedLicenseCatalog.load(Map.of()), registrarSubject);
+            MediaArtifact artifact = fixture.upload("licensed-owner-only.bin", bytes(320, 18), "licensed-owner-only");
+            VerifiedLicenseProvenance provenance = new VerifiedLicenseProvenance("fixture-private-readback", "v1",
+                    artifact.principalId(), "workspace-from-exact-artifact", "Fixture Source Owner", "Fixture Publisher",
+                    "CC0-1.0", "1.0", "https://example.test/asset", "a".repeat(64), Set.of("b".repeat(64)),
+                    "c".repeat(64), artifact.sha256(), "evidence:fixture/license", "d".repeat(64), "",
+                    Set.of("audio.restore"));
+            var registered = new MediaRightsConsentAuthority(fixture.rightsStore, CLOCK).registerVerifiedLicense(
+                    registrar.toAuthenticatedPrincipal(), new VerifiedLicenseRegistration(artifact.artifactId(),
+                            artifact.versionId(), artifact.sha256(), CLOCK.instant().plusSeconds(600), provenance));
+            String attestationId = registered.record().attestation().attestationId();
+
+            assertThat(rights.find(TENANT, artifact.principalId(), attestationId)).isPresent();
+            assertThat(rights.find(TENANT, registrar.principalId(), attestationId)).isPresent();
+            assertThat(rights.find(TENANT, "same-tenant-unrelated-principal", attestationId)).isEmpty();
         } finally {
             fixture.close();
         }
@@ -779,8 +883,11 @@ class MediaDevDeliveryHttpTest {
         private void start() throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null).withDevDelivery(delivery).withDevRights(rights);
-            server.createContext("/", new MediaSecurityFilter(handler, "dev",
-                    Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
+            server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of(
+                    "MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET,
+                    OidcConfig.ISSUER, OIDC_ISSUER, OidcConfig.AUDIENCE, OIDC_AUDIENCE,
+                    OidcConfig.TENANT_CLAIM, "tenant_id", OidcConfig.PERMISSION_CLAIMS, "realm_access.roles"),
+                    CLOCK, OIDC_VERIFIER));
             server.start();
         }
 
@@ -791,16 +898,20 @@ class MediaDevDeliveryHttpTest {
         }
 
         MediaArtifact upload(String name, byte[] content, String key) throws Exception {
+            return uploadOwnedBy(PRINCIPAL, name, content, key);
+        }
+
+        MediaArtifact uploadOwnedBy(String principal, String name, byte[] content, String key) throws Exception {
             String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
-            var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, "application/octet-stream",
+            var session = runtime.beginUpload(new UploadRequest(TENANT, principal, name, "application/octet-stream",
                     content.length, digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key);
             int chunk = runtime.config().maximumChunkBytes();
             for (int offset = 0, index = 0; offset < content.length; offset += chunk, index++) {
-                runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
+                runtime.appendChunk(TENANT, principal, session.uploadId(), index,
                         Arrays.copyOfRange(content, offset, Math.min(content.length, offset + chunk)));
             }
-            MediaArtifact artifact = runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
-            if (autoGrantDelivery) grantDelivery(artifact);
+            MediaArtifact artifact = runtime.completeUpload(TENANT, principal, session.uploadId());
+            if (autoGrantDelivery && PRINCIPAL.equals(principal)) grantDelivery(artifact);
             return artifact;
         }
 
@@ -838,6 +949,39 @@ class MediaDevDeliveryHttpTest {
                             URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))
                     .header("Authorization", "Bearer " + token(principal, permissions))
                     .header("X-Tenant-Id", TENANT);
+            if (body != null) request.header("Content-Type", "application/json");
+            request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+            return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        }
+
+        HttpResponse<String> sendOidc(String method, String path, String body, String subject,
+                                      Set<String> permissions, String authorizedParty) throws Exception {
+            return sendOidc(method, path, body, subject, permissions, authorizedParty, null);
+        }
+
+        HttpResponse<String> sendOidc(String method, String path, String body, String subject,
+                                      Set<String> permissions, String authorizedParty,
+                                      String forgedAuthorizedPartyHeader) throws Exception {
+            JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                    .issuer(OIDC_ISSUER)
+                    .audience(OIDC_AUDIENCE)
+                    .subject(subject)
+                    .issueTime(Date.from(CLOCK.instant()))
+                    .expirationTime(Date.from(CLOCK.instant().plusSeconds(300)))
+                    .claim("typ", "Bearer")
+                    .claim("tenant_id", TENANT)
+                    .claim("azp", authorizedParty)
+                    .claim("realm_access", Map.of("roles", permissions.stream().sorted().toList()))
+                    .build();
+            String bearer = OidcTestSupport.signRs256(OIDC_SIGNING_KEY, claims);
+            HttpRequest.Builder request = HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))
+                    .header("Authorization", "Bearer " + bearer)
+                    .header("X-Tenant-Id", TENANT);
+            if (forgedAuthorizedPartyHeader != null) {
+                request.header("X-Authorized-Party", forgedAuthorizedPartyHeader);
+            }
             if (body != null) request.header("Content-Type", "application/json");
             request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));

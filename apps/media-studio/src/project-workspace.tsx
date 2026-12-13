@@ -12,6 +12,7 @@ const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolve
 export interface MediaStudioProjectWorkspaceProps {
   readonly client: DevProjectTimelineWorkspacePort;
   readonly accessToken: string | null;
+  readonly getAccessToken?: () => string | null | Promise<string | null>;
   readonly tenantId: string | null;
   readonly principalId: string | null;
   readonly projectReadbackBinding: MediaStudioProjectReadbackBinding;
@@ -33,11 +34,12 @@ export interface MediaStudioProjectReadbackBinding {
 }
 
 /** Composes the authenticated host's exact project readback with the existing DEV_ONLY timeline editor. */
-export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
+export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToken, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [accessDenied, setAccessDenied] = React.useState(false);
   const refreshGeneration = React.useRef(0);
+  const accessTokenProvider = React.useMemo(() => getAccessToken ?? (() => accessToken), [getAccessToken, accessToken]);
   React.useEffect(() => {
     refreshGeneration.current += 1;
     setRefreshing(false);
@@ -49,8 +51,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, tenantId, pri
   }, [client, accessToken, tenantId, principalId, project.projectId, project.tenantId,
     project.workspaceId, project.ownerPrincipalId]);
   const outputs = React.useMemo(
-    () => createMediaStudioDevProjectOutputsPort(accessToken, tenantId, principalId, fetch),
-    [accessToken, tenantId, principalId],
+    () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch),
+    [accessTokenProvider, tenantId, principalId],
   );
   const hasCurrentProjectReadback = projectReadbackBinding.client === client
     && projectReadbackBinding.accessToken === accessToken

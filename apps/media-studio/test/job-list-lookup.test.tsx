@@ -46,6 +46,26 @@ describe("Media Studio authenticated job-list read", () => {
     expect(await screen.findByText(/Caller-scoped job snapshot observed at/)).toBeTruthy();
   });
 
+  it("uses a refreshed bearer through the same client object for the next read", async () => {
+    let activeToken = "access-before-refresh";
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({
+      jobs: [], observedAt: "2026-12-10T10:00:01Z", readVersion: "snapshot-renewal-test",
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const client = createVerifiedStudioCanonicalClient("https://media.test", () => activeToken, {
+      tenantId: "tenant-a", principalId: "principal-a",
+    }, fetchImpl);
+    render(<JobListLookup readClient={client} onInspectJob={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    activeToken = "access-after-refresh";
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+    expect(fetchImpl.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")))
+      .toEqual(["Bearer access-before-refresh", "Bearer access-after-refresh"]);
+  });
+
   it("reads one bounded tenant/principal snapshot and preserves raw runtime statuses", async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({
       jobs: [{ jobId: "job-7", requestId: "request-7", tenantId: "tenant-a", principalId: "principal-a",

@@ -89,19 +89,18 @@ test("the page is DEV_ONLY, accessible, PKCE-authenticated, same-origin and send
   assert.match(source, /completeLogin\(oidcConfig, search, browserDeps\(\)\)[\s\S]*?\.then\(connectWithSession\)/u);
   assert.match(source, /window\.history\.replaceState\(null, "", window\.location\.pathname\)/u,
     "the one-use authorization code is removed from the address bar");
-  assert.match(source, /token = session\.accessToken/u);
-  assert.match(source, /tokenExpiresAtMs = session\.expiresAtMs[\s\S]*?scheduleTokenExpiry\(session\.expiresAtMs\)/u,
-    "the full OIDC session expiry is retained and scheduled");
-  assert.match(source, /function requireFreshAccessToken[\s\S]*?isOidcSessionExpired[\s\S]*?expireSession/u);
-  assert.match(source, /requireFreshAccessToken\(signal\);\s*response = await fetch/u,
-    "the expiry boundary is checked immediately before every host request");
+  assert.doesNotMatch(source, /(?:let|const)\s+token\s*=\s*session\.accessToken/u,
+    "the access token is not copied into another long-lived page variable");
+  assert.match(source, /async function requireFreshAccessToken\(signal: AbortSignal\): Promise<string>[\s\S]*?sessionRenewal\?\.refreshIfNeeded\(activeSession\)[\s\S]*?isOidcSessionExpired\(activeSession\)/u);
+  assert.match(source, /const accessToken = await requireFreshAccessToken\(signal\);\s*const response = await fetch/u,
+    "the session renewal and expiry boundary are checked immediately before every host request");
   assert.equal((source.match(/requireFreshAccessToken\(signal\);/gu) ?? []).length, 2,
     "both context validation and subsequent host calls guard bearer expiry");
   assert.match(source, /function expireSession[\s\S]*?forget\(\)[\s\S]*?access token expired/u);
-  assert.match(source, /function forget\(\): void \{\s*clearTokenExpiry\(\)/u);
-  assert.match(source, /beforeunload", \(\) => \{ clearTokenExpiry\(\)/u);
-  assert.match(source, /async function connectWithSession[\s\S]*?clearTokenExpiry\(\)/u,
-    "a replacement sign-in clears the prior expiry timer");
+  assert.match(source, /function forget\(\): void \{\s*sessionRenewal\?\.clear\(\)/u);
+  assert.match(source, /beforeunload", \(\) => \{ sessionRenewal\?\.clear\(\)/u);
+  assert.match(source, /async function connectWithSession[\s\S]*?sessionRenewal\?\.activate\(session/u,
+    "a replacement sign-in installs its managed renewal lifecycle");
   assert.match(source, /Connected as \$\{context\.principalId\}\. Scope: DEV_ONLY\./u,
     "the page reports the host-resolved authenticated actor");
   assert.match(source, /principalId: context\.principalId/u,

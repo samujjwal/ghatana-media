@@ -1759,14 +1759,23 @@ class MediaDevProjectTimelineRestartIT {
     static String issueOidcToken(
             RSAKey key, String issuer, String tenant, String subject, List<String> permissions,
             long validitySeconds) throws Exception {
+        return issueOidcToken(key, issuer, tenant, subject, permissions, validitySeconds, null);
+    }
+
+    static String issueOidcToken(
+            RSAKey key, String issuer, String tenant, String subject, List<String> permissions,
+            long validitySeconds, String authorizedParty) throws Exception {
         if (validitySeconds <= 0) throw new IllegalArgumentException("OIDC test-token lifetime must be positive");
         Instant now = Instant.now();
-        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
+        JWTClaimsSet.Builder claimsBuilder = new JWTClaimsSet.Builder()
+                .issuer(issuer).audience("ghatana-media").subject(subject)
                 .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(validitySeconds)))
                 .notBeforeTime(java.util.Date.from(now.minusSeconds(1)))
                 .claim("typ", "Bearer").claim("tenant_id", tenant).claim("tenantId", tenant)
                 .claim("media_tenant", List.of(tenant)).claim("purpose", "workspace-membership")
-                .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions).build();
+                .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions);
+        if (authorizedParty != null && !authorizedParty.isBlank()) claimsBuilder.claim("azp", authorizedParty);
+        JWTClaimsSet claims = claimsBuilder.build();
         SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
                 .type(JOSEObjectType.JWT).keyID(key.getKeyID()).build(), claims);
         signed.sign(new RSASSASigner(key));

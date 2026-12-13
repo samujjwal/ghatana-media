@@ -118,6 +118,13 @@ public final class MediaHeadLedgerContracts {
                       String baseArtifactVersionId, String appliedArtifactId, String appliedArtifactVersionId,
                       String reportArtifactId);
 
+        /** Optimizer-only bounded head mutation; implementations without deadline support fail closed. */
+        default Applied apply(String tenantId, String principalId, String lineageId, String requestId,
+                String baseArtifactId, String baseArtifactVersionId, String appliedArtifactId,
+                String appliedArtifactVersionId, String reportArtifactId, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound head apply is not supported");
+        }
+
         /**
          * Restores the previous head. {@code expectedHeadVersionId} must be the current head
          * ({@link HeadMovedException}); {@link NothingToUndoException} when the head is the base. Idempotent by
@@ -128,6 +135,12 @@ public final class MediaHeadLedgerContracts {
 
         /** The full log, ascending; empty when the lineage does not exist or belongs to another principal. */
         List<Event> events(String tenantId, String principalId, String lineageId);
+
+        /** Optimizer-only bounded read; ledgers without per-call deadline support fail closed. */
+        default List<Event> events(String tenantId, String principalId, String lineageId,
+                                   MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound head read is not supported");
+        }
 
         @Override void close();
     }

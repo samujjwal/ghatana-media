@@ -122,7 +122,10 @@ export class OfflineDraftKeyCustody {
     if (record.keyId !== keyId || record.tenantId !== scope.tenantId || record.principalId !== scope.principalId
       || record.projectId !== scope.projectId) throw new OfflineDraftKeyCustodyError("KEY_SCOPE_MISMATCH");
     const key = record.key;
-    if (!key || key.algorithm?.name !== "AES-GCM" || key.extractable || key.type !== "secret") {
+    const algorithm = key?.algorithm as (KeyAlgorithm & { readonly length?: number }) | undefined;
+    const usages = key?.usages;
+    if (!key || algorithm?.name !== "AES-GCM" || algorithm.length !== 256 || key.extractable || key.type !== "secret"
+      || usages?.length !== 2 || !usages.includes("encrypt") || !usages.includes("decrypt")) {
       throw new OfflineDraftKeyCustodyError("KEY_INVALID");
     }
     return key;

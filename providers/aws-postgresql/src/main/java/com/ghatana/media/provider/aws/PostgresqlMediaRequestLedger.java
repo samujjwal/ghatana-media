@@ -61,14 +61,20 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
     @Override public boolean ready() { return !closed.get() && state.ready(); }
 
     @Override public Claim claim(Key key, String fingerprint, String owner, Duration lease) {
+        return claim(key, fingerprint, owner, lease, null);
+    }
+
+    @Override public Claim claim(Key key, String fingerprint, String owner, Duration lease,
+                                 com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
+        if (deadline != null) deadline.requireRemainingNanos();
         MediaRequestLedgerContracts.requireFingerprint(fingerprint);
         Objects.requireNonNull(owner, "owner");
         if (lease == null || lease.isZero() || lease.isNegative()) throw new IllegalArgumentException("lease must be positive");
         Instant now = clock.instant();
         Timestamp nowTs = Timestamp.from(now);
         Timestamp expiry = Timestamp.from(now.plus(lease));
-        try (Connection connection = state.connection()) {
+        try (Connection connection = deadline == null ? state.connection() : state.connection(deadline)) {
             connection.setAutoCommit(false);
             try {
                 try (PreparedStatement insert = connection.prepareStatement("INSERT INTO media_dev_request_ledger ("
@@ -96,7 +102,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
                     // A terminal row was pruned between the insert conflict and this lock: the key is free again,
                     // so it is claimed afresh as a new request.
                     rollbackQuietly(connection);
-                    return claim(key, fingerprint, owner, lease);
+                    return claim(key, fingerprint, owner, lease, deadline);
                 }
                 Claim decided;
                 boolean takeover = false;
@@ -144,19 +150,26 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
                 throw failure;
             }
         } catch (SQLException failure) {
+            requireLiveDeadline(deadline);
             throw persistence("claim", failure);
         }
     }
 
     @Override public Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
                                    String newOwner, Duration lease) {
+        return reclaim(key, fingerprint, expectedOwner, expectedFence, newOwner, lease, null);
+    }
+
+    @Override public Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
+            String newOwner, Duration lease, com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
+        if (deadline != null) deadline.requireRemainingNanos();
         MediaRequestLedgerContracts.requireFingerprint(fingerprint);
         Objects.requireNonNull(expectedOwner, "expectedOwner");
         Objects.requireNonNull(newOwner, "newOwner");
         if (lease == null || lease.isZero() || lease.isNegative()) throw new IllegalArgumentException("lease must be positive");
         Instant now = clock.instant();
-        try (Connection connection = state.connection();
+        try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement update = connection.prepareStatement("""
                      UPDATE media_dev_request_ledger SET lease_owner=?, lease_token=lease_token+1, lease_expires_at=?,
                             attempts=attempts+1, outputs_json='[]', updated_at=?, completed_at=NULL""" + WHERE_KEY
@@ -176,13 +189,20 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
                 if (row.next()) return new Acquired(row.getLong("lease_token"), row.getInt("attempts"), true);
             }
         } catch (SQLException failure) {
+            requireLiveDeadline(deadline);
             throw persistence("reclaim", failure);
         }
-        return claim(key, fingerprint, newOwner, lease);
+        return claim(key, fingerprint, newOwner, lease, deadline);
     }
 
     @Override public boolean complete(Key key, long fence, List<OutputRef> outputs) {
+        return complete(key, fence, outputs, null);
+    }
+
+    @Override public boolean complete(Key key, long fence, List<OutputRef> outputs,
+                                      com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
+        if (deadline != null) deadline.requireRemainingNanos();
         if (outputs == null || outputs.isEmpty()) throw new IllegalArgumentException("a completed request needs an output");
         List<Map<String, String>> encoded = new ArrayList<>();
         for (OutputRef output : outputs) {
@@ -193,7 +213,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
             encoded.add(item);
         }
         Timestamp now = Timestamp.from(clock.instant());
-        try (Connection connection = state.connection();
+        try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement update = connection.prepareStatement("""
                      UPDATE media_dev_request_ledger SET state='COMPLETED', outputs_json=?, updated_at=?, completed_at=?,
                             last_failure_code=''""" + WHERE_KEY + " AND state='IN_PROGRESS' AND lease_token=?")) {
@@ -207,14 +227,21 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
             update.setLong(8, fence);
             return update.executeUpdate() == 1;
         } catch (SQLException failure) {
+            requireLiveDeadline(deadline);
             throw persistence("complete", failure);
         }
     }
 
     @Override public boolean release(Key key, long fence, String failureCode) {
+        return release(key, fence, failureCode, null);
+    }
+
+    @Override public boolean release(Key key, long fence, String failureCode,
+                                     com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
+        if (deadline != null) deadline.requireRemainingNanos();
         String code = failureCode == null ? "" : failureCode.length() > 128 ? failureCode.substring(0, 128) : failureCode;
-        try (Connection connection = state.connection();
+        try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement update = connection.prepareStatement("""
                      UPDATE media_dev_request_ledger SET state='RELEASED', last_failure_code=?, updated_at=?""" + WHERE_KEY
                      + " AND state='IN_PROGRESS' AND lease_token=?")) {
@@ -227,8 +254,13 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
             update.setLong(7, fence);
             return update.executeUpdate() == 1;
         } catch (SQLException failure) {
+            requireLiveDeadline(deadline);
             throw persistence("release", failure);
         }
+    }
+
+    private static void requireLiveDeadline(com.ghatana.media.runtime.MediaOperationDeadline deadline) {
+        if (deadline != null) deadline.requireRemainingNanos();
     }
 
     @Override public Optional<Entry> find(Key key) {

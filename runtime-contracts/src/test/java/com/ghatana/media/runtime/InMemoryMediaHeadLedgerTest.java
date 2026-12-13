@@ -45,7 +45,9 @@ class InMemoryMediaHeadLedgerTest {
     @Test
     void operationsAreIdempotentByRequestIdAndReuseWithADifferentOperationIsRefused() {
         ledger.apply(T, P, L, "req-1", "a0", V0, "a1", V1, "r1");
-        Applied replay = ledger.apply(T, P, L, "req-1", "a0", V0, "a1", V1, "r1");
+        // A retry after the request-ledger completion boundary must replay the committed same-request APPLY
+        // before rejecting the now-stale source/base version.
+        Applied replay = ledger.apply(T, P, L, "req-1", "stale-base", V0, "a1", V1, "r1");
         assertThat(replay.replayed()).isTrue();
         assertThat(ledger.events(T, P, L)).hasSize(2);
         assertThatThrownBy(() -> ledger.apply(T, P, L, "req-1", "a1", V1, "a2", V2, "r2"))

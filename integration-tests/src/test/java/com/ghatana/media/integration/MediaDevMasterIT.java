@@ -132,6 +132,9 @@ class MediaDevMasterIT {
             environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
             environment.put("MEDIA_OIDC_REQUIRED", "true");
+            // This journey exercises the verified Shared/OIDC workload path. The shared
+            // DEV fixture defaults to HMAC identity, so explicitly select OIDC alone.
+            environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
             environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             createAuthSchema(authSchema);
@@ -883,7 +886,8 @@ class MediaDevMasterIT {
                 "media:project:dev:read", "media:project:dev:write", "media:project:dev:create",
                 "media:artifact:create", "media:artifact:write", "media:artifact:read"));
         if (sourceRightsOperator) permissions.add(SOURCE_RIGHTS_OPERATOR);
-        return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant, subject, permissions);
+        return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant, subject, permissions,
+                300, "ghatana-media-explorer");
     }
 
     private static JsonNode generateSingleSourceAttachMaster(

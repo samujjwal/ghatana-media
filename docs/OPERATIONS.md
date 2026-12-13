@@ -385,26 +385,32 @@ result is read back; synthetic fixture or pack registration does not close it.
 The DEV-only panel supports source-relative encoding-fidelity runs: those name
 the exact source, omit the reference, and measure each candidate against that
 source at the same presentation instants. They report independent-reference
-improvement as unavailable. This encoding-fidelity use does not complete J19
-owner acceptance. For J19 acceptance, use the exact degraded source version
-and a separate owner-provided lossless reference version with truthful
-provenance. The host requires current PROCESSING admission for both exact
-versions, checks matching geometry and presentation instants, and binds the
-reference, source, objective and measured attempt rows into the immutable
-report. This measurement does not establish external authorship or rights. The
-J18 composition bundle covers only its two attach/render pairs; it does not
-grant J19 PROCESSING rights.
+improvement as unavailable. J19 may use exact owner-authorized inputs or
+publisher-licensed inputs whose license and provenance are represented in the
+verified source-license catalog. The J-19 Big Buck Bunny entries identify the
+Blender Foundation/Xiph source sequence, selected frame hashes, CC BY 3.0
+terms, attribution, and FFV1/H.264 transformations. Current PROCESSING
+admission is required for both exact artifact versions; the host checks
+matching geometry and presentation instants and binds the reference, source,
+objective and measured attempts into the immutable report. This measurement
+does not establish first-party ownership. The J18 composition bundle covers
+only its two attach/render pairs; it does not grant J19 PROCESSING rights.
 
-For the video source and reference, upload or reopen each through the
-authenticated owner workflow and read back the exact artifact, version,
-digest, owner and workspace. Record truthful exact-version DEV_ONLY
-`MEDIA_RIGHTS` / `PROCESSING` attestations and verify their current admission
-through the rights-attestation workflow; the quality runtime checks these
-through `MediaDevVideoRuntime.admit`. The separate canonical source-rights
-`plan`/`apply` command does not create these attestations. For comparison
-alone, do not invent a canonical quality-operation grant or attach the
-reference to a project unnecessarily. A generated reference pack or fixture
-does not supply external provenance or owner rights.
+For publisher-licensed J19 inputs, use the existing scoped ingester and
+registrar workloads and `POST /dev/v1/rights/license-registrations` with the
+catalog entry ID and exact uploaded artifact version. The registrar path
+validates the selected catalog record and persists a `VERIFIED_LICENSE` /
+`PROCESSING` record; keep the upstream publisher, license, attribution, exact
+frame hashes, and transformations visible. Do not submit a first-party
+`MEDIA_RIGHTS` statement for a third-party licensed source. For other inputs,
+the actual holder records truthful exact-version DEV_ONLY `MEDIA_RIGHTS` /
+`PROCESSING` attestations through the existing owner workflow and verifies
+current admission through the rights-attestation workflow; the quality
+runtime checks these through `MediaDevVideoRuntime.admit`. The separate
+canonical source-rights `plan`/`apply` command does not create either record.
+For comparison alone, do not invent a canonical quality-operation grant or
+attach the reference to a project unnecessarily. A generated reference pack
+without verified upstream provenance does not supply external rights.
 
 For project apply/undo, the exact original (including a published J18 master
 if used) and selected candidate need separate current canonical attachment
@@ -438,13 +444,15 @@ and direct parent revision; a moved head must conflict without overwriting the
 newer edit, and current original rights are required to restore the prior
 version. The quality lineage head is not project revision authority.
 
-The batch's local implementation and test evidence do not replace owner
-acceptance. J19 remains OPEN until an owner-authorized exact source and distinct
-lossless reference, current rights and provenance, and a calibrated objective
-and target are provided and the owner records the selection or abstention and
-readback on the authorized host. Synthetic fixtures do not satisfy those
-external conditions. Read back the project effect when apply or undo is
-performed; that is separate from the owner's quality choice and acceptance.
+The 2026-12-13 licensed J19 DEV run read back the exact source/reference
+versions and report across PostgreSQL/S3 restart. The frozen objective produced
+`ABSTAINED` with no positive reference improvement, and the configured
+`DECLINE_SUCCESSOR` outcome left the project head unchanged. This satisfies the
+task register's genuine terminal-result and fault-suite acceptance; no
+quality improvement or project apply/undo is claimed. The PDP-3 journey
+contract remains unaccepted. Apply/undo is still a separate explicitly
+authorized action if a future run selects an eligible candidate. Read back the
+project effect whenever that action is performed.
 
 Use `ORIGINAL_NONHUMAN` with `NOT_APPLICABLE_HUMAN_CONSENT` and an empty
 `--consent-decision-id` only for an owner-attested nonhuman source. A
@@ -460,14 +468,18 @@ identity do not create source-owner rights or consent.
 
 Use the selected packs in [ENGINEERING-DECISIONS.md](development/ENGINEERING-DECISIONS.md) and the existing [persistent local DEV stack](../deploy/local-dev/README.md). Verify CORE_EXECUTION readiness on the running target. Do not recreate it or treat FULL_PRODUCT=false as a blanket denial. That flag includes native lifecycle store/policy/workspace readiness; direct producer authorization is independently resolved.
 
-**First J07 owner session:**
+**Non-catalog J07 source-holder workflow:** use this only for source material that is not covered by the verified license catalog. The generated `j07-nonhuman-audio-v1` pack is TEST material and is not source-rights evidence. For the Kenney catalog pack, use the automated workflow below.
 
 1. The actual source holder signs in personally through the existing Explorer PKCE flow configured as in the local-stack README (Media proxy 18090). Never request passwords, tokens, private credential files or authorization codes in chat; do not automate credential entry after refusal.
-2. Open `http://127.0.0.1:4178/dev-resumable-upload.html`. Select the authorized workspace through the existing host workspace flow as needed. Upload `examples/media-reference-pack/j07-nonhuman-audio-v1/clean-reference.wav` and `degraded-source.wav` as separate stable lineages. Read back exact artifact/version/digest/owner/workspace. A Git hash is not an opaque version ID.
+2. Open `http://127.0.0.1:4178/dev-resumable-upload.html`. Select the authorized workspace through the existing host workspace flow as needed. Upload the actual owner-authored or otherwise-authorized clean reference and degraded source as separate stable lineages. Read back exact artifact/version/digest/owner/workspace. A Git hash is not an opaque version ID.
 3. The actual source holder uses the existing form to record MEDIA_RIGHTS / PROCESSING-only for each exact version, with their truthful original nonhuman provenance and private restoration/comparison purpose. The existing page verifies exact actor/version/digest/scope and ADMITTED PROCESSING, including uncertain write recovery. Ordinary PROCESSING needs no second-person confirmation; voice/likeness/external delivery retain their distinct requirements. Reauthenticate normally if the session expires.
 4. Use existing audio restoration and comparison routes/UI: restore the degraded source, compare exact source/restored against clean reference, verify decoded bytes and independent SNR/clipping, exact original preservation, readback/restart and original fault acceptance. Reuse compatible previously executed faults. The current DEV audio path uses current direct Shared ARTIFACT_DERIVE membership and PROCESSING attestation for exact source versions, not the separate canonical source-rights CLI or native lifecycle policy readiness. Diagnose an actual typed route refusal if one occurs. Do not bypass any route checks.
 
-Then use the same owner workflow for J17's four stems and selected profile. J12/J13 images/textures use existing Studio/SDK intake (the resumable page is audio/video-only), exact version references and authored geometry. Only provision canonical source records with `media-dev-source-rights plan/apply` where an actual operation consumes them, including canonical transcode/project source-use. That command retains its legitimate OIDC/owner/root-managed allowlist, exact purpose and immutable record guards. J20 retains its separate source version, current workload authority and actual provider/profile/destination qualification/approval.
+**Catalog-verified J07/J17 development packs:** use the exact assets and source/license records in the [J07 manifest](../examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json) and [J17 manifest](../examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json) when running the licensed development journeys. The existing `stack.py up` provisions separate OIDC ingester and registrar workloads. The automated journey uses the ingester to upload each selected pack file and the separately scoped registrar to submit its exact artifact version through `POST /dev/v1/rights/license-registrations`. Media resolves the entry from its read-only catalog, checks the prepared digest, tenant/workspace, catalog currentness and permitted purpose, then writes only a `VERIFIED_LICENSE` / `PROCESSING` record. The record keeps the publisher, source holder, license and any required attribution distinct from first-party ownership. This path applies only to exact cataloged bytes and does not grant delivery, voice/likeness or other unlisted uses. It does not require the human source-holder form for these cataloged CC0 inputs.
+
+The verified-license resolver currently models only exact `CC0-1.0`, `PDM-1.0`, `CC-BY-3.0` and `CC-BY-4.0` license/version tuples. BY entries require a non-empty attribution field; the trusted catalog must include the full required attribution and changes notice from the source license. NC, ND, SA and other unmodeled license conditions are rejected at catalog load; add support only through the existing rights authority after each condition is represented and tested. The mounted catalog is trusted deployment configuration whose evidence references and hashes must be reviewed before use; the runtime does not infer legal status from an arbitrary URL or from caller-provided provenance.
+
+For non-catalog J17 stems, use the same source-holder workflow and selected profile; the Kenney catalog stems use the automated workflow above. J12/J13 images/textures use existing Studio/SDK intake (the resumable page is audio/video-only), exact version references and authored geometry. Only provision canonical source records with `media-dev-source-rights plan/apply` where an actual operation consumes them, including canonical transcode/project source-use. That command retains its legitimate OIDC/owner/root-managed allowlist, exact purpose and immutable record guards. J20 retains its separate source version, current workload authority and actual provider/profile/destination qualification/approval.
 
 For lifecycle feed and other canonical policy-dependent operations, use the existing local-stack owner policy snapshot/audit installation. Require exact actor, operation, target and applicable source/project facts, a pinned digest and actual operator authorization. Do not use blanket ALLOW, dummy policy, or claim FULL_PRODUCT ready without its actual dependencies. Enable subscriber only after its distinct scope/policy authority is available. This work need not precede independent creative processing.
 

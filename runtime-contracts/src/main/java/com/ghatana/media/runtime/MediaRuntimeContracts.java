@@ -571,6 +571,14 @@ public final class MediaRuntimeContracts {
         boolean ready();
         boolean productionEligible();
         ArtifactScanDecision scan(QuarantinedArtifact artifact);
+        /** Deadline-aware readiness and scanning are opt-in; stores refuse before finalization when false. */
+        default boolean supportsOperationDeadline() { return false; }
+        default boolean ready(MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound scanner readiness is not supported");
+        }
+        default ArtifactScanDecision scan(QuarantinedArtifact artifact, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound artifact scanning is not supported");
+        }
         @Override default void close() { }
     }
 
@@ -3383,6 +3391,10 @@ public final class MediaRuntimeContracts {
             requireWorkspaceAttributionSupport(workspaceId);
             return beginWithDisposition(request, idempotencyKey);
         }
+        default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey,
+                String workspaceId, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload begin is not supported by this store");
+        }
         /** Trusted runtime registration of one exact provider attempt's immutable delivery package. */
         default UploadBeginResult beginDeliveryPackage(
                 UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
@@ -3416,6 +3428,11 @@ public final class MediaRuntimeContracts {
                 String originCorrelationId, String workspaceId) {
             requireWorkspaceAttributionSupport(workspaceId);
             return beginWithLifecycleIntent(request, idempotencyKey, eventClassification, originCorrelationId);
+        }
+        default UploadBeginResult beginWithLifecycleIntent(UploadRequest request, String idempotencyKey,
+                String eventClassification, String originCorrelationId, String workspaceId,
+                MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload begin is not supported by this store");
         }
         /** Registers an internal live-session output with its persisted parent session workspace. */
         default UploadBeginResult beginLiveSessionOutput(
@@ -3478,6 +3495,10 @@ public final class MediaRuntimeContracts {
             }
             return append(tenantId, principalId, uploadId, chunkIndex, bytes);
         }
+        default UploadSession append(String tenantId, String principalId, String uploadId, int chunkIndex,
+                byte[] bytes, long maximumArtifactBytes, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload append is not supported by this store");
+        }
         MediaArtifact complete(String tenantId, String principalId, String uploadId);
         /** DEV_ONLY. Starts an output that can only be published through paired live-session completion. */
         default UploadBeginResult beginLiveSessionOutput(
@@ -3501,11 +3522,19 @@ public final class MediaRuntimeContracts {
         default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {
             throw new UnsupportedOperationException("Atomic upload completion disposition is not supported by this store");
         }
+        default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId,
+                MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload completion is not supported by this store");
+        }
         /** Finalizes an upload and its first-insert artifact.completed intent in one store transaction. */
         default ArtifactCompletionResult completeWithLifecycleIntent(
                 String tenantId, String principalId, String uploadId, String eventClassification) {
             throw new UnsupportedOperationException(
                     "Atomic artifact-completed lifecycle intent persistence is not supported by this store");
+        }
+        default ArtifactCompletionResult completeWithLifecycleIntent(String tenantId, String principalId,
+                String uploadId, String eventClassification, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload completion is not supported by this store");
         }
         /** Whether the store commits media.artifact.completed only with a first artifact-row insert. */
         default boolean supportsAtomicArtifactCompletedLifecycleEvent() { return false; }
@@ -3518,9 +3547,16 @@ public final class MediaRuntimeContracts {
             throw new SecurityException("Authenticated principal is required to finalize an upload");
         }
         Optional<UploadSession> upload(String tenantId, String uploadId);
+        default Optional<UploadSession> upload(String tenantId, String uploadId, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload read is not supported by this store");
+        }
         /** Reads the immutable owner workspace assigned when this exact upload session was registered. */
         default Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String uploadId) {
             return Optional.empty();
+        }
+        default Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String uploadId,
+                MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload workspace read is not supported by this store");
         }
         /**
          * Read an upload receipt using tenant, authenticated principal and stable idempotency key. Implementations must
@@ -3532,7 +3568,19 @@ public final class MediaRuntimeContracts {
                 String tenantId, String principalId, String idempotencyKey) {
             throw new UnsupportedOperationException("Durable upload receipt readback is not supported by this store");
         }
+        default java.util.Optional<UploadReceipt> findUploadReceipt(String tenantId, String principalId,
+                String idempotencyKey, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound upload receipt read is not supported by this store");
+        }
         Optional<MediaArtifact> artifact(String tenantId, String artifactId);
+        default Optional<MediaArtifact> artifact(String tenantId, String artifactId,
+                                                  MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound artifact lookup is not supported by this store");
+        }
+        default Optional<MediaArtifact> artifact(
+                String tenantId, MediaArtifactVersionReference reference, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound artifact read is not supported by this store");
+        }
         /**
          * Reads the immutable workspace persisted for one exact artifact version and principal. This is owner
          * attribution only; current membership and source rights remain separate authorization checks.
@@ -3540,6 +3588,10 @@ public final class MediaRuntimeContracts {
         default Optional<String> lifecycleWorkspaceId(
                 String tenantId, String principalId, String artifactId, String artifactVersionId) {
             return Optional.empty();
+        }
+        default Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String artifactId,
+                String artifactVersionId, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound artifact workspace read is not supported by this store");
         }
         /** Reads immutable owner workspace by the legacy digest selector accepted by generic processing. */
         default Optional<String> lifecycleWorkspaceId(
@@ -3570,6 +3622,10 @@ public final class MediaRuntimeContracts {
             return artifact(tenantId, artifactId)
                     .filter(value -> expectedVersion.equals(value.version()));
         }
+        default Optional<MediaArtifact> artifact(String tenantId, String artifactId,
+                ArtifactVersion expectedVersion, MediaOperationDeadline deadline) {
+            throw new UnsupportedOperationException("Deadline-bound exact artifact read is not supported by this store");
+        }
         /**
          * Bounded, principal-scoped streaming read of exact immutable source bytes. Store adapters
          * must verify tenant, owner, version, byte ceiling, final byte count, and SHA-256 before
@@ -3579,6 +3635,11 @@ public final class MediaRuntimeContracts {
                 String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
                 java.io.OutputStream target, long maxBytes) throws java.io.IOException {
             throw new UnsupportedOperationException("Verified artifact content reads are not supported by this store");
+        }
+        default Optional<ArtifactContentReadReceipt> copyContent(
+                String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+                java.io.OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws java.io.IOException {
+            throw new UnsupportedOperationException("Deadline-bound artifact content reads are not supported by this store");
         }
         /**
          * Bounded, principal-scoped read of one byte range of exact immutable source bytes. The whole object is

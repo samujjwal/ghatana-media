@@ -41,6 +41,17 @@ public final class InMemoryMediaHeadLedger implements HeadLedger {
     }
 
     @Override
+    public synchronized Applied apply(String tenantId, String principalId, String lineageId, String requestId,
+                                      String baseArtifactId, String baseVersion, String artifactId, String version,
+                                      String reportArtifactId, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        Applied result = apply(tenantId, principalId, lineageId, requestId, baseArtifactId, baseVersion, artifactId,
+                version, reportArtifactId);
+        deadline.requireRemainingNanos();
+        return result;
+    }
+
+    @Override
     public synchronized Applied undo(String tenantId, String principalId, String lineageId, String requestId,
                                      String expectedHeadVersionId) {
         List<Event> log = logs.getOrDefault(key(tenantId, lineageId), new ArrayList<>());
@@ -55,6 +66,15 @@ public final class InMemoryMediaHeadLedger implements HeadLedger {
     public synchronized List<Event> events(String tenantId, String principalId, String lineageId) {
         List<Event> log = logs.getOrDefault(key(tenantId, lineageId), List.of());
         return log.isEmpty() || !log.getFirst().principalId().equals(principalId) ? List.of() : List.copyOf(log);
+    }
+
+    @Override
+    public synchronized List<Event> events(String tenantId, String principalId, String lineageId,
+                                           MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        List<Event> result = events(tenantId, principalId, lineageId);
+        deadline.requireRemainingNanos();
+        return result;
     }
 
     @Override public void close() { }

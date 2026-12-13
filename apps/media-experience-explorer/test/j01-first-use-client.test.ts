@@ -97,6 +97,23 @@ describe("J-01 workspace and project host routes", () => {
     expect(init.redirect).toBe("error");
   });
 
+  it("waits for OIDC token renewal before sending the selected workspace request", async () => {
+    let resolveToken!: (token: string) => void;
+    const renewal = new Promise<string>((resolve) => { resolveToken = resolve; });
+    const fetcher = vi.fn(async () => new Response(null, { status: 204 }));
+    const client = new J01FirstUseClient(() => ({ ...SESSION, getAccessToken: () => renewal }), fetcher, () => 1_000);
+
+    const request = client.confirmWorkspaceSelection(WORKSPACE);
+    await Promise.resolve();
+    expect(fetcher).not.toHaveBeenCalled();
+
+    resolveToken("renewed-token");
+    await expect(request).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer renewed-token");
+  });
+
   it("keeps a 403 DENIED distinct and treats non-204 or transport failure as UNKNOWN", async () => {
     const denied = new J01FirstUseClient(() => SESSION, vi.fn(async () => new Response(null, { status: 403 })), () => 1_000);
     await expect(denied.confirmWorkspaceSelection(WORKSPACE)).rejects.toMatchObject({ outcome: "DENIED" });

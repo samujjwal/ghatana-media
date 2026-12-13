@@ -10,7 +10,7 @@ import type { DevHostResponse, DevProjectOutputsPort } from "@audio-video/ui/scr
  */
 export function createDevProjectOutputsClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   /** Verified principal id from /dev/v1/context; lets the review UI derive reviewer eligibility. */
   readonly principalId?: string;
   readonly fetch?: typeof fetch;
@@ -20,7 +20,7 @@ export function createDevProjectOutputsClient(options: {
   // Opaque artifact version IDs may contain a colon; the proxy permits literal colons but rejects percent-escapes.
   const idSeg = (value: string): string => encodeURIComponent(value).replace(/%3A/gu, ":");
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<DevHostResponse> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevOutputsHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

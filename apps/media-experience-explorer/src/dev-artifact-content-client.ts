@@ -20,12 +20,12 @@ function isOpaqueArtifactVersionId(value: string): boolean {
  */
 export function createDevArtifactContentClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly fetch?: typeof fetch;
 }): (request: DevArtifactContentRequest) => Promise<DevArtifactContentResponse> {
   const fetcher = options.fetch ?? fetch;
   return async ({ artifactId, artifactVersionId, sha256, maxBytes }) => {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevContentError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     if (!OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)) {
       throw new DevContentError("INVALID_REQUEST", 0, "The artifact id, opaque version, or content SHA-256 is malformed. Nothing was requested.");

@@ -96,7 +96,7 @@ class MediaDevAudioRestorationFaultIT {
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-audio-fault-" + run;
-        String owner = "test-principal-owner-" + run;
+        String owner = null;
         String bucket = "media-dev-audio-fault-" + run.substring(0, 12);
         String schema = "media_dev_audio_fault_" + run.substring(0, 12);
         int port;
@@ -105,10 +105,20 @@ class MediaDevAudioRestorationFaultIT {
         Path markers = Files.createTempDirectory("media-dev-audio-fault-markers-");
         Path log = Files.createTempFile("media-dev-audio-fault-process-", ".log");
         Process launcher = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"), run, tenant,
+                    "j07-audio-fault-" + run, java.util.Set.of(
+                            "media.operation.artifact.derive.v1",
+                            "media.operation.project-timeline.read.v1",
+                            "media.operation.project-timeline.write.v1"));
+            owner = auth.principal();
+            String foreignSubject = "test-principal-foreign-" + run;
+            MediaDevIssuerHeadlessAuthFixture.TestMember foreignMember = auth.addMember(
+                    tenant, foreignSubject, java.util.Set.of());
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
@@ -119,9 +129,13 @@ class MediaDevAudioRestorationFaultIT {
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             environment.put("MEDIA_DEV_AUDIO_RESTORE_TIMEOUT_SECONDS", "60");
-            String token = issueDevToken(tenant, owner);
+            auth.configure(environment);
+            List<String> permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:project:dev:read", "media:project:dev:write", "media:job:create", "media:job:read");
+            String token = auth.syntheticHumanExplorerToken(permissions, 840);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            auth.selectWorkspaceContext(port, token);
 
             byte[] sourceBytes = wav(24_000, syntheticClip(24_000, 6.0, 7L));
             String sourceId = upload(port, tenant, owner, token, "j07-fault-source-" + run, "source.wav", "audio/wav", sourceBytes);
@@ -177,12 +191,13 @@ class MediaDevAudioRestorationFaultIT {
             assertThat(JSON.readTree(stale.body()).path("error").path("details").path("currentVersionId").asString()).isEqualTo(version);
             assertThat(restore(port, tenant, token, body("j07-unknown-" + run, "does-not-exist-" + run, version, OPS)).statusCode())
                     .isEqualTo(404);
-            String foreign = issueDevToken(tenant, "test-principal-foreign-" + run);
+            String foreign = auth.tokenForTenant(tenant, foreignSubject, permissions);
+            auth.selectWorkspaceContext(port, foreign, tenant, foreignMember.workspace());
             assertThat(restore(port, tenant, foreign, body("j07-foreign-" + run, sourceId, version, OPS)).statusCode()).isEqualTo(404);
             assertThat(invocations(markers)).isZero();
 
             // ---- the REAL FFmpeg process is SIGKILLed mid-run: UNKNOWN, nothing registered; retry registers once ----
-            token = issueDevToken(tenant, owner);
+            token = auth.syntheticHumanExplorerToken(permissions, 840);
             Files.createFile(markers.resolve("kill-once"));
             String killedToken = token;
             CompletableFuture<HttpResponse<String>> pending = CompletableFuture.supplyAsync(() -> {
@@ -232,7 +247,7 @@ class MediaDevAudioRestorationFaultIT {
             stopLauncher(launcher);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            token = auth.syntheticHumanExplorerToken(permissions, 840);
             JsonNode reopened = get(port, tenant, token, "/dev/v1/audio/outputs/" + restoredId, 200);
             assertThat(reopened.path("artifact").path("sha256").asString()).isEqualTo(sha256(restoredBytes));
             assertThat(reopened.path("lineage").path("source").path("sha256").asString()).isEqualTo(sha256(sourceBytes));
@@ -281,7 +296,7 @@ class MediaDevAudioRestorationFaultIT {
             environment.put("MEDIA_DEV_AUDIO_RESTORE_TIMEOUT_SECONDS", "2");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            token = auth.syntheticHumanExplorerToken(permissions, 840);
             JsonNode reclaimed = JSON.readTree(assertStatus(restore(port, tenant, token,
                     body("j07-hardkill-" + run, sourceId, version, OPS)), 201));
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).as("exactly one registration after reclaim").isEqualTo(3);
@@ -378,7 +393,7 @@ class MediaDevAudioRestorationFaultIT {
             stopLauncher(launcher);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            token = auth.syntheticHumanExplorerToken(permissions, 840);
             JsonNode reopenedComparison = get(port, tenant, token, "/dev/v1/audio/outputs/" + comparisonId, 200);
             assertThat(reopenedComparison.path("artifact").path("artifactVersionId").asString())
                     .isEqualTo(comparisonRow.versionId());
@@ -413,6 +428,7 @@ class MediaDevAudioRestorationFaultIT {
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (auth != null) auth.close();
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
             deleteTree(services);

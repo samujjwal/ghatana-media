@@ -27,7 +27,7 @@ export interface DevProjectTimelineClientOptions {
   /** Absolute loopback host URL. Bearer credentials are never sent to another host. */
   readonly baseUrl: string;
   /** Raw short-lived DEV_ONLY JWT or a callback that reads it from host memory. */
-  readonly bearerToken: string | (() => string);
+  readonly bearerToken: string | (() => string | Promise<string>);
   readonly fetch?: typeof fetch;
 }
 
@@ -777,7 +777,7 @@ export class MediaDevProjectTimelineClient {
   private async request(method: "GET" | "POST", path: string, body: unknown,
                         signal: AbortSignal | undefined, mutating: boolean, requestId?: string): Promise<unknown> {
     let token: string;
-    try { token = typeof this.options.bearerToken === "function" ? this.options.bearerToken() : this.options.bearerToken; }
+    try { token = typeof this.options.bearerToken === "function" ? await this.options.bearerToken() : this.options.bearerToken; }
     catch { throw new MediaDevProjectTimelineError("INVALID_CONFIGURATION", 0, "The DEV_ONLY bearer token is unavailable."); }
     if (!isNonEmpty(token) || token.startsWith("Bearer ")) {
       throw new MediaDevProjectTimelineError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");

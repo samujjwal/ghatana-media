@@ -30,13 +30,13 @@ const auth = configureDevOidcConnection({
     disconnectButton.disabled = false;
     status.textContent = "Validating DEV_ONLY identity…";
   try {
-    const response = await scopedFetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` }, credentials: "omit", redirect: "error", cache: "no-store" });
+    const response = await scopedFetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${await auth.accessTokenFor(session)}` }, credentials: "omit", redirect: "error", cache: "no-store" });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
     if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
     if (connection !== attempt) return;
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to the host's owner and artifact permissions.";
-    const bearerToken = (): string => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "";
+    const bearerToken = async (): Promise<string> => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "";
     root.render(<DevRegionEditPanel regionEdit={createDevRegionEditClient({ origin, bearerToken, fetch: scopedFetch })} />);
   } catch (error) {
     if (connection !== attempt) return;

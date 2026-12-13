@@ -10,12 +10,12 @@ import type { DevVideoHostResponse, DevVideoPort } from "@audio-video/ui/screens
  */
 export function createDevVideoClient(options: {
   readonly origin: string;
-  readonly bearerToken: () => string;
+  readonly bearerToken: () => string | Promise<string>;
   readonly fetch?: typeof fetch;
 }): DevVideoPort {
   const fetcher = options.fetch ?? fetch;
   async function call(method: "GET" | "POST", path: string, body: unknown): Promise<DevVideoHostResponse> {
-    const token = options.bearerToken();
+    const token = await options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevVideoHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {

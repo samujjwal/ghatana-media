@@ -13,11 +13,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -153,6 +156,42 @@ class MediaJobWorkloadAccessTokenSourceTest {
                     .hasMessageNotContaining("private-secret")
                     .hasMessageNotContaining("signed.worker.token");
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void boundsTokenResponseBodyCompletionByTheOperationDeadline() throws Exception {
+        Path secretFile = privateSecretFile("private-stalled-secret");
+        CountDownLatch bodyStarted = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            try {
+                exchange.sendResponseHeaders(200, 64);
+                exchange.getResponseBody().write("{\"access_token\":\"partial".getBytes(StandardCharsets.UTF_8));
+                exchange.getResponseBody().flush();
+                bodyStarted.countDown();
+                releaseBody.await(5, TimeUnit.SECONDS);
+            } catch (IOException | InterruptedException ignored) {
+                if (ignored instanceof InterruptedException) Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            var source = MediaJobWorkloadAccessTokenSource.forTest(
+                    URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/token"), secretFile,
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), Clock.systemUTC());
+            long deadlineAt = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+            long startedAt = System.nanoTime();
+            assertThatThrownBy(() -> source.currentToken(() -> deadlineAt - System.nanoTime()))
+                    .isInstanceOf(com.ghatana.media.runtime.MediaOperationDeadline.DeadlineExceededException.class);
+            assertThat(bodyStarted.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(3));
+        } finally {
+            releaseBody.countDown();
             server.stop(0);
         }
     }

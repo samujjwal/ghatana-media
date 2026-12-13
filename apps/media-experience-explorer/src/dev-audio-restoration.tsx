@@ -1,7 +1,7 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { DevAudioHostError, DevAudioRestorationPanel } from "@audio-video/ui/screens";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "./oidc-login";
 import { createDevAudioRestorationClient } from "./dev-audio-restoration-client";
 
 const origin = window.location.origin;
@@ -21,9 +21,7 @@ let connection: AbortController | null = null;
 let oidcSession: OidcSession | null = null;
 let hostContext: HostContext | null = null;
 let panelMounted = false;
-let sessionExpiryTimer: number | null = null;
 let sessionGeneration = 0;
-const MAX_TIMEOUT_MS = 2_147_483_647;
 const lockedAudio = createDevAudioRestorationClient({
   origin,
   bearerToken: () => { throw new DevAudioHostError("NOT_CONNECTED", 401, "Sign in to the DEV_ONLY host before making audio requests."); },
@@ -36,8 +34,7 @@ const renderPanel = (audio: ReturnType<typeof createDevAudioRestorationClient>, 
 
 const clearSessionExpiry = (): void => {
   sessionGeneration += 1;
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = null;
+  sessionRenewal?.clear();
 };
 
 const forget = (): void => {
@@ -57,7 +54,11 @@ const expireSession = (expectedSession: OidcSession, expectedGeneration: number)
   status.textContent = "Signed-in access token expired. Sign in again.";
 };
 
-const accessTokenFor = (expectedSession: OidcSession, attempt: AbortController, generation: number): string => {
+const accessTokenFor = async (expectedSession: OidcSession, attempt: AbortController, generation: number): Promise<string> => {
+  if (connection !== attempt || oidcSession !== expectedSession || sessionGeneration !== generation) {
+    throw new DevAudioHostError("NOT_CONNECTED", 0, "The signed-in identity is no longer active.");
+  }
+  await sessionRenewal?.refreshIfNeeded(expectedSession);
   if (connection !== attempt || oidcSession !== expectedSession || sessionGeneration !== generation) {
     throw new DevAudioHostError("NOT_CONNECTED", 0, "The signed-in identity is no longer active.");
   }
@@ -66,16 +67,6 @@ const accessTokenFor = (expectedSession: OidcSession, attempt: AbortController, 
     throw new DevAudioHostError("OIDC_SESSION_EXPIRED", 401, "The signed-in access token expired; sign in again.");
   }
   return expectedSession.accessToken;
-};
-
-const scheduleSessionExpiry = (expectedSession: OidcSession, attempt: AbortController, generation: number): void => {
-  if (sessionExpiryTimer !== null) window.clearTimeout(sessionExpiryTimer);
-  sessionExpiryTimer = window.setTimeout(() => {
-    sessionExpiryTimer = null;
-    if (sessionGeneration !== generation || oidcSession !== expectedSession || connection !== attempt) return;
-    if (isOidcSessionExpired(expectedSession)) expireSession(expectedSession, generation);
-    else scheduleSessionExpiry(expectedSession, attempt, generation);
-  }, Math.min(Math.max(0, expectedSession.expiresAtMs - Date.now()), MAX_TIMEOUT_MS));
 };
 
 async function connectWithSession(session: OidcSession): Promise<void> {
@@ -88,12 +79,14 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   connection = attempt;
   oidcSession = session;
   const generation = sessionGeneration;
-  scheduleSessionExpiry(session, attempt, generation);
+  sessionRenewal?.activate(session, () => {
+    if (oidcSession === session && sessionGeneration === generation && connection === attempt) expireSession(session, generation);
+  });
   oidcButton.disabled = true;
   disconnectButton.disabled = false;
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
-    const accessToken = accessTokenFor(session, attempt, generation);
+    const accessToken = await accessTokenFor(session, attempt, generation);
     const response = await fetch(`${origin}/dev/v1/context`, {
       headers: { Authorization: `Bearer ${accessToken}` }, credentials: "omit", redirect: "error", cache: "no-store",
       signal: attempt.signal,
@@ -110,7 +103,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
       throw new TypeError("Host returned an invalid DEV_ONLY context.");
     }
     attempt.signal.throwIfAborted();
-    accessTokenFor(session, attempt, generation);
+    await accessTokenFor(session, attempt, generation);
     hostContext = {
       tenantId: (value as { tenantId: string }).tenantId,
       principalId: (value as { principalId: string }).principalId,
@@ -148,6 +141,7 @@ const oidcConfig = (() => {
     return null;
   }
 })();
+const sessionRenewal = oidcConfig ? new OidcSessionRenewal(oidcConfig, browserDeps()) : null;
 
 if (oidcConfig) {
   oidcButton.hidden = false;

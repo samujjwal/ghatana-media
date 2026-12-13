@@ -101,7 +101,7 @@ const auth = configureDevOidcConnection({
   status,
   onSession: async (session) => {
     const response = await fetch(`${window.location.origin}/dev/v1/context`, {
-      headers: { Authorization: `Bearer ${auth.accessTokenFor(session)}` },
+      headers: { Authorization: `Bearer ${await auth.accessTokenFor(session)}` },
       credentials: "omit", redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
@@ -140,7 +140,7 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "Reading the owner’s registered export…";
   try {
     const response = await fetch(`/dev/v1/spatial/exports/${encodeURIComponent(id)}`, {
-      headers: { Authorization: `Bearer ${auth.accessTokenFor(oidcSession)}`, Accept: "application/json" },
+      headers: { Authorization: `Bearer ${await auth.accessTokenFor(oidcSession)}`, Accept: "application/json" },
       credentials: "omit", redirect: "error", cache: "no-store", signal,
     });
     signal.throwIfAborted();

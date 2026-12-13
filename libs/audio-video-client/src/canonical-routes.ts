@@ -12,6 +12,7 @@ export const canonicalMediaHttpRoutes = Object.freeze({
   getArtifact: "/api/v1/artifacts/{artifactId}",
   submitJob: "/api/v1/jobs",
   submitFinalRenderJob: "/api/v2/jobs",
+  listProjects: "/api/v1/projects",
   listJobs: "/api/v1/jobs",
   listLifecycleEvents: "/api/v1/lifecycle-events",
   getLifecycleCheckpoint: "/api/v1/lifecycle-events/checkpoint",

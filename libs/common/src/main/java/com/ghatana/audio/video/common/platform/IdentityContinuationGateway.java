@@ -1,6 +1,7 @@
 package com.ghatana.audio.video.common.platform;
 
 import java.util.Optional;
+import java.time.Duration;
 
 /** Narrow port for current Shared identity-continuation operations. */
 public interface IdentityContinuationGateway {
@@ -8,6 +9,13 @@ public interface IdentityContinuationGateway {
 
     Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
             AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId);
+
+    /** Deadline-specific membership check; implementations that cannot honor the timeout fail closed. */
+    default Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
+            AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId,
+            Duration timeout) {
+        return Optional.empty();
+    }
 
     Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
             AuthGatewayClient.ContinuationCreateRequest request);

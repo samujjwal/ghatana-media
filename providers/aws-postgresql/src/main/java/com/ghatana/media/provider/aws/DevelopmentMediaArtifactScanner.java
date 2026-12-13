@@ -4,6 +4,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactScanDecision;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactScanVerdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactScanner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.QuarantinedArtifact;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 
 import java.security.MessageDigest;
@@ -38,10 +39,22 @@ public final class DevelopmentMediaArtifactScanner implements MediaArtifactScann
 
     @Override public String scannerId() { return "media-development-integrity-candidate"; }
     @Override public boolean ready() { return state.ready(); }
+    @Override public boolean ready(MediaOperationDeadline deadline) { return state.ready(deadline); }
     @Override public boolean productionEligible() { return false; }
+    @Override public boolean supportsOperationDeadline() { return true; }
 
     @Override
     public ArtifactScanDecision scan(QuarantinedArtifact artifact) {
+        return scanInternal(artifact, null);
+    }
+
+    @Override
+    public ArtifactScanDecision scan(QuarantinedArtifact artifact, MediaOperationDeadline deadline) {
+        deadline.requireRemainingNanos();
+        return scanInternal(artifact, deadline);
+    }
+
+    private ArtifactScanDecision scanInternal(QuarantinedArtifact artifact, MediaOperationDeadline deadline) {
         Instant now = Instant.now();
         ArtifactScanVerdict verdict = ArtifactScanVerdict.UNAVAILABLE;
         try {
@@ -50,8 +63,10 @@ public final class DevelopmentMediaArtifactScanner implements MediaArtifactScann
                 return decision(artifact, ArtifactScanVerdict.UNAVAILABLE, now);
             }
             String key = artifact.objectReference().substring(("s3://" + state.bucket() + "/").length());
-            byte[] content = state.s3().getObjectAsBytes(GetObjectRequest.builder()
-                    .bucket(state.bucket()).key(key).build()).asByteArray();
+            GetObjectRequest get = GetObjectRequest.builder().bucket(state.bucket()).key(key).build();
+            byte[] content = state.s3().getObjectAsBytes(deadline == null ? get
+                    : S3PostgresqlMediaArtifactStore.withDeadlineForScanner(get, deadline)).asByteArray();
+            if (deadline != null) deadline.requireRemainingNanos();
             if (content.length != artifact.sizeBytes() || !sha256(content).equals(artifact.sha256())) {
                 verdict = ArtifactScanVerdict.REJECT;
             } else if (contains(content, EICAR)) {
@@ -62,6 +77,7 @@ public final class DevelopmentMediaArtifactScanner implements MediaArtifactScann
                 verdict = ArtifactScanVerdict.CLEAN;
             }
         } catch (RuntimeException failure) {
+            if (failure instanceof MediaOperationDeadline.DeadlineExceededException) throw failure;
             verdict = ArtifactScanVerdict.UNAVAILABLE;
         }
         return decision(artifact, verdict, now);

@@ -139,6 +139,50 @@ final class VideoEnhancementFixture {
         throw new IllegalStateException("no ssim summary: " + log);
     }
 
+    /**
+     * Independent J-19 cross-check using the optimizer's explicit RGB/GBR luma conversion. YUV inputs keep direct Y
+     * extraction; RGB/GBR inputs are converted from full-range RGB to BT.709 limited-range YUV before Y extraction.
+     */
+    static double ffmpegPsnrYForQualityOptimization(Path ffmpeg, Path ffprobe, Path a, Path b) throws Exception {
+        return qualityOptimizationMetric(ffmpeg, ffprobe, a, b, "psnr");
+    }
+
+    static double ffmpegSsimYForQualityOptimization(Path ffmpeg, Path ffprobe, Path a, Path b) throws Exception {
+        return qualityOptimizationMetric(ffmpeg, ffprobe, a, b, "ssim");
+    }
+
+    private static double qualityOptimizationMetric(Path ffmpeg, Path ffprobe, Path a, Path b, String metric)
+            throws Exception {
+        String left = lumaFilter(ffprobe, a, 0);
+        String right = lumaFilter(ffprobe, b, 1);
+        String label = "psnr".equals(metric) ? "PSNR y:" : "SSIM Y:";
+        String log = capture(List.of(ffmpeg.toString(), "-nostdin", "-v", "info", "-i", a.toString(), "-i",
+                b.toString(), "-lavfi", left + ";" + right + ";[x][y]" + metric, "-f", "null", "-"));
+        for (String line : log.split("\\R")) {
+            int at = line.indexOf(label);
+            if (at < 0) continue;
+            if ("psnr".equals(metric)) {
+                int average = line.indexOf("average:", at);
+                if (average >= 0) return Double.parseDouble(
+                        line.substring(average + "average:".length()).trim().split("\\s+")[0]);
+            } else {
+                return Double.parseDouble(line.substring(at + label.length()).trim().split("\\s+")[0]);
+            }
+        }
+        throw new IllegalStateException("no " + metric + " summary: " + log);
+    }
+
+    private static String lumaFilter(Path ffprobe, Path input, int index) throws Exception {
+        String stream = capture(List.of(ffprobe.toString(), "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=pix_fmt,color_space", "-of", "default=noprint_wrappers=1", input.toString()));
+        boolean rgb = stream.contains("color_space=gbr") || stream.contains("color_space=rgb")
+                || stream.matches("(?s).*pix_fmt=(?:rgb|bgr|gbr|argb|abgr|rgba|bgra|xyz)[^\\r\\n]*.*");
+        String filter = rgb
+                ? "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,extractplanes=y"
+                : "extractplanes=y";
+        return "[" + index + ":v]" + filter + "[" + (index == 0 ? "x" : "y") + "]";
+    }
+
     private static String capture(List<String> command) throws Exception {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String text = new String(process.getInputStream().readAllBytes());

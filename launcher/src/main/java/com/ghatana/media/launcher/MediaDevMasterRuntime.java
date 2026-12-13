@@ -4,6 +4,7 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
@@ -155,25 +156,39 @@ final class MediaDevMasterRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
     private volatile String ffmpegVersion;
 
     MediaDevMasterRuntime(MediaRuntime runtime, Path ffmpeg, RightsConsentResolver rights,
                           MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger) {
+        this(runtime, ffmpeg, rights, registrar, ledger, null);
+    }
+
+    MediaDevMasterRuntime(MediaRuntime runtime, Path ffmpeg, RightsConsentResolver rights,
+                          MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                          MediaDevRightsRuntime derivedRightsRegistrar) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         if (ffmpeg != null && !ffmpeg.isAbsolute()) throw new IllegalArgumentException("ffmpeg path must be absolute");
         this.ffmpeg = ffmpeg;
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
     }
 
     /** Stem generation needs no external tool; the master needs the absolute FFmpeg path (never resolved through PATH). */
     static MediaDevMasterRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                          RightsConsentResolver rights, MediaDevRequestLedger ledger) {
+        return compose(runtime, environment, rights, ledger, null);
+    }
+
+    static MediaDevMasterRuntime compose(MediaRuntime runtime, Map<String, String> environment,
+            RightsConsentResolver rights, MediaDevRequestLedger ledger,
+            MediaDevRightsRuntime derivedRightsRegistrar) {
         String configured = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         Path ffmpeg = configured == null || configured.isBlank() ? null : Path.of(configured);
         return new MediaDevMasterRuntime(runtime, ffmpeg, rights, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                ledger);
+                ledger, derivedRightsRegistrar);
     }
 
     Map<String, Object> status() {
@@ -361,7 +376,7 @@ final class MediaDevMasterRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.master.v1", specSha, digests.toString(),
                 context.workspaceId());
         return ledger.run(tenantId, principalId, LANE_MASTER, request.requestId(), fingerprint,
-                outputs -> replayMaster(context, tenantId, principalId, outputs),
+                outputs -> replayMaster(context, tenantId, principalId, request.requestId(), outputs),
                 () -> produceMaster(context, tenantId, principalId, request, byKey, masterFrames, specSha, fingerprint),
                 result -> List.of(
                         new OutputRef("report", result.report().artifactId(), result.report().versionId()),
@@ -436,7 +451,7 @@ final class MediaDevMasterRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING, LANE_MASTER));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -668,7 +683,48 @@ final class MediaDevMasterRuntime {
         reportLineage.put("siblings", Map.of("wav", MediaDevDubSupport.ref(wavArtifact), "flac", MediaDevDubSupport.ref(flacArtifact)));
         MediaArtifact report = registerOne(context, tenantId, principalId, keyBase + ":report", json(document),
                 "application/json", "master-report.json", reportLineage);
+        List<MediaDevDerivedLicenseSupport.Input> derivedInputs = loaded.values().stream()
+                .map(stem -> new MediaDevDerivedLicenseSupport.Input(stem.resolved().artifact(),
+                        stem.resolved().generated() ? null : stem.resolved().resolution()))
+                .toList();
+        String profile = String.format(Locale.ROOT, "MASTER_48KHZ_STEREO_I%.2fLUFS_TP%.2fDBTP",
+                request.targetLufs(), request.truePeakDbtp());
+        String engineVersion = MediaDevDerivedLicenseSupport.engineVersion(
+                MediaDevMasterDsp.MASTER_ENGINE_VERSION + ";" + ffmpegVersion());
+        MediaOperationDeadline rightsFinalizationDeadline =
+                MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30));
+        registerDerivedOutputRights(context, wavArtifact, "WAV", derivedInputs, request, frames, specSha, profile,
+                engineVersion, target, measurement, engine, rightsFinalizationDeadline);
+        registerDerivedOutputRights(context, flacArtifact, "FLAC", derivedInputs, request, frames, specSha, profile,
+                engineVersion, target, measurement, engine, rightsFinalizationDeadline);
+        registerDerivedOutputRights(context, report, "REPORT", derivedInputs, request, frames, specSha, profile,
+                engineVersion, target, measurement, engine, rightsFinalizationDeadline);
         return new MasterResult(wavArtifact, flacArtifact, report, document, false);
+    }
+
+    private void registerDerivedOutputRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+            MediaArtifact output, String outputFormat, List<MediaDevDerivedLicenseSupport.Input> inputs,
+            MediaDevMasterSpec.Master request, int resolvedFrames, String specSha, String profile, String engineVersion,
+            Map<String, Object> target, Map<String, Object> measurement, Map<String, Object> engine,
+            MediaOperationDeadline deadline) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("requestId", request.requestId());
+        parameters.put("specSha256", specSha);
+        parameters.put("request", request.canonical());
+        parameters.put("resolvedDurationFrames", resolvedFrames);
+        parameters.put("target", target);
+        parameters.put("measurement", measurement);
+        parameters.put("engine", engine);
+        parameters.put("outputFormat", outputFormat);
+        try {
+            MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                    derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
+                    derivedRightsRegistrar, output, inputs,
+                    LANE_MASTER, profile, "media-master-dsp+ffmpeg", engineVersion, parameters, deadline);
+        } catch (RuntimeException refused) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "master outputs were published but exact derived-rights finalization is unresolved");
+        }
     }
 
     private void revalidateUploadedStemRights(String tenantId, Iterable<Loaded> loaded) {
@@ -686,13 +742,14 @@ final class MediaDevMasterRuntime {
     }
 
     private MasterResult replayMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                      String tenantId, String principalId, List<OutputRef> outputs) {
+                                      String tenantId, String principalId, String requestId,
+                                      List<OutputRef> outputs) {
         if (outputs.size() != 3 || outputs.stream().map(OutputRef::role).distinct().count() != 3) {
             throw MediaDevRequestLedger.outputUnavailable(LANE_MASTER);
         }
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("report")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
-        return reopenMaster(context, tenantId, principalId, ref.artifactId())
+        MasterResult result = reopenMaster(context, tenantId, principalId, ref.artifactId())
                 .filter(found -> outputs.stream().allMatch(output -> switch (output.role()) {
                     case "report" -> MediaDevRequestLedger.matchesOutput(found.report(), output);
                     case "wav" -> MediaDevRequestLedger.matchesOutput(found.wav(), output);
@@ -700,6 +757,88 @@ final class MediaDevMasterRuntime {
                     default -> false;
                 }))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
+        ensureReplayDerivedRights(context, tenantId, principalId, requestId, result);
+        return result;
+    }
+
+    private void ensureReplayDerivedRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, String requestId, MasterResult result) {
+        MediaOperationDeadline deadline = MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30));
+        String stage = "report-read";
+        try {
+            Map<String, Object> document = result.document();
+            stage = "report-parse";
+            Map<String, Object> requestParameters = new LinkedHashMap<>(
+                    object(document.get("request"), "request"));
+            // The request id is the ledger key and intentionally is not part of the canonical payload saved in
+            // reports. Recover it from the current ledger replay so older persisted reports remain compatible.
+            requestParameters.put("requestId", requestId);
+            MediaDevMasterSpec.Master request = MediaDevMasterSpec.parseMaster(requestParameters);
+            String specSha = string(document.get("specSha256"), "specSha256");
+            int frames = integer(document.get("resolvedDurationFrames"), "resolvedDurationFrames");
+            Map<String, Object> target = object(document.get("target"), "target");
+            Map<String, Object> measurement = object(document.get("measurement"), "measurement");
+            Map<String, Object> engine = object(document.get("engine"), "engine");
+            if (!(document.get("sources") instanceof List<?> rawSources)) {
+                throw new IllegalArgumentException("master report sources are unavailable");
+            }
+            List<MediaDevDerivedLicenseSupport.Input> inputs = new ArrayList<>();
+            for (Object rawSource : rawSources) {
+                stage = "source-parse";
+                Map<String, Object> source = object(rawSource, "source");
+                if ("ORIGINAL_PROCEDURAL_SYNTHESIS".equals(source.get("origin"))) continue;
+                String artifactId = string(source.get("artifactId"), "source.artifactId");
+                String versionId = string(source.get("artifactVersionId"), "source.artifactVersionId");
+                String digest = string(source.get("sha256"), "source.sha256");
+                stage = "source-artifact-readback";
+                MediaArtifact artifact = runtime.artifact(tenantId, principalId,
+                        new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, versionId), deadline)
+                        .filter(found -> found.sha256().equals(digest))
+                        .orElseThrow(() -> new IllegalStateException("master source exact version is unavailable"));
+                stage = "source-rights-revalidation";
+                Resolution admission = rights.resolve(new ResolutionRequest(tenantId, artifactId, versionId,
+                        digest, Scope.PROCESSING, LANE_MASTER), deadline);
+                if (!admission.admitted()) throw new IllegalStateException(
+                        "master source PROCESSING admission is no longer current");
+                inputs.add(new MediaDevDerivedLicenseSupport.Input(artifact, admission));
+            }
+            String profile = String.format(Locale.ROOT, "MASTER_48KHZ_STEREO_I%.2fLUFS_TP%.2fDBTP",
+                    request.targetLufs(), request.truePeakDbtp());
+            String engineVersion = MediaDevDerivedLicenseSupport.engineVersion(
+                    MediaDevMasterDsp.MASTER_ENGINE_VERSION + ";" + string(engine.get("flacEncoder"), "engine.flacEncoder"));
+            stage = "derived-rights-finalization";
+            registerDerivedOutputRights(context, result.wav(), "WAV", inputs, request, frames, specSha, profile,
+                    engineVersion, target, measurement, engine, deadline);
+            registerDerivedOutputRights(context, result.flac(), "FLAC", inputs, request, frames, specSha, profile,
+                    engineVersion, target, measurement, engine, deadline);
+            registerDerivedOutputRights(context, result.report(), "REPORT", inputs, request, frames, specSha, profile,
+                    engineVersion, target, measurement, engine, deadline);
+        } catch (RuntimeException unresolved) {
+            if (unresolved instanceof MediaDevRequestLedger.OutcomeUnknownException unknown) throw unknown;
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "master outputs exist but exact derived-rights recovery is unresolved at " + stage
+                            + " (" + unresolved.getClass().getSimpleName() + ")");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> object(Object value, String field) {
+        if (!(value instanceof Map<?, ?> map)) throw new IllegalArgumentException(field + " must be an object");
+        return (Map<String, Object>) map;
+    }
+
+    private static String string(Object value, String field) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new IllegalArgumentException(field + " must be a non-empty string");
+        }
+        return text;
+    }
+
+    private static int integer(Object value, String field) {
+        if (!(value instanceof Number number) || number.doubleValue() != number.intValue()) {
+            throw new IllegalArgumentException(field + " must be an integer");
+        }
+        return number.intValue();
     }
 
     private Optional<MasterResult> reopenMaster(MediaDevProjectRenderRuntime.RegistrationContext context,

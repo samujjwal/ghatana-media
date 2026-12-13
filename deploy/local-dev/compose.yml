@@ -198,6 +198,19 @@ services:
       MEDIA_PROJECT_TIMELINE_POSTGRES_USER: ${MEDIA_TIMELINE_DB_USER:?project timeline database user is required}
       MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE: secret:env:MEDIA_TIMELINE_DB_PASSWORD
       MEDIA_TIMELINE_DB_PASSWORD: ${MEDIA_TIMELINE_DB_PASSWORD:?project timeline database password is required}
+      # J-22 stays inert unless explicitly configured in the private target .env.
+      # Fixed secret names keep runtime references auditable and avoid forwarding
+      # arbitrary host environment variables into the Media process.
+      MEDIA_DELIVERY_DEV_ENABLED: ${MEDIA_DELIVERY_DEV_ENABLED:-false}
+      MEDIA_DELIVERY_DEV_RECEIVER_URL: ${MEDIA_DELIVERY_DEV_RECEIVER_URL:-}
+      MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY: ${MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY:-}
+      MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL_REFERENCE: ${MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL_REFERENCE:-secret:env:MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL}
+      MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL: ${MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL:-}
+      MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY_REFERENCE: ${MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY_REFERENCE:-secret:env:MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY}
+      MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY: ${MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY:-}
+      MEDIA_DELIVERY_DEV_RECEIVER_TENANTS: ${MEDIA_DELIVERY_DEV_RECEIVER_TENANTS:-}
+      MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS: ${MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS:-15000}
+      MEDIA_DELIVERY_DEV_DISPATCH_LEASE_MS: ${MEDIA_DELIVERY_DEV_DISPATCH_LEASE_MS:-300000}
       MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE: secret:env:MEDIA_LIFECYCLE_FEED_TOKEN_KEY
       MEDIA_LIFECYCLE_FEED_TOKEN_KEY: ${MEDIA_LIFECYCLE_FEED_TOKEN_KEY:?lifecycle feed key is required}
       MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE: secret:env:MEDIA_LIFECYCLE_REDACTION_KEY
@@ -211,11 +224,28 @@ services:
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL:-https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token}
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_ID:-media-lifecycle-subscriber}
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_CLIENT_SECRET_FILE: /run/secrets/media-lifecycle-subscriber-client-secret
+      MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE: /run/media/verified-source-license-catalog.json
+      # `stack.py up` installs the OIDC service account and writes its exact subject to
+      # the private target .env before starting Media. The empty pre-bootstrap value
+      # permits read-only Compose config and image builds; Media refuses to start a
+      # configured license catalog without the pinned subject.
+      MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT: ${MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT:-}
+      MEDIA_DEV_LICENSE_INPUT_SUBJECT: ${MEDIA_DEV_LICENSE_INPUT_SUBJECT:-}
+      MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID: media-license-source-registrar
+      MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL: ${MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL:-https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token}
+      MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE: /run/secrets/media-license-source-registrar-client-secret
       JAVA_OPTS: -Djavax.net.ssl.trustStore=/run/media/trust.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PASSWORD:?truststore password is required}
     volumes:
       - ${MEDIA_ROOT}/launcher/build/install/launcher:/opt/media:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-job-worker-client-secret:/run/secrets/media-job-worker-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-lifecycle-subscriber-client-secret:/run/secrets/media-lifecycle-subscriber-client-secret:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-license-source-registrar-client-secret:/run/secrets/media-license-source-registrar-client-secret:ro
+      - type: bind
+        source: ${MEDIA_ROOT}/config/development/verified-source-license-catalog.json
+        target: /run/media/verified-source-license-catalog.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ${MEDIA_LOCAL_DEV_ROOT}/certs/trust.p12:/run/media/trust.p12:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/certs/ca.crt:/run/media/ca.crt:ro
     tmpfs:

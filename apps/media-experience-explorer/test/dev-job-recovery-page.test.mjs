@@ -24,13 +24,16 @@ test("job recovery page is DEV_ONLY and delegates owner reads to canonical UI/SD
   assert.match(source, /beginLogin\(oidcConfig, browserDeps\(\)\)/u);
   assert.match(source, /completeLogin\(oidcConfig, search, browserDeps\(\)\)[\s\S]*?\.then\(connectWithSession\)/u);
   assert.match(source, /getAccessToken: \(\) => accessTokenFor\(nextSession, generation\)/u);
-  const tokenGuard = /const accessTokenFor = \(session: OidcSession, generation: number\): string => \{([\s\S]*?)\n\};/u.exec(source)?.[1];
-  assert.ok(tokenGuard, "the canonical SDK uses a local bearer provider");
+  const tokenGuard = /const accessTokenFor = async \(session: OidcSession, generation: number\): Promise<string> => \{([\s\S]*?)\n\};/u.exec(source)?.[1];
+  assert.ok(tokenGuard, "the canonical SDK uses a renewable local bearer provider");
+  assert.match(tokenGuard, /await sessionRenewal\?\.refreshIfNeeded\(session\)/u,
+    "the provider renews a near-expiry session before returning its bearer");
   assert.match(tokenGuard, /if \(isOidcSessionExpired\(session\)\) \{[\s\S]*?clearSession\([\s\S]*?throw new Error/u,
     "the bearer provider clears expired identity state and rejects the request");
   assert.ok(tokenGuard.indexOf("isOidcSessionExpired(session)") < tokenGuard.indexOf("return session.accessToken"),
     "expiry is checked before the bearer can be returned to the SDK");
   assert.match(source, /current\.getJob\(jobId, signal\)/u);
+  assert.match(source, /sessionRenewal\?\.activate\(nextSession/u);
   assert.match(source, /renderedJobId = jobId/u);
   assert.doesNotMatch(source, /\.cancelJob\(|\.createJob\(|\/cancel/u);
   assert.match(canonicalRoutes, /getJob:\s*"\/api\/v1\/jobs\/\{jobId\}"/u);

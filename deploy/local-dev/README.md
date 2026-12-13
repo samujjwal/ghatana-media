@@ -59,6 +59,29 @@ Open `http://127.0.0.1:4178/dev-project-timeline.html` and use its configured OI
 
 The lifecycle subscriber has a separate `media-lifecycle-subscriber` client and secret. Its explicit provisioning command uses the existing owner's workspace request and the target-bound Shared membership administrator to stage exactly `media.operation.lifecycle-events.checkpoint.ack.v1`, `media.operation.lifecycle-events.checkpoint.read.v1`, `media.operation.lifecycle-events.projection.apply.v1`, and `media.operation.lifecycle-events.read.v1`. It does not grant terminal-job readback or job execution. The command validates the current owner and subscriber membership readbacks, but leaves the subscriber disabled and its workspace unset in `.env`. To configure an owner-provided policy snapshot, set `MEDIA_POLICY_SNAPSHOT_HOST_PATH` to its absolute host file path and `MEDIA_POLICY_SNAPSHOT_SHA256` to its lowercase SHA-256 in the private `.env`; `stack.py up` accepts only an existing regular non-symlink file no larger than 1 MiB whose digest matches. When configured, Compose mounts it read-only at `/run/media/owner-policy-snapshot.json` and forwards that path and digest to Media. Both values are required before the subscriber can be enabled. The existing target remains disabled by default, and runtime startup also requires a healthy durable policy-audit sink; Media's provider and V070 readiness check enforce that condition. The protected projected-token file remains an alternative, mutually exclusive token source once the policy inputs are wired.
 
+### Optional J-22 receiver configuration
+
+The managed local target initializes delivery receiver settings as disabled and empty. `stack.py up` adds missing defaults to an older target's owner-only `.env` without replacing existing values. An absent receiver does not block unrelated local Media startup. Configuration is consumed only when an authorized operator explicitly enables `MEDIA_DELIVERY_DEV_ENABLED` and supplies a receiver URL.
+
+Only configure a receiver after its owner has provisioned its loopback endpoint, receiver identity, permitted tenant list, revocable upload credential, and independent ACK-signing key. Put those exact owner-provided values in the existing private target `.env`; do not generate or reuse Media credentials as receiver credentials. The credential and key use fixed `secret:env:` references so Compose passes only the explicit receiver variables from this private file:
+
+```dotenv
+MEDIA_DELIVERY_DEV_ENABLED=true
+MEDIA_DELIVERY_DEV_RECEIVER_URL=http://127.0.0.1:PORT
+MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY=OWNER_PROVISIONED_ID
+MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL_REFERENCE=secret:env:MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL
+MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL=OWNER_PROVISIONED_CREDENTIAL
+MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY_REFERENCE=secret:env:MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY
+MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY=OWNER_PROVISIONED_ACK_KEY
+MEDIA_DELIVERY_DEV_RECEIVER_TENANTS=OWNER_AUTHORIZED_TENANT_IDS
+MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS=15000
+MEDIA_DELIVERY_DEV_DISPATCH_LEASE_MS=300000
+```
+
+Replace the example values with values supplied through the receiver owner's protected provisioning channel. `PORT` must be a reachable loopback receiver port in the Media process network namespace. The URL must be a bare `http://` loopback origin; public or non-loopback destinations, URL credentials, non-root paths, queries and fragments are rejected. The receiver identity must be a bounded opaque ID, and the comma-separated tenants must be exact authorized tenant IDs. The ACK key must be at least 16 bytes. Credential and key values must contain only ASCII letters, digits, `.`, `_`, `~`, `+`, `/`, `=`, and `-` so Compose does not reinterpret them. Keep the `.env` file at mode `0600` inside the mode `0700` target directory. Do not put these values in shell commands, logs or chat.
+
+`MEDIA_DELIVERY_DEV_ENABLED` defaults to `false`. Receiver configuration remains inert when delivery is disabled or no URL is present. If delivery and a URL are configured, `stack.py up` fails closed for malformed loopback URLs, incomplete identity/tenant bindings, missing referenced secrets, or out-of-range timeouts. The existing Media delivery runtime retains its current authentication-mode guard: enabling delivery in this local PKCE/OIDC target still fails because it does not enable `MEDIA_DEV_IDENTITY_ENABLED`. This wiring does not change that auth requirement or establish real receiver authorization, a destination ACK, recipient readback or J-22 acceptance. The configured receiver values and an actual receiver ACK are still required before J-22 can close.
+
 The Media runtime image is local and includes pinned Alpine FFmpeg and Socat packages. It mounts the already-built launcher distribution read-only and stores durable project/job state in PostgreSQL and S3. The DEV_ONLY timeline adapter requires a loopback PostgreSQL URL, so the Media entrypoint runs a private bridge on container loopback `127.0.0.1:15432` to the isolated Compose database; no extra host port is published. Timeline access uses a dedicated database role with `CONNECT` and `CREATE` on the Media database and a distinct random password. Its loopback TLS connection validates the private local CA; the primary Media database connection continues to validate both CA and `db` hostname.
 
 | Service | Loopback endpoint |

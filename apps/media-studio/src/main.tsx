@@ -9,7 +9,7 @@ import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@a
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
 import { canInspectDevProjectById, canOpenObservedDevProject, isCurrentHostContextClient, readProjectForCurrentClient } from "./project-readback";
 import { CurrentHostContextGate } from "./current-host-context-gate";
-import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "@audio-video/client/oidc-login";
+import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, discardOidcSession, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "@audio-video/client/oidc-login";
 import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
 import type { MediaStudioProjectReadbackBinding } from "./project-workspace";
 import { createVerifiedStudioCanonicalClient } from "./verified-canonical-client";
@@ -26,6 +26,7 @@ type Env = { VITE_MEDIA_OIDC_ISSUER?: string; VITE_MEDIA_OIDC_CLIENT_ID?: string
 const env = (import.meta as ImportMeta & { env: Env }).env;
 let oidc: ReturnType<typeof readOidcConfig> = null;
 try { oidc = readOidcConfig(env, window.location); } catch { /* Keep sign-in unavailable when configured endpoints fail secure URL validation. */ }
+const sessionRenewal = oidc ? new OidcSessionRenewal(oidc, browserDeps()) : null;
 const hostUrl = window.location.origin;
 const projectWorkflowData: MediaDataPort = { currentProjection: { title: "Projects", description: "Create and open projects in the selected workspace.", steps: [{ id: "review", title: "Workspace", description: "Use the workspace selected by the authenticated Media host.", state: "current" }], currentStepId: "review" } };
 const intakeWorkflowData: MediaDataPort = { currentProjection: { title: "Import media", description: "Upload source media and inspect its exact artifact version.", steps: [{ id: "review", title: "Source intake", description: "Use the selected authorized workspace.", state: "current" }], currentStepId: "review" } };
@@ -48,7 +49,13 @@ function safeMessage(error: unknown): string {
 
 function App(): React.ReactElement {
   const [token, setToken] = React.useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = React.useState<number | null>(null);
+  const oidcSessionRef = React.useRef<OidcSession | null>(null);
+  const getAccessToken = React.useCallback(async (): Promise<string> => {
+    const session = oidcSessionRef.current;
+    if (!session) return "";
+    await sessionRenewal?.refreshIfNeeded(session);
+    return oidcSessionRef.current === session && !isOidcSessionExpired(session) ? session.accessToken : "";
+  }, []);
   const [authMessage, setAuthMessage] = React.useState("");
   const [access, setAccess] = React.useState<"loading" | "resolved" | "denied" | "unknown">("loading");
   const [context, setContext] = React.useState<DevProjectContext | null>(null);
@@ -81,19 +88,23 @@ function App(): React.ReactElement {
   const projectReadEpoch = React.useRef(0);
   const contextRequestEpoch = React.useRef(0);
   const workspaceCandidateEditEpoch = React.useRef(0);
-  const client = React.useMemo(() => token ? new MediaDevProjectTimelineClient({ baseUrl: hostUrl, bearerToken: () => token }) : null, [token]);
+  const client = React.useMemo(() => token ? new MediaDevProjectTimelineClient({ baseUrl: hostUrl, bearerToken: getAccessToken }) : null, [token, getAccessToken]);
   const currentClientRef = React.useRef(client);
   currentClientRef.current = client;
   const contextMatchesCurrentClient = isCurrentHostContextClient(client, contextClient);
-  const operationClient = React.useMemo(() => token && context ? new MediaOperationClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token, defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context]);
+  const operationClient = React.useMemo(() => token && context ? new MediaOperationClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken, defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context, getAccessToken]);
   const canonicalClient = React.useMemo(() => token && context
-    ? createVerifiedStudioCanonicalClient(hostUrl, token, context)
-    : null, [token, context]);
+    ? createVerifiedStudioCanonicalClient(hostUrl, getAccessToken, context)
+    : null, [token, context, getAccessToken]);
   const artifactMetadataClient = React.useMemo(() => token && context ? new MediaDevArtifactMetadataClient({
-    baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken: () => token,
-  }) : null, [token, context?.tenantId]);
+    baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken,
+  }) : null, [token, context?.tenantId, getAccessToken]);
   const workspaceContextClient = React.useMemo(() => new MediaWorkspaceContextClient(), []);
-  React.useEffect(() => () => { exactVersionReadController.current?.abort(); }, []);
+  React.useEffect(() => () => {
+    exactVersionReadController.current?.abort();
+    sessionRenewal?.clear();
+    oidcSessionRef.current = null;
+  }, []);
 
   const clearExactVersionRead = React.useCallback((): void => {
     exactVersionReadController.current?.abort();
@@ -102,15 +113,32 @@ function App(): React.ReactElement {
     setExactVersionRead({ state: "idle" });
   }, []);
 
+  const clearSession = React.useCallback((message: string): void => {
+    sessionRenewal?.clear();
+    oidcSessionRef.current = null;
+    workspaceRequestEpoch.current += 1;
+    projectReadEpoch.current += 1;
+    contextRequestEpoch.current += 1;
+    setWorkspaceSelectionPending(false); setProjectLookupPending(false); setProjectIdDraft("");
+    clearExactVersionRead();
+    setToken(null); setContextClient(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null);
+    setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification("");
+    setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage(message);
+  }, [clearExactVersionRead]);
+
   React.useEffect(() => {
     if (!oidc || !isCallback(window.location.search)) return;
     let active = true;
     void completeLogin(oidc, window.location.search, browserDeps()).then((session) => {
-      if (!active) return;
+      if (!active) { discardOidcSession(session); return; }
+      oidcSessionRef.current = session;
       workspaceRequestEpoch.current += 1;
       projectReadEpoch.current += 1;
       contextRequestEpoch.current += 1;
-      setToken(session.accessToken); setExpiresAt(session.expiresAtMs); setAuthMessage("Signed in. Checking host-verified workspace access…");
+      sessionRenewal?.activate(session, () => {
+        if (oidcSessionRef.current === session) clearSession("Your sign-in expired. Sign in again.");
+      });
+      setToken(session.accessToken); setAuthMessage("Signed in. Checking host-verified workspace access…");
     }).catch((error: unknown) => { if (active) setAuthMessage(error instanceof OidcLoginError ? error.message : "Sign-in could not be completed."); })
       .finally(() => { window.history.replaceState({}, document.title, window.location.pathname); });
     return () => { active = false; };
@@ -167,7 +195,7 @@ function App(): React.ReactElement {
   }, [canonicalClient, client, context, contextMatchesCurrentClient, selectedWorkspaceId]);
 
   async function confirmWorkspaceSelection() {
-    if (!contextMatchesCurrentClient || !client || !context || !token) return;
+    if (!contextMatchesCurrentClient || !client || !context || !oidcSessionRef.current) return;
     const requestEpoch = ++workspaceRequestEpoch.current;
     projectReadEpoch.current += 1;
     clearExactVersionRead();
@@ -175,7 +203,10 @@ function App(): React.ReactElement {
     setWorkspaceSelectionPending(true);
     setAccess("loading"); setProjectMessage("Confirming the workspace and reading its current project list…"); setProjects(undefined); setSelected(null); setRevision(null); setSelectedWorkspaceId(null); setUploadCapability(undefined); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention("");
     try {
-      await workspaceContextClient.confirmWorkspaceSelection({ accessToken: token, verifiedTenantId: context.tenantId, workspaceId });
+      const accessToken = await getAccessToken();
+      if (!isCurrentHostContextClient(currentClientRef.current, client) || workspaceRequestEpoch.current !== requestEpoch) return;
+      if (!accessToken) throw new OidcLoginError("OIDC_SESSION_INACTIVE", "The signed-in identity is no longer active.");
+      await workspaceContextClient.confirmWorkspaceSelection({ accessToken, verifiedTenantId: context.tenantId, workspaceId });
       if (!isCurrentHostContextClient(currentClientRef.current, client) || workspaceRequestEpoch.current !== requestEpoch) return;
       setSelectedWorkspaceId(workspaceId);
       // listProjects is the canonical PXD-294 observation; a selector alone never grants access.
@@ -199,15 +230,6 @@ function App(): React.ReactElement {
       if (workspaceRequestEpoch.current === requestEpoch) setWorkspaceSelectionPending(false);
     }
   }
-  React.useEffect(() => {
-    if (!expiresAt) return;
-    const expire = () => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; setWorkspaceSelectionPending(false); clearExactVersionRead(); setToken(null); setExpiresAt(null); setContextClient(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); setAccess("unknown"); setAuthMessage("Your sign-in expired. Sign in again."); };
-    const remaining = expiresAt - Date.now();
-    if (remaining <= 0) { expire(); return; }
-    const timer = window.setTimeout(expire, remaining);
-    return () => window.clearTimeout(timer);
-  }, [expiresAt]);
-
   async function inspectCompletedArtifactVersion(): Promise<void> {
     if (!artifactMetadataClient || !completedUpload || !context
       || !context.capabilities.artifactUpload || !context.capabilities.artifactRead
@@ -364,7 +386,7 @@ function App(): React.ReactElement {
   return <main className="media-studio">
     <header><h1>Media Studio</h1><p>OIDC bearer verified by the Media host · host-derived DEV_ONLY context · development operations</p></header>
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
-      <button onClick={() => { workspaceRequestEpoch.current += 1; projectReadEpoch.current += 1; contextRequestEpoch.current += 1; setWorkspaceSelectionPending(false); setProjectLookupPending(false); setProjectIdDraft(""); clearExactVersionRead(); setToken(null); setExpiresAt(null); setContextClient(null); setContext(null); setProjects(undefined); setSelectedWorkspaceId(null); setSelected(null); setRevision(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setUploadCapability(undefined); setUploadPolicy(null); }}>Sign out</button>
+      <button onClick={() => clearSession("Disconnected. In-memory identity cleared.")}>Sign out</button>
       <CurrentHostContextGate currentClient={client} contextClient={contextClient}>
       <MediaStudioWorkspaceNavigation artifactVersionAvailable={completedUpload !== null} />
       <section id="studio-projects" className="media-studio-workspace" aria-label="Projects and timeline" tabIndex={-1}>
@@ -386,7 +408,7 @@ function App(): React.ReactElement {
       {projectMessage && <p role="status">{projectMessage}</p>}
       {selected && revision && projectReadbackBinding && client && contextMatchesCurrentClient && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
         && <React.Suspense fallback={<p role="status" aria-live="polite">Loading the selected project timeline…</p>}>
-          <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
+          <MediaStudioProjectWorkspace client={client} accessToken={token} getAccessToken={getAccessToken} tenantId={context?.tenantId ?? null}
             projectReadbackBinding={projectReadbackBinding}
             principalId={context?.principalId ?? null} project={selected.project} revision={revision}
             onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />

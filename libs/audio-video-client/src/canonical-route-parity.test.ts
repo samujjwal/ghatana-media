@@ -11,6 +11,8 @@ const repositoryRoot = resolve(import.meta.dirname, "../../../");
 const openApiText = readFileSync(resolve(repositoryRoot, "contracts/openapi/media.yaml"), "utf8");
 const pdp1OperationsText = readFileSync(resolve(repositoryRoot, ".product-experience/pdp-1-domain-data/operations.yaml"), "utf8");
 const sk01SourceText = readFileSync(resolve(repositoryRoot, "docs/implementation/MEDIA-REMAINING-ONLY-OWNER-EXECUTION-2026-11-02.md"), "utf8");
+const operationsGuideText = readFileSync(resolve(repositoryRoot, "docs/OPERATIONS.md"), "utf8");
+const launcherSurfaceText = readFileSync(resolve(repositoryRoot, "docs/surfaces/launcher/README.md"), "utf8");
 const manifest = JSON.parse(readFileSync(resolve(repositoryRoot, "config/route-manifest.json"), "utf8")) as {
   routes: { method: string; path: string; operationId: string }[];
 };
@@ -106,6 +108,7 @@ const clientBoundRoutes: Route[] = [
   { method: "POST", path: "/api/v1/jobs", operationId: "submitMediaJob" },
   { method: "POST", path: "/api/v2/jobs", operationId: "submitCanonicalMediaJob" },
   { method: "GET", path: "/api/v1/jobs", operationId: "listMediaJobs" },
+  { method: "GET", path: "/api/v1/projects", operationId: "listMediaProjects" },
   { method: "GET", path: "/api/v1/lifecycle-events", operationId: "listMediaLifecycleEvents" },
   { method: "GET", path: "/api/v1/lifecycle-events/checkpoint", operationId: "getMediaLifecycleCheckpoint" },
   { method: "PUT", path: "/api/v1/lifecycle-events/checkpoint", operationId: "acknowledgeMediaLifecycleEvents" },
@@ -122,7 +125,7 @@ const clientBoundRoutes: Route[] = [
 
 const observedRouteMethods: Record<keyof typeof canonicalMediaHttpRoutes, string> = {
   beginUpload: "POST", getUpload: "GET", appendChunk: "PUT", completeUpload: "POST",
-  getArtifact: "GET", submitJob: "POST", submitFinalRenderJob: "POST", listJobs: "GET", getJob: "GET", getFinalRenderJob: "GET", cancelJob: "POST",
+  getArtifact: "GET", submitJob: "POST", submitFinalRenderJob: "POST", listProjects: "GET", listJobs: "GET", getJob: "GET", getFinalRenderJob: "GET", cancelJob: "POST",
   listLifecycleEvents: "GET", getLifecycleCheckpoint: "GET", acknowledgeLifecycleEvents: "PUT",
   getJobByLifecycleRef: "GET",
   openStream: "POST", getStream: "GET", connectStream: "POST", submitStreamFrame: "POST", closeStream: "POST",
@@ -138,6 +141,7 @@ describe("SK-01 canonical Media route parity", () => {
     const methodDisposition: Record<keyof typeof sdkClassSources, {
       canonicalHttp: string[];
       legacyUnboundHttp: string[];
+      devOnlyHttp: string[];
       unboundNotAdmitted: string[];
       noRoute: string[];
       local: string[];
@@ -145,6 +149,7 @@ describe("SK-01 canonical Media route parity", () => {
       AudioVideoClient: {
         canonicalHttp: [],
         legacyUnboundHttp: ["getServiceStatus"],
+        devOnlyHttp: [],
         unboundNotAdmitted: ["transcribe", "synthesize", "processAIVoice", "processVision", "processMultimodal"],
         noRoute: [],
         local: ["getAllServicesStatus", "addEventListener", "removeEventListener"],
@@ -152,22 +157,24 @@ describe("SK-01 canonical Media route parity", () => {
       MediaOperationClient: {
         canonicalHttp: ["createUploadSession", "uploadPart", "getUploadSession", "completeUploadSession", "getArtifact"],
         legacyUnboundHttp: [],
+        devOnlyHttp: [],
         unboundNotAdmitted: ["listProviderCapabilities", "transcribe", "synthesize", "trainVoiceModel", "convertVoice", "getOperation", "cancelOperation", "getOperationResult"],
         noRoute: ["inspectArtifactVersion", "analyzeMultimodal", "retryOperation"],
         local: [],
       },
       MediaCanonicalClient: {
-        canonicalHttp: ["submitJob", "submitFinalRenderJob", "getJob", "getJobByRequest", "getFinalRenderJobStatus", "getFinalRenderJobReadback", "cancelJob", "getArtifact", "listJobs", "listLifecycleEvents", "getLifecycleCheckpoint", "acknowledgeLifecycleEvents", "getJobByLifecycleRef", "openStream", "getStream", "connectStream", "submitStreamFrame", "closeStream"],
+        canonicalHttp: ["submitJob", "submitFinalRenderJob", "submitPreparedFinalRenderJob", "getJob", "getJobByRequest", "getFinalRenderJobStatus", "getFinalRenderJobReadback", "cancelJob", "getArtifact", "listProjects", "listJobs", "listLifecycleEvents", "getLifecycleCheckpoint", "acknowledgeLifecycleEvents", "getJobByLifecycleRef", "openStream", "getStream", "connectStream", "submitStreamFrame", "closeStream"],
         legacyUnboundHttp: [],
+        devOnlyHttp: ["prepareJ18FinalRenderJob"],
         unboundNotAdmitted: [],
         noRoute: ["watchStream", "checkOutcome", "listJobsPage", "readJobStatusDimensions"],
-        local: [],
+        local: ["createPreparedFinalRenderJobSubmission"],
       },
     };
     for (const [className, disposition] of Object.entries(methodDisposition) as [keyof typeof sdkClassSources, typeof methodDisposition[keyof typeof sdkClassSources]][]) {
       const expected = new Set([
         ...disposition.canonicalHttp, ...disposition.legacyUnboundHttp, ...disposition.unboundNotAdmitted,
-        ...disposition.noRoute, ...disposition.local,
+        ...disposition.devOnlyHttp, ...disposition.noRoute, ...disposition.local,
       ]);
       expect([...publicSdkMethods[className].keys()].sort(), `${className} public method inventory`)
         .toEqual([...expected].sort());
@@ -192,8 +199,10 @@ describe("SK-01 canonical Media route parity", () => {
         getJobByRequest: "this.readJob(jobId, requestedRequestId, signal)",
         getFinalRenderJobStatus: "canonicalMediaHttpRoutes.getFinalRenderJob.replace",
         getFinalRenderJobReadback: "canonicalMediaHttpRoutes.getFinalRenderJob.replace",
+        submitPreparedFinalRenderJob: "return this.submitFinalRenderJob(input, signal)",
         cancelJob: "canonicalMediaHttpRoutes.cancelJob.replace",
         getArtifact: "canonicalMediaHttpRoutes.getArtifact.replace",
+        listProjects: "canonicalMediaHttpRoutes.listProjects",
         listJobs: "canonicalMediaHttpRoutes.listJobs",
         listLifecycleEvents: "canonicalMediaHttpRoutes.listLifecycleEvents",
         getLifecycleCheckpoint: "canonicalMediaHttpRoutes.getLifecycleCheckpoint",
@@ -228,6 +237,14 @@ describe("SK-01 canonical Media route parity", () => {
     expect(sdkClassSources.MediaCanonicalClient)
       .toContain('canonicalMediaHttpRoutes.getJob.replace("{jobId}", encodeURIComponent(requested))');
     expect(sdkClassSources.MediaCanonicalClient).toContain('`${route}?requestId=${encodeURIComponent(requestId)}`');
+    expect(publicSdkMethods.MediaCanonicalClient.get("createPreparedFinalRenderJobSubmission"))
+      .not.toContain("transport.request");
+    const j18Preparation = publicSdkMethods.MediaCanonicalClient.get("prepareJ18FinalRenderJob");
+    expect(j18Preparation).toContain("`/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}?${query.toString()}`");
+    expect(operationsGuideText).toContain("prepareJ18FinalRenderJob");
+    expect(launcherSurfaceText).toContain("/dev/v1/projects/{projectId}/revisions/{revisionId}");
+    expect(openApiRoutes.some((route) => route.path.startsWith("/dev/v1/"))).toBe(false);
+    expect(manifestRoutes.some((route) => route.path.startsWith("/dev/v1/"))).toBe(false);
     for (const [className, methods] of Object.entries(legacyDispatchSource)) {
       for (const [method, sourceNeedle] of Object.entries(methods)) {
         expect(publicSdkMethods[className as keyof typeof sdkClassSources].get(method), `${className}.${method}`)
@@ -277,15 +294,16 @@ describe("SK-01 canonical Media route parity", () => {
     for (const method of methodDisposition.MediaCanonicalClient.noRoute) {
       expect(publicSdkMethods.MediaCanonicalClient.get(method)).toContain("MediaOperationNotAdmittedError");
     }
-    expect(methodDisposition.MediaCanonicalClient.canonicalHttp).toHaveLength(18);
+    expect(methodDisposition.MediaCanonicalClient.canonicalHttp).toHaveLength(20);
+    expect(methodDisposition.MediaCanonicalClient.devOnlyHttp).toHaveLength(1);
     expect(methodDisposition.MediaOperationClient.canonicalHttp).toHaveLength(5);
     expect(methodDisposition.AudioVideoClient.legacyUnboundHttp).toHaveLength(1);
     expect(methodDisposition.AudioVideoClient.unboundNotAdmitted).toHaveLength(5);
     expect(methodDisposition.MediaOperationClient.legacyUnboundHttp).toHaveLength(0);
     expect(methodDisposition.MediaOperationClient.unboundNotAdmitted).toHaveLength(8);
-    expect(Object.values(publicSdkMethods).reduce((total, methods) => total + methods.size, 0)).toBe(47);
+    expect(Object.values(publicSdkMethods).reduce((total, methods) => total + methods.size, 0)).toBe(51);
     expect(methodDisposition.MediaCanonicalClient.canonicalHttp.length
-      + methodDisposition.MediaOperationClient.canonicalHttp.length).toBe(23);
+      + methodDisposition.MediaOperationClient.canonicalHttp.length).toBe(25);
     expect(methodDisposition.AudioVideoClient.legacyUnboundHttp.length
       + methodDisposition.AudioVideoClient.unboundNotAdmitted.length
       + methodDisposition.MediaOperationClient.unboundNotAdmitted.length).toBe(14);
@@ -301,6 +319,7 @@ describe("SK-01 canonical Media route parity", () => {
       submitMediaJob: { owner: MediaCanonicalClient.prototype, method: "submitJob" },
       submitCanonicalMediaJob: { owner: MediaCanonicalClient.prototype, method: "submitCanonicalFinalRenderJob" },
       listMediaJobs: { owner: MediaCanonicalClient.prototype, method: "listJobs" },
+      listMediaProjects: { owner: MediaCanonicalClient.prototype, method: "listProjects" },
       listMediaLifecycleEvents: { owner: MediaCanonicalClient.prototype, method: "listLifecycleEvents" },
       getMediaLifecycleCheckpoint: { owner: MediaCanonicalClient.prototype, method: "getLifecycleCheckpoint" },
       acknowledgeMediaLifecycleEvents: { owner: MediaCanonicalClient.prototype, method: "acknowledgeLifecycleEvents" },
@@ -367,9 +386,9 @@ describe("SK-01 canonical Media route parity", () => {
     expect(legacyCompatibilityRoutes.operations).toBe("/api/v1/media/operations/{operationId}");
   });
 
-  it("snapshots all 36 observed HTTP route identities and their OpenAPI response declarations", () => {
-    expect(openApiRoutes).toHaveLength(36);
-    expect(manifestRoutes).toHaveLength(36);
+  it("snapshots all 38 observed HTTP route identities and their OpenAPI response declarations", () => {
+    expect(openApiRoutes).toHaveLength(38);
+    expect(manifestRoutes).toHaveLength(38);
     const openApiByKey = new Map(openApiRoutes.map((route) => [routeKey(route), route]));
     const manifestByKey = new Map(manifestRoutes.map((route) => [routeKey(route), route]));
     expect(new Set(openApiByKey.keys())).toEqual(new Set(manifestByKey.keys()));

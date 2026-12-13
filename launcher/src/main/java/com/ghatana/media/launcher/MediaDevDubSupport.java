@@ -94,6 +94,11 @@ final class MediaDevDubSupport {
      * derivative step, a replay included.
      */
     Rights requireProcessing(String tenantId, String principalId, MediaArtifact start) {
+        return requireProcessing(tenantId, principalId, start, "");
+    }
+
+    /** Requires PROCESSING for the exact operation purpose, while retaining compatibility for legacy callers. */
+    Rights requireProcessing(String tenantId, String principalId, MediaArtifact start, String purpose) {
         List<Map<String, Object>> subjects = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -118,7 +123,7 @@ final class MediaDevDubSupport {
             try {
                 resolution = resolver.resolve(new MediaRightsConsentContracts.ResolutionRequest(tenantId,
                         artifact.artifactId(), artifact.versionId(), artifact.sha256(),
-                        MediaRightsConsentContracts.Scope.PROCESSING));
+                        MediaRightsConsentContracts.Scope.PROCESSING, purpose));
             } catch (RuntimeException unavailable) {
                 resolution = null;
             }

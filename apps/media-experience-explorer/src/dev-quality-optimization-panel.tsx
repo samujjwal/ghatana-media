@@ -64,6 +64,8 @@ export function readOptimization(value: unknown, request: {
   const sourceFidelity = asRecord(report.sourceRelativeEncodingFidelity);
   const legacySchema = report.schema === "media.dev.quality-optimization-report.v1"
     || report.schema === "media.dev.quality-optimization-report.v2";
+  const priorV3Schema = report.schema === "media.dev.quality-optimization-report.v3";
+  const currentV4Schema = report.schema === "media.dev.quality-optimization-report.v4";
   const legacyWithoutBasis = legacySchema && report.comparisonBasis === undefined
     && objective.comparisonBasis === undefined;
   const comparisonBasis = legacyWithoutBasis ? "INDEPENDENT_REFERENCE"
@@ -80,9 +82,8 @@ export function readOptimization(value: unknown, request: {
       && Number.isSafeInteger(measured.candidateOutputBytes) && measured.candidateOutputBytes === row.bytes
       && Number.isSafeInteger(measured.comparedFrames) && measured.comparedFrames === row.alignedFrames;
   });
-  const resourceMatches = (legacySchema && !resourcePresent) || (resourcePresent
-    && resource.scope === "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA"
-    && resource.attemptCount === attemptRows.length && attemptResources.length === attemptRows.length && validResourceRows
+  const resourceRowsMatch = resourcePresent && resource.attemptCount === attemptRows.length
+    && attemptResources.length === attemptRows.length && validResourceRows
     && Number.isSafeInteger(resource.totalEncodeElapsedMillis)
     && resource.totalEncodeElapsedMillis === attemptResources.reduce((sum, row) => sum + Number(row.encodeElapsedMillis), 0)
     && Number.isSafeInteger(resource.totalCandidateOutputBytes)
@@ -91,7 +92,22 @@ export function readOptimization(value: unknown, request: {
     && resource.peakCandidateOutputBytes === attemptResources.reduce((peak, row) =>
       Math.max(peak, Number(row.candidateOutputBytes)), 0)
     && Number.isSafeInteger(resource.totalComparedFrames)
-    && resource.totalComparedFrames === attemptResources.reduce((sum, row) => sum + Number(row.comparedFrames), 0));
+    && resource.totalComparedFrames === attemptResources.reduce((sum, row) => sum + Number(row.comparedFrames), 0);
+  const legacyResourceMatches = resourceRowsMatch
+    && resource.scope === "ENCODE_PROCESS_WALL_CLOCK_AND_CANDIDATE_MEDIA";
+  const priorBoundedResourceMatches = resourceRowsMatch
+    && resource.scope === "CHILD_SEARCH_AND_DEADLINE_AWARE_CANONICAL_PROVIDER_CALLS";
+  const boundedResourceMatches = resourceRowsMatch
+    && resource.scope === "CHILD_SEARCH_AND_DEADLINE_AWARE_CANONICAL_PROVIDER_CALLS"
+    && resource.maxSearchDurationMillis === 300_000
+    && resource.maxConcurrentSearches === 1
+    && resource.finalizationReserveMillis === 10_000
+    && Number.isSafeInteger(resource.totalSearchElapsedMillis)
+    && Number(resource.totalSearchElapsedMillis) >= 0 && Number(resource.totalSearchElapsedMillis) <= 300_000
+    && Number.isSafeInteger(resource.maxCandidateStorageBytes) && resource.maxCandidateStorageBytes === 64 * 1024 * 1024
+    && Number(resource.totalCandidateOutputBytes) <= Number(resource.maxCandidateStorageBytes);
+  const resourceMatches = legacySchema ? (!resourcePresent || legacyResourceMatches)
+    : priorV3Schema ? (legacyResourceMatches || priorBoundedResourceMatches) : boundedResourceMatches;
   const basisBindingMatches = legacyWithoutBasis
     ? comparisonBasis === "INDEPENDENT_REFERENCE" && request.reference !== undefined
       && (request.comparisonBasis === undefined || request.comparisonBasis === "INDEPENDENT_REFERENCE")
@@ -149,6 +165,49 @@ export function readOptimization(value: unknown, request: {
   if (body.outcome === "ABSTAINED") {
     if (report.chosenAttempt !== null || body.chosen !== null
       || (sourceRelative && asRecord(report.sourceRelativeEncodingFidelity).candidateArtifactVersionRef !== null)) return refuse();
+    const declineCandidate = asRecord(body.declineCandidate);
+    if (!sourceRelative && currentV4Schema) {
+      const candidateRef = asRecord(report.candidateArtifactVersionRef);
+      const candidateLineage = asRecord(declineCandidate.lineage);
+      const candidateSource = asRecord(candidateLineage.source);
+      const optimization = asRecord(candidateLineage.optimization);
+      const measured = asRecord(optimization.measured);
+      const declineAttemptIndex = report.declineCandidateAttempt;
+      const matches = attemptRows.filter((attempt) => attempt.attempt === declineAttemptIndex);
+      const attempt = matches[0];
+      const exactCandidate = (value: unknown): boolean => {
+        const ref = asRecord(value);
+        return ref.artifactId === declineCandidate.artifactId
+          && ref.artifactVersionId === declineCandidate.artifactVersionId
+          && ref.sha256 === declineCandidate.sha256;
+      };
+      const validReviewCandidate = report.candidateDisposition === "INELIGIBLE_DECLINE_REVIEW_ONLY"
+        && typeof declineAttemptIndex === "number" && Number.isSafeInteger(declineAttemptIndex)
+        && matches.length === 1 && attempt?.feasible === false && attempt.status === "OBSERVED"
+        && attempt.currentness === "CURRENT" && attempt.qualityMetric === request.target.metric
+        && typeof attempt.qualityValue === "number" && Number.isFinite(attempt.qualityValue)
+        && attempt.bytes === declineCandidate.sizeBytes && typeof attempt.bytes === "number"
+        && Number.isSafeInteger(attempt.bytes) && attempt.bytes > 0
+        && exactCandidate(candidateRef) && exactCandidate(attempt.candidateArtifactVersionRef)
+        && candidateLineage.requestId === request.requestId
+        && candidateLineage.candidateDisposition === "INELIGIBLE_DECLINE_REVIEW_ONLY"
+        && candidateSource.artifactId === request.artifactId
+        && candidateSource.artifactVersionId === request.artifactVersionId
+        && candidateSource.sha256 === source.sha256
+        && candidateLineage.comparisonBasis === comparisonBasis
+        && candidateLineage.objectiveSha256 === report.objectiveSha256
+        && optimization.attempt === declineAttemptIndex && targetMatches(optimization.target)
+        && optimization.candidateDisposition === "INELIGIBLE_DECLINE_REVIEW_ONLY"
+        && measured.attempt === declineAttemptIndex && measured.bytes === attempt.bytes
+        && measured.qualityMetric === attempt.qualityMetric && measured.qualityValue === attempt.qualityValue
+        && measured.feasible === false
+        && exactCandidate(measured.candidateArtifactVersionRef)
+        && candidateLineage.resultSha256 === declineCandidate.sha256
+        && typeof declineCandidate.artifactId === "string" && declineCandidate.artifactId.length > 0
+        && typeof declineCandidate.artifactVersionId === "string" && declineCandidate.artifactVersionId.length > 0
+        && typeof declineCandidate.sha256 === "string" && SHA256.test(declineCandidate.sha256);
+      if (!validReviewCandidate) return refuse();
+    } else if (body.declineCandidate !== null && body.declineCandidate !== undefined) return refuse();
     return body;
   }
   const chosen = asRecord(body.chosen);
@@ -189,6 +248,11 @@ export function readOptimization(value: unknown, request: {
         : (lineage.comparisonBasis !== comparisonBasis || attempt?.comparisonBasis !== comparisonBasis))
       || optimization.attempt !== report.chosenAttempt || !targetMatches(optimization.target)
       || attempts.length !== 1 || attempt?.feasible !== true || bytes !== chosen.sizeBytes || !withinTarget
+      || (currentV4Schema && report.candidateDisposition !== "TARGET_ELIGIBLE_SUCCESSOR")
+      || (currentV4Schema && body.declineCandidate !== null)
+      || (currentV4Schema && (measured.attempt !== report.chosenAttempt || measured.bytes !== bytes
+        || measured.qualityMetric !== attempt?.qualityMetric || measured.qualityValue !== quality
+        || measured.feasible !== true))
       || typeof chosen.sha256 !== "string" || !SHA256.test(chosen.sha256) || lineage.resultSha256 !== chosen.sha256) {
     return refuse();
   }
@@ -205,8 +269,8 @@ export function readPairedQualityMetricResults(reportValue: unknown, chosenValue
   const sourceRelative = comparisonBasis === "SOURCE_RELATIVE_ENCODING_FIDELITY";
   const clock = asRecord(report.presentationClock);
   const originalMeasurement = asRecord(report.originalMeasurement);
-  const chosenAttempt = report.chosenAttempt;
-  const attempt = asList(report.attempts).find((row) => row.attempt === chosenAttempt);
+  const candidateAttempt = report.outcome === "SELECTED" ? report.chosenAttempt : report.declineCandidateAttempt;
+  const attempt = asList(report.attempts).find((row) => row.attempt === candidateAttempt);
   const metric = sourceRelative ? String(attempt?.qualityMetric ?? "")
     : typeof originalMeasurement.metric === "string" ? originalMeasurement.metric : "";
   const originalRawValue = metric === "ssim" ? originalMeasurement.meanSsimY
@@ -424,7 +488,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       setUndoNote("");
       setAnnounce(body.outcome === "SELECTED"
         ? `Selected attempt ${text(asRecord(body.report).chosenAttempt)} of ${asList(asRecord(body.report).attempts).length}.`
-        : `No attempt met the target within the bounds. Nothing was chosen and the head did not move.`);
+        : body.declineCandidate
+          ? "No attempt met the target. One exact measured candidate is available for an explicit decline choice only; nothing is selected and the head did not move."
+          : "No attempt met the target within the bounds. Nothing was chosen and the head did not move.");
       setRequestId(newRequestId());
       focusResult.current = true;
     } catch (error) {
@@ -434,10 +500,15 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
 
   const recordChoice = async (choice: "SELECT_SUCCESSOR" | "DECLINE_SUCCESSOR"): Promise<void> => {
     const reportArtifact = asRecord(result && asRecord(result.reportArtifact));
-    if (!result || result.outcome !== "SELECTED" || typeof reportArtifact.artifactId !== "string"
+    if (!result || typeof reportArtifact.artifactId !== "string"
       || typeof reportArtifact.artifactVersionId !== "string"
+      || (choice === "SELECT_SUCCESSOR" && result.outcome !== "SELECTED")
       || !canRecordLocalChoice(choiceLockedRef.current, choiceInFlightRef.current, pendingProjectCommandRef.current)
       || choiceBusy || projectBusy || choiceReceiptRef.current !== null) return;
+    const selectedOutcome = result.outcome === "SELECTED";
+    const candidate = asRecord(selectedOutcome ? result.chosen : result.declineCandidate);
+    if (typeof candidate.artifactId !== "string" || typeof candidate.artifactVersionId !== "string"
+      || typeof candidate.sha256 !== "string") return;
     choiceInFlightRef.current = true;
     setFailure(null);
     setChoiceBusy(true);
@@ -450,7 +521,8 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
       const originalRef = asRecord(receipt.originalArtifactVersionRef);
       const candidateRef = asRecord(receipt.candidateArtifactVersionRef);
       const selectedRef = asRecord(receipt.selectedArtifactVersionRef);
-      const expectedMetricResults = readPairedQualityMetricResults(asRecord(result.report), asRecord(result.chosen));
+      const declinedCandidateRef = asRecord(receipt.declinedCandidateArtifactVersionRef);
+      const expectedMetricResults = readPairedQualityMetricResults(asRecord(result.report), candidate);
       if (receipt.schema !== "media.dev.quality-successor-choice.local.v1" || receipt.scope !== "DEV_ONLY"
         || receipt.choice !== choice || receipt.effect !== "LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION"
         || receipt.comparisonBasis !== asRecord(result.report).comparisonBasis
@@ -460,10 +532,15 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
         || JSON.stringify(receipt.metricRefs) !== JSON.stringify(expectedMetricResults.map((row) => row.metricRef))
         || JSON.stringify(receipt.metricResults) !== JSON.stringify(expectedMetricResults)
         || originalRef.artifactId !== artifactId || originalRef.artifactVersionId !== versionId
-        || candidateRef.artifactId !== asRecord(result.chosen).artifactId
-        || candidateRef.artifactVersionId !== asRecord(result.chosen).artifactVersionId
+        || candidateRef.artifactId !== candidate.artifactId
+        || candidateRef.artifactVersionId !== candidate.artifactVersionId
+        || candidateRef.sha256 !== candidate.sha256
         || (choice === "SELECT_SUCCESSOR" && selectedRef.artifactVersionId !== candidateRef.artifactVersionId)
-        || (choice === "DECLINE_SUCCESSOR" && receipt.selectedArtifactVersionRef !== null)) {
+        || (choice === "SELECT_SUCCESSOR" && receipt.declinedCandidateArtifactVersionRef !== null)
+        || (choice === "DECLINE_SUCCESSOR" && (receipt.selectedArtifactVersionRef !== null
+          || declinedCandidateRef.artifactId !== candidate.artifactId
+          || declinedCandidateRef.artifactVersionId !== candidate.artifactVersionId
+          || declinedCandidateRef.sha256 !== candidate.sha256))) {
         throw new DevQualityHostError("INVALID_RESPONSE", 0, "The host returned a choice for a different measured report.");
       }
       choiceReceiptRef.current = receipt;
@@ -683,9 +760,16 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     asList(resourceConsumption.attempts).find((row) => row.attempt === attemptId) ?? {};
   const attempts = asList(report.attempts);
   const chosenIndex = typeof report.chosenAttempt === "number" ? report.chosenAttempt : null;
+  const declineCandidateIndex = typeof report.declineCandidateAttempt === "number"
+    ? report.declineCandidateAttempt : null;
   const chosen = asRecord(result?.chosen);
-  const pairedMetricResults = result?.outcome === "SELECTED"
-    ? readPairedQualityMetricResults(report, chosen) : [];
+  const declineCandidate = asRecord(result?.declineCandidate);
+  const hasDeclineReviewCandidate = result?.outcome === "ABSTAINED"
+    && typeof declineCandidate.artifactId === "string";
+  const candidateForChoice = result?.outcome === "SELECTED" ? chosen : declineCandidate;
+  const hasChoiceCandidate = result?.outcome === "SELECTED" || hasDeclineReviewCandidate;
+  const pairedMetricResults = hasChoiceCandidate
+    ? readPairedQualityMetricResults(report, candidateForChoice) : [];
   const head = asRecord(lineage?.head);
   const events = asList(lineage?.events);
   const minQualityGoal = goal === "MIN_BYTES_AT_QUALITY";
@@ -751,7 +835,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           <h3 id="quality-result-title" tabIndex={-1} ref={resultTitle}>{result.outcome === "SELECTED" ? `Selected attempt ${text(chosenIndex)}` : "Abstained: no attempt met the target"}</h3>
           <p data-quality-summary>{result.outcome === "SELECTED"
             ? `The chosen attempt is a new immutable version; the source is untouched.`
-            : `Reason ${text(report.abstainReason)}. Nothing was chosen, no version was created and the head did not move.`}
+            : hasDeclineReviewCandidate
+              ? `Reason ${text(report.abstainReason)}. The measured candidate is ineligible and is retained only for explicit decline review. Nothing was selected and the head did not move.`
+              : `Reason ${text(report.abstainReason)}. Nothing was chosen and the head did not move.`}
             {" "}Search stopped: {text(report.stopReason)}. {result.replayed === true ? "This is a replay of an earlier identical request." : ""}</p>
           <dl data-quality-comparison-summary>
             <dt>Comparison basis</dt><dd>{boundComparisonBasis}</dd>
@@ -764,15 +850,15 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           <div className="quality-scroll" role="region" aria-label="Attempts table, scrollable" tabIndex={0}>
             <table data-attempt-table>
               <caption>Every attempt, in the order it was run</caption>
-              <thead><tr><th scope="col">#</th><th scope="col">CRF</th><th scope="col">Bytes</th><th scope="col">Encode ms</th><th scope="col">Size vs source</th><th scope="col">SSIM</th><th scope="col">PSNR dB</th><th scope="col">Verdict</th><th scope="col">Chosen</th></tr></thead>
+              <thead><tr><th scope="col">#</th><th scope="col">CRF</th><th scope="col">Bytes</th><th scope="col">Encode ms</th><th scope="col">Size vs source</th><th scope="col">SSIM</th><th scope="col">PSNR dB</th><th scope="col">Verdict</th><th scope="col">Choice status</th></tr></thead>
               <tbody>
                 {attempts.map((attempt) => (
-                  <tr key={text(attempt.attempt)} data-attempt={text(attempt.attempt)} data-crf={text(attempt.crf)} data-feasible={text(attempt.feasible)} data-chosen={String(attempt.attempt === chosenIndex)}>
+                  <tr key={text(attempt.attempt)} data-attempt={text(attempt.attempt)} data-crf={text(attempt.crf)} data-feasible={text(attempt.feasible)} data-chosen={String(attempt.attempt === chosenIndex)} data-decline-review-candidate={String(hasDeclineReviewCandidate && attempt.attempt === declineCandidateIndex)}>
                     <th scope="row">{text(attempt.attempt)}</th>
                     <td>{text(attempt.crf)}</td><td>{text(attempt.bytes)}</td>
                     <td>{text(resourceForAttempt(attempt.attempt).encodeElapsedMillis)}</td><td>{text(attempt.sizeRatioVsSource)}</td>
                     <td>{text(attempt.meanSsimY)}</td><td>{text(attempt.globalPsnrY)}</td>
-                    <td>{text(attempt.verdict)}</td><td>{attempt.attempt === chosenIndex ? "Chosen" : "—"}</td>
+                    <td>{text(attempt.verdict)}</td><td>{attempt.attempt === chosenIndex ? "Chosen" : hasDeclineReviewCandidate && attempt.attempt === declineCandidateIndex ? "Decline review only" : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -786,18 +872,28 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
               <dt>Chosen SHA-256</dt><dd><code>{text(chosen.sha256)}</code></dd>
               <dt>Report artifact</dt><dd data-report-artifact>{text(asRecord(result.reportArtifact).artifactId)}</dd>
             </dl>
+          ) : hasDeclineReviewCandidate ? (
+            <dl data-quality-decline-candidate>
+              <dt>Decline review candidate artifact id</dt><dd data-decline-candidate-artifact>{text(declineCandidate.artifactId)}</dd>
+              <dt>Candidate version</dt><dd data-decline-candidate-version>{text(declineCandidate.artifactVersionId)}</dd>
+              <dt>Candidate size</dt><dd>{text(declineCandidate.sizeBytes)} bytes</dd>
+              <dt>Candidate SHA-256</dt><dd><code>{text(declineCandidate.sha256)}</code></dd>
+              <dt>Report artifact</dt><dd data-report-artifact>{text(asRecord(result.reportArtifact).artifactId)}</dd>
+            </dl>
           ) : <p>Report artifact <code data-report-artifact>{text(asRecord(result.reportArtifact).artifactId)}</code></p>}
-          {result.outcome === "SELECTED" ? (
+          {hasChoiceCandidate ? (
             <section aria-label="Local successor choice" data-local-choice>
-              <h4>Choose the measured candidate</h4>
-              <p>The explicit choice is local-only and does not change a project or stored version. {sourceRelativeComparison
+              <h4>{hasDeclineReviewCandidate ? "Decline the measured candidate" : "Choose the measured candidate"}</h4>
+              <p>{hasDeclineReviewCandidate
+                ? "This candidate missed the declared target and is retained only to identify what the user explicitly declines. It is not eligible for selection; no project changed. "
+                : "The explicit choice is local-only and does not change a project or stored version. "}{sourceRelativeComparison
                 ? "These measurements show candidate fidelity to the exact source; independent-reference improvement is unavailable."
                 : "Review these exact paired observations first; no difference or winner is inferred."}</p>
               <dl data-quality-pair-refs>
                 <dt>Original source</dt><dd>{text(asRecord(report.source).artifactId)} · {text(asRecord(report.source).artifactVersionId)}</dd>
                 <dt>{sourceRelativeComparison ? "Reference comparison" : "Independent reference"}</dt><dd>{sourceRelativeComparison
                   ? "Unavailable for source-relative fidelity" : `${text(asRecord(report.reference).artifactId)} · ${text(asRecord(report.reference).artifactVersionId)}`}</dd>
-                <dt>Measured candidate</dt><dd>{text(chosen.artifactId)} · {text(chosen.artifactVersionId)}</dd>
+                <dt>Measured candidate</dt><dd>{text(candidateForChoice.artifactId)} · {text(candidateForChoice.artifactVersionId)}</dd>
                 <dt>Objective digest</dt><dd><code>{text(report.objectiveSha256)}</code></dd>
                 <dt>Presentation clock digest</dt><dd><code>{text(asRecord(report.presentationClock).exactPresentationInstantsSha256)}</code></dd>
               </dl>
@@ -823,7 +919,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
                   ))}</tbody>
                 </table>
               </div>
-              <button type="button" onClick={() => { void recordChoice("SELECT_SUCCESSOR"); }} disabled={choiceBusy || projectBusy || choiceLockedForSession || pendingProjectCommand !== null}>Select this measured candidate</button>{" "}
+              {!hasDeclineReviewCandidate ? <><button type="button" onClick={() => { void recordChoice("SELECT_SUCCESSOR"); }} disabled={choiceBusy || projectBusy || choiceLockedForSession || pendingProjectCommand !== null}>Select this measured candidate</button>{" "}</> : null}
               <button type="button" onClick={() => { void recordChoice("DECLINE_SUCCESSOR"); }} disabled={choiceBusy || projectBusy || choiceLockedForSession || pendingProjectCommand !== null}>Decline this candidate</button>
               {choiceReceipt ? <p data-local-choice-result role="status">{text(choiceReceipt.choice)} · LOCAL_ONLY · no project changed. This choice is fixed for this page session.</p> : null}
             </section>

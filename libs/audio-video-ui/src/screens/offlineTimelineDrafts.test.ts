@@ -2,7 +2,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import { MediaDevProjectTimelineError, type DevProjectRead, type DevProjectRevision, type DevRevisionRead } from "@audio-video/client/dev-project-timeline";
-import { OfflineDraftKeyCustody, OfflineDraftKeyCustodyError } from "./offlineDraftKeyCustody";
+import { OfflineDraftKeyCustody, OfflineDraftKeyCustodyError, offlineDraftKeyId } from "./offlineDraftKeyCustody";
 import { OfflineTimelineDrafts, isConnectivityFailure, type OfflineDraftsPort } from "./offlineTimelineDrafts";
 
 const scope = { tenantId: "tenant-a", principalId: "principal-a", projectId: "project-a" };
@@ -55,6 +55,8 @@ describe("offline key custody", () => {
     const custody = new OfflineDraftKeyCustody({ indexedDB: idb });
     const key = await custody.getOrCreate(scope);
     expect(key.algorithm.name).toBe("AES-GCM");
+    expect((key.algorithm as KeyAlgorithm & { length?: number }).length).toBe(256);
+    expect([...key.usages].sort()).toEqual(["decrypt", "encrypt"]);
     expect(key.extractable).toBe(false);
     await expect(globalThis.crypto.subtle.exportKey("raw", key)).rejects.toBeTruthy();
     const again = await new OfflineDraftKeyCustody({ indexedDB: idb }).getOrCreate(scope);
@@ -84,6 +86,34 @@ describe("offline key custody", () => {
     await expect(new OfflineDraftKeyCustody({ indexedDB: idb }).get({ ...scope, principalId: "principal-b" }))
       .rejects.toMatchObject({ code: "KEY_SCOPE_MISMATCH" });
     await expect(custody.getOrCreate({ ...scope, tenantId: " " })).rejects.toBeInstanceOf(OfflineDraftKeyCustodyError);
+  });
+
+  it("refuses persisted AES-GCM keys with weaker size or broader/missing usages", async () => {
+    for (const testCase of [
+      { length: 128, usages: ["encrypt", "decrypt"] as KeyUsage[] },
+      { length: 256, usages: ["encrypt"] as KeyUsage[] },
+      { length: 256, usages: ["encrypt", "decrypt", "wrapKey"] as KeyUsage[] },
+    ]) {
+      const idb = new IDBFactory();
+      const custody = new OfflineDraftKeyCustody({ indexedDB: idb });
+      await custody.getOrCreate(scope); // initialize the scoped store
+      const key = await globalThis.crypto.subtle.generateKey(
+        { name: "AES-GCM", length: testCase.length }, false, testCase.usages);
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = idb.open("ghatana-media-offline-draft-keys-v1");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("keys", "readwrite");
+        tx.objectStore("keys").put({ keyId: offlineDraftKeyId(scope), ...scope, key });
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+      db.close();
+      await expect(new OfflineDraftKeyCustody({ indexedDB: idb }).get(scope))
+        .rejects.toMatchObject({ code: "KEY_INVALID" });
+    }
   });
 });
 
