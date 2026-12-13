@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type {
@@ -226,5 +226,77 @@ describe("DevStoryboardPlanPanel", () => {
     expect(screen.getByText(/authored brief, scenes, shots, intervals, and exact references are retained/)).toBeTruthy();
     expect(save).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unresolved save bound to its original project while the displayed project changes", async () => {
+    let finishFirstSave!: () => void;
+    const firstSavePending = new Promise<void>((resolve) => { finishFirstSave = resolve; });
+    const save = vi.fn()
+      .mockImplementationOnce(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => {
+        await firstSavePending;
+        return acknowledged(request);
+      })
+      .mockImplementationOnce(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
+    const resolveGraphs = vi.fn(async () => sceneGraphObservation);
+    const props = { client: { saveStoryboardPlan: save, resolveStoryboardSceneGraphs: resolveGraphs } as never,
+      project, revision, locked: false, newRequestId: () => "storyboard-request-1", onRefreshHead: vi.fn(async () => undefined) };
+    const view = render(React.createElement(DevStoryboardPlanPanel, props));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    expect(save).toHaveBeenCalledTimes(1);
+
+    const otherProject = { ...project, projectId: "project-other", workspaceId: "workspace-other", headRevisionId: "revision-other" };
+    const otherRevision = { ...revision, projectId: otherProject.projectId, revisionId: otherProject.headRevisionId,
+      parentRevisionId: "revision-other-parent" };
+    view.rerender(React.createElement(DevStoryboardPlanPanel, { ...props, project: otherProject, revision: otherRevision }));
+    await screen.findByText(/Return to its original context to reconcile/);
+
+    await act(async () => { finishFirstSave(); await firstSavePending; });
+    await screen.findByText(/completed while a different project or revision was displayed/);
+    expect(screen.queryByRole("article", { name: "Persisted storyboard edition" })).toBeNull();
+    expect(resolveGraphs).not.toHaveBeenCalled();
+    const disabledRetry = screen.getByRole("button", { name: "Retry exact request to reconcile" });
+    expect(disabledRetry).toHaveProperty("disabled", true);
+    fireEvent.click(disabledRetry);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    view.rerender(React.createElement(DevStoryboardPlanPanel, props));
+    const retry = await screen.findByRole("button", { name: "Retry exact request to reconcile" });
+    expect(retry).toHaveProperty("disabled", false);
+    const originalRequest = save.mock.calls[0]![1];
+    fireEvent.click(retry);
+    await screen.findByText(/Persisted draft plan-main@v1/);
+
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[0]![0]).toBe(project.projectId);
+    expect(save.mock.calls[1]![0]).toBe(project.projectId);
+    expect(save.mock.calls[1]![1]).toBe(originalRequest);
+    expect(resolveGraphs).toHaveBeenCalledWith(project.projectId, originalRequest);
+  });
+
+  it("does not attach a late exact-metadata response to a newly displayed project", async () => {
+    let finishMetadata!: (value: DevStoryboardSceneGraphObservation) => void;
+    const metadataPending = new Promise<DevStoryboardSceneGraphObservation>((resolve) => { finishMetadata = resolve; });
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
+    const resolveGraphs = vi.fn(async () => metadataPending);
+    const props = { client: { saveStoryboardPlan: save, resolveStoryboardSceneGraphs: resolveGraphs } as never,
+      project, revision, locked: false, newRequestId: () => "storyboard-request-1", onRefreshHead: vi.fn(async () => undefined) };
+    const view = render(React.createElement(DevStoryboardPlanPanel, props));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText(/checking exact SceneGraph metadata/);
+    expect(screen.getByRole("article", { name: "Persisted storyboard edition" })).toBeTruthy();
+
+    const otherProject = { ...project, projectId: "project-other", workspaceId: "workspace-other", headRevisionId: "revision-other" };
+    const otherRevision = { ...revision, projectId: otherProject.projectId, revisionId: otherProject.headRevisionId,
+      parentRevisionId: "revision-other-parent" };
+    view.rerender(React.createElement(DevStoryboardPlanPanel, { ...props, project: otherProject, revision: otherRevision }));
+    await screen.findByText("No storyboard draft saved.");
+    expect(screen.queryByRole("article", { name: "Persisted storyboard edition" })).toBeNull();
+
+    await act(async () => { finishMetadata(sceneGraphObservation); await metadataPending; });
+    expect(screen.queryByRole("article", { name: "Persisted storyboard edition" })).toBeNull();
+    expect(screen.queryByText("RESOLVED_EXACT")).toBeNull();
+    expect(screen.getByText("No storyboard draft saved.")).toBeTruthy();
   });
 });

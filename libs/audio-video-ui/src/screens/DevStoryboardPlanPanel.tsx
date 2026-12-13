@@ -19,7 +19,9 @@ export interface DevStoryboardPlanPanelProps {
   readonly onRefreshHead: () => Promise<void>;
 }
 
-type PendingAttempt = { readonly request: SaveDevStoryboardPlanRequest };
+type TargetScope = { readonly tenantId: string; readonly projectId: string; readonly workspaceId: string;
+  readonly ownerPrincipalId: string; readonly revisionId: string };
+type PendingAttempt = { readonly scope: TargetScope; readonly request: SaveDevStoryboardPlanRequest };
 type SourceDraft = { readonly artifactId: string; readonly versionId: string };
 type ShotDraft = { readonly shotId: string; readonly intent: string; readonly startTicks: string; readonly endTicks: string; readonly sources: readonly SourceDraft[] };
 type SceneDraft = { readonly sceneGraphId: string; readonly sceneGraphVersion: string; readonly sceneId: string; readonly intent: string;
@@ -38,6 +40,11 @@ const SOURCE_VERSION = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 const TICKS = /^(0|[1-9][0-9]*)$/u;
 const SIGNED_TICKS = /^(0|-?[1-9][0-9]*)$/u;
 const MAX_INT64 = 9_223_372_036_854_775_807n;
+function sameTargetScope(left: TargetScope, right: TargetScope): boolean {
+  return left.tenantId === right.tenantId && left.projectId === right.projectId
+    && left.workspaceId === right.workspaceId && left.ownerPrincipalId === right.ownerPrincipalId
+    && left.revisionId === right.revisionId;
+}
 let requestCounter = 0;
 const freshRequestId = (): string => `storyboard-ui-${typeof globalThis.crypto?.randomUUID === "function"
   ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${(requestCounter++).toString(36)}`}`;
@@ -208,6 +215,10 @@ function formatError(error: unknown): { readonly text: string; readonly uncertai
 /** Exact-reference owner composer. All writes use the authenticated host and retain retry identity after uncertainty. */
 export function DevStoryboardPlanPanel({ client, project, revision, locked, newRequestId, onRefreshHead }: DevStoryboardPlanPanelProps): React.ReactElement {
   const timelines = revision.timelines;
+  const scope: TargetScope = { tenantId: project.tenantId, projectId: project.projectId,
+    workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, revisionId: revision.revisionId };
+  const currentScope = React.useRef(scope);
+  currentScope.current = scope;
   const [timelineId, setTimelineId] = React.useState(timelines[0]?.graph.timelineId ?? "");
   const [planId, setPlanId] = React.useState("");
   const [semanticVersion, setSemanticVersion] = React.useState("");
@@ -225,22 +236,31 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
   const [metadataError, setMetadataError] = React.useState<string | null>(null);
   const [unknown, setUnknown] = React.useState(false);
   const pending = React.useRef<PendingAttempt | null>(null);
-  const previousScope = React.useRef({ tenantId: project.tenantId, projectId: project.projectId, revisionId: revision.revisionId });
+  const previousScope = React.useRef(scope);
   const isHead = project.projectId === revision.projectId && project.tenantId === revision.tenantId
     && project.headRevisionId === revision.revisionId;
   const selectedTimeline = timelines.find((row) => row.graph.timelineId === timelineId);
   const hasPending = pending.current !== null;
+  const pendingMatchesCurrentScope = !pending.current || sameTargetScope(pending.current.scope, scope);
   const formLocked = locked || busy || unknown || !isHead;
 
   React.useEffect(() => {
     const prior = previousScope.current;
-    const projectChanged = prior.tenantId !== project.tenantId || prior.projectId !== project.projectId;
-    const revisionChanged = prior.revisionId !== revision.revisionId;
-    previousScope.current = { tenantId: project.tenantId, projectId: project.projectId, revisionId: revision.revisionId };
+    const projectChanged = prior.tenantId !== scope.tenantId || prior.projectId !== scope.projectId
+      || prior.workspaceId !== scope.workspaceId || prior.ownerPrincipalId !== scope.ownerPrincipalId;
+    const revisionChanged = prior.revisionId !== scope.revisionId;
+    previousScope.current = scope;
     if (!projectChanged && !revisionChanged) return;
     if (pending.current) {
       setUnknown(true);
-      setMessage("The project revision changed while the storyboard save outcome was unknown. Keep the exact request and reconcile it before authoring another edition.");
+      setResult(null); setSceneGraphObservation(null); setMetadataPending(false); setMetadataError(null);
+      if (projectChanged) {
+        setTimelineId(timelines[0]?.graph.timelineId ?? "");
+        setPlanId(""); setSemanticVersion(""); setParentSemanticVersion("");
+        setAuthoringMode("guided"); setGuided(blankGuidedDraft());
+        setSceneRefsText("[]"); setDraftText(""); setConfirmed(false);
+      }
+      setMessage("A storyboard save is still unresolved for a different project or revision. Return to its original project and revision to reconcile the exact request; it will not be sent to the currently displayed project.");
       return;
     }
     if (!projectChanged) {
@@ -255,7 +275,8 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
     setSceneRefsText("[]"); setDraftText(""); setConfirmed(false); setResult(null); setUnknown(false);
     setSceneGraphObservation(null); setMetadataPending(false); setMetadataError(null);
     setMessage("No storyboard draft saved.");
-  }, [project.tenantId, project.projectId, revision.revisionId]);
+  }, [scope.tenantId, scope.projectId, scope.workspaceId, scope.ownerPrincipalId, scope.revisionId,
+    timelines]);
 
   const buildAttempt = (): SaveDevStoryboardPlanRequest => {
     if (!isHead) throw new Error("Refresh the exact project head before saving a storyboard edition.");
@@ -304,31 +325,51 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
 
   const submit = async (retry: boolean): Promise<void> => {
     if (busy || locked || (!retry && !confirmed) || (!retry && !isHead)) return;
-    let request = pending.current?.request;
+    let attempt = pending.current;
     if (!retry) {
-      try { request = buildAttempt(); }
+      try { attempt = { scope: currentScope.current, request: buildAttempt() }; }
       catch (error) { setMessage(error instanceof Error ? error.message : "Storyboard draft is incomplete."); return; }
-      pending.current = { request };
+      pending.current = attempt;
     }
-    if (!request) return;
+    if (!attempt) return;
+    if (!sameTargetScope(attempt.scope, currentScope.current)) {
+      setUnknown(true);
+      setMessage("The exact save belongs to a different project or revision. Return to that original context before reconciling; no request was sent to the current project.");
+      return;
+    }
+    const { request } = attempt;
     setBusy(true); setMessage(`${retry ? "Reconciling" : "Saving"} exact ScenePlan ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}…`);
     try {
-      const saved = await client.saveStoryboardPlan(project.projectId, request);
+      const saved = await client.saveStoryboardPlan(attempt.scope.projectId, request);
+      if (!sameTargetScope(attempt.scope, currentScope.current)) {
+        setUnknown(true);
+        setMessage("The exact save completed while a different project or revision was displayed. Its receipt is retained for reconciliation; no result is shown for the current project.");
+        return;
+      }
       setResult(saved); pending.current = null; setUnknown(false); setConfirmed(false);
       setSceneGraphObservation(null); setMetadataError(null); setMetadataPending(true);
       setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}; checking exact SceneGraph metadata…`);
       try {
-        const observation = await client.resolveStoryboardSceneGraphs(project.projectId, request);
+        const observation = await client.resolveStoryboardSceneGraphs(attempt.scope.projectId, request);
+        if (!sameTargetScope(attempt.scope, currentScope.current)) return;
         setSceneGraphObservation(observation);
         setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}. Exact SceneGraph metadata: ${observation.resolution}. Rights and review remain UNKNOWN; render admission is NOT_ADMITTED.`);
       } catch (readError) {
+        if (!sameTargetScope(attempt.scope, currentScope.current)) return;
         const detail = readError instanceof MediaDevProjectTimelineError
           ? `${readError.code}: ${readError.message}`
           : readError instanceof Error ? readError.message : "The exact metadata observation is unavailable.";
         setMetadataError(detail);
         setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion} with its durable receipt. Exact SceneGraph metadata is UNKNOWN; rights and review remain UNKNOWN, and render admission is NOT_ADMITTED.`);
-      } finally { setMetadataPending(false); }
+      } finally {
+        if (sameTargetScope(attempt.scope, currentScope.current)) setMetadataPending(false);
+      }
     } catch (error) {
+      if (!sameTargetScope(attempt.scope, currentScope.current)) {
+        setUnknown(true);
+        setMessage("The exact save request returned after the displayed project or revision changed. Keep it for reconciliation from its original context; no result is shown for the current project.");
+        return;
+      }
       const failure = formatError(error);
       setUnknown(failure.uncertain);
       if (!failure.uncertain) pending.current = null;
@@ -524,8 +565,11 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
         <button type="submit" disabled={formLocked || hasPending || !confirmed}>Save immutable storyboard draft</button>
       </form>}
     {unknown && <div>
-      <p role="alert">Save outcome is unknown. Reconcile with the same request identity and unchanged content before editing or creating another edition.</p>
-      <button type="button" onClick={() => void submit(true)} disabled={busy || locked}>Retry exact request to reconcile</button>
+      <p role="alert">{pendingMatchesCurrentScope
+        ? "Save outcome is unknown. Reconcile with the same request identity and unchanged content before editing or creating another edition."
+        : "This exact save belongs to another project or revision. Return to its original context to reconcile; it will not be sent to the displayed project."}</p>
+      <button type="button" onClick={() => void submit(true)}
+        disabled={busy || locked || !pendingMatchesCurrentScope}>Retry exact request to reconcile</button>
     </div>}
     <button type="button" onClick={() => void onRefreshHead()} disabled={busy || locked || unknown} aria-label="Refresh storyboard project head">Refresh exact project head</button>
     <p id="storyboard-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={busy}>{message}</p>
