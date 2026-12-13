@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { delimiter, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -184,16 +185,37 @@ viteProcess.stdout.setEncoding("utf8").on("data", (chunk) => { viteOutput += chu
 viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 
 function observe(page) {
-  const seen = { pageErrors: [], apiRequests: [], apiResponses: [], authorizationHeaders: [] };
+  const seen = { pageErrors: [], apiRequests: [], apiResponses: [], oidcTokenEvents: [] };
   page.on("pageerror", (error) => seen.pageErrors.push(error.message));
   page.on("request", (request) => {
     if (request.url().includes("/dev/v1/")) {
+      const authorization = request.headers().authorization ?? "";
+      const bearer = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
       seen.apiRequests.push({ method: request.method(), url: request.url(), body: request.postData(),
-        authorizationPresent: Boolean(request.headers().authorization), observedAt: Date.now() });
-      seen.authorizationHeaders.push(request.headers().authorization ?? null);
+        authorizationPresent: Boolean(bearer),
+        ...(bearer ? { authorizationTokenDigest: createHash("sha256").update(bearer).digest("hex") } : {}),
+        observedAt: Date.now() });
     }
   });
   page.on("response", async (response) => {
+    if (new URL(response.url()).pathname.endsWith("/protocol/openid-connect/token")) {
+      const grantType = new URLSearchParams(response.request().postData() ?? "").get("grant_type") ?? "unknown";
+      let tokenResponse;
+      try { tokenResponse = await response.json(); } catch { tokenResponse = null; }
+      if (tokenResponse && typeof tokenResponse.access_token === "string") {
+        seen.oidcTokenEvents.push({
+          grantType,
+          accessTokenDigest: createHash("sha256").update(tokenResponse.access_token).digest("hex"),
+          refreshTokenSentDigest: grantType === "refresh_token"
+            ? createHash("sha256").update(new URLSearchParams(response.request().postData() ?? "").get("refresh_token") ?? "").digest("hex")
+            : null,
+          refreshTokenReturnedDigest: typeof tokenResponse.refresh_token === "string"
+            ? createHash("sha256").update(tokenResponse.refresh_token).digest("hex") : null,
+          expiresInSeconds: tokenResponse.expires_in,
+          observedAt: Date.now(),
+        });
+      }
+    }
     if (response.url().includes("/dev/v1/")) {
       let text = "";
       try { text = await response.text(); } catch { /* body unavailable */ }
@@ -201,6 +223,63 @@ function observe(page) {
     }
   });
   return seen;
+}
+
+async function waitForOidcTokenEvent(seen, predicate, description) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const match = seen.oidcTokenEvents.find(predicate);
+    if (match) return match;
+    await delay(20);
+  }
+  throw new Error(`Timed out waiting for ${description}; token events=${JSON.stringify(seen.oidcTokenEvents)}`);
+}
+
+async function assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, label, baselineToken = null) {
+  const baseline = baselineToken ?? seen.oidcTokenEvents.at(-1);
+  assert.ok(baseline, `${label}: the real PKCE token response must be observed`);
+  assert.equal(typeof baseline.expiresInSeconds, "number");
+  assert.ok(baseline.expiresInSeconds > 0 && baseline.expiresInSeconds <= 5,
+    `${label}: the isolated Keycloak PKCE token must be short-lived`);
+  assert.ok(baseline.refreshTokenReturnedDigest, `${label}: Keycloak must issue a refresh token`);
+  const expiredAt = baseline.observedAt + baseline.expiresInSeconds * 1000;
+  await delay(Math.max(0, expiredAt - Date.now() + 250));
+
+  const listResponsePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.request().method() === "GET" && url.pathname === "/dev/v1/projects";
+  }, { timeout: 15_000 });
+  await page.getByRole("button", { name: "Refresh project list", exact: true }).click();
+  const listResponse = await listResponsePromise;
+  assert.equal(listResponse.status(), 200, `${label}: authenticated project-list read after token expiry`);
+  const request = seen.apiRequests.slice().reverse().find((entry) => {
+    const url = new URL(entry.url);
+    return entry.method === "GET" && url.pathname === "/dev/v1/projects" && entry.observedAt > expiredAt;
+  });
+  assert.ok(request?.authorizationPresent && /^[0-9a-f]{64}$/u.test(request.authorizationTokenDigest ?? ""),
+    `${label}: post-expiry Media read must use a bearer token, retained only as a digest`);
+  assert.notEqual(request.authorizationTokenDigest, baseline.accessTokenDigest,
+    `${label}: post-expiry Media read must not use the expired access token`);
+  const renewed = await waitForOidcTokenEvent(seen, (event) => event.grantType === "refresh_token"
+    && event.accessTokenDigest === request.authorizationTokenDigest,
+  `${label} real refresh-token grant for the post-expiry Media read`);
+  assert.notEqual(renewed.accessTokenDigest, baseline.accessTokenDigest);
+  assert.ok(renewed.refreshTokenSentDigest, `${label}: refresh grant must use a refresh token`);
+  assert.equal(renewed.refreshTokenSentDigest, baseline.refreshTokenReturnedDigest,
+    `${label}: refresh grant must use the latest Keycloak-issued refresh token`);
+  assert.ok(renewed.refreshTokenReturnedDigest, `${label}: Keycloak must return the rotated refresh token`);
+  assert.notEqual(renewed.refreshTokenReturnedDigest, renewed.refreshTokenSentDigest,
+    `${label}: Keycloak TEST realm must rotate refresh tokens`);
+
+  return {
+    label,
+    grantType: renewed.grantType,
+    expiredBeforeRead: request.observedAt > expiredAt,
+    mediaReadStatus: listResponse.status(),
+    baselineAccessTokenDigest: baseline.accessTokenDigest,
+    renewedAccessTokenDigest: renewed.accessTokenDigest,
+    refreshTokenRotationObserved: true,
+  };
 }
 
 let browser;
@@ -232,8 +311,14 @@ try {
   assert.equal(new URL(page.url()).search, "", "the authorization response must be removed from the address bar");
   let storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage }) + JSON.stringify({ ...window.localStorage }) + document.cookie);
   assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedBlob), "no access token may be written to browser storage");
-  assert.ok(seen.authorizationHeaders.length > 0 && seen.authorizationHeaders.every((value) => /^Bearer eyJ/u.test(value ?? "")),
-    "every host call must carry the Keycloak-issued bearer token");
+  assert.ok(seen.apiRequests.length > 0 && seen.apiRequests.every((entry) => entry.authorizationPresent
+    && /^[0-9a-f]{64}$/u.test(entry.authorizationTokenDigest ?? "")),
+  "every host call must carry a Keycloak-issued bearer token (retained only as SHA-256) ");
+  const initialPkceToken = await waitForOidcTokenEvent(seen, (event) => event.grantType === "authorization_code",
+    "the actual Keycloak authorization-code token response");
+  const firstRenewal = await assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, "before Media restart", initialPkceToken);
+  emit({ event: "pkce-renewal-before-restart", evidence: firstRenewal });
+  await awaitLine("pkce-renewal-verified-before-restart");
 
   const title = "First-use project from Keycloak sign-in";
   await page.getByLabel("Project title").fill(title);
@@ -349,6 +434,11 @@ try {
   emit({ event: "created", principal, workspaceId, projectId, initialRevisionId, title, createBody,
     timelineRevisionId: timelineRevision.revisionId, headRevisionId: headRevision.revisionId, timelineId, sceneId });
   await awaitLine("host-restarted");
+
+  const renewalAfterRestart = await assertExpiredPkceTokenWasRenewedForMediaRead(
+    page, seen, "after Media restart");
+  emit({ event: "pkce-renewal-after-restart", evidence: renewalAfterRestart });
+  await awaitLine("pkce-renewal-verified-after-restart");
 
   // The same in-memory token still verifies against the restarted launcher; the exact head reopens from storage.
   const callsBeforeReopen = seen.apiRequests.length;

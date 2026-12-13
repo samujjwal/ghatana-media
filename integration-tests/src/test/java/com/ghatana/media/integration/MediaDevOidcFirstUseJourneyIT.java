@@ -292,6 +292,11 @@ class MediaDevOidcFirstUseJourneyIT {
             try (BufferedReader out = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                     BufferedWriter in = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
 
+                JsonNode pkceRenewal = readBrowserEvent(browser, out, "pkce-renewal-before-restart", browserLog);
+                assertPkceRenewalEvidence(pkceRenewal.path("evidence"), "before restart");
+                in.write("pkce-renewal-verified-before-restart\n");
+                in.flush();
+
                 // ---- 1. Browser: real sign-in, workspace, project, first revisions ----
                 JsonNode recoveredCreate = readBrowserEvent(browser, out, "project-create-replayed", browserLog);
                 String recoveredProjectId = recoveredCreate.path("projectId").asString();
@@ -347,6 +352,11 @@ class MediaDevOidcFirstUseJourneyIT {
                 launcher = startLauncher(classpath, environment, log);
                 awaitReady(launcher, port);
                 in.write("host-restarted\n");
+                in.flush();
+                JsonNode pkceRenewalAfterRestart = readBrowserEvent(
+                        browser, out, "pkce-renewal-after-restart", browserLog);
+                assertPkceRenewalEvidence(pkceRenewalAfterRestart.path("evidence"), "after restart");
+                in.write("pkce-renewal-verified-after-restart\n");
                 in.flush();
 
                 HttpResponse<String> reopened = send(port, "ignored", ownerToken, "GET", "/dev/v1/projects/" + projectId, null);
@@ -713,8 +723,23 @@ class MediaDevOidcFirstUseJourneyIT {
 
     private static void registerExplorerOrigin(int... ports) throws Exception {
         String token = adminToken();
+        ObjectNode realm = (ObjectNode) JSON.readTree(adminGet("/admin/realms/" + REALM).body());
+        // Exercise single-use refresh-token rotation in the isolated TEST realm only.
+        realm.put("revokeRefreshToken", true);
+        realm.put("refreshTokenMaxReuse", 0);
+        HttpResponse<String> realmUpdated = HTTP.send(HttpRequest.newBuilder(URI.create(
+                        keycloakBase + "/admin/realms/" + REALM))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(realm))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(realmUpdated.statusCode()).as(realmUpdated.body()).isEqualTo(204);
+
         JsonNode clients = JSON.readTree(adminGet("/admin/realms/" + REALM + "/clients?clientId=" + EXPLORER_CLIENT).body());
         ObjectNode client = (ObjectNode) clients.get(0);
+        assertThat(client.path("publicClient").asBoolean()).as("PKCE test client remains public").isTrue();
+        assertThat(client.path("standardFlowEnabled").asBoolean()).as("PKCE authorization-code flow remains enabled").isTrue();
+        assertThat(client.path("attributes").path("pkce.code.challenge.method").asText())
+                .as("PKCE S256 remains required for the browser client").isEqualTo("S256");
         var redirectUris = client.withArray("redirectUris");
         var webOrigins = client.withArray("webOrigins");
         for (int port : ports) {
@@ -722,6 +747,9 @@ class MediaDevOidcFirstUseJourneyIT {
             if (!redirectUris.toString().contains(origin + "/*")) redirectUris.add(origin + "/*");
             if (!webOrigins.toString().contains(origin)) webOrigins.add(origin);
         }
+        // Isolated Testcontainers realm only. Real browser PKCE tokens expire quickly enough to verify the
+        // actual Keycloak refresh-token grant; production clients and realm lifetimes are never modified.
+        ((ObjectNode) client.path("attributes")).put("access.token.lifespan", "3");
         HttpResponse<String> updated = HTTP.send(HttpRequest.newBuilder(URI.create(
                         keycloakBase + "/admin/realms/" + REALM + "/clients/" + client.path("id").asString()))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
@@ -866,6 +894,24 @@ class MediaDevOidcFirstUseJourneyIT {
                 return workspaceId;
             }
         }
+    }
+
+    private static void assertPkceRenewalEvidence(JsonNode evidence, String stage) {
+        assertThat(evidence.path("grantType").asText()).as("real OIDC refresh grant " + stage)
+                .isEqualTo("refresh_token");
+        assertThat(evidence.path("expiredBeforeRead").asBoolean()).as("waited past the short access-token expiry " + stage)
+                .isTrue();
+        assertThat(evidence.path("mediaReadStatus").asInt()).as("authenticated Media read " + stage).isEqualTo(200);
+        String before = evidence.path("baselineAccessTokenDigest").asText();
+        String after = evidence.path("renewedAccessTokenDigest").asText();
+        assertThat(before).as("baseline access token is represented only by SHA-256 " + stage)
+                .matches("[0-9a-f]{64}");
+        assertThat(after).as("renewed access token is represented only by SHA-256 " + stage)
+                .matches("[0-9a-f]{64}").isNotEqualTo(before);
+        assertThat(evidence.path("refreshTokenRotationObserved").asBoolean())
+                .as("Keycloak refresh token is rotated " + stage).isTrue();
+        assertThat(evidence.toString()).as("no raw bearer token is included in renewal evidence " + stage)
+                .doesNotContain("Bearer ").doesNotMatch("eyJ[A-Za-z0-9_-]{10,}");
     }
 
     private static JsonNode readBrowserEvent(Process browser, BufferedReader output, String expectedEvent, Path log)

@@ -39,6 +39,7 @@ interface OidcSessionState {
   readonly clientId: string;
   readonly tokenEndpoint: string;
   accessToken: string;
+  expiresInMs: number;
   expiresAtMs: number;
   refreshToken: string | null;
   refreshPromise: Promise<OidcSession> | null;
@@ -156,6 +157,7 @@ function createSession(config: OidcLoginConfig, tokenEndpoint: string, body: Rec
     clientId: config.clientId,
     tokenEndpoint,
     accessToken,
+    expiresInMs: expiresIn * 1000,
     expiresAtMs: nowMs + expiresIn * 1000,
     refreshToken,
     refreshPromise: null,
@@ -283,6 +285,7 @@ export function refreshOidcSession(
     const expiresIn = typeof body.expires_in === "number" && Number.isFinite(body.expires_in) && body.expires_in > 0
       ? body.expires_in : 60;
     state.accessToken = nextAccessToken;
+    state.expiresInMs = expiresIn * 1000;
     state.expiresAtMs = deps.now() + expiresIn * 1000;
     if (typeof body.refresh_token === "string") state.refreshToken = body.refresh_token;
     return session;
@@ -370,7 +373,7 @@ export class OidcSessionRenewal {
       if (this.deps.now() < this.retryAtMs) return Promise.resolve(active);
       this.retryAtMs = null;
     }
-    if (!canRefreshOidcSession(active) || active.expiresAtMs - this.deps.now() > this.refreshEarlyMs) {
+    if (!canRefreshOidcSession(active) || active.expiresAtMs - this.deps.now() > this.refreshWindowMs(active)) {
       return Promise.resolve(active);
     }
     return this.performRefresh(active, generation, onExpired);
@@ -393,6 +396,13 @@ export class OidcSessionRenewal {
 
   private isCurrent(session: OidcSession, generation: number): boolean {
     return this.session === session && this.generation === generation;
+  }
+
+  private refreshWindowMs(session: OidcSession): number {
+    // Keep the normal safety window for ordinary tokens, but scale it down for short-lived TEST/IdP tokens.
+    // Otherwise a token shorter than the fixed early window is refreshed immediately after every response.
+    const lifetimeMs = sessionState.get(session)?.expiresInMs ?? this.refreshEarlyMs * 2;
+    return Math.min(this.refreshEarlyMs, lifetimeMs / 2);
   }
 
   private scheduleExpiry(session: OidcSession, generation: number, onExpired: () => void): void {
@@ -419,7 +429,8 @@ export class OidcSessionRenewal {
       void this.performRefresh(session, generation, onExpired).catch(() => undefined);
       return;
     }
-    const delayMs = retry ? Math.min(this.retryMs, remaining) : Math.max(0, remaining - this.refreshEarlyMs);
+    const delayMs = retry ? Math.min(this.retryMs, remaining)
+      : Math.max(0, remaining - this.refreshWindowMs(session));
     this.refreshTimer = this.scheduler.setTimeout(() => {
       this.refreshTimer = null;
       if (!this.isCurrent(session, generation)) return;

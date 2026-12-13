@@ -277,6 +277,45 @@ describe("session expiry", () => {
 });
 
 describe("automatic in-memory session renewal", () => {
+  it("scales the refresh window for short-lived tokens instead of spinning at zero delay", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const refreshTokens: string[] = [];
+    let refreshCount = 0;
+    const harness = deps(async (url, init) => {
+      if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+      const form = new URLSearchParams(init?.body as string);
+      if (form.get("grant_type") === "authorization_code") {
+        return json({ access_token: "short-initial", refresh_token: "short-refresh-0", token_type: "Bearer", expires_in: 3 });
+      }
+      refreshTokens.push(form.get("refresh_token") ?? "");
+      refreshCount += 1;
+      return json({ access_token: `short-renewed-${refreshCount}`, refresh_token: `short-refresh-${refreshCount}`,
+        token_type: "Bearer", expires_in: 3 });
+    }, { now: () => Date.now() });
+    const state = new URL(await beginLogin(config, harness.value)).searchParams.get("state");
+    const session = await completeLogin(config, `?code=code&state=${state}`, harness.value);
+    const manager = new OidcSessionRenewal(config, harness.value);
+    manager.activate(session, vi.fn());
+    try {
+      await manager.refreshIfNeeded(session);
+      expect(refreshCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(refreshCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshCount).toBe(1);
+      expect(session.accessToken).toBe("short-renewed-1");
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(refreshCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshCount).toBe(2);
+      expect(refreshTokens).toEqual(["short-refresh-0", "short-refresh-1"]);
+    } finally {
+      manager.clear();
+      vi.useRealTimers();
+    }
+  });
+
   it("renews the same session handle before expiry without replacing page state", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
