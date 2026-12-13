@@ -1729,6 +1729,10 @@ sys.exit(7)
                 "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
                 "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
             ),
+            "j10-licensed": (
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
+                "blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart",
+            ),
             "j17-licensed": (
                 "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
                 "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",

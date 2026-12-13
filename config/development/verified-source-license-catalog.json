@@ -343,6 +343,29 @@
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt",
       "verificationEvidenceSha256": "a6cdb2a777df6ad1e7f7eb9ebdec214adc8482979522ba4a2f347d0fa77e6f9d"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "reference-scene.set",
+        "reference-scene.run"
+      ],
+      "catalogVersion": "1.3",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-big-buck-bunny-j10-reference-frame-02401",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
+      "publisher": "Xiph.org",
+      "requiredAttribution": "Big Buck Bunny frame 02401; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frame from Xiph.org: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: source PNG was resized and composited into deterministic authored-template scenes; the template/version and seed are recorded in the scene-run provenance.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
+      "upstreamAssetSha256": "c393089c7a9495ffe608d2ecac523c202107b21e86ee283224ff44681fac9823",
+      "upstreamFileSha256s": [
+        "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760"
+      ],
+      "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
     }
   ],
   "schemaVersion": 1

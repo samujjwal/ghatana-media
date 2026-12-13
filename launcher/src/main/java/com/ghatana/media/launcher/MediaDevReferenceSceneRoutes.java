@@ -96,6 +96,11 @@ final class MediaDevReferenceSceneRoutes {
         } catch (MediaDevReferenceSceneRuntime.RefSceneRequestReusedException failure) {
             out.error(exchange, 409, "REFERENCE_SCENE_REQUEST_ID_REUSED",
                     "requestId was already used with a different reference scene request", Map.of());
+        } catch (MediaDevRequestLedger.OutcomeUnknownException failure) {
+            out.error(exchange, 503, "REFERENCE_SCENE_OUTCOME_UNKNOWN",
+                    "Scene output may be durable, but exact rights finalization is unresolved; the request remains "
+                            + "UNKNOWN/IN_PROGRESS. Retry the same requestId to reconcile",
+                    Map.of("outcome", "UNKNOWN", "requestState", "IN_PROGRESS"));
         } catch (MediaDevReferenceSceneRuntime.RefSceneRegistrationFailedException failure) {
             out.error(exchange, 502, "REFERENCE_SCENE_OUTPUT_REGISTRATION_FAILED",
                     "The output was not registered; retry with the same requestId to resume", Map.of());

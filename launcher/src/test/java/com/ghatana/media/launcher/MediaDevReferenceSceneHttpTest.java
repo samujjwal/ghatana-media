@@ -39,6 +39,10 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * J-10 DEV_ONLY rights-checked reference-conditioned scenes over the real HTTP host, filter and artifact store (no
@@ -127,6 +131,38 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(object(object(read(noMode.body()).get("error")).get("details"))).containsEntry("path", "$.mode");
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void unknownDerivedRightsFinalizationIsTypedAndRemainsInProgress() throws Exception {
+        MediaRuntime runtime = runtime();
+        MediaDevReferenceSceneRuntime scenes = mock(MediaDevReferenceSceneRuntime.class);
+        doThrow(new MediaDevRequestLedger.OutcomeUnknownException("test-only unresolved rights finalization"))
+                .when(scenes).generate(any(MediaDevProjectRenderRuntime.RegistrationContext.class), eq(TENANT),
+                        eq(OWNER), any(MediaDevReferenceSceneRuntime.RunRequest.class));
+        HttpServer server = server(runtime, scenes);
+        try {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("requestId", "rights-unknown-route");
+            request.put("mode", "TEMPLATE");
+            request.put("referenceSetId", "set-with-unknown-output-finalization");
+            request.put("template", Map.of("id", "reference-stage", "version", 1));
+            request.put("seed", 42);
+            request.put("sceneCount", 2);
+            request.put("parameters", Map.of("palette", List.of("#101828", "#334155", "#FACC15"),
+                    "slots", List.of(Map.of("referenceId", "hero", "x", 0.5, "height", 0.5))));
+            HttpResponse<String> response = send(base(server), "POST", RUNS, JSON.writeValueAsString(request),
+                    OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            Map<String, Object> error = object(read(response.body()).get("error"));
+            assertThat(error).containsEntry("code", "REFERENCE_SCENE_OUTCOME_UNKNOWN");
+            assertThat(object(error.get("details")))
+                    .containsEntry("outcome", "UNKNOWN").containsEntry("requestState", "IN_PROGRESS");
+            assertThat(response.body()).doesNotContain("test-only unresolved rights finalization");
+        } finally {
+            server.stop(0);
+            runtime.close();
         }
     }
 
@@ -515,11 +551,15 @@ class MediaDevReferenceSceneHttpTest {
     // ---- host builders ----
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
+        MediaDevReferenceSceneRuntime scenes = new MediaDevReferenceSceneRuntime(runtime, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
+        return server(runtime, scenes);
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevReferenceSceneRuntime scenes) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
-        MediaDevReferenceSceneRuntime scenes = new MediaDevReferenceSceneRuntime(runtime, resolver,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory());
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevReferenceScenes(scenes);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),

@@ -153,8 +153,35 @@ def j08_entries() -> list[dict[str, object]]:
     )]
 
 
+def j10_entries() -> list[dict[str, object]]:
+    manifest = json.loads((J19 / "provenance.json").read_text(encoding="utf-8"))
+    source = manifest["source"]
+    license_info = source["license"]
+    frame = next(item for item in source["frames"] if item["sourceFrameNumber"] == 2401)
+    evidence = J19 / "ATTRIBUTION.txt"
+    source_checksums = J19 / "SOURCE_SHA256SUMS"
+    required_attribution = (
+        f"{source['title']} frame 02401; {license_info['attribution']}. "
+        f"Source frame from Xiph.org: {source['sourceSequenceUrl']}. "
+        f"Licensed under CC BY 3.0: {license_info['url']}. "
+        "Changes made: source PNG was resized and composited into deterministic authored-template scenes; "
+        "the template/version and seed are recorded in the scene-run provenance."
+    )
+    return [entry(
+        entry_id="blender-big-buck-bunny-j10-reference-frame-02401",
+        source_owner="Blender Foundation", publisher="Xiph.org", license_id="CC-BY-3.0",
+        license_version="3.0 Unported", catalog_version="1.3",
+        source_url=source["sourceSequenceUrl"], source_asset_sha=sha256(source_checksums),
+        source_file_shas=[frame["sha256"]], archive_sha="", prepared_sha=frame["sha256"],
+        evidence_ref=(license_info["creatorLicenseStatementUrl"]
+                      + ";repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt"),
+        evidence_sha=sha256(evidence), purposes=["reference-scene.set", "reference-scene.run"],
+        required_attribution=required_attribution,
+    )]
+
+
 def main() -> None:
-    entries = [*j07_entries(), *j17_entries(), *j19_entries(), *j08_entries()]
+    entries = [*j07_entries(), *j17_entries(), *j19_entries(), *j08_entries(), *j10_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"schemaVersion": 1, "entries": entries}, indent=2, sort_keys=True) + "\n",
                       encoding="utf-8")

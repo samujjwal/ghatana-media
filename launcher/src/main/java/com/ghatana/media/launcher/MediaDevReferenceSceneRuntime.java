@@ -128,21 +128,35 @@ final class MediaDevReferenceSceneRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
 
     MediaDevReferenceSceneRuntime(MediaRuntime runtime, RightsConsentResolver rights,
                                   MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger) {
+        this(runtime, rights, registrar, ledger, null);
+    }
+
+    MediaDevReferenceSceneRuntime(MediaRuntime runtime, RightsConsentResolver rights,
+                                  MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                                  MediaDevRightsRuntime derivedRightsRegistrar) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
     }
 
     /** Null when there is no durable request ledger; scenes are never produced without exactly-once registration. */
     static MediaDevReferenceSceneRuntime compose(MediaRuntime runtime, RightsConsentResolver rights,
                                                  MediaDevRequestLedger ledger) {
+        return compose(runtime, rights, ledger, null);
+    }
+
+    static MediaDevReferenceSceneRuntime compose(MediaRuntime runtime, RightsConsentResolver rights,
+                                                 MediaDevRequestLedger ledger,
+                                                 MediaDevRightsRuntime derivedRightsRegistrar) {
         if (ledger == null) return null;
         return new MediaDevReferenceSceneRuntime(runtime, rights, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                ledger);
+                ledger, derivedRightsRegistrar);
     }
 
     Map<String, Object> status() {
@@ -245,7 +259,7 @@ final class MediaDevReferenceSceneRuntime {
                     .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             checkImage(artifact, path);
-            Resolution resolution = admit(tenantId, artifact, path);
+            Resolution resolution = admit(tenantId, artifact, path, LANE_SET);
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("referenceId", ref.referenceId());
             entry.putAll(referenceArtifactRef(artifact));
@@ -401,7 +415,7 @@ final class MediaDevReferenceSceneRuntime {
                         .filter(found -> found.versionId().equals(entry.get("artifactVersionId")))
                         .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
                 checkImage(artifact, path);
-                known = new Resolved(entry, artifact, admit(tenantId, artifact, path));
+                known = new Resolved(entry, artifact, admit(tenantId, artifact, path, LANE_RUN));
                 cache.put(referenceId, known);
             }
             resolved.add(known);
@@ -479,7 +493,21 @@ final class MediaDevReferenceSceneRuntime {
             throw new RefSceneRefusedException(422, "CONTINUITY_THRESHOLD_FAILED",
                     "the generated scenes broke the continuity thresholds; nothing was registered", details);
         }
-        return register(context, tenantId, principalId, request, spec, specSha, set, used, results);
+        // Rendering reads and transforms exact source bytes. Re-resolve their exact operation scope after the
+        // bounded render and immediately before any output publication.
+        List<Resolved> current = recheckUsed(tenantId, used, LANE_RUN);
+        return register(context, tenantId, principalId, request, spec, specSha, set, current, results);
+    }
+
+    private List<Resolved> recheckUsed(String tenantId, List<Resolved> used, String operation) {
+        Map<String, Resolution> current = new LinkedHashMap<>();
+        for (Resolved item : used) {
+            MediaArtifact artifact = item.artifact();
+            String key = artifact.artifactId() + "@" + artifact.versionId();
+            current.computeIfAbsent(key, ignored -> admit(tenantId, artifact, "$.references", operation));
+        }
+        return used.stream().map(item -> new Resolved(item.entry(), item.artifact(),
+                current.get(item.artifact().artifactId() + "@" + item.artifact().versionId()))).toList();
     }
 
     // ------------------------------------------------------------------ rendering and measurement
@@ -649,12 +677,38 @@ final class MediaDevReferenceSceneRuntime {
             MediaArtifact artifact = registerOne(context, tenantId, principalId, "scene-" + result.index(), request.requestId(),
                     tagged, "image/png", "png",
                     "refscene-" + MediaDevDubSupport.safeName(request.requestId()) + "-" + result.index(), lineage);
+            MediaDevDerivedLicenseSupport.Result derivedLicense;
+            try {
+                Map<String, Object> transformation = new LinkedHashMap<>();
+                transformation.put("requestId", request.requestId());
+                transformation.put("sceneIndex", result.index());
+                transformation.put("templateId", spec.templateId());
+                transformation.put("templateVersion", spec.templateVersion());
+                transformation.put("seed", spec.seed());
+                transformation.put("specSha256", specSha);
+                transformation.put("referenceSet", setRef);
+                transformation.put("sceneMetrics", result.metrics());
+                transformation.put("canonicalPngSha256", result.canonicalSha());
+                transformation.put("pixelSha256", result.pixelSha());
+                derivedLicense = MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                        derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
+                        derivedRightsRegistrar, artifact,
+                        used.stream().map(item -> new MediaDevDerivedLicenseSupport.Input(
+                                item.artifact(), item.resolution())).toList(),
+                        LANE_RUN, "AUTHORED_TEMPLATE:" + spec.templateId() + "@" + spec.templateVersion(),
+                        "AnimationRenderer", "media-dev-reference-scene-v1", transformation,
+                        MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+            } catch (RuntimeException unresolved) {
+                throw new MediaDevRequestLedger.OutcomeUnknownException(
+                        "scene output is durable but exact derived-rights finalization is unresolved");
+            }
             sceneArtifacts.add(artifact);
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("index", result.index());
             view.put("artifact", referenceArtifactRef(artifact));
             view.put("canonicalPngSha256", result.canonicalSha());
             view.put("pixelSha256", result.pixelSha());
+            view.put("derivedLicense", derivedLicense.view());
             List<Map<String, Object>> placed = new ArrayList<>();
             for (Rect rect : result.rects()) placed.add(rect.view());
             view.put("placed", placed);
@@ -683,6 +737,7 @@ final class MediaDevReferenceSceneRuntime {
         document.put("rightsDecision", rightsDecision);
         document.put("thresholds", spec.thresholds().view());
         document.put("scenes", sceneViews);
+        document.put("derivedLicenseOutputs", sceneViews.stream().map(scene -> scene.get("derivedLicense")).toList());
         document.put("summary", summary(results));
         document.put("reproduction", "POST /dev/v1/reference-scenes/runs/{runId}/regenerations re-checks rights, re-renders "
                 + "from this manifest and compares canonicalPngSha256; the stored PNG minus its tEXt '"
@@ -815,11 +870,11 @@ final class MediaDevReferenceSceneRuntime {
         return ref;
     }
 
-    private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
+    private Resolution admit(String tenantId, MediaArtifact artifact, String path, String purpose) {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING, purpose));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
