@@ -118,6 +118,7 @@ TEST_SELECTORS = {
     "j17-faults": "com.ghatana.media.integration.MediaDevMasterIT",
     "j07-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
     "j17-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
+    "j08-licensed": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
     "j19-licensed": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
     "j19-faults": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
     "j12": "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT",
@@ -154,12 +155,14 @@ TEST_SELECTOR_MODULES = {
 FULL_COMPOSITE_TEST_SELECTORS = {
     "dubbing-stale-alignment", "postgres-consent-authority", "postgres-source-authorization",
     "postgres-storyboard-authority", "storyboard-render",
-    "storyboard-planner", "j07-licensed", "j07-faults", "j17-licensed", "j17-faults", "j19-licensed", "j19-faults",
+    "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j17-licensed", "j17-faults",
+    "j19-licensed", "j19-faults",
 }
-LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j17-licensed", "j19-licensed", "j19-faults"}
+LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j17-licensed", "j19-licensed", "j19-faults"}
 TEST_SELECTOR_METHODS = {
     "j07-licensed": "kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
     "j07-faults": "faultsLeaveExactlyTheRightRegistrationsAndNeverRunTheEngineWhenRefused",
+    "j08-licensed": "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
     "j17-licensed": "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
     "j17-faults": "realLauncherMastersOriginalStemsToTheTargetAndSurvivesTheFaultSuite",
     "j19-licensed": "licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",

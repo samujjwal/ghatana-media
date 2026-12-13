@@ -362,6 +362,7 @@ public final class MediaDevVideoRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
     private final ProcessPort processes;
     private final Duration encodeTimeout;
     private volatile String ffmpegVersion;
@@ -369,6 +370,13 @@ public final class MediaDevVideoRuntime {
     MediaDevVideoRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
                          MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
                          ProcessPort processes, Duration encodeTimeout) {
+        this(runtime, ffmpeg, ffprobe, rights, registrar, ledger, processes, encodeTimeout, null);
+    }
+
+    MediaDevVideoRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RightsConsentResolver rights,
+                         MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                         ProcessPort processes, Duration encodeTimeout,
+                         MediaDevRightsRuntime derivedRightsRegistrar) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         if (ffmpeg == null || ffprobe == null || !ffmpeg.isAbsolute() || !ffprobe.isAbsolute()) {
             throw new IllegalArgumentException("ffmpeg and ffprobe must be absolute paths");
@@ -378,6 +386,7 @@ public final class MediaDevVideoRuntime {
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
         this.processes = processes == null ? BOUNDED : processes;
         this.encodeTimeout = encodeTimeout == null ? DEFAULT_ENCODE_TIMEOUT : encodeTimeout;
     }
@@ -385,11 +394,17 @@ public final class MediaDevVideoRuntime {
     /** Null when no absolute FFmpeg and FFprobe pair is configured; tools are never resolved through PATH. */
     static MediaDevVideoRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                         RightsConsentResolver rights, MediaDevRequestLedger ledger) {
+        return compose(runtime, environment, rights, ledger, null);
+    }
+
+    static MediaDevVideoRuntime compose(MediaRuntime runtime, Map<String, String> environment,
+            RightsConsentResolver rights, MediaDevRequestLedger ledger,
+            MediaDevRightsRuntime derivedRightsRegistrar) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
         if (ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) return null;
         return new MediaDevVideoRuntime(runtime, Path.of(ffmpeg), Path.of(ffprobe), rights,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), ledger, null, null);
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), ledger, null, null, derivedRightsRegistrar);
     }
 
     Path ffmpegPath() { return ffmpeg; }
@@ -451,7 +466,7 @@ public final class MediaDevVideoRuntime {
                                        String tenantId, String principalId, EnhanceRequest request) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        Resolution resolution = admit(tenantId, source);
+        Resolution resolution = admit(tenantId, source, LANE_ENHANCE);
         requireVideo(source);
         if (source.sizeBytes() > MAX_SOURCE_BYTES) {
             throw new VideoRefusedException(422, "VIDEO_LIMIT_EXCEEDED", "the source exceeds the byte ceiling");
@@ -537,7 +552,8 @@ public final class MediaDevVideoRuntime {
             Map<String, Object> timeline = verifyTimeline(before, after);
             Map<String, Object> audio = verifyAudio(in, out, before, after, dir);
             byte[] bytes = Files.readAllBytes(out);
-            return registerEnhancement(context, tenantId, principalId, request, source, resolution, graph, before, timeline,
+            Resolution currentResolution = admit(tenantId, source, LANE_ENHANCE);
+            return registerEnhancement(context, tenantId, principalId, request, source, currentResolution, graph, before, timeline,
                     audio, bytes);
         } catch (IOException failure) {
             throw new VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
@@ -670,8 +686,32 @@ public final class MediaDevVideoRuntime {
         lineage.put("tools", Map.of("ffmpeg", ffmpegVersion()));
         lineage.put("claims", Map.of("quality", "NONE",
                 "note", "Filter output only; use a measured comparison for numbers. No approval, rights or production claim."));
-        return register(context, tenantId, principalId, "enhanced-" + shortHash(request.requestId()) + ".mp4", "video/mp4",
-                KIND_ENHANCEMENT, request.requestId(), bytes, lineage, resolution);
+        VideoResult registered = register(context, tenantId, principalId,
+                "enhanced-" + shortHash(request.requestId()) + ".mp4", "video/mp4", KIND_ENHANCEMENT,
+                request.requestId(), bytes, lineage, resolution);
+        Map<String, Object> transformation = new LinkedHashMap<>();
+        transformation.put("requestId", request.requestId());
+        transformation.put("source", sourceRef(source));
+        transformation.put("operations", request.operations().stream().map(Operation::view).toList());
+        transformation.put("filterGraph", graph);
+        transformation.put("encoder", encoder);
+        transformation.put("timeline", timeline);
+        transformation.put("audio", audio);
+        try {
+            MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                    derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
+                    derivedRightsRegistrar, registered.artifact(),
+                    List.of(new MediaDevDerivedLicenseSupport.Input(source, resolution)), LANE_ENHANCE,
+                    "VIDEO_ENHANCEMENT_CRF_" + request.crf(), "ffmpeg/libx264",
+                    MediaDevDerivedLicenseSupport.engineVersion(ffmpegVersion()), transformation,
+                    MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+        } catch (RuntimeException uncertain) {
+            // The immutable video output is already stored. Keep the request UNKNOWN until exact derived-rights
+            // registration/readback is confirmed; replay reuses this output and retries only that finalization.
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "the enhanced artifact is durable but its exact derived-license record could not be confirmed");
+        }
+        return registered;
     }
 
     // ------------------------------------------------------------------ comparison
@@ -711,7 +751,7 @@ public final class MediaDevVideoRuntime {
                 throw new VideoRefusedException(422, "VIDEO_LIMIT_EXCEEDED", "a source exceeds the byte ceiling");
             }
             if (admitted.add(artifact.artifactId() + "@" + artifact.versionId())) {
-                Resolution one = admit(tenantId, artifact);
+                Resolution one = admit(tenantId, artifact, LANE_COMPARE);
                 if (resolution == null) resolution = one;
             }
         }
@@ -765,8 +805,17 @@ public final class MediaDevVideoRuntime {
             if (reference != null) referenceStats = noReferenceOnly(reference);
             List<Map<String, Object>> deltas = reference == null ? noReferenceDeltas(request, subjectViews)
                     : deltas(request, subjectViews, perFrame);
-            return registerComparison(context, tenantId, principalId, request, subjectSources, referenceSource, resolution,
-                    subjectViews, referenceStats, deltas);
+            Resolution currentResolution = null;
+            Set<String> rechecked = new LinkedHashSet<>();
+            List<MediaArtifact> exactInputs = new ArrayList<>(subjectSources);
+            if (referenceSource != null) exactInputs.add(referenceSource);
+            for (MediaArtifact artifact : exactInputs) {
+                if (!rechecked.add(artifact.artifactId() + "@" + artifact.versionId())) continue;
+                Resolution current = admit(tenantId, artifact, LANE_COMPARE);
+                if (currentResolution == null) currentResolution = current;
+            }
+            return registerComparison(context, tenantId, principalId, request, subjectSources, referenceSource,
+                    currentResolution == null ? resolution : currentResolution, subjectViews, referenceStats, deltas);
         } catch (IOException failure) {
             throw new VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered");

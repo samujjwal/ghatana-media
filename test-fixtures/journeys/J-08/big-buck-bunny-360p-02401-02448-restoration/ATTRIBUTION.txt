@@ -1,0 +1,4 @@
+Big Buck Bunny excerpt, © copyright 2008, Blender Foundation / www.bigbuckbunny.org.
+Source frames 02401–02448 were published by Xiph.org at https://media.xiph.org/BBB/BBB-360-png/.
+Licensed under Creative Commons Attribution 3.0 Unported: https://creativecommons.org/licenses/by/3.0/legalcode
+Changes made: frames 02401–02448 were assembled without audio into a 2-second lossless FFV1 reference. The degraded derivative is H.264/AVC 640×360 at 24 fps, CRF 30, after deterministic temporal noise (noise=alls=18:allf=t+u:all_seed=424242), blur (boxblur=2:1), and color changes (eq=brightness=0.06:contrast=0.84:saturation=0.62).

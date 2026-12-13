@@ -13,6 +13,7 @@ REPO = ROOT.parent.parent
 J07 = ROOT / "j07-licensed-kenney-v1"
 J17 = ROOT / "j17-licensed-kenney-v1"
 J19 = REPO / "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448"
+J08 = REPO / "test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration"
 OUTPUT = REPO / "config/development/verified-source-license-catalog.json"
 CATALOG_VERSION = "1.0"
 CATALOG_ENTRY_EXPIRY = "2099-12-31T23:59:59Z"
@@ -119,19 +120,41 @@ def j19_entries() -> list[dict[str, object]]:
         result.append(entry(
             entry_id=f"blender-big-buck-bunny-j19-{role}", source_owner="Blender Foundation",
             publisher="Xiph.org", license_id="CC-BY-3.0", license_version="3.0 Unported",
-            catalog_version="1.1",
+            catalog_version="1.2",
             source_url=source["sourceSequenceUrl"], source_asset_sha=source_manifest_sha256,
             source_file_shas=source_files, archive_sha="", prepared_sha=item["sha256"],
             evidence_ref=(license_info["creatorLicenseStatementUrl"]
                           + ";repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt"),
-            evidence_sha=sha256(evidence), purposes=["video.optimize"],
+            evidence_sha=sha256(evidence), purposes=["video.optimize", "video.enhance", "video.compare"],
             required_attribution=required_attribution,
         ))
     return result
 
 
+def j08_entries() -> list[dict[str, object]]:
+    manifest = json.loads((J08 / "provenance.json").read_text(encoding="utf-8"))
+    source = manifest["source"]
+    license_info = source["license"]
+    evidence = J08 / "ATTRIBUTION.txt"
+    prepared = manifest["preparedInputs"]["degradedSource"]
+    return [entry(
+        entry_id="blender-big-buck-bunny-j08-restoration-source",
+        source_owner="Blender Foundation", publisher="Xiph.org",
+        license_id="CC-BY-3.0", license_version="3.0 Unported", catalog_version="1.0",
+        source_url=source["sourceSequenceUrl"],
+        source_asset_sha=source["upstreamManifest"]["sha256"],
+        source_file_shas=source["upstreamFrameSha256s"], archive_sha="",
+        prepared_sha=prepared["sha256"],
+        evidence_ref=(license_info["creatorLicenseStatementUrl"]
+                      + ";repo:test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt"),
+        evidence_sha=sha256(evidence),
+        purposes=["video.enhance", "video.compare"],
+        required_attribution=evidence.read_text(encoding="utf-8").strip(),
+    )]
+
+
 def main() -> None:
-    entries = [*j07_entries(), *j17_entries(), *j19_entries()]
+    entries = [*j07_entries(), *j17_entries(), *j19_entries(), *j08_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"schemaVersion": 1, "entries": entries}, indent=2, sort_keys=True) + "\n",
                       encoding="utf-8")

@@ -1725,6 +1725,10 @@ sys.exit(7)
                 "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
                 "kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
             ),
+            "j08-licensed": (
+                "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+                "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
+            ),
             "j17-licensed": (
                 "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
                 "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",

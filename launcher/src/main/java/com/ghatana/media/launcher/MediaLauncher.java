@@ -236,7 +236,7 @@ public final class MediaLauncher {
                                     .withDevVideo(finalDevLedger == null ? null
                                             : MediaDevVideoRuntime.compose(runtime, environment,
                                                     finalDevRights == null ? null : finalDevRights.resolver(),
-                                                    finalDevLedger))
+                                                    finalDevLedger, finalDevRights))
                                     .withDevSimulation(finalDevLedger == null ? null
                                             : MediaDevSimulationRuntime.compose(runtime, environment, finalDevLedger))
                                     .withDevQuality(finalDevQuality)
