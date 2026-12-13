@@ -17,7 +17,7 @@ test("J-01 first-use returns only through its fixed destination and preserves th
   assert.match(html, /Runtime admission is NOT_ADMITTED/u);
   assert.match(source, /preserveJ01ReturnTarget\(browserDeps\(\)\.storage\)/u);
   assert.match(source, /destination === J01_RETURN_TARGET[\s\S]*?startJ01Session\(session\)/u);
-  assert.match(source, /return connectWithToken\(session\.accessToken\)/u);
+  assert.match(source, /return connectWithSession\(session\)/u);
   assert.match(source, /await j01Client\.confirmWorkspaceSelection\(requestedWorkspaceId\)[\s\S]*?window\.location\.hash = "find-projects"/u);
   assert.match(source, /clearJ01ProjectList\("UNKNOWN: the current project-list page could not be confirmed/u);
   assert.match(source, /j01ProjectsList\.replaceChildren\(\);[\s\S]*?j01ProjectsStatus\.textContent = reset/u);

@@ -92,7 +92,8 @@ describe("Media Studio authenticated job-list read", () => {
     expect(await screen.findByText("Current job-list access was denied. No prior rows are shown.")).toBeTruthy();
     expect(screen.queryByText("RUNNING")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
-    expect(await screen.findByText("The job-list observation is unavailable or invalid. No prior rows are shown.")).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("status").textContent)
+      .toBe("The job-list observation is unavailable or invalid (HTTP 503). No prior rows are shown."));
     expect(screen.queryByText("RUNNING")).toBeNull();
   });
 

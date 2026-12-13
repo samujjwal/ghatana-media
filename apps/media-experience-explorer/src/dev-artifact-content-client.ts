@@ -6,7 +6,7 @@ const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 function isOpaqueArtifactVersionId(value: string): boolean {
-  return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+  return OPAQUE_ID.test(value) && !value.startsWith("sha256:") && !DIGEST_VERSION_ID.test(value);
 }
 
 /**

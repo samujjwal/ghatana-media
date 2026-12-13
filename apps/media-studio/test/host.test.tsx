@@ -5,7 +5,7 @@ import { FirstUseProjectScreen } from "@audio-video/ui/screens";
 import type { MediaDataPort } from "@audio-video/ui/ports";
 import type { DevProjectRead, DevRevisionRead } from "@audio-video/client/dev-project-timeline";
 import { CurrentHostContextGate } from "../src/current-host-context-gate";
-import { canOpenObservedDevProject, readProjectForCurrentClient, type CurrentProjectReadbackClient } from "../src/project-readback";
+import { canInspectDevProjectById, canOpenObservedDevProject, readProjectForCurrentClient, type CurrentProjectReadbackClient } from "../src/project-readback";
 
 const data: MediaDataPort = { currentProjection: { title: "Media Studio", description: "Projects", steps: [{ id: "review", title: "Workspace", description: "Current workspace", state: "current" }], currentStepId: "review" } };
 const common = { data, context: { locale: "en-US" }, actionPort: { invoke: async () => ({ status: "denied" as const, reason: "denied" }) } };
@@ -41,6 +41,12 @@ describe("Media Studio access projection", () => {
     expect(canOpenObservedDevProject("p1", "w1", "w1", page)).toBe(true);
     expect(canOpenObservedDevProject("p2", "w1", "w1", page)).toBe(false);
     expect(canOpenObservedDevProject("p1", "w1", "w2", page)).toBe(false);
+  });
+  it("allows an exact project read when listing is unavailable only after confirming the same current workspace", () => {
+    expect(canInspectDevProjectById("project-a", "workspace-a", "workspace-a", true)).toBe(true);
+    expect(canInspectDevProjectById(" ", "workspace-a", "workspace-a", true)).toBe(false);
+    expect(canInspectDevProjectById("project-a", "workspace-a", "workspace-b", true)).toBe(false);
+    expect(canInspectDevProjectById("project-a", "workspace-a", "workspace-a", false)).toBe(false);
   });
   it("hides cached project controls until the current host client has a context", () => {
     const previousClient = {};

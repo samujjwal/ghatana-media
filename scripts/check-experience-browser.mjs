@@ -76,6 +76,12 @@ export function classifyTouchTarget(target) {
   return { include: true, reason: "enabled visible target" };
 }
 
+/** React's useId prefix is local to each independent renderer root, so compare the rest of the DOM by normalizing only that generated prefix. */
+export function normalizeReactRootIds(markup) {
+  if (typeof markup !== "string") throw new TypeError("renderer markup must be a string");
+  return markup.replace(/_r_[a-z0-9]+_/giu, "_r_ROOT_");
+}
+
 const artifacts = (await import("../apps/media-experience-explorer/specification-artifacts.json", { with: { type: "json" } })).default;
 const productRoutes = artifacts
   .filter(({ path }) => path.includes("/pdp-3-product-experience/screen-contracts/") && !path.endsWith("/artifact-verification-job-family.yaml"))
@@ -323,8 +329,11 @@ try {
   });
   if (toolsRendererParity.rendererExport !== "@audio-video/ui#MediaProductRenderer") fail("tools-review/parity", `Tools host used unexpected renderer ${toolsRendererParity.rendererExport}`);
   if (toolsRendererParity.bindingStatus !== "consumed") fail("tools-review/parity", `Tools host did not consume an exact-fixture renderer binding (${toolsRendererParity.bindingStatus})`);
-  for (const key of ["rendererExport", "fixtureId", "rendererVariant", "stateRef", "actionPort", "actionIds", "errorPort", "errorOutcomes", "sharedDom", "accessibleControls"]) {
+  for (const key of ["rendererExport", "fixtureId", "rendererVariant", "stateRef", "actionPort", "actionIds", "errorPort", "errorOutcomes", "accessibleControls"]) {
     if (JSON.stringify(toolsRendererParity[key]) !== JSON.stringify(productRendererParity[key])) fail("tools-review/parity", `Product and Tools renderer parity differs for ${key}`);
+  }
+  if (normalizeReactRootIds(toolsRendererParity.sharedDom) !== normalizeReactRootIds(productRendererParity.sharedDom)) {
+    fail("tools-review/parity", "Product and Tools renderer structure differs after normalizing only root-local React useId prefixes");
   }
   const toolsReviewText = await page.locator("#explorer-panel").innerText();
   for (const expected of [
@@ -472,17 +481,18 @@ try {
     const captionScope = `candidate/media.scenario.caption-corrected/captions/${viewport.name}`;
     if (await page.locator("#shared-presentation-mount .media-screen-body").count() !== 1) fail(captionScope, "transcript/caption shared screen body did not mount");
     if (!(await page.locator("#shared-presentation-mount").getByText("Correct captions", { exact: true }).count())) fail(captionScope, "transcript/caption candidate screen did not render");
+    if (!(await page.locator("#shared-presentation-mount").getByText("CANDIDATE · NOT ADMITTED", { exact: true }).count())) fail(captionScope, "caption candidate admission status is not visible");
     const captionInput = page.locator("#shared-presentation-mount textarea").first();
     if (await captionInput.count()) {
-      await captionInput.fill("Browser review caption draft");
+      if (await captionInput.isEnabled()) fail(captionScope, "caption editing is enabled without an admitted derived-edit action");
       const applyCorrection = page.locator("#shared-presentation-mount button", { hasText: "Apply caption correction" }).first();
-      if (await applyCorrection.isEnabled()) {
-        await applyCorrection.click();
-        if (await captionInput.inputValue() !== "Browser review caption draft") fail(captionScope, "caption correction payload was not retained by the simulation adapter");
-      } else fail(captionScope, "source fixture did not expose its declared caption-correction action");
+      if (await applyCorrection.isEnabled()) fail(captionScope, "caption correction is enabled while its runtime remains NOT_ADMITTED");
+      if (await captionInput.inputValue() !== "When the signal returns, note the time.") {
+        fail(captionScope, "read-only caption fixture changed without an admitted edit action");
+      }
     } else fail(captionScope, "caption draft editor is missing");
   }
-  observations.push("J-01, J-02, J-20 and J-03 shared candidate bodies mounted at all six viewports; caption correction payload exercised");
+  observations.push("J-01, J-02, J-20 and J-03 shared candidate bodies mounted at all six viewports; unadmitted caption editing remained disabled and unchanged");
 
   // Text sizing and zoom/reflow checks are intentionally separate: CSS text
   // scaling and Chromium page-scale zoom exercise different failure modes.

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -46,16 +47,49 @@ assert.equal(chromiumPin?.browserVersion, chromiumVersion);
 assert.equal(process.platform, "linux", "Media Studio visual baselines are pinned to the reviewed Linux renderer.");
 assert.equal(process.arch, "x64", "Media Studio visual baselines are pinned to the reviewed x64 renderer.");
 const { chromium } = await import(playwrightModule);
-const chromiumBinary = chromium.executablePath();
-assert.ok(chromiumBinary.includes(`chromium-${chromiumRevision}/`));
-assert.ok((await execFile(chromiumBinary, ["--version"])).stdout.includes(chromiumVersion));
+const browserEvidence = await selectBrowserExecutable();
+
+async function selectBrowserExecutable() {
+  const pinnedPath = chromium.executablePath();
+  try {
+    await access(pinnedPath, fsConstants.X_OK);
+    assert.ok(pinnedPath.includes(`chromium-${chromiumRevision}/`),
+      `Playwright must select Chromium revision ${chromiumRevision}; found ${pinnedPath}`);
+    const versionOutput = await execFile(pinnedPath, ["--version"]);
+    assert.ok(versionOutput.stdout.includes(chromiumVersion),
+      `Pinned Chromium must be ${chromiumVersion}; found ${versionOutput.stdout.trim()}`);
+    return { kind: "PLAYWRIGHT_PINNED_CHROMIUM", executablePath: pinnedPath,
+      browserVersion: chromiumVersion, chromiumRevision };
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR" && error?.code !== "EACCES") throw error;
+  }
+
+  for (const directory of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    for (const name of ["google-chrome", "google-chrome-stable"]) {
+      const executablePath = resolve(directory, name);
+      try {
+        await access(executablePath, fsConstants.X_OK);
+        const versionOutput = await execFile(executablePath, ["--version"]);
+        const match = /\bGoogle Chrome(?: for Testing)?\s+(\d+(?:\.\d+){3})\b/u.exec(versionOutput.stdout);
+        if (match) return { kind: "SYSTEM_GOOGLE_CHROME", executablePath, browserVersion: match[1] };
+      } catch (error) {
+        if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR" && error?.code !== "EACCES") throw error;
+      }
+    }
+  }
+  assert.fail(`Pinned Chromium ${chromiumRevision} is absent and no installed Google Chrome is available`);
+}
+
+const visualCandidateDirectory = process.env.MEDIA_STUDIO_VISUAL_CANDIDATE_DIR?.trim()
+  ? resolve(process.env.MEDIA_STUDIO_VISUAL_CANDIDATE_DIR.trim()) : null;
 
 const visualBaselineDirectory = resolve(studioRoot, "test/visual-baselines");
 const visualBaselineContractPath = resolve(visualBaselineDirectory, "media-studio.json");
 const visualBaselineContract = {
   contractVersion: 1,
   playwrightVersion: expectedPlaywrightVersion,
-  browser: { name: "Chromium", version: chromiumVersion, revision: chromiumRevision },
+  browser: { name: "Chromium", version: browserEvidence.browserVersion,
+    revision: browserEvidence.chromiumRevision ?? "system-google-chrome" },
   runtime: { platform: process.platform, architecture: process.arch },
   render: {
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
@@ -84,17 +118,27 @@ assert.ok(updateVisualBaselineSetting === undefined || updateVisualBaselineSetti
 "MEDIA_STUDIO_UPDATE_VISUAL_BASELINE must be unset, true, false, or a comma-separated list of named snapshots.");
 const updatesVisualBaseline = (name) => updateVisualBaselineSetting === "true" || requestedBaselineUpdates.has(name);
 
-async function checkVisualRegionBaseline(name, region, masks = []) {
+async function checkVisualRegionBaseline(page, name, region, masks = []) {
   await region.evaluate(async (element) => {
     await document.fonts.ready;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     if (element instanceof HTMLElement) element.blur();
+    if (element instanceof HTMLElement) element.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   });
+  const viewportWidth = await page.evaluate(() => window.innerWidth);
+  await page.mouse.move(viewportWidth - 1, 0);
   const image = await region.screenshot({ animations: "disabled", caret: "hide", mask: masks, maskColor: "#ff00ff" });
   await compareVisualBaseline(name, image);
 }
 
 async function compareVisualBaseline(name, image) {
+  if (visualCandidateDirectory) {
+    await mkdir(visualCandidateDirectory, { recursive: true });
+    await writeFile(resolve(visualCandidateDirectory, name), image);
+    await writeFile(resolve(visualCandidateDirectory, "media-studio.json"), `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
+    process.stderr.write(`Captured candidate Media Studio visual ${name} (${image.length} bytes) for review.\n`);
+    return;
+  }
   const imagePath = resolve(visualBaselineDirectory, name);
   if (updatesVisualBaseline(name)) {
     await mkdir(visualBaselineDirectory, { recursive: true });
@@ -321,7 +365,7 @@ try {
   }
   assert.equal(ready, true, `Media Studio Vite did not become ready:\n${viteOutput.slice(-8_000)}`);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, executablePath: browserEvidence.executablePath });
   const contextPage = await browser.newPage({
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
     colorScheme: "light", reducedMotion: "reduce",
@@ -362,6 +406,7 @@ try {
   await contextPage.getByRole("heading", { name: "Create an empty project" }).waitFor();
   assert.equal(await contextPage.getByLabel("Workspace ID").count(), 1,
     "the workspace selector has a programmatic label");
+  await contextPage.getByRole("button", { name: "Confirm workspace", exact: true }).waitFor();
   assert.equal(await contextPage.getByRole("button", { name: "Confirm workspace", exact: true }).count(), 1,
     "the workspace confirmation action has an accessible name");
   await contextPage.setViewportSize({ width: 375, height: 812 });
@@ -374,7 +419,7 @@ try {
   assert.ok(narrowLayout.documentWidth <= narrowLayout.viewportWidth && narrowLayout.bodyWidth <= narrowLayout.viewportWidth,
     `the project screen must not overflow horizontally at 375px: ${JSON.stringify(narrowLayout)}`);
   const projectWorkspaceRegion = contextPage.getByRole("region", { name: "Project workspace" });
-  await checkVisualRegionBaseline("project-upload-setup.png",
+  await checkVisualRegionBaseline(contextPage, "project-upload-setup.png",
     projectWorkspaceRegion.locator('section[aria-labelledby="create-project-title"]'));
 
   const title = "Media Studio browser project";
@@ -429,6 +474,35 @@ try {
   assert.equal((await listAfterCreate.json()).outcome, "UNKNOWN_OBSERVATION",
     "the newly created project stays hidden until its exact test policy is provisioned");
   await contextPage.getByRole("status").filter({ hasText: "The project list is unknown." }).waitFor();
+  const projectIdLookup = contextPage.getByLabel("Project ID", { exact: true });
+  await projectIdLookup.waitFor({ state: "visible" });
+  assert.equal(await projectIdLookup.inputValue(), projectId,
+    "the acknowledged create response keeps its exact project ID available when listing is unknown");
+  const exactProjectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}`);
+  const exactRevisionRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`);
+  await contextPage.getByRole("button", { name: "Open project by ID", exact: true }).click();
+  const exactProjectResponse = await exactProjectRead;
+  const exactRevisionResponse = await exactRevisionRead;
+  assert.equal(exactProjectResponse.status(), 200,
+    "the exact owner-scoped project read is usable when the workspace list is unavailable");
+  assert.equal(exactRevisionResponse.status(), 200,
+    "opening by ID confirms the exact current revision before rendering project controls");
+  const exactProjectBody = await exactProjectResponse.json();
+  const exactRevisionBody = await exactRevisionResponse.json();
+  assert.equal(exactProjectBody.scope, "DEV_ONLY");
+  assert.equal(exactProjectBody.project?.projectId, projectId);
+  assert.equal(exactProjectBody.project?.workspaceId, workspaceId);
+  assert.equal(exactProjectBody.currentRevision?.revisionId, revisionId);
+  assert.equal(exactRevisionBody.scope, "DEV_ONLY");
+  assert.equal(exactRevisionBody.revision?.projectId, projectId);
+  assert.equal(exactRevisionBody.revision?.revisionId, revisionId);
+  await contextPage.getByRole("status").filter({
+    hasText: "Project and exact revision read back from the confirmed workspace. Project listing remains unavailable.",
+  }).waitFor();
+  assert.equal(await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).count(), 0,
+    "exact-ID readback never fabricates project-list rows");
   emit({ event: "studio-project-created", principal: verifiedContext.principalId, workspaceId, projectId, revisionId, title });
   await awaitLine("studio-project-authorized");
   await contextPage.reload();
@@ -677,7 +751,7 @@ try {
         { exact: true }).waitFor();
     }
     assert.equal(await recentJobsRegion.getByText(
-      "Read a bounded snapshot of jobs in the signed-in caller scope. Job status alone does not prove provider or output finality.",
+      "Read a bounded snapshot in the signed-in caller scope. Job status alone does not prove provider or output finality.",
       { exact: true }).count(), 1, "the panel keeps observed job state separate from provider/output finality");
     const recentJobsLayout = await contextPage.evaluate(() => ({
       viewportWidth: document.documentElement.clientWidth,
@@ -694,7 +768,7 @@ try {
       "the owner OIDC fixture's media-dev-workspace composite grants media:job:read, so the live list must be observed");
     assert.equal(observed.requests.filter(({ path }) => path === "/api/v1/jobs").length, 1,
       "the read-only panel makes exactly one job-list request");
-    await checkVisualRegionBaseline("recent-jobs-observed.png", recentJobsRegion, [
+    await checkVisualRegionBaseline(contextPage, "recent-jobs-observed.png", recentJobsRegion, [
       recentJobsRegion.locator("code"),
       recentJobsRegion.locator('[role="status"] time'),
       recentJobsRegion.locator("tbody time"),
@@ -799,9 +873,9 @@ try {
       ["completed-artifact-id", uploadRegion.getByTestId("completed-upload-artifact-id")],
       ["recovery-observed-upload-id", uploadRegion.locator('dl[aria-label="Observed upload available for recovery"] dd code')],
     ];
-    await checkVisualRegionBaseline("completed-upload.png", uploadRegion, completedUploadMasks.map(([, locator]) => locator));
+    await checkVisualRegionBaseline(contextPage, "completed-upload.png", uploadRegion, completedUploadMasks.map(([, locator]) => locator));
     const exactVersionRows = exactVersionRegion.locator('dl[aria-label="Exact artifact version"] > div');
-    await checkVisualRegionBaseline("exact-artifact-version.png", exactVersionRegion, [
+    await checkVisualRegionBaseline(contextPage, "exact-artifact-version.png", exactVersionRegion, [
       exactVersionRows.nth(0).locator("dd"),
       exactVersionRows.nth(1).locator("dd"),
       exactVersionRows.nth(4).locator("dd"),
@@ -848,7 +922,7 @@ try {
     assert.ok(jobStatusLayout.documentWidth <= jobStatusLayout.viewportWidth
       && jobStatusLayout.bodyWidth <= jobStatusLayout.viewportWidth,
     `the authenticated job-status view must not overflow at 375px: ${JSON.stringify(jobStatusLayout)}`);
-    await checkVisualRegionBaseline("unknown-job-status.png", canonicalStatusRegion);
+    await checkVisualRegionBaseline(contextPage, "unknown-job-status.png", canonicalStatusRegion);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>

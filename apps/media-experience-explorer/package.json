@@ -26,6 +26,7 @@
     "@ghatana/media-experience-simulation": "workspace:*",
     "@ghatana/product-definition": "0.1.0-SNAPSHOT",
     "@ghatana/product-dev-explorer": "0.1.0-SNAPSHOT",
+    "@ghatana/tokens": "0.1.0-SNAPSHOT",
     "@noble/hashes": "2.4.0",
     "lucide-react": "catalog:shared",
     "react": "catalog:",

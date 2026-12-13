@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditConfig, classifyTouchTarget, createAuditReport, manualGates, setTextScaleWithCdp, viewports } from "../scripts/check-experience-browser.mjs";
+import { auditConfig, classifyTouchTarget, createAuditReport, manualGates, normalizeReactRootIds, setTextScaleWithCdp, viewports } from "../scripts/check-experience-browser.mjs";
 
 test("browser audit retains the six ordered responsive viewport sweeps", () => {
   assert.deepEqual(viewports.map(({ name }) => name), ["wide", "desktop", "compact-desktop", "tablet", "mobile", "narrow-mobile"]);
@@ -67,4 +67,12 @@ test("touch audit excludes only disabled or hidden targets and delegates transpa
   assert.deepEqual(classifyTouchTarget(base), { include: true, reason: "enabled visible target" });
   assert.equal(classifyTouchTarget({ ...base, width: 280, height: 10, type: "range" }).include, true);
   assert.equal(classifyTouchTarget({ ...base, width: 25.21875, height: 8.6875, tagName: "BUTTON" }).include, true);
+});
+
+test("renderer parity normalizes only root-local React useId prefixes", () => {
+  const product = '<main aria-labelledby="_r_0_-title"><h1 id="_r_0_-title">Projects</h1><input id="project-id"></main>';
+  const tools = '<main aria-labelledby="_r_1_-title"><h1 id="_r_1_-title">Projects</h1><input id="project-id"></main>';
+  assert.equal(normalizeReactRootIds(product), normalizeReactRootIds(tools));
+  assert.notEqual(normalizeReactRootIds(product), normalizeReactRootIds(tools.replace("Projects", "Projects changed")));
+  assert.notEqual(normalizeReactRootIds(product), normalizeReactRootIds(tools.replace('id="project-id"', 'id="other-project"')));
 });

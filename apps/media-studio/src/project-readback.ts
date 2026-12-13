@@ -35,3 +35,14 @@ export function canOpenObservedDevProject(
   return Boolean(acceptedWorkspaceId && acceptedWorkspaceId === devWorkspaceId
     && observedProjects?.some((project) => project.projectId === projectId && project.workspaceId === acceptedWorkspaceId));
 }
+
+/** An exact owner-scoped read may be requested when listing is unavailable, but only in the current confirmed DEV workspace. */
+export function canInspectDevProjectById(
+  projectId: string,
+  acceptedWorkspaceId: string | null,
+  devWorkspaceId: string | undefined,
+  currentHostClient: boolean,
+): boolean {
+  return Boolean(currentHostClient && projectId.trim() && acceptedWorkspaceId
+    && acceptedWorkspaceId === devWorkspaceId);
+}

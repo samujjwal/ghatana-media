@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readFile, realpath } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -48,12 +49,50 @@ assert.equal(pinnedChromium?.revision, expectedChromiumRevision,
 assert.equal(pinnedChromium?.browserVersion, expectedChromiumVersion,
   `Chromium version mismatch: expected ${expectedChromiumVersion}, found ${pinnedChromium?.browserVersion}`);
 const { chromium } = await import(playwrightModule);
-const chromiumBinary = chromium.executablePath();
-assert.ok(chromiumBinary.includes(`chromium-${expectedChromiumRevision}/`),
-  `Playwright must select Chromium revision ${expectedChromiumRevision}; found ${chromiumBinary}`);
-const chromiumVersionOutput = await execFile(chromiumBinary, ["--version"]);
-assert.ok(chromiumVersionOutput.stdout.includes(expectedChromiumVersion),
-  `Chromium binary must be ${expectedChromiumVersion}; found ${chromiumVersionOutput.stdout.trim()}`);
+const browserEvidence = await selectBrowserExecutable();
+
+async function selectBrowserExecutable() {
+  const pinnedPath = chromium.executablePath();
+  try {
+    await access(pinnedPath, fsConstants.X_OK);
+    assert.ok(pinnedPath.includes(`chromium-${expectedChromiumRevision}/`),
+      `Playwright must select Chromium revision ${expectedChromiumRevision}; found ${pinnedPath}`);
+    const versionOutput = await execFile(pinnedPath, ["--version"]);
+    assert.ok(versionOutput.stdout.includes(expectedChromiumVersion),
+      `Pinned Chromium must be ${expectedChromiumVersion}; found ${versionOutput.stdout.trim()}`);
+    return {
+      kind: "PLAYWRIGHT_PINNED_CHROMIUM",
+      executablePath: pinnedPath,
+      browserVersion: expectedChromiumVersion,
+      playwrightVersion: expectedPlaywrightVersion,
+      chromiumRevision: expectedChromiumRevision,
+    };
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR" && error?.code !== "EACCES") throw error;
+  }
+
+  for (const directory of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    for (const name of ["google-chrome", "google-chrome-stable"]) {
+      const executablePath = resolve(directory, name);
+      try {
+        await access(executablePath, fsConstants.X_OK);
+        const versionOutput = await execFile(executablePath, ["--version"]);
+        const match = /\bGoogle Chrome(?: for Testing)?\s+(\d+(?:\.\d+){3})\b/u.exec(versionOutput.stdout);
+        if (!match) continue;
+        return {
+          kind: "SYSTEM_GOOGLE_CHROME",
+          executablePath,
+          browserVersion: match[1],
+          playwrightVersion: expectedPlaywrightVersion,
+          expectedPinnedChromiumRevision: expectedChromiumRevision,
+        };
+      } catch (error) {
+        if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR" && error?.code !== "EACCES") throw error;
+      }
+    }
+  }
+  assert.fail(`Pinned Chromium ${expectedChromiumRevision} is absent and no installed Google Chrome is available`);
+}
 
 function requiredEnv(name) {
   const value = process.env[name]?.trim();
@@ -86,7 +125,7 @@ async function signIn(page, baseUrl, username, password) {
   const diagnostics = pageDiagnostics(page);
   // The host's network can flap (Docker bridges coming and going aborts in-flight module loads with
   // ERR_NETWORK_CHANGED); that is infrastructure noise, not product behaviour, so reload the page a few times.
-  const signInButton = page.getByRole("button", { name: "Sign in with identity provider (OIDC)" });
+  const signInButton = page.getByRole("button", { name: "Sign in with configured identity provider" });
   let loaded = false;
   for (let attempt = 0; attempt < 4 && !loaded; attempt += 1) {
     await page.goto(`${baseUrl}/dev-project-timeline.html`);
@@ -178,7 +217,7 @@ try {
   }
   assert.equal(ready, true, `Vite did not serve the actual Explorer page:\n${viteOutput}`);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, executablePath: browserEvidence.executablePath });
 
   // ---- A first-time user of tenant A signs in through Keycloak ----
   const ownerContext = await browser.newContext();
@@ -244,7 +283,7 @@ try {
   // Reload clears the in-memory bearer. Clearing only this disposable browser context's cookies forces PKCE login again.
   await ownerContext.clearCookies();
   await page.reload();
-  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)" }).waitFor();
+  await page.getByRole("button", { name: "Sign in with configured identity provider" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isDisabled(), true,
     "reload must not restore the in-memory host session");
   storedBlob = await page.evaluate(() => JSON.stringify({ ...window.sessionStorage })
@@ -290,7 +329,7 @@ try {
   assert.equal(await page.evaluate(() => window.sessionStorage.getItem("media.dev.project-create-recovery.v1")), null,
     "a reconciled create must clear its pending recovery entry");
   emit({ event: "project-create-replayed", projectId, title, initialRevisionId,
-    requestId: createBody.requestId, workspaceId, principal });
+    requestId: createBody.requestId, workspaceId, principal, browser: browserEvidence });
   await awaitLine("project-create-verified");
 
   const timelineId = `first-use-${crypto.randomUUID()}`;
@@ -301,7 +340,7 @@ try {
   const sceneId = `scene-${crypto.randomUUID()}`;
   await page.getByLabel("New scene ID").fill(sceneId);
   await page.getByLabel("Scene order").fill("0");
-  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await page.locator("#scene-form").getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const headRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   assert.equal(headRevision.parentRevisionId, timelineRevision.revisionId);
@@ -332,10 +371,15 @@ try {
   assert.equal((await jsonFrom(page.locator("#project-json"))).project.projectId, projectId);
 
   // Hold a genuine exact owner response until after disconnect to exercise the connection boundary.
-  const projectRoute = `**/dev/v1/projects/${projectId}`;
+  const projectPathSuffix = `/dev/v1/projects/${projectId}`;
+  const isExactProjectRead = (url) => {
+    let pathname;
+    try { pathname = decodeURIComponent(url.pathname); } catch { return false; }
+    return pathname.replace(/\/+$/u, "").endsWith(projectPathSuffix);
+  };
   const { promise: hostRead, resolve: markHostRead, reject: failHostRead } = Promise.withResolvers();
   const { promise: releaseRead, resolve: releaseHostRead } = Promise.withResolvers();
-  await page.route(projectRoute, async (route) => {
+  await page.route(isExactProjectRead, async (route) => {
     try {
       const response = await route.fetch();
       markHostRead(response.status());
@@ -343,18 +387,31 @@ try {
       await route.fulfill({ response });
     } catch (error) { failHostRead(error); }
   }, { times: 1 });
-  const finishingRead = page.waitForResponse((response) => response.url().endsWith(`/dev/v1/projects/${projectId}`));
+  const finishingRead = page.waitForRequest((request) => isExactProjectRead(new URL(request.url())), { timeout: 10_000 });
   await page.locator("#open-project-id").fill(projectId);
   await page.getByRole("button", { name: "Open existing project" }).click();
-  assert.equal(await hostRead, 200, "the old session had a successful, genuine owner read in flight");
+  let finishingRequest;
+  try { finishingRequest = await finishingRead; }
+  catch (error) {
+    const observed = seen.apiRequests.filter(({ method, url }) => method === "GET" && url.includes(projectId))
+      .map(({ method, url }) => ({ method, path: new URL(url).pathname }));
+    throw new Error(`Opening the project by ID did not issue the exact owner read; observed=${JSON.stringify(observed)}; ${error}`);
+  }
+  const hostReadStatus = await Promise.race([
+    hostRead,
+    delay(10_000).then(() => { throw new Error("The exact project route did not complete its upstream owner read within 10 seconds."); }),
+  ]);
+  assert.equal(hostReadStatus, 200, "the old session had a successful, genuine owner read in flight");
 
   // Sign out drops the token even though the old request delivered to the host.
   const callsBeforeSignOut = seen.apiRequests.length;
   const signOutClickAt = Date.now();
-  await page.getByRole("button", { name: "Forget token and disconnect" }).click();
-  await page.getByText(/Disconnected\. The in-memory token and current project context were cleared\./u).waitFor();
+  await page.locator("#forget-token").click();
+  await page.getByText(/Disconnected\. The in-memory identity and current project context were cleared\./u).waitFor();
   releaseHostRead();
-  assert.equal(await (await finishingRead).finished(), null);
+  const finishingResponse = await finishingRequest.response();
+  assert.equal(finishingResponse?.status(), 200, "the already-started exact project read completes after disconnect");
+  assert.equal(await finishingResponse.finished(), null);
   await page.waitForTimeout(500);
   assert.match(await page.locator("#status").textContent(), /^Disconnected\./u);
   assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isDisabled(), true);

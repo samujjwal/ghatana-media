@@ -479,6 +479,7 @@ class MediaLauncherSttProcessIT {
              var rightsAdmin = new PostgresqlMediaSourceRightsAdministration()) {
             var consent = consentAdmin.grant(new com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest(
                     TENANT, PRINCIPAL, "launcher-process-fixture-" + run,
+                    "launcher-process-fixture-trace-" + run, "fixture-policy-grant-" + run,
                     Set.of("transcription"), Set.of("local"), false, false,
                     Instant.now().plusSeconds(3600)));
             var source = rightsAdmin.register(new MediaSourceRightsAdministration.RegisterRequest(
@@ -499,7 +500,7 @@ class MediaLauncherSttProcessIT {
                     .orElseThrow();
             assertThat(revoked.revoked()).isTrue();
             assertThat(revoked.revocationEpoch()).isEqualTo(source.revocationEpoch() + 1);
-            return consent.consentId();
+            return consent.record().consentId();
         }
     }
 
