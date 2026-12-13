@@ -38,6 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Shared Auth Gateway process and membership fixture used by real Media integration tests. */
 public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int DEFAULT_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS = 900;
+    private static final int MAX_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS = 3600;
     private static final String JWT_KEY = "media-shared-it-auth-jwt-key-material-0123456789abcdef";
     private static final String PLATFORM_JWT_KEY = "media-shared-it-platform-key-material-0123456789abcdef";
     private static final String MEMBERSHIP_HISTORY = "flyway_auth_schema_history";
@@ -107,13 +109,27 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
     public static MediaSharedAuthGatewayFixture start(
             Path workDirectory, String jdbcUrl, String username, String password, int port,
             String issuer, String jwksUrl, String audience, String purpose) throws Exception {
-        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose, null);
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose,
+                null, DEFAULT_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS);
     }
 
     /** Starts the real gateway with optional pinned worker OIDC trust for delegation-route journeys. */
     public static MediaSharedAuthGatewayFixture start(
             Path workDirectory, String jdbcUrl, String username, String password, int port,
             String issuer, String jwksUrl, String audience, String purpose, String workloadSubject) throws Exception {
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose,
+                workloadSubject, DEFAULT_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS);
+    }
+
+    /** Starts the real gateway with a scoped maximum lifetime for isolated OIDC token-lifetime journeys. */
+    public static MediaSharedAuthGatewayFixture start(
+            Path workDirectory, String jdbcUrl, String username, String password, int port,
+            String issuer, String jwksUrl, String audience, String purpose, String workloadSubject,
+            int workspaceOidcMaxLifetimeSeconds) throws Exception {
+        if (workspaceOidcMaxLifetimeSeconds < 1
+                || workspaceOidcMaxLifetimeSeconds > MAX_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS) {
+            throw new IllegalArgumentException("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS_OUT_OF_RANGE");
+        }
         Files.createDirectories(workDirectory);
         TlsProxy proxy = null;
         Process process = null;
@@ -144,7 +160,8 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             environment.put("WORKSPACE_OIDC_JWKS_URL", jwksUrl);
             environment.put("WORKSPACE_OIDC_AUDIENCE", audience);
             environment.put("WORKSPACE_OIDC_PURPOSE", purpose);
-            environment.put("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS", "900");
+            environment.put("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS",
+                    Integer.toString(workspaceOidcMaxLifetimeSeconds));
             environment.put("WORKSPACE_OIDC_CLOCK_SKEW_SECONDS", "0");
             if (workloadSubject != null && !workloadSubject.isBlank()) {
                 environment.put("WORKLOAD_OIDC_ISSUER", issuer);

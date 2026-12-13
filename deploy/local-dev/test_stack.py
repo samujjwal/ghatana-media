@@ -1497,7 +1497,7 @@ class LocalStackTest(unittest.TestCase):
                 wrapper.write_text(
                     "#!/bin/sh\n"
                     "case \"$*\" in\n"
-                    "*:launcher:build*) (trap '' HUP; touch started; "
+                    "*:launcher:build*) (trap '' HUP TERM; touch started; "
                     "while ! test -e release; do sleep .05; done; touch finished) & wait;;\n"
                     "*) touch ran;;\n"
                     "esac\n")
@@ -1662,7 +1662,7 @@ sys.exit(7)
         self.assertIn("-Pghatana.media.compositeScope=FULL", command)
         self.assertIn(":services:media:integration-tests:test", command)
         self.assertEqual(
-            "com.ghatana.media.integration.MediaDevStoryboardFaultIT",
+            "com.ghatana.media.integration.MediaDevStoryboardFaultIT.persistedScenePlanRendersFromPostgresAfterLauncherRestart",
             command[command.index("--tests") + 1],
         )
         self.assertIn("--offline", command)
@@ -1718,6 +1718,43 @@ sys.exit(7)
             / f"TEST-{test_class}.xml",
             stack._selector_report_path(selector),
         )
+
+    def test_first_use_selectors_are_exact_and_soak_timeout_is_explicit(self):
+        first_use_class = "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT"
+        first_use_method = "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite"
+        self.assertEqual(first_use_method, stack.TEST_SELECTOR_METHODS["first-use"])
+        first_use_command = stack._selector_gradle_command("first-use")
+        self.assertEqual(first_use_class + "." + first_use_method,
+                         first_use_command[first_use_command.index("--tests") + 1])
+
+        selector = "first-use-soak"
+        test_class = first_use_class
+        test_method = "pkceSessionRenewsForTwentyFourHoursAcrossMidpointLauncherRestart"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual(test_method, stack.TEST_SELECTOR_METHODS[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertEqual(test_class + "." + test_method, command[command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertIn("--offline", command)
+        self.assertEqual(26 * 60 * 60, stack.TEST_SELECTOR_TIMEOUT_SECONDS[selector])
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/test"
+            / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
+        smoke_selector = "first-use-soak-smoke"
+        smoke_method = "pkceSessionRenewsAcrossShortSmokeSoakAndMidpointLauncherRestart"
+        self.assertEqual(smoke_method, stack.TEST_SELECTOR_METHODS[smoke_selector])
+        smoke_command = stack._selector_gradle_command(smoke_selector)
+        self.assertEqual(test_class + "." + smoke_method, smoke_command[smoke_command.index("--tests") + 1])
+
+        setup_selector = "first-use-soak-setup"
+        setup_method = "oneHourPkceTokenCanCreateAProjectBeforeExpiry"
+        self.assertEqual(setup_method, stack.TEST_SELECTOR_METHODS[setup_selector])
+        setup_command = stack._selector_gradle_command(setup_selector)
+        self.assertEqual(test_class + "." + setup_method, setup_command[setup_command.index("--tests") + 1])
 
     def test_licensed_source_selectors_use_exact_full_composite_methods(self):
         cases = {

@@ -112,6 +112,9 @@ MAX_LIFETIME_SECONDS = 3600
 
 TEST_SELECTORS = {
     "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
+    "first-use-soak": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
+    "first-use-soak-smoke": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
+    "first-use-soak-setup": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "j07": "com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT",
     "j07-faults": "com.ghatana.media.integration.MediaDevAudioRestorationFaultIT",
     "j17": "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
@@ -156,11 +159,17 @@ TEST_SELECTOR_MODULES = {
 FULL_COMPOSITE_TEST_SELECTORS = {
     "dubbing-stale-alignment", "postgres-consent-authority", "postgres-source-authorization",
     "postgres-storyboard-authority", "storyboard-render",
-    "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j10-licensed", "j17-licensed", "j17-faults",
+    "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j10-licensed", "j17-licensed",
+    "j17-faults",
     "j19-licensed", "j19-faults",
 }
-LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j10-licensed", "j17-licensed", "j19-licensed", "j19-faults"}
+LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j10-licensed", "j17-licensed",
+                                  "j19-licensed", "j19-faults"}
 TEST_SELECTOR_METHODS = {
+    "first-use": "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite",
+    "first-use-soak": "pkceSessionRenewsForTwentyFourHoursAcrossMidpointLauncherRestart",
+    "first-use-soak-smoke": "pkceSessionRenewsAcrossShortSmokeSoakAndMidpointLauncherRestart",
+    "first-use-soak-setup": "oneHourPkceTokenCanCreateAProjectBeforeExpiry",
     "j07-licensed": "kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
     "j07-faults": "faultsLeaveExactlyTheRightRegistrationsAndNeverRunTheEngineWhenRefused",
     "j08-licensed": "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
@@ -175,6 +184,9 @@ TEST_SELECTOR_METHODS = {
     "storyboard-render-binding": "testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects",
     "storyboard-render": "persistedScenePlanRendersFromPostgresAfterLauncherRestart",
     "postgres-source-authorization": "licensedSourceRegistrationCanonicalizesSubMillisecondExpiryAndReadsBackExactStoredBinding",
+}
+TEST_SELECTOR_TIMEOUT_SECONDS = {
+    "first-use-soak": 26 * 60 * 60,
 }
 
 OWNER_SCOPES = [
@@ -2632,10 +2644,39 @@ def _build_processes():
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
         try:
+            cleanup_deadline = time.monotonic() + 5
+            termination_sent = False
+            kill_sent = False
             while True:
-                os.waitpid(-1, 0)
-        except ChildProcessError:
-            pass
+                try:
+                    child_pid, _ = os.waitpid(-1, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if child_pid > 0:
+                    continue
+                children_file = pathlib.Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children")
+                try:
+                    children = [int(value) for value in children_file.read_text().split()]
+                except (OSError, ValueError):
+                    children = []
+                if not children:
+                    break
+                now = time.monotonic()
+                if now >= cleanup_deadline and not termination_sent:
+                    for child in children:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(child, signal.SIGTERM)
+                    termination_sent = True
+                    cleanup_deadline = now + 2
+                elif now >= cleanup_deadline and not kill_sent:
+                    for child in children:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(child, signal.SIGKILL)
+                    kill_sent = True
+                    cleanup_deadline = now + 5
+                elif now >= cleanup_deadline:
+                    raise StackError("managed Gradle descendants did not exit after bounded process-tree cleanup")
+                time.sleep(0.05)
         finally:
             prctl(set_child_subreaper, 0, 0, 0, 0)
             for sig, handler in previous.items():
@@ -2881,7 +2922,8 @@ def _execute_gradle(command, cwd, env, *, capture=False, timeout=7200):
     with tempfile.TemporaryFile() if capture else contextlib.nullcontext() as log:
         with _build_processes():
             try:
-                process = subprocess.Popen(args, cwd=cwd, env=env, stdout=log, stderr=log)
+                process = subprocess.Popen(
+                    args, cwd=cwd, env=env, stdout=log, stderr=log, start_new_session=True)
             except OSError as exc:
                 raise StackError("Gradle wrapper unavailable") from exc
             previous = signal.signal(signal.SIGALRM, expired)
@@ -2895,8 +2937,19 @@ def _execute_gradle(command, cwd, env, *, capture=False, timeout=7200):
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, previous)
                 if process.returncode is None:
-                    process.kill()
-                    process.wait()
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired as cleanup_timeout:
+                            raise StackError(
+                                "managed Gradle wrapper did not exit after forced process-tree termination"
+                            ) from cleanup_timeout
         if not capture and process.returncode:
             raise StackError(f"Gradle failed with exit {process.returncode}")
         if log is not None:
@@ -2940,7 +2993,9 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
     with _gradle_lock():
         previous_report = _report_signature(report)
         started_ns = time.time_ns()
-        result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
+        result = _execute_gradle(
+            gradle, MEDIA_ROOT, env, capture=True,
+            timeout=TEST_SELECTOR_TIMEOUT_SECONDS.get(selector, 7200))
         if result.returncode != 0:
             raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")

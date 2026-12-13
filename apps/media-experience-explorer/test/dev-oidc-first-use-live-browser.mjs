@@ -5,6 +5,7 @@ import { delimiter, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { constants as fsConstants } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { access, readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,20 @@ const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_POR
 const oidcIssuer = requiredEnv("VITE_MEDIA_OIDC_ISSUER");
 const oidcClientId = requiredEnv("VITE_MEDIA_OIDC_CLIENT_ID");
 const testPassword = requiredEnv("MEDIA_J01_TEST_PASSWORD");
+const pkceSoakDurationSeconds = Number(process.env.MEDIA_J01_PKCE_SOAK_DURATION_SECONDS ?? "0");
+const pkceSoakTokenLifetimeSeconds = Number(process.env.MEDIA_J01_PKCE_TOKEN_LIFETIME_SECONDS ?? "3");
+const pkceSoakMinExpiredReads = Number(process.env.MEDIA_J01_PKCE_SOAK_MIN_EXPIRED_READS ?? "0");
+const pkceSoakOnly = process.env.MEDIA_J01_PKCE_SOAK_ONLY === "true";
+const pkceSetupOnly = process.env.MEDIA_J01_PKCE_SETUP_ONLY === "true";
+assert.ok(Number.isSafeInteger(pkceSoakDurationSeconds) && pkceSoakDurationSeconds >= 0,
+  "MEDIA_J01_PKCE_SOAK_DURATION_SECONDS must be a non-negative integer");
+assert.ok(Number.isSafeInteger(pkceSoakTokenLifetimeSeconds) && pkceSoakTokenLifetimeSeconds > 0,
+  "MEDIA_J01_PKCE_TOKEN_LIFETIME_SECONDS must be a positive integer");
+assert.ok(Number.isSafeInteger(pkceSoakMinExpiredReads) && pkceSoakMinExpiredReads >= 0,
+  "MEDIA_J01_PKCE_SOAK_MIN_EXPIRED_READS must be a non-negative integer");
+const pkceSoak = pkceSoakDurationSeconds > 0;
+if (pkceSoak) assert.ok(pkceSoakMinExpiredReads > 0, "soak selectors need a minimum expiry-read count");
+if (pkceSoakOnly) assert.ok(pkceSoak, "soak-only mode requires an opt-in soak selector");
 const ownerUser = requiredEnv("MEDIA_J01_OWNER_USER");
 const ownerTenant = requiredEnv("MEDIA_J01_OWNER_TENANT");
 const otherTenantUser = requiredEnv("MEDIA_J01_OTHER_TENANT_USER");
@@ -111,6 +126,7 @@ function positivePort(value) {
 
 const jsonFrom = (locator) => locator.textContent().then((value) => JSON.parse(value ?? "null"));
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+const STOP_AFTER_SOAK = Symbol("stop after PKCE soak smoke");
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
 async function awaitLine(expected) {
   const { value, done } = await lines.next();
@@ -236,12 +252,13 @@ async function waitForOidcTokenEvent(seen, predicate, description) {
   throw new Error(`Timed out waiting for ${description}; token events=${JSON.stringify(seen.oidcTokenEvents)}`);
 }
 
-async function assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, label, baselineToken = null) {
+async function assertExpiredPkceTokenWasRenewedForMediaRead(
+  page, seen, label, baselineToken = null, { maxLifetimeSeconds = 5 } = {}) {
   const baseline = baselineToken ?? seen.oidcTokenEvents.at(-1);
   assert.ok(baseline, `${label}: the real PKCE token response must be observed`);
   assert.equal(typeof baseline.expiresInSeconds, "number");
-  assert.ok(baseline.expiresInSeconds > 0 && baseline.expiresInSeconds <= 5,
-    `${label}: the isolated Keycloak PKCE token must be short-lived`);
+  assert.ok(baseline.expiresInSeconds > 0 && baseline.expiresInSeconds <= maxLifetimeSeconds,
+    `${label}: the isolated Keycloak PKCE token must be no longer than ${maxLifetimeSeconds} seconds`);
   assert.ok(baseline.refreshTokenReturnedDigest, `${label}: Keycloak must issue a refresh token`);
   const expiredAt = baseline.observedAt + baseline.expiresInSeconds * 1000;
   await delay(Math.max(0, expiredAt - Date.now() + 250));
@@ -283,16 +300,92 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, label, b
   assert.ok(refreshGrantCount > 0, `${label}: at least one real refresh-token grant must follow the baseline`);
   assert.equal(targetGrant?.accessTokenDigest, request.authorizationTokenDigest,
     `${label}: the post-expiry Media request must use the access token from the observed refresh chain`);
+  const priorRefresh = seen.oidcTokenEvents.filter((event) => event.sequence < renewed.sequence).at(-1);
+  assert.ok(priorRefresh?.refreshTokenReturnedDigest, `${label}: prior refresh-token digest is available`);
+  assert.equal(renewed.refreshTokenSentDigest, priorRefresh.refreshTokenReturnedDigest,
+    `${label}: refresh grant must use the previous response's rotated refresh token`);
+  assert.ok(renewed.refreshTokenReturnedDigest);
+  assert.notEqual(renewed.refreshTokenReturnedDigest, renewed.refreshTokenSentDigest,
+    `${label}: Keycloak TEST realm must rotate the single-use refresh token`);
 
   return {
     label,
     grantType: renewed.grantType,
     expiredBeforeRead: request.observedAt > expiredAt,
     mediaReadStatus: listResponse.status(),
+    accessTokenLifetimeSeconds: baseline.expiresInSeconds,
     baselineAccessTokenDigest: baseline.accessTokenDigest,
     renewedAccessTokenDigest: renewed.accessTokenDigest,
+    priorRefreshTokenDigest: priorRefresh.refreshTokenReturnedDigest,
+    refreshTokenSentDigest: renewed.refreshTokenSentDigest,
+    refreshTokenReturnedDigest: renewed.refreshTokenReturnedDigest,
     refreshTokenRotationObserved: refreshGrantCount > 0,
     refreshGrantCount,
+  };
+}
+
+async function runPkceRenewalSoak(page, seen) {
+  const startedAt = performance.now();
+  const durationMs = pkceSoakDurationSeconds * 1000 + 5_000;
+  const midpointMs = durationMs / 2;
+  const deadline = startedAt + durationMs;
+  let baseline = seen.oidcTokenEvents.at(-1);
+  assert.ok(seen.oidcTokenEvents.some((event) => event.grantType === "authorization_code"),
+    "the bounded soak must retain the real browser PKCE session from its authorization-code grant");
+  assert.equal(baseline.expiresInSeconds, pkceSoakTokenLifetimeSeconds,
+    "the isolated soak client must issue its configured short-lived access token");
+  emit({ event: "pkce-soak-start", durationMs: pkceSoakDurationSeconds * 1000 });
+  let expiredReadCount = 0;
+  let refreshTokenRotationCount = 0;
+  let midpointRestartVerified = false;
+  let postRestartReadVerified = false;
+  let postRestartEvidence = null;
+
+  while (performance.now() < deadline || expiredReadCount < pkceSoakMinExpiredReads
+      || !midpointRestartVerified || !postRestartReadVerified) {
+    if (expiredReadCount >= pkceSoakMinExpiredReads && midpointRestartVerified && postRestartReadVerified
+        && performance.now() < deadline) {
+      await delay(deadline - performance.now());
+      continue;
+    }
+    const evidence = await assertExpiredPkceTokenWasRenewedForMediaRead(
+      page, seen, `PKCE soak expiry ${expiredReadCount + 1}`, baseline,
+      { maxLifetimeSeconds: pkceSoakTokenLifetimeSeconds });
+    assert.equal(evidence.accessTokenLifetimeSeconds, pkceSoakTokenLifetimeSeconds,
+      "each actual PKCE refresh must retain the configured short access-token lifetime");
+    expiredReadCount += 1;
+    refreshTokenRotationCount += evidence.refreshGrantCount;
+    baseline = seen.oidcTokenEvents.find((event) => event.accessTokenDigest === evidence.renewedAccessTokenDigest);
+    assert.ok(baseline, "the next expiry checkpoint must continue from the actual rotated access token");
+
+    const elapsedMs = performance.now() - startedAt;
+    if (!midpointRestartVerified && elapsedMs >= midpointMs) {
+      emit({ event: "pkce-soak-midpoint", elapsedMs, expiredReadCount, refreshTokenRotationCount });
+      await awaitLine("pkce-soak-runtime-restarted");
+      midpointRestartVerified = true;
+    } else if (midpointRestartVerified && !postRestartReadVerified) {
+      postRestartEvidence = evidence;
+      emit({ event: "pkce-soak-post-restart", elapsedMs, evidence });
+      await awaitLine("pkce-soak-post-restart-verified");
+      postRestartReadVerified = true;
+    }
+  }
+
+  if (performance.now() < deadline) await delay(deadline - performance.now());
+  assert.ok(performance.now() - startedAt >= durationMs, "the soak must run for its full monotonic duration");
+  assert.ok(expiredReadCount >= pkceSoakMinExpiredReads,
+    "the required number of actual access-token expiries needs authenticated Media reads");
+  assert.ok(midpointRestartVerified, "the Media launcher must restart at the 12-hour checkpoint");
+  assert.ok(postRestartReadVerified && postRestartEvidence,
+    "the post-restart session must renew and read after a later access-token expiry");
+  assert.ok(refreshTokenRotationCount >= expiredReadCount,
+    "each expiry checkpoint must exercise a chained single-use refresh-token rotation");
+  return {
+    durationMs: performance.now() - startedAt,
+    expiredReadCount,
+    refreshTokenRotationCount,
+    postRestartReadVerified,
+    postRestartEvidence,
   };
 }
 
@@ -330,9 +423,15 @@ try {
   "every host call must carry a Keycloak-issued bearer token (retained only as SHA-256) ");
   const initialPkceToken = await waitForOidcTokenEvent(seen, (event) => event.grantType === "authorization_code",
     "the actual Keycloak authorization-code token response");
-  const firstRenewal = await assertExpiredPkceTokenWasRenewedForMediaRead(page, seen, "before Media restart", initialPkceToken);
-  emit({ event: "pkce-renewal-before-restart", evidence: firstRenewal });
-  await awaitLine("pkce-renewal-verified-before-restart");
+  if (!pkceSoak && !pkceSetupOnly) {
+    const firstRenewal = await assertExpiredPkceTokenWasRenewedForMediaRead(
+      page, seen, "before Media restart", initialPkceToken);
+    emit({ event: "pkce-renewal-before-restart", evidence: firstRenewal });
+    await awaitLine("pkce-renewal-verified-before-restart");
+  } else {
+    assert.equal(initialPkceToken.expiresInSeconds, pkceSoakTokenLifetimeSeconds,
+      "the separately selected soak configures its access-token lifetime in the isolated Keycloak realm");
+  }
 
   const title = "First-use project from Keycloak sign-in";
   await page.getByLabel("Project title").fill(title);
@@ -343,8 +442,15 @@ try {
   }, async (route) => {
     assert.equal(route.request().method(), "POST");
     const committedResponse = await route.fetch();
-    assert.equal(committedResponse.ok(), true, `synthetic host create failed: ${committedResponse.status()}`);
-    const committed = await committedResponse.json();
+    let committed;
+    try { committed = await committedResponse.json(); } catch { committed = null; }
+    const responseErrorCode = committed?.error?.code;
+    const diagnosticCode = typeof responseErrorCode === "string"
+        && /^[A-Z][A-Z0-9_]{0,127}$/u.test(responseErrorCode)
+      ? responseErrorCode : "UNCLASSIFIED";
+    assert.equal(committedResponse.ok(), true,
+      `synthetic host create failed: HTTP ${committedResponse.status()} errorCode=${diagnosticCode}`);
+    assert.ok(committed, "synthetic host create response must be JSON");
     assert.equal(committed.createdNow, true, "the first request must commit before its acknowledgment is hidden");
     assert.equal(committed.scope, "DEV_ONLY");
     assert.equal(committed.project.tenantId, ownerTenant);
@@ -447,12 +553,29 @@ try {
 
   emit({ event: "created", principal, workspaceId, projectId, initialRevisionId, title, createBody,
     timelineRevisionId: timelineRevision.revisionId, headRevisionId: headRevision.revisionId, timelineId, sceneId });
+  if (pkceSetupOnly) {
+    await awaitLine("pkce-setup-stop");
+    assert.deepEqual(seen.pageErrors, [], `page errors during the PKCE setup diagnostic: ${JSON.stringify(seen.pageErrors)}`);
+    emit({ event: "pkce-setup-done", accessTokenLifetimeSeconds: initialPkceToken.expiresInSeconds });
+    throw STOP_AFTER_SOAK;
+  }
   await awaitLine("host-restarted");
 
-  const renewalAfterRestart = await assertExpiredPkceTokenWasRenewedForMediaRead(
-    page, seen, "after Media restart");
-  emit({ event: "pkce-renewal-after-restart", evidence: renewalAfterRestart });
-  await awaitLine("pkce-renewal-verified-after-restart");
+  if (pkceSoak) {
+    const soakSummary = await runPkceRenewalSoak(page, seen);
+    emit({ event: "pkce-soak-complete", ...soakSummary });
+    if (pkceSoakOnly) {
+      await awaitLine("pkce-soak-smoke-stop");
+      assert.deepEqual(seen.pageErrors, [], `page errors during the PKCE soak: ${JSON.stringify(seen.pageErrors)}`);
+      emit({ event: "pkce-soak-smoke-done" });
+      throw STOP_AFTER_SOAK;
+    }
+  } else {
+    const renewalAfterRestart = await assertExpiredPkceTokenWasRenewedForMediaRead(
+      page, seen, "after Media restart");
+    emit({ event: "pkce-renewal-after-restart", evidence: renewalAfterRestart });
+    await awaitLine("pkce-renewal-verified-after-restart");
+  }
 
   // The same in-memory token still verifies against the restarted launcher; the exact head reopens from storage.
   const callsBeforeReopen = seen.apiRequests.length;
@@ -576,6 +699,8 @@ try {
   await wrongContext.close();
 
   emit({ event: "done" });
+} catch (error) {
+  if (error !== STOP_AFTER_SOAK) throw error;
 } finally {
   process.stdin.destroy();
   if (browser) await browser.close();

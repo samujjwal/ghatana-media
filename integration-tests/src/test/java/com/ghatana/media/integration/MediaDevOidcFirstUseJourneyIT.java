@@ -124,6 +124,31 @@ class MediaDevOidcFirstUseJourneyIT {
 
     @Test
     void keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite() throws Exception {
+        runFirstUseJourney(3, 0, 0, false, false);
+    }
+
+    @Test
+    @Tag("soak")
+    void pkceSessionRenewsAcrossShortSmokeSoakAndMidpointLauncherRestart() throws Exception {
+        runFirstUseJourney(10, 90, 8, true, false);
+    }
+
+    @Test
+    @Tag("soak")
+    void oneHourPkceTokenCanCreateAProjectBeforeExpiry() throws Exception {
+        runFirstUseJourney(3600, 0, 0, false, true);
+    }
+
+    @Test
+    @Tag("soak")
+    void pkceSessionRenewsForTwentyFourHoursAcrossMidpointLauncherRestart() throws Exception {
+        runFirstUseJourney(3600, 24 * 60 * 60, 24, false, false);
+    }
+
+    private void runFirstUseJourney(
+            int pkceTokenLifetimeSeconds, int pkceSoakDurationSeconds, int minimumExpiredReads,
+            boolean pkceSoakOnly, boolean pkceSetupOnly) throws Exception {
+        boolean pkceSoak = pkceSoakDurationSeconds > 0;
         realmJson = JSON.readTree(Files.readString(realmFile()));
         // 127.0.0.1 everywhere: the issuer string is derived from the host name the caller used.
         keycloakBase = "http://127.0.0.1:" + KEYCLOAK.getMappedPort(8080);
@@ -152,7 +177,7 @@ class MediaDevOidcFirstUseJourneyIT {
             explorerPort = explorerSocket.getLocalPort();
             studioPort = studioSocket.getLocalPort();
         }
-        registerExplorerOrigin(explorerPort, studioPort);
+        registerExplorerOrigin(pkceTokenLifetimeSeconds, explorerPort, studioPort);
         Path services = Files.createTempDirectory("media-dev-oidc-services-");
         Path log = Files.createTempFile("media-dev-oidc-process-", ".log");
         Path browserLog = Files.createTempFile("media-dev-oidc-browser-", ".log");
@@ -220,7 +245,9 @@ class MediaDevOidcFirstUseJourneyIT {
             String membershipRef = UUID.randomUUID().toString();
             long currentMembershipRevision = 1;
             Instant membershipIssuedAt = Instant.now().minusSeconds(1);
-            Instant membershipExpiresAt = Instant.now().plusSeconds(900);
+            Instant membershipExpiresAt = Instant.now().plusSeconds(
+                    pkceSoakDurationSeconds >= Duration.ofHours(24).toSeconds()
+                            ? Duration.ofHours(26).toSeconds() : 900);
             MediaSharedAuthGatewayFixture.insertMembershipRevision(
                     authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), ownerTenant,
                     fixturePrincipal, fixtureWorkspace, membershipRef, currentMembershipRevision, "ACTIVE",
@@ -242,7 +269,7 @@ class MediaDevOidcFirstUseJourneyIT {
             sharedAuthGateway = MediaSharedAuthGatewayFixture.start(
                     services.resolve("shared-auth"), authJdbcUrl, POSTGRES.getUsername(),
                     POSTGRES.getPassword(), sharedPort, issuer, issuer + "/protocol/openid-connect/certs",
-                    AUDIENCE, SHARED_PURPOSE);
+                    AUDIENCE, SHARED_PURPOSE, null, Math.max(900, pkceTokenLifetimeSeconds));
             environment.put("AUTH_GATEWAY_URL", sharedAuthGateway.baseUrl());
             environment.put("JAVA_TOOL_OPTIONS", sharedAuthGateway.javaToolOptions());
             List<Map<String, Object>> projectListRules = new ArrayList<>();
@@ -285,6 +312,11 @@ class MediaDevOidcFirstUseJourneyIT {
             browserEnv.put("MEDIA_J01_OTHER_TENANT_USER", otherTenantUser);
             browserEnv.put("MEDIA_J01_OTHER_TENANT", otherTenant);
             browserEnv.put("MEDIA_J01_REMOVED_USER", removableUser);
+            browserEnv.put("MEDIA_J01_PKCE_SOAK_DURATION_SECONDS", Integer.toString(pkceSoakDurationSeconds));
+            browserEnv.put("MEDIA_J01_PKCE_TOKEN_LIFETIME_SECONDS", Integer.toString(pkceTokenLifetimeSeconds));
+            browserEnv.put("MEDIA_J01_PKCE_SOAK_MIN_EXPIRED_READS", Integer.toString(minimumExpiredReads));
+            browserEnv.put("MEDIA_J01_PKCE_SOAK_ONLY", Boolean.toString(pkceSoakOnly));
+            browserEnv.put("MEDIA_J01_PKCE_SETUP_ONLY", Boolean.toString(pkceSetupOnly));
             browserEnv.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             browserEnv.put("MEDIA_DEV_VITE_VERSION", viteVersion);
             browserEnv.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
@@ -292,10 +324,12 @@ class MediaDevOidcFirstUseJourneyIT {
             try (BufferedReader out = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                     BufferedWriter in = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
 
-                JsonNode pkceRenewal = readBrowserEvent(browser, out, "pkce-renewal-before-restart", browserLog);
-                assertPkceRenewalEvidence(pkceRenewal.path("evidence"), "before restart");
-                in.write("pkce-renewal-verified-before-restart\n");
-                in.flush();
+                if (!pkceSoak && !pkceSetupOnly) {
+                    JsonNode pkceRenewal = readBrowserEvent(browser, out, "pkce-renewal-before-restart", browserLog);
+                    assertPkceRenewalEvidence(pkceRenewal.path("evidence"), "before restart");
+                    in.write("pkce-renewal-verified-before-restart\n");
+                    in.flush();
+                }
 
                 // ---- 1. Browser: real sign-in, workspace, project, first revisions ----
                 JsonNode recoveredCreate = readBrowserEvent(browser, out, "project-create-replayed", browserLog);
@@ -346,6 +380,20 @@ class MediaDevOidcFirstUseJourneyIT {
                 environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
                 environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
 
+                if (pkceSetupOnly) {
+                    assertThat(projectRows(schema, ownerTenant, title)).isEqualTo(1);
+                    assertThat(revisionRows(schema, ownerTenant, projectId)).isGreaterThan(0);
+                    in.write("pkce-setup-stop\n");
+                    in.flush();
+                    JsonNode setupDone = readBrowserEvent(browser, out, "pkce-setup-done", browserLog);
+                    assertThat(setupDone.path("accessTokenLifetimeSeconds").asInt())
+                            .isEqualTo(pkceTokenLifetimeSeconds);
+                    assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
+                    assertThat(browser.exitValue()).as("one-hour-token setup diagnostic").isZero();
+                    passed = true;
+                    return;
+                }
+
                 // ---- 2. Real launcher restart, then the browser reopens the exact head ----
                 stopLauncher(launcher);
                 launcher = null;
@@ -353,11 +401,83 @@ class MediaDevOidcFirstUseJourneyIT {
                 awaitReady(launcher, port);
                 in.write("host-restarted\n");
                 in.flush();
-                JsonNode pkceRenewalAfterRestart = readBrowserEvent(
-                        browser, out, "pkce-renewal-after-restart", browserLog);
-                assertPkceRenewalEvidence(pkceRenewalAfterRestart.path("evidence"), "after restart");
-                in.write("pkce-renewal-verified-after-restart\n");
-                in.flush();
+                if (pkceSoak) {
+                    Duration soakDuration = Duration.ofSeconds(pkceSoakDurationSeconds);
+                    boolean fullDaySoak = pkceSoakDurationSeconds >= Duration.ofHours(24).toSeconds();
+                    Duration midpointTimeout = fullDaySoak
+                            ? Duration.ofHours(13).plusMinutes(10) : Duration.ofSeconds(130);
+                    JsonNode soakStarted = readBrowserEvent(
+                            browser, out, "pkce-soak-start", browserLog, Duration.ofSeconds(130));
+                    assertThat(soakStarted.path("durationMs").asLong()).isEqualTo(soakDuration.toMillis());
+                    long soakStartedNanos = System.nanoTime();
+                    JsonNode midpoint = readBrowserEvent(
+                            browser, out, "pkce-soak-midpoint", browserLog, midpointTimeout);
+                    long midpointElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - soakStartedNanos);
+                    assertThat(midpointElapsedMs).as("launcher restart is near the soak midpoint")
+                            .isBetween(soakDuration.dividedBy(2).toMillis(),
+                                    soakDuration.dividedBy(2).plusSeconds(pkceTokenLifetimeSeconds + 5L).toMillis());
+                    assertThat(midpoint.path("expiredReadCount").asInt())
+                            .isGreaterThanOrEqualTo(Math.max(1, minimumExpiredReads / 2));
+                    assertThat(midpoint.path("refreshTokenRotationCount").asInt())
+                            .isGreaterThanOrEqualTo(midpoint.path("expiredReadCount").asInt());
+
+                    stopLauncher(launcher);
+                    launcher = null;
+                    launcher = startLauncher(classpath, environment, log);
+                    awaitReady(launcher, port);
+                    in.write("pkce-soak-runtime-restarted\n");
+                    in.flush();
+
+                    Duration postRestartTimeout = fullDaySoak
+                            ? Duration.ofHours(2) : Duration.ofSeconds(130);
+                    JsonNode postRestart = readBrowserEvent(
+                            browser, out, "pkce-soak-post-restart", browserLog, postRestartTimeout);
+                    assertPkceRenewalEvidence(postRestart.path("evidence"), "after midpoint restart");
+                    assertThat(postRestart.path("elapsedMs").asLong())
+                            .as("a real token expiry and authenticated read occur after the midpoint restart")
+                            .isGreaterThan(midpointElapsedMs);
+                    in.write("pkce-soak-post-restart-verified\n");
+                    in.flush();
+
+                    Duration completionTimeout = fullDaySoak
+                            ? Duration.ofHours(12).plusMinutes(10) : Duration.ofSeconds(130);
+                    JsonNode complete = readBrowserEvent(
+                            browser, out, "pkce-soak-complete", browserLog, completionTimeout);
+                    long actualSoakDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - soakStartedNanos);
+                    assertThat(actualSoakDurationMs)
+                            .as("the isolated PKCE session remains live for the selected wall-clock soak")
+                            .isBetween(soakDuration.toMillis(), soakDuration.plusMinutes(1).toMillis());
+                    assertThat(complete.path("expiredReadCount").asInt())
+                            .as("authenticated Media reads follow the configured access-token expiries")
+                            .isGreaterThanOrEqualTo(minimumExpiredReads);
+                    assertThat(complete.path("refreshTokenRotationCount").asInt())
+                            .as("single-use refresh token rotation was observed for each expiry checkpoint")
+                            .isGreaterThanOrEqualTo(complete.path("expiredReadCount").asInt());
+                    assertThat(complete.path("postRestartReadVerified").asBoolean()).isTrue();
+                    assertThat(complete.path("postRestartEvidence").path("accessTokenLifetimeSeconds").asInt())
+                            .isEqualTo(pkceTokenLifetimeSeconds);
+                    if (pkceSoak) {
+                        // Restore the disposable realm's normal Explorer client TTL before the remaining
+                        // Studio journey, which is outside this soak's selected short/long-token window.
+                        setExplorerAccessTokenLifespan(300);
+                        ownerToken = token("media-test-direct", ownerUser, testPassword);
+                    }
+                    if (pkceSoakOnly) {
+                        in.write("pkce-soak-smoke-stop\n");
+                        in.flush();
+                        readBrowserEvent(browser, out, "pkce-soak-smoke-done", browserLog);
+                        assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
+                        assertThat(browser.exitValue()).as("short PKCE soak browser exits cleanly").isZero();
+                        passed = true;
+                        return;
+                    }
+                } else {
+                    JsonNode pkceRenewalAfterRestart = readBrowserEvent(
+                            browser, out, "pkce-renewal-after-restart", browserLog);
+                    assertPkceRenewalEvidence(pkceRenewalAfterRestart.path("evidence"), "after restart");
+                    in.write("pkce-renewal-verified-after-restart\n");
+                    in.flush();
+                }
 
                 HttpResponse<String> reopened = send(port, "ignored", ownerToken, "GET", "/dev/v1/projects/" + projectId, null);
                 assertThat(reopened.statusCode()).as(reopened.body()).isEqualTo(200);
@@ -721,12 +841,17 @@ class MediaDevOidcFirstUseJourneyIT {
                 "password", ADMIN_PASSWORD)), null).body()).path("access_token").asString();
     }
 
-    private static void registerExplorerOrigin(int... ports) throws Exception {
+    private static void registerExplorerOrigin(int accessTokenLifespanSeconds, int... ports) throws Exception {
         String token = adminToken();
         ObjectNode realm = (ObjectNode) JSON.readTree(adminGet("/admin/realms/" + REALM).body());
         // Exercise single-use refresh-token rotation in the isolated TEST realm only.
         realm.put("revokeRefreshToken", true);
         realm.put("refreshTokenMaxReuse", 0);
+        if (accessTokenLifespanSeconds >= 3600) {
+            // Permit refresh through the full soak, plus teardown margin. This is the disposable TEST realm only.
+            realm.put("ssoSessionIdleTimeout", (int) Duration.ofHours(26).toSeconds());
+            realm.put("ssoSessionMaxLifespan", (int) Duration.ofHours(26).toSeconds());
+        }
         HttpResponse<String> realmUpdated = HTTP.send(HttpRequest.newBuilder(URI.create(
                         keycloakBase + "/admin/realms/" + REALM))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
@@ -749,13 +874,37 @@ class MediaDevOidcFirstUseJourneyIT {
         }
         // Isolated Testcontainers realm only. Real browser PKCE tokens expire quickly enough to verify the
         // actual Keycloak refresh-token grant; production clients and realm lifetimes are never modified.
-        ((ObjectNode) client.path("attributes")).put("access.token.lifespan", "3");
+        ((ObjectNode) client.path("attributes")).put("access.token.lifespan", Integer.toString(accessTokenLifespanSeconds));
         HttpResponse<String> updated = HTTP.send(HttpRequest.newBuilder(URI.create(
                         keycloakBase + "/admin/realms/" + REALM + "/clients/" + client.path("id").asString()))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(client))).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(updated.statusCode()).as(updated.body()).isEqualTo(204);
+        JsonNode readback = JSON.readTree(adminGet(
+                "/admin/realms/" + REALM + "/clients?clientId=" + EXPLORER_CLIENT).body());
+        assertThat(readback.size()).isEqualTo(1);
+        assertThat(readback.get(0).path("attributes").path("access.token.lifespan").asText())
+                .isEqualTo(Integer.toString(accessTokenLifespanSeconds));
+    }
+
+    private static void setExplorerAccessTokenLifespan(int accessTokenLifespanSeconds) throws Exception {
+        String token = adminToken();
+        JsonNode clients = JSON.readTree(adminGet("/admin/realms/" + REALM + "/clients?clientId=" + EXPLORER_CLIENT).body());
+        assertThat(clients.size()).as("isolated TEST realm has exactly one Explorer PKCE client").isEqualTo(1);
+        ObjectNode client = (ObjectNode) clients.get(0);
+        ((ObjectNode) client.path("attributes")).put("access.token.lifespan", Integer.toString(accessTokenLifespanSeconds));
+        HttpResponse<String> updated = HTTP.send(HttpRequest.newBuilder(URI.create(
+                        keycloakBase + "/admin/realms/" + REALM + "/clients/" + client.path("id").asString()))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(client))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(updated.statusCode()).as(updated.body()).isEqualTo(204);
+        JsonNode readback = JSON.readTree(adminGet(
+                "/admin/realms/" + REALM + "/clients?clientId=" + EXPLORER_CLIENT).body());
+        assertThat(readback.size()).isEqualTo(1);
+        assertThat(readback.get(0).path("attributes").path("access.token.lifespan").asText())
+                .isEqualTo(Integer.toString(accessTokenLifespanSeconds));
     }
 
     private static void removeFromGroup(String username, String groupName) throws Exception {
@@ -908,6 +1057,15 @@ class MediaDevOidcFirstUseJourneyIT {
                 .matches("[0-9a-f]{64}");
         assertThat(after).as("renewed access token is represented only by SHA-256 " + stage)
                 .matches("[0-9a-f]{64}").isNotEqualTo(before);
+        String priorRefresh = evidence.path("priorRefreshTokenDigest").asText();
+        String sentRefresh = evidence.path("refreshTokenSentDigest").asText();
+        String returnedRefresh = evidence.path("refreshTokenReturnedDigest").asText();
+        assertThat(priorRefresh).as("prior refresh token is represented only by SHA-256 " + stage)
+                .matches("[0-9a-f]{64}");
+        assertThat(sentRefresh).as("sent refresh token is represented only by SHA-256 " + stage)
+                .matches("[0-9a-f]{64}").isEqualTo(priorRefresh);
+        assertThat(returnedRefresh).as("rotated refresh token is represented only by SHA-256 " + stage)
+                .matches("[0-9a-f]{64}").isNotEqualTo(sentRefresh);
         assertThat(evidence.path("refreshTokenRotationObserved").asBoolean())
                 .as("Keycloak refresh token is rotated " + stage).isTrue();
         assertThat(evidence.toString()).as("no raw bearer token is included in renewal evidence " + stage)
@@ -916,27 +1074,41 @@ class MediaDevOidcFirstUseJourneyIT {
 
     private static JsonNode readBrowserEvent(Process browser, BufferedReader output, String expectedEvent, Path log)
             throws Exception {
+        return readBrowserEvent(browser, output, expectedEvent, log, Duration.ofSeconds(130));
+    }
+
+    private static JsonNode readBrowserEvent(
+            Process browser, BufferedReader output, String expectedEvent, Path log, Duration waitTimeout)
+            throws Exception {
         FutureTask<String> lineTask = new FutureTask<>(output::readLine);
         Thread reader = new Thread(lineTask, "media-dev-live-browser-output");
         reader.setDaemon(true);
         reader.start();
         String line;
         try {
-            line = lineTask.get(130, TimeUnit.SECONDS);
+            line = lineTask.get(waitTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException timeout) {
             stopProcessTree(browser);
             String processState = browser.isAlive() ? "still-running" : "exit=" + browser.exitValue();
-            String diagnostics = Files.exists(log) ? Files.readString(log) : "<no browser log>";
+            String diagnostics = safeBrowserDiagnostics(log);
             throw new AssertionError("Timed out waiting for browser event " + expectedEvent
                     + "; process=" + processState + "; log=" + diagnostics, timeout);
         }
         String processState = browser.isAlive() ? "still-running" : "exit=" + browser.exitValue();
-        String diagnostics = Files.exists(log) ? Files.readString(log) : "<no browser log>";
+        String diagnostics = safeBrowserDiagnostics(log);
         assertThat(line).as("browser event " + expectedEvent + "; process=" + processState + "; log=" + diagnostics)
                 .isNotNull();
         JsonNode event = JSON.readTree(line);
         assertThat(event.path("event").asString()).isEqualTo(expectedEvent);
         return event;
+    }
+
+    private static String safeBrowserDiagnostics(Path log) throws Exception {
+        if (!Files.exists(log)) return "<no browser log>";
+        String diagnostic = Files.readString(log)
+                .replaceAll("(?i)Bearer\\s+[^\\s\\\"]+", "Bearer [REDACTED]")
+                .replaceAll("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}", "[REDACTED JWT]");
+        return diagnostic.length() > 12_000 ? diagnostic.substring(diagnostic.length() - 12_000) : diagnostic;
     }
 
 
