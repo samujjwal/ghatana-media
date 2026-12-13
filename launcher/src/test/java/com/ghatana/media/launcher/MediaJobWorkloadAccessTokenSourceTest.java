@@ -64,6 +64,69 @@ class MediaJobWorkloadAccessTokenSourceTest {
     }
 
     @Test
+    void mediaJobWorkerRefreshesBeforeExpiryAndUsesRotatedSecretAfterRuntimeRecomposition() throws Exception {
+        Path secretFile = privateSecretFile("first-worker-secret");
+        AtomicInteger tokenRequests = new AtomicInteger();
+        AtomicReference<String> tokenRequestBody = new AtomicReference<>();
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-07T12:00:00Z"));
+        Clock clock = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return now.get(); }
+        };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            int request = tokenRequests.incrementAndGet();
+            tokenRequestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, 200, "{\"access_token\":\"signed.worker." + request
+                    + ".token\",\"token_type\":\"Bearer\",\"expires_in\":300}");
+        });
+        server.start();
+        try {
+            URI tokenUrl = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/token");
+            var firstRuntimeSource = MediaJobWorkloadAccessTokenSource.forTest(tokenUrl, secretFile,
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), clock);
+
+            assertThat(firstRuntimeSource.currentToken()).isEqualTo("signed.worker.1.token");
+            assertThat(firstRuntimeSource.currentToken()).isEqualTo("signed.worker.1.token");
+            assertThat(tokenRequests).hasValue(1);
+
+            try {
+                Files.setPosixFilePermissions(secretFile,
+                        Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX filesystem ACL remains authoritative in the test environment.
+            }
+            Files.writeString(secretFile, "rotated-worker-secret", StandardCharsets.UTF_8);
+            try {
+                Files.setPosixFilePermissions(secretFile, Set.of(PosixFilePermission.OWNER_READ));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX filesystem ACL remains authoritative in the test environment.
+            }
+            now.set(now.get().plusSeconds(271));
+            assertThat(firstRuntimeSource.currentToken()).isEqualTo("signed.worker.2.token");
+            assertThat(tokenRequests).hasValue(2);
+            assertThat(tokenRequestBody.get()).contains("client_id=media-job-worker")
+                    .contains("client_secret=rotated-worker-secret")
+                    .doesNotContain("first-worker-secret");
+
+            var restartedRuntimeSource = MediaJobWorkloadAccessTokenSource.forTest(tokenUrl, secretFile,
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), clock);
+            assertThat(restartedRuntimeSource.currentToken()).isEqualTo("signed.worker.3.token");
+            assertThat(tokenRequests).hasValue(3);
+            assertThat(tokenRequestBody.get()).contains("client_id=media-job-worker")
+                    .contains("client_secret=rotated-worker-secret")
+                    .doesNotContain("first-worker-secret");
+            assertThat(firstRuntimeSource.toString()).doesNotContain(
+                    "first-worker-secret", "rotated-worker-secret", "signed.worker.");
+            assertThat(restartedRuntimeSource.toString()).doesNotContain(
+                    "first-worker-secret", "rotated-worker-secret", "signed.worker.");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void lifecycleSubscriberCredentialsAreAllowlistedAndRefreshAtTheBoundedExpirySkew() throws Exception {
         Path secretFile = privateSecretFile("private+subscriber-secret");
         AtomicInteger tokenRequests = new AtomicInteger();
