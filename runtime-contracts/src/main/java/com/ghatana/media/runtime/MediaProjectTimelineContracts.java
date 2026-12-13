@@ -64,6 +64,9 @@ public final class MediaProjectTimelineContracts {
         public RationalTime plus(RationalTime duration) {
             Objects.requireNonNull(duration, "duration");
             if (clock != duration.clock) throw new IllegalArgumentException("cannot add different timeline clocks");
+            if (rateNumerator == duration.rateNumerator && rateDenominator == duration.rateDenominator) {
+                return new RationalTime(Math.addExact(ticks, duration.ticks), rateNumerator, rateDenominator, clock);
+            }
             BigInteger left = BigInteger.valueOf(ticks).multiply(BigInteger.valueOf(rateDenominator))
                     .multiply(BigInteger.valueOf(duration.rateNumerator));
             BigInteger right = BigInteger.valueOf(duration.ticks).multiply(BigInteger.valueOf(duration.rateDenominator))

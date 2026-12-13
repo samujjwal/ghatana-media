@@ -1916,6 +1916,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 Set<String> renderKeys = new java.util.HashSet<>(Set.of("requestId", "revisionId", "timelineId",
                         "width", "height", "framesPerSecond"));
                 if (body.containsKey("format")) renderKeys.add("format");
+                if (body.containsKey("storyboardRenderBinding")) renderKeys.add("storyboardRenderBinding");
                 requireExactKeys(body, renderKeys, "render request");
                 MediaDevProjectRenderRuntime.Format format = MediaDevProjectRenderRuntime.Format.GIF;
                 if (body.containsKey("format")) {
@@ -1928,7 +1929,10 @@ public final class MediaHttpHandler implements HttpHandler {
                         requiredString(body.get("revisionId"), "revisionId"),
                         requiredString(body.get("timelineId"), "timelineId"),
                         boundedInt(body.get("width"), "width"), boundedInt(body.get("height"), "height"),
-                        boundedInt(body.get("framesPerSecond"), "framesPerSecond"), format);
+                        boundedInt(body.get("framesPerSecond"), "framesPerSecond"), format,
+                        body.containsKey("storyboardRenderBinding")
+                                ? MediaDevStoryboardPlanRoutes.parseRenderBinding(body.get("storyboardRenderBinding"))
+                                : null);
                 String projectId = decodePathSegment(renders.group(1));
                 Project projectOwner = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
                         projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);

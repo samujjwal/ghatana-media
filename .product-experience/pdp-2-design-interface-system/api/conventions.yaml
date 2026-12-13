@@ -324,7 +324,10 @@ ownerDefinedDevelopmentOnlyApiCandidate:
       hostIntegrationSelector: integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProductionJourneyIT.java#uploadProjectRenderReviewExportSurvivesRestartAndGoesStaleAfterAnEdit
       routePermission: [media:project:dev:write, media:artifact:read, media:artifact:create]
       pdp1SemanticRef: media.operation.action.submit-render; DEV_ONLY local preview mapping does not claim durable production-job semantics
-      negativeCases: [missing-artifact-permission, foreign-project-scope, missing-exact-source-version, changed-requestId-payload, capacity-exhausted, timeout-or-unknown-render, invalid-format-or-dimensions]
+      storyboardRenderBindingRef: .product-experience/decision-log.md#PXD-301
+      storyboardRenderBinding: optional-object-with-exact-fields-scenePlanId-semanticVersion-gapPolicy-shotBindings; each-shotBindings-row-has-exact-fields-sceneId-shotId-clipId-layerOrder; exact-persisted-ScenePlanRef-plus-one-row-per-authored-shot; gapPolicy-must-be-BLACK; only-single-source-per-shot-and-exact-GIF-frame-aligned-STORY-intervals-are-supported
+      storyboardRenderResult: DEV_ONLY-preview-lineage-includes-exact-ScenePlan-edition-timebase-shot-intervals-and-clip-mapping; does-not-admit-PXD-277-or-P1-or-claim-review-delivery-or-publication
+      negativeCases: [missing-artifact-permission, foreign-project-scope, missing-exact-source-version, changed-requestId-payload, capacity-exhausted, timeout-or-unknown-render, invalid-format-or-dimensions, stale-or-foreign-storyboard-plan, revision-or-timeline-mismatch, missing-or-extra-shot-clip-binding, clip-source-version-mismatch, unknown-or-revoked-source-rights, non-integral-story-frame-boundary, unsupported-storyboard-transition]
     - apiOperationId: media.dev.http.getProjectRender
       method: GET
       path: /dev/v1/projects/{projectId}/renders/{renderId}

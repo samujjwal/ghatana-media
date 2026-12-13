@@ -587,6 +587,18 @@ objects:
       excludedSemantics: [source-to-story-conversion, implicit-scene-to-timeline-node-mapping, source-rights, continuity-proof, renderability, runtime-admission]
       negativeAcceptanceCases: [missing-extra-duplicate-detached-or-reordered-scene-ref, cross-tenant-or-project-reference, wrong-scene-graph-version, timeline-not-contained-in-bound-project-revision, stale-head-substitution, order-inferred-from-time, mixed-story-timebase, invalid-interval, shot-outside-parent-scene, implicit-gap-fill, implicit-overlap-transition-or-compositing, source-consumption-without-current-rights]
       decisionRef: .product-experience/decision-log.md#PXD-235
+    devPreviewRenderBinding:
+      decisionRef: .product-experience/decision-log.md#PXD-301
+      disposition: DEV_ONLY-render-request-binding; does-not-mutate-the-saved-ScenePlan-or-Timeline
+      selection: exact-persisted-ScenePlan-edition-and-one-explicit-Timeline-clipId-per-planned-shot
+      supportedShotShape: exactly-one-exact-source-ArtifactVersion-per-shot-mapped-to-the-exact-clip.source
+      timing: use-the-saved-shot-half-open-rational-STORY-interval-and-timebase; subtract-originTicks-exactly; refuse-unrepresentable-render-frame-boundaries
+      gaps: explicit-request-gapPolicy-BLACK-only; black-frames-occur-only-in-authored-uncovered-intervals
+      overlaps: explicit-unique-layerOrder-defines-back-to-front-compositing; authored-scene-and-shot-order-is-not-z-order
+      effect: DEV_ONLY-preview-artifact-with-exact-ScenePlan-and-clip-mapping-lineage; no-review-delivery-or-production-finality
+      authority: existing-project-renderer-rechecks-current-workspace-scoped-PROCESSING-rights-and-policy-before-source-bytes-and-output-registration
+      scopeStatus: definition-only; runtime-and-external-authority-not-established; PXD-277-and-P1-runtime-admission-unchanged
+      negativeAcceptanceCases: [stale-plan-or-project-head,revision-or-timeline-mismatch,missing-or-extra-shot-clip-mapping,clip-source-version-mismatch,zero-or-multiple-shot-sources,unknown-denied-revoked-or-stale-rights,implicit-gap-or-overlap-policy,unrepresentable-story-boundary,unsupported-transition]
     scopeStatus: OWNER_DEFINED_LOGICAL_STORYBOARD_BINDING; independent-PDP1-review-open; runtime-NOT_ADMITTED
     sourceRefs:
       - .product-experience/pdp-0-product-truth/domain-model.yaml#ScenePlan-and-SceneBrief

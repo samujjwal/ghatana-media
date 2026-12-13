@@ -4,10 +4,13 @@ import com.ghatana.media.production.AnimationSpecCompiler;
 import com.ghatana.media.production.animation.AnimationRenderer;
 import com.ghatana.media.production.rendering.FfmpegMultitrackRenderer;
 import com.ghatana.media.production.rendering.MultitrackRenderPlanner;
+import com.ghatana.media.production.timeline.StoryboardPlanner;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
@@ -66,8 +69,12 @@ public final class MediaDevProjectRenderRuntime {
     /** Lineage fields; store-added artifact metadata (classification, retention, ...) is not lineage. */
     private static final List<String> LINEAGE_KEYS = List.of("renderSchema", "scope", "engine", "projectId",
             "revisionId", "timelineId", "timelineSemanticVersionId", "requestId", "width", "height",
-            "framesPerSecond", "frameCount", "sources", "format", "encoding", "audioMix");
+            "framesPerSecond", "frameCount", "sources", "format", "encoding", "audioMix",
+            "storyboardPlanId", "storyboardPlanSemanticVersion", "storyboardTimebase", "storyboardShots",
+            "storyboardGapPolicy", "storyboardRenderDisposition");
     private static final Set<TrackKind> VISUAL_TRACKS = Set.of(TrackKind.VIDEO, TrackKind.OVERLAY);
+    private static final java.util.regex.Pattern SEMANTIC_VERSION =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9][A-Za-z0-9.+:-]{0,127}$");
 
     /** Port onto the canonical artifact registration path; replaceable only for failure-injection tests. */
     @FunctionalInterface
@@ -173,12 +180,50 @@ public final class MediaDevProjectRenderRuntime {
     /** Output container: deterministic GIF storyboard, or a verified H.264/AAC MP4 through FFmpeg. */
     public enum Format { GIF, MP4 }
 
+    /** One explicit mapping row; no SceneGraph identity or timeline name is used to infer the clip. */
+    public record ShotClipBinding(String sceneId, String shotId, String clipId, int layerOrder) {
+        public ShotClipBinding {
+            sceneId = boundedId(sceneId, "sceneId");
+            shotId = boundedId(shotId, "shotId");
+            clipId = boundedId(clipId, "clipId");
+            if (layerOrder < 0) throw new IllegalArgumentException("layerOrder must be non-negative");
+        }
+    }
+
+    /** Optional exact persisted ScenePlan binding for the existing DEV_ONLY GIF renderer. */
+    public record StoryboardRenderBinding(String scenePlanId, String semanticVersion, String gapPolicy,
+                                          List<ShotClipBinding> shotBindings) {
+        public StoryboardRenderBinding {
+            scenePlanId = boundedId(scenePlanId, "scenePlanId");
+            if (semanticVersion == null || !SEMANTIC_VERSION.matcher(semanticVersion).matches()) {
+                throw new IllegalArgumentException("semanticVersion must be a canonical 1-128 character version");
+            }
+            if (!"BLACK".equals(gapPolicy)) {
+                throw new IllegalArgumentException("storyboard gapPolicy must explicitly be BLACK");
+            }
+            shotBindings = List.copyOf(Objects.requireNonNull(shotBindings, "shotBindings"));
+            if (shotBindings.isEmpty()) throw new IllegalArgumentException("shotBindings must not be empty");
+            if (shotBindings.stream().map(row -> List.of(row.sceneId(), row.shotId())).distinct().count()
+                    != shotBindings.size()
+                    || shotBindings.stream().map(ShotClipBinding::clipId).distinct().count() != shotBindings.size()
+                    || shotBindings.stream().map(ShotClipBinding::layerOrder).distinct().count() != shotBindings.size()) {
+                throw new IllegalArgumentException("storyboard shot, clip and layer bindings must be unique");
+            }
+        }
+    }
+
     /** Request for one render of one timeline at one exact revision. */
     public record RenderRequest(String requestId, String revisionId, String timelineId,
-                                int width, int height, int framesPerSecond, Format format) {
+                                int width, int height, int framesPerSecond, Format format,
+                                StoryboardRenderBinding storyboardRenderBinding) {
         public RenderRequest(String requestId, String revisionId, String timelineId,
                              int width, int height, int framesPerSecond) {
-            this(requestId, revisionId, timelineId, width, height, framesPerSecond, Format.GIF);
+            this(requestId, revisionId, timelineId, width, height, framesPerSecond, Format.GIF, null);
+        }
+
+        public RenderRequest(String requestId, String revisionId, String timelineId,
+                             int width, int height, int framesPerSecond, Format format) {
+            this(requestId, revisionId, timelineId, width, height, framesPerSecond, format, null);
         }
 
         public RenderRequest {
@@ -375,11 +420,20 @@ public final class MediaDevProjectRenderRuntime {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<Clip> clips = timeline.graph().clips();
+        ResolvedStoryboardSelection storyboard = null;
+        if (request.storyboardRenderBinding() != null) {
+            storyboard = resolveStoryboard(context, project, revision, timeline, request);
+            clips = storyboard.clips();
+        }
         if (clips.isEmpty()) {
             throw new RenderNotSupportedException("RENDER_EMPTY_TIMELINE", "timeline has no clips to render");
         }
         if (clips.size() > MAX_CLIPS) {
             throw new RenderNotSupportedException("RENDER_LIMIT_EXCEEDED", "timeline exceeds the clip ceiling");
+        }
+        if (request.storyboardRenderBinding() != null && request.format() != Format.GIF) {
+            throw new RenderNotSupportedException("STORYBOARD_FORMAT_NOT_SUPPORTED",
+                    "persisted ScenePlan rendering currently supports only GIF");
         }
         if (request.format() == Format.MP4 && mp4Renderer == null) {
             throw new RenderCodecUnavailableException("MP4 rendering requires " + FFMPEG_ENV + " and " + FFPROBE_ENV);
@@ -404,6 +458,7 @@ public final class MediaDevProjectRenderRuntime {
         int frameCount = 0;
         List<int[]> windows = new ArrayList<>(clips.size());
         for (Clip clip : clips) {
+            if (storyboard != null) requireGifAligned(clip.storyStart(), clip.storyEnd(), fps);
             int start = frameFloor(clip.storyStart(), fps);
             int end = frameCeil(clip.storyEnd(), fps);
             if (end <= start) end = start + 1;
@@ -424,6 +479,7 @@ public final class MediaDevProjectRenderRuntime {
             MediaArtifactVersionReference sourceKey = sourceKey(clip);
             AnimationRenderer.RasterAsset asset = assetBySource.get(sourceKey);
             if (asset == null) {
+                if (storyboard != null) requireCurrentStoryboardHead(context, projectId, storyboard);
                 AuthorizedSource source = authorizedSource(sourceUses, clip);
                 asset = decodeSource(tenantId, principalId, clip, source, "asset-" + assetBySource.size());
                 assetBySource.put(sourceKey, asset);
@@ -441,6 +497,16 @@ public final class MediaDevProjectRenderRuntime {
             source.put("sourceSha256", authorizedSource(sourceUses, clip).artifact().sha256());
             source.put("startFrame", window[0]);
             source.put("endFrameExclusive", window[1]);
+            if (storyboard != null) {
+                ResolvedShot shot = storyboard.byClipId().get(clip.clipId());
+                source.put("sceneId", shot.sceneId());
+                source.put("shotId", shot.shotId());
+                source.put("authoredSceneOrder", shot.sceneOrder());
+                source.put("authoredShotOrder", shot.shotOrder());
+                source.put("layerOrder", shot.layerOrder());
+                source.put("authoredStoryStart", rationalTimeLineage(shot.authoredStart()));
+                source.put("authoredStoryDuration", rationalTimeLineage(shot.authoredDuration()));
+            }
             sources.add(source);
         }
 
@@ -471,11 +537,13 @@ public final class MediaDevProjectRenderRuntime {
                         "GIF encoding is unavailable: " + export.status()));
         byte[] bytes = encoded.bytes();
 
+        if (storyboard != null) requireCurrentStoryboardHead(context, projectId, storyboard);
         Map<String, Object> lineage = baseLineage(projectId, revision, timeline, request);
         lineage.put("framesPerSecond", fps);
         lineage.put("frameCount", frameCount);
         lineage.put("sources", sources);
         lineage.put("format", "gif");
+        if (storyboard != null) addStoryboardLineage(lineage, storyboard);
         return registerOutput(context, tenantId, principalId, projectId, revision, request, bytes, encoded.sha256(),
                 "image/gif", "gif", lineage, sourceUses);
     }
@@ -496,6 +564,176 @@ public final class MediaDevProjectRenderRuntime {
             throw new SecurityException("render request does not match its server-resolved registration context");
         }
     }
+
+    private void requireCurrentStoryboardHead(RegistrationContext context, String projectId,
+                                               ResolvedStoryboardSelection storyboard) {
+        Project current = projects.project(context.tenantId(), context.principalId(), projectId);
+        if (!current.headRevisionId().equals(storyboard.plan().expectedProjectRevisionId())) {
+            throw new RenderNotSupportedException("STORYBOARD_BINDING_STALE",
+                    "the project head changed while rendering the saved ScenePlan");
+        }
+    }
+
+    ResolvedStoryboardSelection resolveStoryboard(RegistrationContext context, Project project,
+            Revision revision, TimelineSnapshot timeline, RenderRequest request) {
+        StoryboardRenderBinding requested = request.storyboardRenderBinding();
+        if (request.format() != Format.GIF) {
+            throw new RenderNotSupportedException("STORYBOARD_FORMAT_NOT_SUPPORTED",
+                    "persisted ScenePlan rendering currently supports only GIF");
+        }
+        final StoryboardPlanner.SavedPlan saved;
+        try {
+            saved = projects.readStoryboardPlan(context.tenantId(), context.principalId(), project.projectId(),
+                    requested.scenePlanId(), requested.semanticVersion());
+        } catch (StoryboardPlanner.ScenePlanAuthorityProtocolException unavailable) {
+            throw new RenderNotSupportedException("STORYBOARD_PLAN_UNAVAILABLE",
+                    "the durable saved ScenePlan authority is unavailable");
+        }
+        if (saved == null || saved.state() != StoryboardPlanner.EditionState.PERSISTED_DRAFT) {
+            throw new RenderNotSupportedException("STORYBOARD_PLAN_UNAVAILABLE",
+                    "the exact persisted ScenePlan edition is unavailable");
+        }
+        StoryboardPlanner.ScenePlan plan = saved.plan();
+        StoryboardPlanner.StoryboardBinding planBinding = plan.binding();
+        if (planBinding == null || !plan.tenantId().equals(context.tenantId())
+                || !plan.ownerPrincipalId().equals(context.principalId())
+                || !plan.projectId().equals(project.projectId())
+                || !plan.scenePlanId().equals(requested.scenePlanId())
+                || !plan.semanticVersion().equals(requested.semanticVersion())) {
+            throw new RenderNotSupportedException("STORYBOARD_PLAN_UNAVAILABLE",
+                    "the exact persisted ScenePlan edition is not available in this owner scope");
+        }
+        if (!project.headRevisionId().equals(plan.expectedProjectRevisionId())
+                || !request.revisionId().equals(planBinding.expectedProjectRevisionId())
+                || !request.revisionId().equals(plan.expectedProjectRevisionId())
+                || !planBinding.timelineRef().timelineId().equals(request.timelineId())
+                || !planBinding.timelineRef().semanticVersion().equals(timeline.semanticVersionId())
+                || !planBinding.timelineSnapshotSemanticVersionId().equals(timeline.semanticVersionId())) {
+            throw new RenderNotSupportedException("STORYBOARD_BINDING_STALE",
+                    "the saved ScenePlan is bound to a different or stale project revision or timeline");
+        }
+        if (plan.storyTimebase() == null) {
+            throw new RenderNotSupportedException("STORYBOARD_TIMEBASE_UNAVAILABLE",
+                    "the persisted ScenePlan has no exact STORY timebase");
+        }
+        if (!plan.transitions().isEmpty()) {
+            throw new RenderNotSupportedException("STORYBOARD_TRANSITION_UNSUPPORTED",
+                    "the DEV_ONLY GIF renderer does not implement persisted transition specifications");
+        }
+
+        List<StoryboardPlanner.PlannedShot> authoredShots = new ArrayList<>();
+        for (StoryboardPlanner.PlannedScene scene : plan.scenes()) authoredShots.addAll(scene.shots());
+        if (authoredShots.size() != requested.shotBindings().size()) {
+            throw new RenderNotSupportedException("STORYBOARD_CLIP_BINDING_MISMATCH",
+                    "the request must explicitly bind every planned shot exactly once");
+        }
+        Map<String, Clip> clipsById = new LinkedHashMap<>();
+        for (Clip clip : timeline.graph().clips()) clipsById.put(clip.clipId(), clip);
+        List<Clip> resolvedClips = new ArrayList<>(authoredShots.size());
+        Map<String, ResolvedShot> resolvedByClip = new LinkedHashMap<>();
+        List<ResolvedShot> lineageShots = new ArrayList<>(authoredShots.size());
+        int mappingIndex = 0;
+        for (StoryboardPlanner.PlannedScene scene : plan.scenes()) {
+            for (StoryboardPlanner.PlannedShot shot : scene.shots()) {
+                ShotClipBinding row = requested.shotBindings().get(mappingIndex++);
+                if (!row.sceneId().equals(scene.sceneId()) || !row.shotId().equals(shot.shotId())) {
+                    throw new RenderNotSupportedException("STORYBOARD_CLIP_BINDING_MISMATCH",
+                            "shot bindings must follow the exact persisted authored scene and shot order");
+                }
+                if (shot.exactSources().size() != 1) {
+                    throw new RenderNotSupportedException("STORYBOARD_SOURCE_MAPPING_UNSUPPORTED",
+                            "each planned shot must name exactly one exact source ArtifactVersion for GIF rendering");
+                }
+                Clip clip = clipsById.get(row.clipId());
+                if (clip == null || !clip.source().artifactId().equals(shot.exactSources().getFirst().artifactId())
+                        || !clip.source().artifactVersionId().equals(shot.exactSources().getFirst().artifactVersionId())) {
+                    throw new RenderNotSupportedException("STORYBOARD_CLIP_BINDING_MISMATCH",
+                            "the explicit Timeline clip must use the shot's exact source ArtifactVersion");
+                }
+                RationalTime normalizedStart = normalizeStoryTime(plan.storyTimebase(), shot.storyStart());
+                RationalTime normalizedEnd = normalizeStoryTime(plan.storyTimebase(), shot.storyStart().plus(shot.storyDuration()));
+                RationalTime normalizedDuration = shot.storyDuration();
+                if (normalizedEnd.compareTo(normalizedStart) <= 0
+                        || normalizedStart.plus(normalizedDuration).compareTo(normalizedEnd) != 0) {
+                    throw new RenderNotSupportedException("STORYBOARD_TIMEBASE_UNSUPPORTED",
+                            "authored STORY interval cannot be represented after applying its exact timebase origin");
+                }
+                requireGifAligned(normalizedStart, normalizedEnd, request.framesPerSecond());
+                Clip renderClip = new Clip(clip.clipId(), clip.sceneId(), clip.trackId(), clip.source(), clip.sourceIn(),
+                        clip.sourceOut(), normalizedStart, normalizedDuration, clip.videoSourceProvenance(),
+                        clip.registeredCreditSource(), clip.fileNarrationSource());
+                ResolvedShot resolved = new ResolvedShot(scene.sceneId(), shot.shotId(), scene.authoredOrder(),
+                        shot.authoredOrder(), row.layerOrder(), shot.storyStart(), shot.storyDuration(),
+                        normalizedStart, normalizedDuration, row.clipId());
+                resolvedClips.add(renderClip);
+                resolvedByClip.put(row.clipId(), resolved);
+                lineageShots.add(resolved);
+            }
+        }
+        resolvedClips.sort(java.util.Comparator.comparingInt(clip -> resolvedByClip.get(clip.clipId()).layerOrder()));
+        return new ResolvedStoryboardSelection(plan, timeline, requested.gapPolicy(), List.copyOf(resolvedClips),
+                Map.copyOf(resolvedByClip), List.copyOf(lineageShots));
+    }
+
+    private static RationalTime normalizeStoryTime(StoryboardPlanner.StoryTimebase timebase, RationalTime time) {
+        if (!timebase.matches(time)) {
+            throw new RenderNotSupportedException("STORYBOARD_TIMEBASE_UNSUPPORTED",
+                    "all planned shot intervals must use the exact persisted STORY timebase");
+        }
+        final long normalizedTicks;
+        try {
+            normalizedTicks = Math.subtractExact(time.ticks(), timebase.originTicks());
+        } catch (ArithmeticException overflow) {
+            throw new RenderNotSupportedException("STORYBOARD_TIMEBASE_UNSUPPORTED",
+                    "the persisted STORY origin cannot be subtracted exactly");
+        }
+        if (normalizedTicks < 0) {
+            throw new RenderNotSupportedException("STORYBOARD_TIMEBASE_UNSUPPORTED",
+                    "a planned shot starts before the persisted STORY timebase origin");
+        }
+        return new RationalTime(normalizedTicks, timebase.ticksPerSecondNumerator(),
+                timebase.ticksPerSecondDenominator(), Clock.STORY);
+    }
+
+    private static void requireGifAligned(RationalTime start, RationalTime end, int fps) {
+        if (scaled(start, fps)[1].signum() != 0 || scaled(end, fps)[1].signum() != 0) {
+            throw new RenderNotSupportedException("STORYBOARD_FRAME_BOUNDARY_UNSUPPORTED",
+                    "the GIF frame rate cannot represent every authored STORY boundary exactly");
+        }
+    }
+
+    private static void addStoryboardLineage(Map<String, Object> lineage, ResolvedStoryboardSelection selection) {
+        StoryboardPlanner.ScenePlan plan = selection.plan();
+        StoryboardPlanner.StoryTimebase timebase = plan.storyTimebase();
+        lineage.put("storyboardPlanId", plan.scenePlanId());
+        lineage.put("storyboardPlanSemanticVersion", plan.semanticVersion());
+        lineage.put("storyboardGapPolicy", selection.gapPolicy());
+        lineage.put("storyboardRenderDisposition", "DEV_ONLY_PREVIEW");
+        lineage.put("storyboardTimebase", Map.of("clockId", timebase.clockId(), "streamId", timebase.streamId(),
+                "originRef", timebase.originRef(), "originTicks", Long.toString(timebase.originTicks()),
+                "ticksPerSecondNumerator", Long.toString(timebase.ticksPerSecondNumerator()),
+                "ticksPerSecondDenominator", Long.toString(timebase.ticksPerSecondDenominator())));
+        lineage.put("storyboardShots", selection.shots().stream().map(shot -> Map.of(
+                "sceneId", shot.sceneId(), "shotId", shot.shotId(),
+                "authoredSceneOrder", shot.sceneOrder(), "authoredShotOrder", shot.shotOrder(),
+                "clipId", shot.clipId(), "layerOrder", shot.layerOrder(),
+                "authoredStoryStart", rationalTimeLineage(shot.authoredStart()),
+                "authoredStoryDuration", rationalTimeLineage(shot.authoredDuration()),
+                "outputStoryStart", rationalTimeLineage(shot.outputStart()),
+                "outputStoryDuration", rationalTimeLineage(shot.outputDuration()))).toList());
+    }
+
+    private static Map<String, Object> rationalTimeLineage(RationalTime time) {
+        return Map.of("ticks", Long.toString(time.ticks()), "rateNumerator", Long.toString(time.rateNumerator()),
+                "rateDenominator", Long.toString(time.rateDenominator()), "clock", time.clock().name());
+    }
+
+    record ResolvedShot(String sceneId, String shotId, int sceneOrder, int shotOrder, int layerOrder,
+            RationalTime authoredStart, RationalTime authoredDuration, RationalTime outputStart,
+            RationalTime outputDuration, String clipId) { }
+
+    record ResolvedStoryboardSelection(StoryboardPlanner.ScenePlan plan, TimelineSnapshot timeline,
+            String gapPolicy, List<Clip> clips, Map<String, ResolvedShot> byClipId, List<ResolvedShot> shots) { }
 
     private Map<MediaArtifactVersionReference, AuthorizedSource> authorizeSources(
             RegistrationContext context, Project project, Revision revision, TimelineSnapshot timeline,

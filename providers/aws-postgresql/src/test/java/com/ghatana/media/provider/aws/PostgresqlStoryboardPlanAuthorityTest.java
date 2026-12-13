@@ -213,7 +213,7 @@ class PostgresqlStoryboardPlanAuthorityTest {
             ProjectFixture created = fixture.createProject(OWNER, "scenegraph-candidate-create");
             StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created,
                     "scenegraph-candidate-plan", "v1", 2);
-            List<StoryboardSceneGraphResolver.SceneGraphRef> refs = plan.binding().sceneRefs();
+            List<StoryboardPlanner.SceneGraphRef> refs = plan.binding().sceneRefs();
             seedExactMembership(fixture, created, List.of(new AssetVersionFixture(
                     "asset-1", "artifact-1", "artifact-version-1")));
             byte[] first = "candidate-graph-one".getBytes(StandardCharsets.UTF_8);

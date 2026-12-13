@@ -50,6 +50,27 @@ final class MediaDevStoryboardPlanRoutes {
 
     static boolean handles(String path) { return PATH.matcher(path).matches(); }
 
+    /** Parses the optional exact ScenePlan-to-Timeline mapping on the existing project-render operation. */
+    static MediaDevProjectRenderRuntime.StoryboardRenderBinding parseRenderBinding(Object value) {
+        Map<String, Object> binding = object(value, "storyboardRenderBinding");
+        requireKeys(binding, Set.of("scenePlanId", "semanticVersion", "gapPolicy", "shotBindings"),
+                "storyboardRenderBinding");
+        List<MediaDevProjectRenderRuntime.ShotClipBinding> rows = new ArrayList<>();
+        for (Object raw : list(binding.get("shotBindings"), "shotBindings")) {
+            Map<String, Object> row = object(raw, "shotBindings[]");
+            requireKeys(row, Set.of("sceneId", "shotId", "clipId", "layerOrder"), "shotBindings[]");
+            rows.add(new MediaDevProjectRenderRuntime.ShotClipBinding(
+                    opaque(string(row.get("sceneId"), "sceneId"), "sceneId"),
+                    opaque(string(row.get("shotId"), "shotId"), "shotId"),
+                    opaque(string(row.get("clipId"), "clipId"), "clipId"),
+                    integer(row.get("layerOrder"), "layerOrder")));
+        }
+        return new MediaDevProjectRenderRuntime.StoryboardRenderBinding(
+                opaque(string(binding.get("scenePlanId"), "scenePlanId"), "scenePlanId"),
+                semantic(string(binding.get("semanticVersion"), "semanticVersion"), "semanticVersion"),
+                string(binding.get("gapPolicy"), "gapPolicy"), rows);
+    }
+
     void handle(HttpExchange exchange, String path, String method, String tenantId, String principalId,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, int maximumBodyBytes,
             MediaDevCreativeOutputRoutes.Responder out) throws IOException {
@@ -334,7 +355,7 @@ final class MediaDevStoryboardPlanRoutes {
             requireKeys(transition, Set.of("transitionId", "versionId", "fromSceneRef", "toSceneRef", "duration", "kind"), path);
             StoryboardPlanner.SceneGraphRef from = parseGraphRef(transition.get("fromSceneRef"), tenantId, projectId, path + ".fromSceneRef");
             StoryboardPlanner.SceneGraphRef to = parseGraphRef(transition.get("toSceneRef"), tenantId, projectId, path + ".toSceneRef");
-            StoryboardPlanner.RationalTime duration = parseTime(transition.get("duration"), timebase, path + ".duration");
+            MediaProjectTimelineContracts.RationalTime duration = parseTime(transition.get("duration"), timebase, path + ".duration");
             String kindText = string(transition.get("kind"), path + ".kind");
             StoryboardPlanner.TransitionKind kind = switch (kindText) {
                 case "cut" -> StoryboardPlanner.TransitionKind.CUT;
@@ -370,18 +391,18 @@ final class MediaDevStoryboardPlanRoutes {
     private static Interval parseInterval(Object value, StoryboardPlanner.StoryTimebase base, String path) {
         Map<String, Object> interval = object(value, path);
         requireKeys(interval, Set.of("start", "end"), path);
-        StoryboardPlanner.RationalTime start = parseTime(interval.get("start"), base, path + ".start");
-        StoryboardPlanner.RationalTime end = parseTime(interval.get("end"), base, path + ".end");
+        MediaProjectTimelineContracts.RationalTime start = parseTime(interval.get("start"), base, path + ".start");
+        MediaProjectTimelineContracts.RationalTime end = parseTime(interval.get("end"), base, path + ".end");
         if (end.compareTo(start) <= 0) throw invalid(path + " must be a positive half-open interval");
         long duration;
         try { duration = Math.subtractExact(end.ticks(), start.ticks()); }
         catch (ArithmeticException overflow) { throw invalid(path + " duration is not representable"); }
         if (duration <= 0) throw invalid(path + " duration must be positive");
-        return new Interval(start, new StoryboardPlanner.RationalTime(duration, start.rateNumerator(),
+        return new Interval(start, new MediaProjectTimelineContracts.RationalTime(duration, start.rateNumerator(),
                 start.rateDenominator(), start.clock()));
     }
 
-    private static StoryboardPlanner.RationalTime parseTime(Object value, StoryboardPlanner.StoryTimebase base,
+    private static MediaProjectTimelineContracts.RationalTime parseTime(Object value, StoryboardPlanner.StoryTimebase base,
             String path) {
         Map<String, Object> time = object(value, path);
         requireKeys(time, Set.of("clockKind", "clockId", "streamId", "originRef", "ticks", "secondsPerTick"), path);
@@ -400,17 +421,19 @@ final class MediaDevStoryboardPlanRoutes {
         }
         long ticks = longString(time.get("ticks"), path + ".ticks");
         if (ticks < 0) throw invalid(path + " ticks must be non-negative for the supported exact time value");
-        return new StoryboardPlanner.RationalTime(ticks, base.ticksPerSecondNumerator(),
+        return new MediaProjectTimelineContracts.RationalTime(ticks, base.ticksPerSecondNumerator(),
                 base.ticksPerSecondDenominator(), MediaProjectTimelineContracts.Clock.STORY);
     }
 
-    private static List<StoryboardPlanner.SceneGraphRef> parseSceneRefs(Object value, String tenantId, String projectId) {
+    private static List<StoryboardSceneGraphResolver.SceneGraphSelector> parseSceneRefs(
+            Object value, String tenantId, String projectId) {
         List<?> refs = list(value, "sceneRefs");
         if (refs.isEmpty() || refs.size() > 256) throw invalid("sceneRefs must contain 1-256 exact versions");
         List<StoryboardPlanner.SceneGraphRef> parsed = refs.stream()
                 .map(ref -> parseGraphRef(ref, tenantId, projectId, "sceneRefs[]")).toList();
         if (parsed.stream().distinct().count() != parsed.size()) throw invalid("sceneRefs must be unique");
-        return parsed;
+        return parsed.stream().map(ref -> new StoryboardSceneGraphResolver.SceneGraphSelector(
+                projectId, ref.sceneGraphId(), ref.semanticVersion())).toList();
     }
 
     private static StoryboardPlanner.SceneGraphRef parseGraphRef(Object value, String tenantId, String projectId, String field) {
@@ -473,7 +496,7 @@ final class MediaDevStoryboardPlanRoutes {
             Request request, List<MediaProjectTimelineContracts.SourceVersion> sources) {
         for (MediaProjectTimelineContracts.SourceVersion source : sources) {
             StoryboardPlanner.SourceDecision decision = rightsDecision(tenantId, principalId, authenticated,
-                    workspaceId, request, new StoryboardPlanner.SourceVersion(source.artifactId(), source.artifactVersionId()));
+                    workspaceId, request, new MediaProjectTimelineContracts.SourceVersion(source.artifactId(), source.artifactVersionId()));
             if (decision != StoryboardPlanner.SourceDecision.ELIGIBLE) {
                 int status = decision == StoryboardPlanner.SourceDecision.STALE ? 409
                         : decision == StoryboardPlanner.SourceDecision.UNKNOWN ? 503 : 403;
@@ -485,7 +508,7 @@ final class MediaDevStoryboardPlanRoutes {
 
     private StoryboardPlanner.SourceDecision rightsDecision(String tenantId, String principalId,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String workspaceId,
-            Request request, StoryboardPlanner.SourceVersion source) {
+            Request request, MediaProjectTimelineContracts.SourceVersion source) {
         MediaArtifact artifact;
         String sourceWorkspace;
         try {
@@ -579,7 +602,7 @@ final class MediaDevStoryboardPlanRoutes {
 
     private static List<Object> scenesWire(List<StoryboardPlanner.PlannedScene> scenes,
             StoryboardPlanner.StoryTimebase timebase, String tenantId) {
-        return scenes.stream().map(scene -> {
+        return scenes.stream().<Object>map(scene -> {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("sceneId", scene.sceneId()); view.put("order", scene.authoredOrder()); view.put("intent", scene.intent());
             view.put("sourceVersionRefs", scene.exactSources().stream().map(source -> sourceRefWire(tenantId, source)).toList());
@@ -596,7 +619,7 @@ final class MediaDevStoryboardPlanRoutes {
 
     private static List<Object> transitionsWire(List<StoryboardPlanner.TransitionSpec> transitions,
             StoryboardPlanner.StoryTimebase timebase) {
-        return transitions.stream().map(transition -> Map.of("transitionId", transition.transitionId(),
+        return transitions.stream().<Object>map(transition -> Map.of("transitionId", transition.transitionId(),
                 "versionId", transition.semanticVersion(), "fromSceneRef", graphRefWire(transition.fromSceneRef()),
                 "toSceneRef", graphRefWire(transition.toSceneRef()), "duration", timeWire(timebase, transition.duration()),
                 "kind", switch (transition.kind()) {
@@ -605,16 +628,16 @@ final class MediaDevStoryboardPlanRoutes {
     }
 
     private static Map<String, Object> intervalWire(StoryboardPlanner.StoryTimebase timebase,
-            StoryboardPlanner.RationalTime start,
-            StoryboardPlanner.RationalTime duration) {
+            MediaProjectTimelineContracts.RationalTime start,
+            MediaProjectTimelineContracts.RationalTime duration) {
         long endTicks = Math.addExact(start.ticks(), duration.ticks());
-        StoryboardPlanner.RationalTime end = new StoryboardPlanner.RationalTime(endTicks,
+        MediaProjectTimelineContracts.RationalTime end = new MediaProjectTimelineContracts.RationalTime(endTicks,
                 start.rateNumerator(), start.rateDenominator(), start.clock());
         return Map.of("start", timeWire(timebase, start), "end", timeWire(timebase, end));
     }
 
     private static Map<String, Object> timeWire(StoryboardPlanner.StoryTimebase timebase,
-            StoryboardPlanner.RationalTime time) {
+            MediaProjectTimelineContracts.RationalTime time) {
         if (!timebase.matches(time)) throw new IllegalStateException("persisted time does not match its exact STORY timebase");
         return Map.of("clockKind", "story", "clockId", timebase.clockId(), "streamId", timebase.streamId(),
                 "originRef", timebase.originRef(), "ticks", Long.toString(time.ticks()),
@@ -737,7 +760,7 @@ final class MediaDevStoryboardPlanRoutes {
         throw invalid(field + " must be an integer");
     }
 
-    private static Ref invalid(String message) { throw new IllegalArgumentException(message); }
+    private static IllegalArgumentException invalid(String message) { return new IllegalArgumentException(message); }
 
     private static Map<String, Object> canonicalRef(String objectType, Map<String, ?> identity) {
         return Map.of("objectType", objectType, "identity", new LinkedHashMap<>(identity));
@@ -748,7 +771,8 @@ final class MediaDevStoryboardPlanRoutes {
         Map<String, Object> wire() { return canonicalRef(objectType, identity); }
     }
 
-    private record Interval(StoryboardPlanner.RationalTime start, StoryboardPlanner.RationalTime duration) { }
+    private record Interval(MediaProjectTimelineContracts.RationalTime start,
+            MediaProjectTimelineContracts.RationalTime duration) { }
 
     private record Request(String projectId, String requestId, Ref targetRef, Ref expectedParent,
             Ref projectRevisionRef, String projectRevisionId, String scenePlanId, String planSemanticVersion,
@@ -795,7 +819,7 @@ final class MediaDevStoryboardPlanRoutes {
                                     "versionId", source.artifactVersionId()))).toList());
         }
         List<Object> authoredScenesWire() {
-            return scenes.stream().map(scene -> {
+            return scenes.stream().<Object>map(scene -> {
                 Map<String, Object> view = new LinkedHashMap<>();
                 view.put("sceneId", scene.sceneId()); view.put("order", scene.order()); view.put("intent", scene.intent());
                 view.put("sourceVersionRefs", scene.exactSources().stream().map(source -> canonicalRef(
@@ -813,7 +837,7 @@ final class MediaDevStoryboardPlanRoutes {
             }).toList();
         }
         List<Object> authoredTransitionsWire() {
-            return transitions.stream().map(transition -> Map.of("transitionId", transition.transitionId(),
+            return transitions.stream().<Object>map(transition -> Map.of("transitionId", transition.transitionId(),
                     "versionId", transition.semanticVersion(), "fromSceneRef", canonicalRef("media.domain.scene-graph",
                             Map.of("tenantId", transition.fromSceneRef().tenantId(), "projectId", projectId,
                                     "sceneGraphId", transition.fromSceneRef().sceneGraphId(),
@@ -826,14 +850,14 @@ final class MediaDevStoryboardPlanRoutes {
                         case CUT -> "cut"; case DISSOLVE -> "dissolve"; case WIPE -> "wipe"; case OTHER_EXPLICIT -> "other-explicit";
                     })).toList();
         }
-        private Map<String, Object> intervalWire(StoryboardPlanner.RationalTime start,
-                StoryboardPlanner.RationalTime duration) {
+        private Map<String, Object> intervalWire(MediaProjectTimelineContracts.RationalTime start,
+                MediaProjectTimelineContracts.RationalTime duration) {
             long end = Math.addExact(start.ticks(), duration.ticks());
-            StoryboardPlanner.RationalTime endTime = new StoryboardPlanner.RationalTime(end,
+            MediaProjectTimelineContracts.RationalTime endTime = new MediaProjectTimelineContracts.RationalTime(end,
                     start.rateNumerator(), start.rateDenominator(), start.clock());
             return Map.of("start", timeWire(start), "end", timeWire(endTime));
         }
-        private Map<String, Object> timeWire(StoryboardPlanner.RationalTime time) {
+        private Map<String, Object> timeWire(MediaProjectTimelineContracts.RationalTime time) {
             return Map.of("clockKind", "story", "clockId", storyTimebase.clockId(), "streamId", storyTimebase.streamId(),
                     "originRef", storyTimebase.originRef(), "ticks", Long.toString(time.ticks()),
                     "secondsPerTick", Map.of("numerator", Long.toString(storyTimebase.ticksPerSecondDenominator()),

@@ -105,6 +105,14 @@ class MediaProjectTimelineContractsTest {
         RationalTime accumulated = new RationalTime(0, 1, 1, Clock.STORY);
         for (int i = 0; i < 100_000; i++) accumulated = accumulated.plus(frame);
         assertThat(accumulated.compareTo(new RationalTime(100_100_000L, 30_000, 1, Clock.STORY))).isZero();
+        RationalTime framePair = new RationalTime(1, 24, 1, Clock.STORY)
+                .plus(new RationalTime(1, 24, 1, Clock.STORY));
+        assertThat(framePair.ticks()).isEqualTo(2);
+        assertThat(framePair.rateNumerator()).isEqualTo(24);
+        assertThat(framePair.rateDenominator()).isEqualTo(1);
+        assertThatThrownBy(() -> new RationalTime(Long.MAX_VALUE, 24, 1, Clock.STORY)
+                .plus(new RationalTime(1, 24, 1, Clock.STORY)))
+                .isInstanceOf(ArithmeticException.class);
         assertThatThrownBy(() -> ntsc.compareTo(new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ntsc.plus(new RationalTime(1, 1, 1, Clock.SOURCE_PRESENTATION)))

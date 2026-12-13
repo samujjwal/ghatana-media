@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.timeline.InMemoryProjectTimelineStore;
+import com.ghatana.media.production.timeline.StoryboardPlanner;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
@@ -52,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -114,6 +116,158 @@ class MediaDevProjectRenderHttpTest {
                     fixture.blueArtifact().artifactId(), fixture.blueArtifact().versionId());
         } finally {
             server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-storyboard-render-binding-");
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        AtomicReference<MediaSourceAuthorizationContracts.Status> rightsStatus =
+                new AtomicReference<>(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        MediaRuntime runtime = runtimeWithTestOnlyProjectRenderAuthority(root, rightsStatus);
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(store);
+        AtomicInteger registrations = new AtomicInteger();
+        AtomicInteger sourceReads = new AtomicInteger();
+        MediaDevProjectRenderRuntime.OutputRegistrar canonical = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+        MediaDevProjectRenderRuntime renderer = new MediaDevProjectRenderRuntime(runtime, projects,
+                new MediaDevProjectRenderRuntime.OutputRegistrar() {
+                    @Override public MediaDevProjectRenderRuntime.Registered register(
+                            MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                            String key, byte[] bytes) {
+                    registrations.incrementAndGet();
+                    return canonical.register(context, request, key, bytes);
+                    }
+
+                    @Override public MediaDevProjectRenderRuntime.Registered register(
+                            MediaDevProjectRenderRuntime.RegistrationContext context, UploadRequest request,
+                            String key, byte[] bytes, Runnable beforeCommit) {
+                        registrations.incrementAndGet();
+                        return canonical.register(context, request, key, bytes, beforeCommit);
+                    }
+                }, null, (tenant, principal, artifactId, version, target, maxBytes) -> {
+                    sourceReads.incrementAndGet();
+                    return runtime.copyArtifactContent(tenant, principal, artifactId, version, target, maxBytes);
+                });
+        HttpServer server = server(runtime, projects, renderer);
+        try {
+            String base = base(server);
+            Fixture fixture = twoClipProject(base, runtime, "storyboard-render-binding");
+            String head = edit(base, fixture.projectId(), "timeline-main", fixture.revisionId(), List.of(
+                    putClip("clip-blue-extra", "video-main", fixture.blueArtifact(), 48, 24)), false);
+            var revision = projects.revision(TENANT, PRINCIPAL, fixture.projectId(), head);
+            var timeline = revision.timelines().stream().filter(item -> item.timelineId().equals("timeline-main"))
+                    .findFirst().orElseThrow();
+            var actor = new Actor(TENANT, PRINCIPAL);
+            var red = new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(
+                    fixture.redArtifact().artifactId(), fixture.redArtifact().versionId());
+            var blue = new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(
+                    fixture.blueArtifact().artifactId(), fixture.blueArtifact().versionId());
+            var timebase = new StoryboardPlanner.StoryTimebase("story-clock", "story-stream", "story-origin",
+                    0, 100, 1);
+            var authoredScene = new StoryboardPlanner.AuthoredScene("scene-story", 0, "Authored scene",
+                    new RationalTime(0, 100, 1, Clock.STORY), new RationalTime(500, 100, 1, Clock.STORY), List.of(
+                    new StoryboardPlanner.ShotInput("shot-red", 0, "Red base", new RationalTime(0, 100, 1, Clock.STORY),
+                            new RationalTime(200, 100, 1, Clock.STORY), List.of(red)),
+                    new StoryboardPlanner.ShotInput("shot-blue", 1, "Blue overlap", new RationalTime(100, 100, 1, Clock.STORY),
+                            new RationalTime(200, 100, 1, Clock.STORY), List.of(blue)),
+                    new StoryboardPlanner.ShotInput("shot-gap", 2, "Blue after gap", new RationalTime(400, 100, 1, Clock.STORY),
+                            new RationalTime(100, 100, 1, Clock.STORY), List.of(blue))));
+            var planner = new StoryboardPlanner((ignoredActor, source, purpose) -> StoryboardPlanner.SourceDecision.UNKNOWN,
+                    projects.storyboardTimelineEngine());
+            var draft = planner.prepareForReceiptLookup(actor, fixture.projectId(), head, "saved-plan", "v1",
+                    new StoryboardPlanner.AuthoredBrief("brief", "v1", "preview", "Owner-authored preview", List.of()),
+                    List.of(authoredScene), timebase, List.of());
+            var bound = planner.bind(actor, draft, head,
+                    new StoryboardPlanner.ScenePlanRef(TENANT, fixture.projectId(), "saved-plan", "v1"),
+                    List.of(new StoryboardPlanner.SceneGraphRef(TENANT, fixture.projectId(), "graph", "graph-v1")),
+                    new StoryboardPlanner.TimelineRef(TENANT, fixture.projectId(), timeline.timelineId(),
+                            timeline.semanticVersionId()));
+            store.setSavedStoryboardPlan(new StoryboardPlanner.SavedPlan(bound, "test-persisted-receipt",
+                    StoryboardPlanner.EditionState.PERSISTED_DRAFT, CLOCK.instant()));
+
+            var binding = new MediaDevProjectRenderRuntime.StoryboardRenderBinding("saved-plan", "v1", "BLACK", List.of(
+                    new MediaDevProjectRenderRuntime.ShotClipBinding("scene-story", "shot-red", "clip-red", 2),
+                    new MediaDevProjectRenderRuntime.ShotClipBinding("scene-story", "shot-blue", "clip-blue", 1),
+                    new MediaDevProjectRenderRuntime.ShotClipBinding("scene-story", "shot-gap", "clip-blue-extra", 0)));
+            var request = new MediaDevProjectRenderRuntime.RenderRequest("storyboard-plan-render", head,
+                    timeline.timelineId(), 32, 32, 25, MediaDevProjectRenderRuntime.Format.GIF, binding);
+            var authenticated = new AuthenticatedPrincipal(TENANT, PRINCIPAL, CLOCK.instant());
+            var registration = new MediaDevProjectRenderRuntime.RegistrationContext(authenticated, WORKSPACE,
+                    request.requestId(), scope -> {
+                        throw new AssertionError("projection must not request registration authority");
+                    });
+            var resolved = renderer.resolveStoryboard(registration, projects.project(TENANT, PRINCIPAL,
+                    fixture.projectId()), revision, timeline, request);
+            assertThat(resolved.clips().stream().map(clip -> clip.clipId()).toList())
+                    .containsExactly("clip-blue-extra", "clip-blue", "clip-red");
+            Map<String, com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip> byId =
+                    resolved.clips().stream().collect(java.util.stream.Collectors.toMap(
+                            clip -> clip.clipId(), clip -> clip));
+            assertThat(byId.get("clip-red").storyStart().ticks()).isZero();
+            assertThat(byId.get("clip-red").storyEnd().ticks()).isEqualTo(200);
+            assertThat(byId.get("clip-blue").storyStart().ticks()).isEqualTo(100);
+            assertThat(byId.get("clip-blue").storyEnd().ticks()).isEqualTo(300);
+            assertThat(byId.get("clip-blue-extra").storyStart().ticks()).isEqualTo(400);
+            assertThat(byId.get("clip-blue-extra").storyEnd().ticks()).isEqualTo(500);
+            assertThat(resolved.shots().stream().map(shot -> shot.shotId()).toList())
+                    .containsExactly("shot-red", "shot-blue", "shot-gap");
+            assertThat(resolved.shots().get(0).layerOrder()).isEqualTo(2);
+            assertThat(resolved.shots().get(1).layerOrder()).isEqualTo(1);
+            assertThat(resolved.shots().get(2).layerOrder()).isZero();
+
+            Map<String, Object> requestBody = Map.of("requestId", request.requestId(), "revisionId", head,
+                    "timelineId", timeline.timelineId(), "width", 32, "height", 32, "framesPerSecond", 25,
+                    "storyboardRenderBinding", Map.of("scenePlanId", "saved-plan", "semanticVersion", "v1",
+                            "gapPolicy", "BLACK", "shotBindings", List.of(
+                                    Map.of("sceneId", "scene-story", "shotId", "shot-red", "clipId", "clip-red", "layerOrder", 2),
+                                    Map.of("sceneId", "scene-story", "shotId", "shot-blue", "clipId", "clip-blue", "layerOrder", 1),
+                                    Map.of("sceneId", "scene-story", "shotId", "shot-gap", "clipId", "clip-blue-extra", "layerOrder", 0))));
+            HttpResponse<String> rendered = send(base, "POST", "/dev/v1/projects/" + fixture.projectId() + "/renders",
+                    JSON.writeValueAsString(requestBody), PRINCIPAL, RENDER_PERMISSIONS);
+            assertThat(rendered.statusCode()).as(rendered.body()).isEqualTo(201);
+            Map<String, Object> renderedView = read(rendered.body());
+            String renderId = (String) renderedView.get("renderId");
+            Map<String, Object> lineage = object(renderedView.get("lineage"));
+            assertThat(lineage).containsEntry("storyboardPlanId", "saved-plan")
+                    .containsEntry("storyboardPlanSemanticVersion", "v1")
+                    .containsEntry("storyboardGapPolicy", "BLACK")
+                    .containsEntry("storyboardRenderDisposition", "DEV_ONLY_PREVIEW")
+                    .containsEntry("frameCount", 125);
+            assertThat(((List<?>) lineage.get("storyboardShots")).stream()
+                    .map(value -> object(value).get("shotId")).toList())
+                    .containsExactly("shot-red", "shot-blue", "shot-gap");
+            assertThat(((List<?>) lineage.get("sources")).stream()
+                    .map(value -> object(value).get("clipId")).toList())
+                    .containsExactly("clip-blue-extra", "clip-blue", "clip-red");
+            List<BufferedImage> frames = decodeGif(artifactBytes(runtime, renderId));
+            assertThat(frames).hasSize(125);
+            assertThat(frames.get(25).getRGB(16, 16)).as("explicit layerOrder puts red over blue in their overlap")
+                    .isEqualTo(RED);
+            assertThat(frames.get(50).getRGB(16, 16)).as("blue remains after red's authored interval ends")
+                    .isEqualTo(BLUE);
+            assertThat(frames.get(80).getRGB(16, 16)).as("authored gap remains black")
+                    .isEqualTo(0xff000000);
+            assertThat(frames.get(100).getRGB(16, 16)).as("the later shot starts at its authored time")
+                    .isEqualTo(BLUE);
+            assertThat(sourceReads).hasValue(2);
+            assertThat(registrations).hasValue(1);
+
+            // TEST_ONLY rights are revoked for the next exact render attempt. The real route and canonical
+            // renderer must refuse before a source read or a second immutable output registration.
+            rightsStatus.set(MediaSourceAuthorizationContracts.Status.DENIED);
+            requestBody = new java.util.LinkedHashMap<>(requestBody);
+            requestBody.put("requestId", "storyboard-plan-render-denied");
+            HttpResponse<String> refused = send(base, "POST", "/dev/v1/projects/" + fixture.projectId() + "/renders",
+                    JSON.writeValueAsString(requestBody), PRINCIPAL, RENDER_PERMISSIONS);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("SOURCE_USE_NOT_AUTHORIZED");
+            assertThat(sourceReads).as("denied exact source rights prevent additional byte reads").hasValue(2);
+            assertThat(registrations).as("denied exact source rights prevent another output registration").hasValue(1);
+        } finally {
+            server.stop(0);
+            projects.close();
             runtime.close();
         }
     }
@@ -1042,6 +1196,24 @@ class MediaDevProjectRenderHttpTest {
                 MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
     }
 
+    /** Explicitly TEST_ONLY policy evidence for exercising the positive project-render path; never production rights. */
+    private static MediaRuntime runtimeWithTestOnlyProjectRenderAuthority(Path root,
+            AtomicReference<MediaSourceAuthorizationContracts.Status> status) {
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root, 0,
+                        MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                        MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(false),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(),
+                List.of(new NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
+                new TestOnlyProjectRenderSourceAuthority(status), null, CLOCK);
+    }
+
     static MediaRuntime runtime(Path root, int renderGlobal, int renderPerTenant) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
@@ -1223,8 +1395,26 @@ class MediaDevProjectRenderHttpTest {
     @SuppressWarnings("unchecked")
     static Map<String, Object> object(Object value) { return (Map<String, Object>) value; }
 
-    static final class InMemoryManagedStore implements ManagedProjectTimelineStore {
+    static final class InMemoryManagedStore implements ManagedProjectTimelineStore,
+            StoryboardPlanner.ScenePlanReadAuthority {
         private final ProjectTimelineStore delegate = new InMemoryProjectTimelineStore();
+        private volatile StoryboardPlanner.SavedPlan savedStoryboardPlan;
+
+        void setSavedStoryboardPlan(StoryboardPlanner.SavedPlan savedPlan) {
+            this.savedStoryboardPlan = savedPlan;
+        }
+
+        @Override public StoryboardPlanner.SavedPlan read(Actor actor, String projectId,
+                String scenePlanId, String semanticVersion) {
+            StoryboardPlanner.SavedPlan saved = savedStoryboardPlan;
+            if (saved == null || !saved.plan().tenantId().equals(actor.tenantId())
+                    || !saved.plan().ownerPrincipalId().equals(actor.principalId())
+                    || !saved.plan().projectId().equals(projectId)
+                    || !saved.plan().scenePlanId().equals(scenePlanId)
+                    || !saved.plan().semanticVersion().equals(semanticVersion)) return null;
+            return saved;
+        }
+
         @Override public Created create(Actor actor, String workspaceId, String title, String requestId,
                                         String projectId, String initialRevisionId) {
             return delegate.create(actor, workspaceId, title, requestId, projectId, initialRevisionId);
@@ -1248,6 +1438,79 @@ class MediaDevProjectRenderHttpTest {
                     fingerprint, newRevisionId, timelines);
         }
         @Override public void close() { }
+    }
+
+    /**
+     * TEST_ONLY project-render evidence. It supplies deterministic in-process authorization for functional tests and
+     * is explicitly not a real owner rights statement, policy admission, or production authority.
+     */
+    private static final class TestOnlyProjectRenderSourceAuthority
+            implements MediaSourceAuthorizationContracts.Authority {
+        private final AtomicReference<MediaSourceAuthorizationContracts.Status> status;
+        private final AtomicInteger decisions = new AtomicInteger();
+
+        private TestOnlyProjectRenderSourceAuthority(AtomicReference<MediaSourceAuthorizationContracts.Status> status) {
+            this.status = status;
+        }
+
+        @Override public String authorityId() { return "TEST_ONLY-project-render-policy-fixture"; }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+
+        @Override
+        public MediaSourceAuthorizationContracts.Decision resolve(
+                MediaSourceAuthorizationContracts.Request request, AuthenticatedPrincipal authenticated) {
+            boolean metadataReference = request.useMode()
+                    == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE
+                    && MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION.equals(request.operation())
+                    && request.projectReferenceBinding() != null;
+            boolean projectRender = request.useMode()
+                    == MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING
+                    && MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION.equals(request.operation())
+                    && request.workspaceProcessingBinding() != null;
+            if (!authenticated.tenantId().equals(request.tenantId())
+                    || !authenticated.principalId().equals(request.principalId())
+                    || (!metadataReference && !projectRender)) {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.DENIED, null);
+            }
+            if (status.get() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return new MediaSourceAuthorizationContracts.Decision(status.get(), null);
+            }
+            return new MediaSourceAuthorizationContracts.Decision(status.get(), evidence(request));
+        }
+
+        @Override
+        public MediaSourceAuthorizationContracts.Decision revalidate(
+                MediaSourceAuthorizationContracts.Request request,
+                MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+                AuthenticatedPrincipal authenticated) {
+            if (status.get() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return new MediaSourceAuthorizationContracts.Decision(status.get(), null);
+            }
+            if (expectedEvidence == null || !expectedEvidence.matches(request)) {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.DENIED, null);
+            }
+            return new MediaSourceAuthorizationContracts.Decision(status.get(), expectedEvidence);
+        }
+
+        private MediaSourceAuthorizationContracts.Evidence evidence(
+                MediaSourceAuthorizationContracts.Request request) {
+            String decisionId = "TEST_ONLY-render-decision-" + decisions.incrementAndGet();
+            Instant now = CLOCK.instant();
+            return new MediaSourceAuthorizationContracts.Evidence(
+                    authorityId(), decisionId, request.tenantId(), request.principalId(), "TEST_ONLY-source-owner",
+                    request.artifactId(), request.sourceVersion(), request.sourceSha256(), request.operation(),
+                    request.purpose(), request.providerId(), request.providerVersion(), request.processingBoundary(),
+                    request.processingRegion(), request.providerRetention(), Set.of(request.operation()),
+                    Set.of(request.processingRegion()), Set.of(request.providerRetention()), decisionId,
+                    "TEST_ONLY-source-policy-" + decisionId, "TEST_ONLY-project-policy-" + decisionId,
+                    "TEST_ONLY-policy-v1", MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", "TEST_ONLY-source-clock", 0, now, now.plusSeconds(300), request.sourceVersionId(),
+                    request.useMode(), request.projectReferenceBinding(), request.workspaceProcessingBinding());
+        }
     }
 
     static final class NoEffectProvider implements MediaProcessingProvider {

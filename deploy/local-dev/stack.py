@@ -80,6 +80,7 @@ TEST_SELECTORS = {
     "storyboard-planner": "com.ghatana.media.production.timeline.StoryboardPlannerTest",
     "postgres-storyboard-authority": "com.ghatana.media.provider.aws.PostgresqlStoryboardPlanAuthorityTest",
     "storyboard-render": "com.ghatana.media.integration.MediaDevStoryboardFaultIT",
+    "storyboard-render-binding": "com.ghatana.media.launcher.MediaDevProjectRenderHttpTest",
     "timeline-contracts": "com.ghatana.media.runtime.MediaProjectTimelineContractsTest",
 }
 TEST_SELECTOR_MODULES = {
@@ -90,6 +91,7 @@ TEST_SELECTOR_MODULES = {
     "storyboard-planner": "modules:production:timeline",
     "postgres-storyboard-authority": "providers:aws-postgresql",
     "storyboard-render": "integration-tests",
+    "storyboard-render-binding": "launcher",
     "timeline-contracts": "runtime-contracts",
 }
 FULL_COMPOSITE_TEST_SELECTORS = {
@@ -100,6 +102,7 @@ TEST_SELECTOR_METHODS = {
     "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
     "j18-canonical": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart",
     "dubbing-stale-alignment": "alignmentResultBoundToPriorSourceVersionCannotExposeDubbedAudio",
+    "storyboard-render-binding": "testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects",
 }
 
 OWNER_SCOPES = [

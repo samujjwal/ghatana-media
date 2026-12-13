@@ -1283,6 +1283,18 @@ sys.exit(7)
         )
         self.assertIn("--offline", command)
 
+    def test_storyboard_render_binding_selector_targets_only_the_launcher_handler_test(self):
+        command = stack._selector_gradle_command("storyboard-render-binding")
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=launcher", command)
+        self.assertIn(":services:media:launcher:test", command)
+        self.assertEqual(
+            "com.ghatana.media.launcher.MediaDevProjectRenderHttpTest."
+            "testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects",
+            command[command.index("--tests") + 1],
+        )
+        self.assertIn("--offline", command)
+
     def test_online_gradle_operation_uses_existing_lock_and_command(self):
         shared = stack.MEDIA_ROOT.parent / "ghatana-shared"
         with (mock.patch.object(stack, "_gradle_environment", return_value={}),

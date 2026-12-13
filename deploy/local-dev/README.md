@@ -86,10 +86,13 @@ python3 deploy/local-dev/stack.py test storyboard-planner
 python3 deploy/local-dev/stack.py test storyboard-http
 python3 deploy/local-dev/stack.py test postgres-storyboard-authority
 python3 deploy/local-dev/stack.py test storyboard-render
+python3 deploy/local-dev/stack.py test storyboard-render-binding
 python3 deploy/local-dev/stack.py test timeline-contracts
 ```
 
 `storyboard-render` exercises the existing J-09 PostgreSQL/S3/FFmpeg renderer and its source-rights, no-fake-readiness, stale-edit, replay, and restart fault paths with isolated test fixtures. It does not grant DEV source rights or admit the persisted ScenePlan renderer.
+
+`storyboard-render-binding` runs the focused launcher HTTP test for exact persisted ScenePlan binding, authored STORY interval and explicit layer-order preservation. Its positive rendering case uses a clearly labeled TEST_ONLY in-process authority fixture and is not a real source-rights grant; the test then denies a retry and verifies no additional source reads or output registration. The separate unavailable-authority test also verifies zero reads and registration.
 
 For an uncached declared dependency, append `--online` to that exact selector, for example `python3 deploy/local-dev/stack.py test http-contract-parity --online`; the same managed checkout lock and JUnit freshness checks still apply.
 

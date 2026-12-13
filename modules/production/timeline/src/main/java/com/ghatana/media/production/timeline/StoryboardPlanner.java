@@ -409,7 +409,7 @@ public final class StoryboardPlanner {
             ticksPerSecondDenominator /= gcd;
         }
 
-        boolean matches(RationalTime time) {
+        public boolean matches(RationalTime time) {
             return time.clock() == Clock.STORY && time.rateNumerator() == ticksPerSecondNumerator
                     && time.rateDenominator() == ticksPerSecondDenominator;
         }
