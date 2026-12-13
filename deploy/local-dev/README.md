@@ -18,7 +18,15 @@ The managed worker must have exclusive write access to its checkouts. Give raw G
 
 For an existing target use `status` then `up`, skipping `init`. For owner-authorized rights work set `MEDIA_RIGHTS_DEV_ENABLED=true`, `MEDIA_OIDC_REQUIRED=true`, `MEDIA_DEV_IDENTITY_ENABLED=false` in the private target `.env` before `up`. Use the actual owner's PKCE session and current membership.
 
-If both native Docker and Docker Desktop are installed, `status` only sees the selected daemon. Check `docker context ls` and each local context's `docker --context NAME ps` for port ownership. Match the running project's Compose name and mounted certificate directory to the existing state. Set `DOCKER_CONTEXT` and `MEDIA_LOCAL_DEV_HOME` together for that shell. `up` checks loopback availability for ports the selected project does not already own.
+If both native Docker and Docker Desktop are installed, `status` only sees the selected daemon. Check `docker context ls` and each local context's `docker --context NAME ps` for port ownership. Match the running project's Compose name and mounted certificate directory to the existing state. Before running stack commands, set `DOCKER_CONTEXT` and `MEDIA_LOCAL_DEV_HOME` together to the context and exact state directory for the same target; do not mix values from separate installations. For example, substitute the context and state directory that own the target:
+
+```sh
+# Replace both values with the exact context and absolute state directory for one existing target.
+export DOCKER_CONTEXT=default
+export MEDIA_LOCAL_DEV_HOME=/absolute/path/to/existing/target
+```
+
+`status` verifies the selected target before listing containers. If target verification fails, it refuses to list a possibly empty or mismatched target and exposes the reason, including missing or unsafe state metadata and port-binding mismatches. It does not switch contexts or state directories automatically. `up` checks loopback availability for ports the selected project does not already own.
 
 ```sh
 python3 deploy/local-dev/stack.py init \

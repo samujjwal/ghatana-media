@@ -22,6 +22,40 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_status_reports_when_selected_state_does_not_match_running_target(self):
+        state = pathlib.Path("/tmp/selected-media-state")
+        shared = pathlib.Path("/tmp/selected-shared-root")
+        with mock.patch.object(stack, "_docker_context_endpoint"), \
+             mock.patch.object(stack, "_preflight_compose_ports", side_effect=stack.StackError(
+                 "required local loopback port 18090 is already owned by project other-target "
+                 "(container 0123456789ab)")) as preflight, \
+             mock.patch.object(stack, "_compose") as compose:
+            with self.assertRaisesRegex(
+                    stack.StackError,
+                    r"cannot verify the running target from selected state directory "
+                    r"/tmp/selected-media-state; .*"
+                    r"DOCKER_CONTEXT and MEDIA_LOCAL_DEV_HOME together"):
+                stack.status_target(state, shared)
+
+        preflight.assert_called_once_with(state, shared)
+        compose.assert_not_called()
+
+    def test_status_does_not_list_an_uninitialized_state_as_an_empty_target(self):
+        state = pathlib.Path("/tmp/uninitialized-media-state")
+        shared = pathlib.Path("/tmp/selected-shared-root")
+        with mock.patch.object(stack, "_docker_context_endpoint"), \
+             mock.patch.object(stack, "_preflight_compose_ports", side_effect=stack.StackError(
+                 "private target input is missing or unsafe")) as preflight, \
+             mock.patch.object(stack, "_compose") as compose:
+            with self.assertRaisesRegex(
+                    stack.StackError,
+                    r"cannot verify the running target from selected state directory "
+                    r"/tmp/uninitialized-media-state; .*private target input is missing"):
+                stack.status_target(state, shared)
+
+        preflight.assert_called_once_with(state, shared)
+        compose.assert_not_called()
+
     def test_media_readiness_accepts_core_execution_but_reports_full_product_truthfully(self):
         ready = stack._parse_media_readiness_response(200, json.dumps({
             "status": "READY", "readinessScope": "CORE_EXECUTION",

@@ -2290,6 +2290,14 @@ def down_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
 
 def status_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _docker_context_endpoint()
+    try:
+        _preflight_compose_ports(state, shared_root)
+    except StackError as exc:
+        raise StackError(
+            f"cannot verify the running target from selected state directory {state}; "
+            "set DOCKER_CONTEXT and MEDIA_LOCAL_DEV_HOME together to the same target "
+            f"and confirm its port ownership ({exc})"
+        ) from exc
     _compose(state, shared_root, ["ps"], timeout=30, capture=False)
 
 
