@@ -17,12 +17,14 @@ import { compareProjectRevisions, type ProjectRevisionComparison } from "./proje
 /** Typed loopback development host boundary. */
 export type DevProjectTimelineWorkspacePort = Pick<MediaDevProjectTimelineClient,
   "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">
-  & Partial<Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">>;
+  & Partial<Pick<MediaDevProjectTimelineClient, "readEditReceipt" | "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">>;
 
 export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
+  /** Verified host identity; enables same-identity HMR state preservation without crossing principals. */
+  readonly principalId?: string;
   /** Reports an exact server-observed head so the authenticated host can bind adjacent review UI to it. */
   readonly onRevisionObserved?: (project: DevProject, revision: DevProjectRevision) => void;
   /** Optional host-specific clarification of authentication and workspace-authority checks. */
@@ -96,19 +98,24 @@ function clientKey(client: DevProjectTimelineWorkspacePort): number {
 }
 
 /** Reusable local workspace; its route and all host effects remain DEV_ONLY/NOT_ADMITTED. */
-export function DevProjectTimelineWorkspaceScreen({ client, project, revision, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
-  return <DevProjectTimelineWorkspaceInstance key={`${clientKey(client)}:${project.tenantId}:${project.projectId}`} client={client} project={project} revision={revision} onRevisionObserved={onRevisionObserved} scopeNotice={scopeNotice} outputs={outputs} newRequestId={newRequestId} />;
+export function DevProjectTimelineWorkspaceScreen({ client, project, revision, principalId, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+  const scopeKey = JSON.stringify([project.tenantId, project.workspaceId, project.ownerPrincipalId, project.projectId, principalId ?? null]);
+  const key = principalId ? scopeKey : `${clientKey(client)}:${scopeKey}`;
+  return <DevProjectTimelineWorkspaceInstance key={key} client={client} project={project} revision={revision} principalId={principalId} onRevisionObserved={onRevisionObserved} scopeNotice={scopeNotice} outputs={outputs} newRequestId={newRequestId} />;
 }
 
-function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
-  const scopeKey = `${project.tenantId}\u0000${project.projectId}`;
+function DevProjectTimelineWorkspaceInstance({ client, project, revision, principalId, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+  const scopeKey = JSON.stringify([project.tenantId, project.workspaceId, project.ownerPrincipalId, project.projectId, principalId ?? null]);
   const initial: ViewState = isCurrentHead(project, revision)
     ? { kind: "ready", project, revision, message: "Project head observed." }
     : { kind: "unknown", project, revision, pending: { kind: "reopen", baseRevisionId: revision.revisionId }, retryConfirmed: false, message: "Project and revision identities do not match. Reopen the project head before editing." };
-  const [record, setRecord] = React.useState<{ readonly scopeKey: string; readonly client: DevProjectTimelineWorkspacePort; readonly view: ViewState }>(
-    { scopeKey, client, view: initial },
+  const [record, setRecord] = React.useState<{ readonly scopeKey: string; readonly client: DevProjectTimelineWorkspacePort; readonly principalId?: string; readonly view: ViewState }>(
+    { scopeKey, client, principalId, view: initial },
   );
-  const view = record.scopeKey === scopeKey && record.client === client ? record.view : initial;
+  const sameAuthorizedScope = principalId
+    ? record.principalId === principalId
+    : record.client === client;
+  const view = record.scopeKey === scopeKey && sameAuthorizedScope ? record.view : initial;
   const [observedRecord, setObservedRecord] = React.useState<ObservedRevision | null>(null);
   const observedRevision = observedRecord?.scopeKey === scopeKey ? observedRecord.revision : null;
   const [undoTargets, setUndoTargets] = React.useState<readonly DevProjectRevision[]>([]);
@@ -173,7 +180,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
     setRemoveClipId("");
   }, [client, project.tenantId, project.projectId]);
 
-  const save = (next: ViewState): void => setRecord({ scopeKey, client, view: next });
+  const save = (next: ViewState): void => setRecord({ scopeKey, client, principalId, view: next });
   const acceptedProjectRead = async (): Promise<{ project: DevProject; revision: DevProjectRevision }> => {
     const current = await client.getProject(project.projectId);
     if (current.scope !== "DEV_ONLY" || current.project.projectId !== project.projectId
@@ -370,6 +377,58 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
       return;
     }
     setBusy("Reading the current project head to resolve the outstanding operation…");
+    if (pending.kind === "timeline") {
+      try {
+        const current = await acceptedProjectRead();
+        const present = graphFor(current.revision, pending.timelineId) !== undefined;
+        clearHistory();
+        save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: false,
+          message: present
+            ? `Timeline ${pending.timelineId} is visible in owner head ${current.revision.revisionId}, but this host has no exact timeline-create receipt contract. Outcome remains UNKNOWN; no retry was sent.`
+            : `Owner head ${current.revision.revisionId} does not show timeline ${pending.timelineId}, but absence is not an exact create receipt. Outcome remains UNKNOWN; no retry was sent.` });
+      } catch {
+        save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false,
+          message: "The current project head is unavailable and no exact timeline-create receipt contract exists. Outcome remains UNKNOWN; no retry was sent." });
+      }
+      return;
+    }
+    if (pending.kind === "edit" && client.readEditReceipt) {
+      try {
+        const receipt = await client.readEditReceipt(project.projectId, pending.timelineId, {
+          expectedHeadRevisionId: pending.baseRevisionId, edits: [pending.edit], requestId: pending.requestId,
+        });
+        if (receipt.requestId !== pending.requestId) throw new Error("The edit receipt does not match the original request identity.");
+        if (receipt.outcome === "APPLIED") {
+          const [applied, current] = await Promise.all([
+            client.getRevision(project.projectId, receipt.revisionId),
+            acceptedProjectRead(),
+          ]);
+          const appliedRevision = applied.revision;
+          if (applied.scope !== "DEV_ONLY" || appliedRevision.tenantId !== project.tenantId
+            || appliedRevision.projectId !== project.projectId || appliedRevision.revisionId !== receipt.revisionId
+            || appliedRevision.parentRevisionId !== pending.baseRevisionId || !effectPresent(pending, appliedRevision)) {
+            throw new Error("The exact edit receipt revision did not preserve the requested successor and effect.");
+          }
+          setReadback(appliedRevision);
+          setActiveTimelineId(pending.timelineId);
+          if (current.revision.revisionId === appliedRevision.revisionId) recordCommittedEdit(view.revision);
+          else clearHistory();
+          setReady(current.project, current.revision,
+            `Exact receipt confirms request ${pending.requestId} applied in revision ${appliedRevision.revisionId}; current owner head is ${current.revision.revisionId}.`);
+        } else {
+          const current = await acceptedProjectRead();
+          clearHistory();
+          save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: false,
+            message: receipt.outcome === "IDEMPOTENCY_CONFLICT"
+              ? "The exact request ID has a conflicting receipt fingerprint. Outcome remains UNKNOWN; no retry was sent."
+              : "The exact edit receipt is not final. Outcome remains UNKNOWN; no retry was sent." });
+        }
+      } catch {
+        save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false,
+          message: "The exact edit receipt could not be verified. Outcome remains UNKNOWN; no retry was sent." });
+      }
+      return;
+    }
     let exactReplayAttempted = false;
     try {
       const current = await acceptedProjectRead();
@@ -386,22 +445,16 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevi
         // committed command returns its durable receipt; a same-effect sibling
         // or a missing receipt conflicts against the now-advanced head.
         exactReplayAttempted = true;
-        const result = pending.kind === "timeline"
-          ? await client.createTimeline(project.projectId, {
-            expectedHeadRevisionId: pending.baseRevisionId, timelineId: pending.timelineId, requestId: pending.requestId,
-          })
-          : await client.editTimeline(project.projectId, pending.timelineId, {
-            expectedHeadRevisionId: pending.baseRevisionId, edits: [pending.edit], requestId: pending.requestId,
-          });
+        const result = await client.editTimeline(project.projectId, pending.timelineId, {
+          expectedHeadRevisionId: pending.baseRevisionId, edits: [pending.edit], requestId: pending.requestId,
+        });
         const confirmed = await mutationResult(pending, result);
         setReadback(confirmed.revision); setActiveTimelineId(pending.timelineId);
         recordCommittedEdit(view.revision);
-        const message = pending.kind === "timeline" ? `Timeline outcome reconciled: ${pending.timelineId} is present in owner head ${confirmed.revision.revisionId}.`
-          : `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${confirmed.revision.revisionId}.`;
+        const message = `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${confirmed.revision.revisionId}.`;
         setReady(confirmed.project, confirmed.revision, message);
       } else if (current.revision.revisionId === pending.baseRevisionId) {
-        const message = pending.kind === "timeline" ? "A retry with this same ID is now available after confirming absence from the owner head."
-          : "Owner head confirms this graph edit is absent. You may retry that same action.";
+        const message = "Owner head confirms this graph edit is absent. You may retry that same action.";
         save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: true, message });
       } else {
         clearHistory();

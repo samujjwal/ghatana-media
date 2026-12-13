@@ -31,6 +31,7 @@ const renderWorkspace = (): void => {
       client: detail.client,
       project: detail.project,
       revision: detail.revision,
+      principalId: detail.principalId,
       outputs: detail.outputs,
     }),
     React.createElement(MediaProductRenderer, {
