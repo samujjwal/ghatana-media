@@ -12,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,6 +57,7 @@ final class MediaDevQualityRoutes {
     private final MediaRuntime runtime;
     private final RegistrationContextResolver registrationContextResolver;
     private final ProjectTimelineCommands projectTimelineCommands;
+    private final MediaDevQualityOptimizationSupervisor supervisor;
 
     @FunctionalInterface
     interface RegistrationContextResolver {
@@ -89,10 +91,18 @@ final class MediaDevQualityRoutes {
     MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime,
                           RegistrationContextResolver registrationContextResolver,
                           ProjectTimelineCommands projectTimelineCommands) {
+        this(quality, runtime, registrationContextResolver, projectTimelineCommands, null);
+    }
+
+    MediaDevQualityRoutes(MediaDevQualityOptimizationRuntime quality, MediaRuntime runtime,
+                          RegistrationContextResolver registrationContextResolver,
+                          ProjectTimelineCommands projectTimelineCommands,
+                          MediaDevQualityOptimizationSupervisor supervisor) {
         this.quality = quality;
         this.runtime = runtime;
         this.registrationContextResolver = registrationContextResolver;
         this.projectTimelineCommands = projectTimelineCommands;
+        this.supervisor = supervisor;
     }
 
     static boolean handles(String path) { return path.startsWith(PREFIX); }
@@ -190,19 +200,37 @@ final class MediaDevQualityRoutes {
             if (registrationContextResolver == null) {
                 throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
             }
-            var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId,
-                    request.requestId());
-            MediaDevQualityOptimizationRuntime.QualityResult result =
-                    quality.optimize(context, tenantId, principalId, request);
-            MediaDevQualityOptimizationRuntime.Run operationRun = result.operationRun();
-            if (operationRun == null) {
-                throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(503,
-                        "QUALITY_SEARCH_OUTCOME_UNKNOWN",
-                        "the completed optimization has no deadline-bound response context; retry the same requestId",
-                        Map.of("outcome", "UNKNOWN", "retrySameRequestId", true,
-                                "endToEndHardCap", false));
+            if (supervisor != null) {
+                MediaDevQualityOptimizationSupervisor.WorkerResponse response = supervisor.execute(exchange,
+                        JSON.writeValueAsBytes(body), tenantId, principalId, request.requestId());
+                out.json(exchange, response.status(), new PreSerializedJson(response.body()));
+                return;
             }
+            Duration operationBudget = MediaDevQualityOptimizationRuntime.MAX_SEARCH_DURATION;
+            Object delegatedBudget = exchange.getAttribute(MediaDevQualityWorkerGate.REMAINING_NANOS_ATTRIBUTE);
+            if (delegatedBudget instanceof MediaDevQualityWorkerGate.Budget budget) {
+                long remaining = budget.remainingAt(System.nanoTime());
+                if (remaining <= 0) {
+                    throw new MediaDevQualityOptimizationRuntime.QualityRefusedException(408,
+                            "QUALITY_SEARCH_DEADLINE_EXCEEDED",
+                            "the worker's delegated optimization budget elapsed before execution",
+                            Map.of("outcome", "NOT_STARTED", "retrySameRequestId", true));
+                }
+                operationBudget = Duration.ofNanos(remaining);
+            }
+            MediaDevQualityOptimizationRuntime.Run operationRun = quality.beginRun(tenantId, principalId,
+                    request.requestId(), operationBudget);
             try {
+                Object cancellation = exchange.getAttribute(
+                        MediaDevQualityWorkerGate.CANCELLATION_SIGNAL_ATTRIBUTE);
+                if (cancellation instanceof MediaDevQualityWorkerGate.CancellationSignal signal) {
+                    signal.bind(operationRun);
+                }
+                operationRun.requireTime();
+                var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId,
+                        request.requestId());
+                MediaDevQualityOptimizationRuntime.QualityResult result =
+                        quality.optimize(context, tenantId, principalId, request, operationRun);
                 operationRun.requireTime();
                 Map<String, Object> response = view(tenantId, principalId, result, lineageIdOf(body));
                 operationRun.requireTime();
@@ -217,6 +245,8 @@ final class MediaDevQualityRoutes {
                         "the optimization completed but its response missed the deadline; retry the same requestId",
                         Map.of("outcome", "UNKNOWN", "retrySameRequestId", true,
                                 "endToEndHardCap", false));
+            } finally {
+                quality.finishRun(tenantId, principalId, request.requestId(), operationRun);
             }
             return;
         }
@@ -280,6 +310,17 @@ final class MediaDevQualityRoutes {
         if (cancel.matches()) {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             String requestId = pathSegment(cancel.group(1));
+            if (supervisor != null) {
+                MediaDevQualityOptimizationSupervisor.WorkerResponse response = supervisor.cancel(exchange,
+                        tenantId, principalId, requestId);
+                if (response == null) {
+                    out.error(exchange, 404, "OPTIMIZATION_NOT_RUNNING",
+                            "No search with this requestId is running for this principal", Map.of());
+                } else {
+                    out.json(exchange, response.status(), new PreSerializedJson(response.body()));
+                }
+                return;
+            }
             if (!quality.cancel(tenantId, principalId, requestId)) {
                 out.error(exchange, 404, "OPTIMIZATION_NOT_RUNNING",
                         "No search with this requestId is running for this principal", Map.of());

@@ -52,6 +52,8 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     private HttpServer idp;
     private HttpServer registrarTokenEndpoint;
     private String registrarSecret;
+    private HttpServer productLicenseRegistrarTokenEndpoint;
+    private String productLicenseRegistrarSecret;
     private MediaSharedAuthGatewayFixture authGateway;
 
     MediaDevIssuerHeadlessAuthFixture(
@@ -256,6 +258,62 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
         environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE", secretFile.toAbsolutePath().toString());
     }
 
+    /** Configures a distinct TEST workload identity for the product license-ingestion path. */
+    void configureProductLicenseRegistrar(
+            Map<String, String> environment, String registrarSubject, Path secretFile) throws Exception {
+        if (productLicenseRegistrarTokenEndpoint != null) {
+            throw new IllegalStateException("product license registrar fixture already configured");
+        }
+        productLicenseRegistrarSecret = "test-only-product-license-registrar-secret-" + UUID.randomUUID();
+        Files.writeString(secretFile, productLicenseRegistrarSecret, StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(secretFile,
+                    Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException ignored) {
+            // Test hosts without POSIX ACLs still use an isolated temporary file.
+        }
+        productLicenseRegistrarTokenEndpoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        productLicenseRegistrarTokenEndpoint.createContext("/token", exchange -> {
+            try {
+                String form = new String(exchange.getRequestBody().readNBytes(8193), StandardCharsets.UTF_8);
+                Map<String, String> fields = new java.util.HashMap<>();
+                for (String pair : form.split("&", -1)) {
+                    int separator = pair.indexOf('=');
+                    if (separator < 0) continue;
+                    fields.put(URLDecoder.decode(pair.substring(0, separator), StandardCharsets.UTF_8),
+                            URLDecoder.decode(pair.substring(separator + 1), StandardCharsets.UTF_8));
+                }
+                if (!"POST".equals(exchange.getRequestMethod())
+                        || !"client_credentials".equals(fields.get("grant_type"))
+                        || !"media-license-registrar".equals(fields.get("client_id"))
+                        || !productLicenseRegistrarSecret.equals(fields.get("client_secret"))) {
+                    exchange.sendResponseHeaders(401, -1);
+                    return;
+                }
+                String token = MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant,
+                        registrarSubject, List.of("media:source-rights:license-register"), 300,
+                        "media-license-registrar");
+                byte[] response = ("{\"access_token\":\"" + token
+                        + "\",\"token_type\":\"Bearer\",\"expires_in\":300}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                try (var output = exchange.getResponseBody()) { output.write(response); }
+            } catch (Exception failure) {
+                try { exchange.sendResponseHeaders(500, -1); }
+                catch (Exception ignored) { }
+            } finally {
+                exchange.close();
+            }
+        });
+        productLicenseRegistrarTokenEndpoint.start();
+        environment.put("MEDIA_LICENSE_REGISTRAR_SUBJECT", registrarSubject);
+        environment.put("MEDIA_LICENSE_REGISTRAR_CLIENT_ID", "media-license-registrar");
+        environment.put("MEDIA_LICENSE_REGISTRAR_TOKEN_URL",
+                "http://127.0.0.1:" + productLicenseRegistrarTokenEndpoint.getAddress().getPort() + "/token");
+        environment.put("MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE", secretFile.toAbsolutePath().toString());
+    }
+
     String syntheticLicenseRegistrarToken(String tokenTenant, String registrarSubject, long validitySeconds)
             throws Exception {
         return MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tokenTenant, registrarSubject,
@@ -303,6 +361,14 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
                 else failure.addSuppressed(closeFailure);
             }
             registrarTokenEndpoint = null;
+        }
+        if (productLicenseRegistrarTokenEndpoint != null) {
+            try { productLicenseRegistrarTokenEndpoint.stop(0); }
+            catch (RuntimeException closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
+            productLicenseRegistrarTokenEndpoint = null;
         }
         if (idp != null) {
             try { idp.stop(0); }

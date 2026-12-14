@@ -52,7 +52,7 @@ class MediaDevStoryboardFaultIT {
 
     private static final String BASE = "/dev/v1/storyboards";
     private static final String LICENSE_REGISTRAR_SUBJECT = "storyboard-test-license-registrar";
-    private static final String BBB_LICENSE_CATALOG_ID = "blender-big-buck-bunny-frame-02401-storyboard-render";
+    private static final String BBB_LICENSE_CATALOG_ID = "blender-big-buck-bunny-storyboard-frame-02402";
 
     private static Map<String, Object> assets(StoryboardOidcHost host, String a, String b, long ms) throws Exception {
         return board(List.of(scene("one", "One", null, shot("x1", ms, asset(host, a, 0)),
@@ -373,11 +373,11 @@ class MediaDevStoryboardFaultIT {
         try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
                 licensedStoryboardEnvironment())) {
             Path sourceFrame = mediaRepositoryRoot().resolve(
-                    "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/source/png/big_buck_bunny_02401.png");
+                    "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/source/png/big_buck_bunny_02402.png");
             byte[] sourceBytes = Files.readAllBytes(sourceFrame);
             String sourceSha256 = sha256(sourceBytes);
-            assertThat(sourceSha256).isEqualTo("54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760");
-            String sourceArtifactId = host.upload("big_buck_bunny_02401.png", "image/png", sourceBytes);
+            assertThat(sourceSha256).isEqualTo("d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0");
+            String sourceArtifactId = host.upload("big_buck_bunny_02402.png", "image/png", sourceBytes);
             var storedSource = storedArtifact(host.postgres, host.tenant, host.principal, sourceArtifactId);
             String sourceVersionId = storedSource.versionId();
             assertThat(storedSource.sha256()).isEqualTo(sourceSha256);
@@ -391,7 +391,7 @@ class MediaDevStoryboardFaultIT {
             assertThat(license.path("licenseProvenance").path("publisher").asString()).isEqualTo("Xiph.org");
             assertThat(license.path("licenseProvenance").path("licenseId").asString()).isEqualTo("CC-BY-3.0");
             assertThat(license.path("licenseProvenance").path("requiredAttribution").asString())
-                    .contains("Blender Foundation", "CC BY 3.0", "frame 02401");
+                    .contains("Blender Foundation", "CC BY 3.0", "frame 02402");
             assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
             assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
                     licenseAttestationId, sourceProvenanceRef);
@@ -502,6 +502,14 @@ class MediaDevStoryboardFaultIT {
             assertThat(saved.path("persistedEdition").path("state").asString()).isEqualTo("PERSISTED_DRAFT");
             assertThat(saved.path("boundRefs").path("orderedSceneRefs").get(0).path("identity")
                     .path("semanticVersion").asString()).isEqualTo("graph-v1");
+            assertThat(saved.path("persistedEdition").path("scenePlanRef").path("identity").path("projectId")
+                    .asString()).isEqualTo(projectId);
+            assertThat(saved.path("persistedEdition").path("scenePlanRef").path("identity").path("semanticVersion")
+                    .asString()).isEqualTo("v1");
+            assertThat(saved.path("persistedEdition").path("projectRevisionRef").path("identity").path("revisionId")
+                    .asString()).isEqualTo(projectRevisionId);
+            assertThat(saved.path("boundRefs").path("timelineRef").path("identity").path("semanticVersionId")
+                    .asString()).isEqualTo(timelineVersionId);
             JsonNode ownerReceipt = saved.path("ownerReceipt");
             String targetDigest = "sha256:" + sha256(com.ghatana.media.runtime.MediaJobRequestFingerprint
                     .canonicalJson(planRef).getBytes(StandardCharsets.UTF_8));
@@ -522,6 +530,9 @@ class MediaDevStoryboardFaultIT {
                     .isEqualTo(ownerReceipt);
             assertThat(saveReplay.path("persistedEdition")).isEqualTo(saved.path("persistedEdition"));
             assertThat(saveReplay.path("boundRefs")).isEqualTo(saved.path("boundRefs"));
+            HttpResponse<String> nonOwnerPlanReplay = host.other("POST",
+                    "/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand);
+            assertThat(nonOwnerPlanReplay.statusCode()).as(nonOwnerPlanReplay.body()).isEqualTo(404);
             writeStoryboardSourceUseSnapshot(host.environment,
                     host.work.resolve("storyboard-render-policy-" + host.run + ".json"), host.run, "render",
                     storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
@@ -545,7 +556,17 @@ class MediaDevStoryboardFaultIT {
                                     Map.of("sceneId", "planned-scene", "shotId", "planned-blue", "clipId", "clip-blue", "layerOrder", 1),
                                     Map.of("sceneId", "planned-scene", "shotId", "planned-after-gap", "clipId", "clip-blue-extra", "layerOrder", 0))));
             String renderPath = "/dev/v1/projects/" + projectId + "/renders";
+            HttpResponse<String> nonOwnerRender = host.other("POST", renderPath, renderRequest);
+            assertThat(nonOwnerRender.statusCode()).as(nonOwnerRender.body()).isEqualTo(404);
+            HttpResponse<String> foreignTenantRender = host.foreignTenant("POST", renderPath, renderRequest);
+            assertThat(foreignTenantRender.statusCode()).as(foreignTenantRender.body()).isEqualTo(404);
+            assertThat(projectRenderRows(host, renderRequest.get("requestId").toString()))
+                    .as("unauthorized plan access does not register an output under any tenant or principal")
+                    .isZero();
             JsonNode rendered = host.ownerPost(renderPath, renderRequest, 201);
+            assertThat(rendered.path("lineage").path("projectId").asString()).isEqualTo(projectId);
+            assertThat(rendered.path("lineage").path("revisionId").asString()).isEqualTo(projectRevisionId);
+            assertThat(rendered.path("lineage").path("timelineId").asString()).isEqualTo("timeline-main");
             assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
@@ -926,8 +947,10 @@ class MediaDevStoryboardFaultIT {
 
     private static Map<String, String> licensedStoryboardEnvironment() {
         Path catalog = mediaRepositoryRoot().resolve("config/development/verified-source-license-catalog.json");
+        Path evidenceRoot = mediaRepositoryRoot();
         return MediaDevStoryboardJourneyIT.withEnv(Map.of(
-                "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalog.toAbsolutePath().toString()));
+                "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalog.toAbsolutePath().toString(),
+                "MEDIA_DEV_LICENSE_EVIDENCE_ROOT", evidenceRoot.toAbsolutePath().normalize().toString()));
     }
 
     private static Path mediaRepositoryRoot() {
@@ -1048,7 +1071,7 @@ class MediaDevStoryboardFaultIT {
                 .isEqualTo("Blender Foundation");
         assertThat(attestation.path("licenseProvenance").path("publisher").asString()).isEqualTo("Xiph.org");
         assertThat(attestation.path("licenseProvenance").path("requiredAttribution").asString())
-                .contains("Blender Foundation", "02401", "CC BY 3.0");
+                .contains("Blender Foundation", "02402", "CC BY 3.0");
     }
 
     private static List<Map<String, Object>> storyboardSourceUseRules(
@@ -1139,13 +1162,10 @@ class MediaDevStoryboardFaultIT {
             connection.setSchema("public");
             try (var query = connection.prepareStatement("""
                     SELECT count(*) FROM media_artifacts
-                    WHERE tenant_id=? AND principal_id=?
-                      AND metadata_json::jsonb ->> 'renderSchema' = 'media.dev.project-render.v1'
+                    WHERE metadata_json::jsonb ->> 'renderSchema' = 'media.dev.project-render.v1'
                       AND metadata_json::jsonb ->> 'requestId' = ?
                     """)) {
-                query.setString(1, host.tenant);
-                query.setString(2, host.principal);
-                query.setString(3, requestId);
+                query.setString(1, requestId);
                 try (var row = query.executeQuery()) {
                     row.next();
                     return row.getInt(1);

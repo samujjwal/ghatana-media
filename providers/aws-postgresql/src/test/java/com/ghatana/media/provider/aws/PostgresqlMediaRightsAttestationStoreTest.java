@@ -137,6 +137,7 @@ class PostgresqlMediaRightsAttestationStoreTest {
                     "Fixture Publisher", "CC-BY-3.0", "3.0", "https://example.test/asset.zip",
                     "a".repeat(64), Set.of("b".repeat(64), "c".repeat(64)), "d".repeat(64), preparedDigest,
                     "evidence:fixture/license-and-modification-record", "e".repeat(64),
+                    "repo:fixture/preparation-manifest.json", "f".repeat(64),
                     "Attribution: Fixture Publisher; modifications: normalized audio excerpts",
                     Set.of("audio.restore", "audio.master"));
             VerifiedLicenseRegistration registration = new VerifiedLicenseRegistration(

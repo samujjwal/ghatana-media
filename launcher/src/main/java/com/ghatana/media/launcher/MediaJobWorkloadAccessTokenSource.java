@@ -51,6 +51,11 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
     static final String LICENSE_REGISTRAR_CLIENT_ID_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID";
     static final String LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE";
     static final String LICENSE_REGISTRAR_CLIENT_ID = "media-license-source-registrar";
+    static final String PRODUCT_LICENSE_REGISTRAR_TOKEN_URL_ENV = "MEDIA_LICENSE_REGISTRAR_TOKEN_URL";
+    static final String PRODUCT_LICENSE_REGISTRAR_CLIENT_ID_ENV = "MEDIA_LICENSE_REGISTRAR_CLIENT_ID";
+    static final String PRODUCT_LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV =
+            "MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE";
+    static final String PRODUCT_LICENSE_REGISTRAR_CLIENT_ID = "media-license-registrar";
 
     private static final int MAX_SECRET_BYTES = 4_096;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
@@ -96,6 +101,13 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
         return fromEnvironment(environment, LICENSE_REGISTRAR_TOKEN_URL_ENV,
                 LICENSE_REGISTRAR_CLIENT_ID_ENV, LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV,
                 LICENSE_REGISTRAR_CLIENT_ID);
+    }
+
+    static Optional<MediaJobWorkloadAccessTokenSource> productLicenseRegistrarFromEnvironment(
+            Map<String, String> environment) {
+        return fromEnvironment(environment, PRODUCT_LICENSE_REGISTRAR_TOKEN_URL_ENV,
+                PRODUCT_LICENSE_REGISTRAR_CLIENT_ID_ENV, PRODUCT_LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV,
+                PRODUCT_LICENSE_REGISTRAR_CLIENT_ID);
     }
 
     private static Optional<MediaJobWorkloadAccessTokenSource> fromEnvironment(

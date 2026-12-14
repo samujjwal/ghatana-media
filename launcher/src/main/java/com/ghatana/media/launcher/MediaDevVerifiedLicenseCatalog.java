@@ -8,6 +8,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -21,22 +23,30 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Read-only, server-side catalog of exact licensed assets admitted for DEV_ONLY PROCESSING registration. */
+/** Read-only, server-side catalog of exact licensed assets admitted for PROCESSING registration. */
 final class MediaDevVerifiedLicenseCatalog {
     static final String FILE_ENV = "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE";
+    static final String EVIDENCE_ROOT_ENV = "MEDIA_DEV_LICENSE_EVIDENCE_ROOT";
     static final String REGISTRAR_SUBJECT_ENV = "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT";
+    static final String PRODUCT_FILE_ENV = "MEDIA_LICENSE_SOURCE_CATALOG_FILE";
+    static final String PRODUCT_EVIDENCE_ROOT_ENV = "MEDIA_LICENSE_EVIDENCE_ROOT";
+    static final String PRODUCT_REGISTRAR_SUBJECT_ENV = "MEDIA_LICENSE_REGISTRAR_SUBJECT";
     static final String REGISTRATION_PERMISSION = "media:source-rights:dev:license-register";
     static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_EVIDENCE_BYTES = 2 * 1024 * 1024;
 
     private static final Set<String> ROOT_FIELDS = Set.of("schemaVersion", "entries");
     private static final Set<String> ENTRY_REQUIRED_FIELDS = Set.of("id", "catalogVersion",
             "sourceOwner", "publisher", "licenseId", "licenseVersion", "sourceUrl", "upstreamAssetSha256",
             "upstreamFileSha256s", "preparedArtifactSha256", "verificationEvidenceRef",
             "verificationEvidenceSha256", "requiredAttribution", "scope", "allowedProcessingPurposes", "expiresAt");
+    private static final Set<String> ENTRY_V2_REQUIRED_FIELDS = union(ENTRY_REQUIRED_FIELDS, Set.of(
+            "preparationManifestRef", "preparationManifestSha256"));
     private static final Set<String> ENTRY_FIELDS = Set.of("id", "catalogVersion", "tenantId", "workspaceId",
             "sourceOwner", "publisher", "licenseId", "licenseVersion", "sourceUrl", "upstreamAssetSha256",
             "upstreamFileSha256s", "upstreamArchiveSha256", "preparedArtifactSha256", "verificationEvidenceRef",
-            "verificationEvidenceSha256", "requiredAttribution", "scope", "allowedProcessingPurposes", "expiresAt");
+            "verificationEvidenceSha256", "preparationManifestRef", "preparationManifestSha256",
+            "requiredAttribution", "scope", "allowedProcessingPurposes", "expiresAt");
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
     /**
      * License conditions this resolver actually knows how to preserve. Licenses with additional or
@@ -69,6 +79,8 @@ final class MediaDevVerifiedLicenseCatalog {
             String preparedArtifactSha256,
             String verificationEvidenceRef,
             String verificationEvidenceSha256,
+            String preparationManifestRef,
+            String preparationManifestSha256,
             String requiredAttribution,
             Set<String> allowedProcessingPurposes,
             Instant expiresAt) {
@@ -89,6 +101,15 @@ final class MediaDevVerifiedLicenseCatalog {
             preparedArtifactSha256 = required(preparedArtifactSha256, "preparedArtifactSha256", 64);
             verificationEvidenceRef = required(verificationEvidenceRef, "verificationEvidenceRef", 512);
             verificationEvidenceSha256 = required(verificationEvidenceSha256, "verificationEvidenceSha256", 64);
+            preparationManifestRef = preparationManifestRef == null ? "" : preparationManifestRef;
+            preparationManifestSha256 = preparationManifestSha256 == null ? "" : preparationManifestSha256;
+            if (preparationManifestRef.isEmpty() != preparationManifestSha256.isEmpty()) {
+                throw new IllegalArgumentException("preparation manifest reference and digest must be paired");
+            }
+            if (!preparationManifestRef.isEmpty()) {
+                preparationManifestRef = required(preparationManifestRef, "preparationManifestRef", 512);
+                preparationManifestSha256 = required(preparationManifestSha256, "preparationManifestSha256", 64);
+            }
             requiredAttribution = requiredAttribution == null ? "" : requiredAttribution;
             allowedProcessingPurposes = Set.copyOf(
                     Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes"));
@@ -99,22 +120,36 @@ final class MediaDevVerifiedLicenseCatalog {
             return new VerifiedLicenseProvenance(id, catalogVersion, artifactOwnerPrincipalId, artifactWorkspaceId,
                     sourceOwner, publisher, licenseId, licenseVersion, sourceUrl, upstreamAssetSha256,
                     upstreamFileSha256s, upstreamArchiveSha256, preparedArtifactSha256, verificationEvidenceRef,
-                    verificationEvidenceSha256, requiredAttribution, allowedProcessingPurposes);
+                    verificationEvidenceSha256, preparationManifestRef, preparationManifestSha256,
+                    requiredAttribution, allowedProcessingPurposes);
         }
     }
 
     private final Map<String, Entry> entries;
+    private final int schemaVersion;
 
-    private MediaDevVerifiedLicenseCatalog(Map<String, Entry> entries) { this.entries = Map.copyOf(entries); }
+    private MediaDevVerifiedLicenseCatalog(Map<String, Entry> entries, int schemaVersion) {
+        this.entries = Map.copyOf(entries);
+        this.schemaVersion = schemaVersion;
+    }
 
     static MediaDevVerifiedLicenseCatalog load(Map<String, String> environment) {
-        String configured = environment.get(FILE_ENV);
-        if (configured == null || configured.isBlank()) return new MediaDevVerifiedLicenseCatalog(Map.of());
-        if (!configured.equals(configured.strip())) throw new IllegalArgumentException(FILE_ENV + " is malformed");
+        return load(environment, FILE_ENV, false);
+    }
+
+    static MediaDevVerifiedLicenseCatalog loadProduct(Map<String, String> environment) {
+        return load(environment, PRODUCT_FILE_ENV, true);
+    }
+
+    private static MediaDevVerifiedLicenseCatalog load(
+            Map<String, String> environment, String fileEnvironment, boolean requirePreparationManifests) {
+        String configured = environment.get(fileEnvironment);
+        if (configured == null || configured.isBlank()) return new MediaDevVerifiedLicenseCatalog(Map.of(), 1);
+        if (!configured.equals(configured.strip())) throw new IllegalArgumentException(fileEnvironment + " is malformed");
         Path file = Path.of(configured);
         if (!file.isAbsolute() || Files.isSymbolicLink(file)
                 || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException(FILE_ENV + " must name a mounted regular file");
+            throw new IllegalArgumentException(fileEnvironment + " must name a mounted regular file");
         }
         try {
             long size = Files.size(file);
@@ -123,9 +158,14 @@ final class MediaDevVerifiedLicenseCatalog {
             if (json.length != size) throw new IllegalArgumentException("license catalog changed while being read");
             Map<String, Object> root = MAPPER.readValue(json, new TypeReference<>() { });
             requireExactFields(root, ROOT_FIELDS, "catalog");
-            if (!(root.get("schemaVersion") instanceof Number version) || version.intValue() != 1
-                    || version.doubleValue() != 1.0) {
-                throw new IllegalArgumentException("license catalog schemaVersion must be 1");
+            if (!(root.get("schemaVersion") instanceof Number version)
+                    || (version.intValue() != 1 && version.intValue() != 2)
+                    || version.doubleValue() != version.intValue()) {
+                throw new IllegalArgumentException("license catalog schemaVersion must be 1 or 2");
+            }
+            int schemaVersion = version.intValue();
+            if (requirePreparationManifests && schemaVersion < 2) {
+                throw new IllegalArgumentException("product license catalogs must bind preparation manifests (schemaVersion 2)");
             }
             if (!(root.get("entries") instanceof List<?> rows) || rows.size() > 4096) {
                 throw new IllegalArgumentException("license catalog entries must be a bounded list");
@@ -134,15 +174,16 @@ final class MediaDevVerifiedLicenseCatalog {
             for (Object row : rows) {
                 if (!(row instanceof Map<?, ?> raw)) throw new IllegalArgumentException("license catalog entry must be an object");
                 Map<String, Object> value = stringMap(raw);
-                if (!ENTRY_FIELDS.containsAll(value.keySet()) || !value.keySet().containsAll(ENTRY_REQUIRED_FIELDS)) {
+                Set<String> requiredFields = schemaVersion >= 2 ? ENTRY_V2_REQUIRED_FIELDS : ENTRY_REQUIRED_FIELDS;
+                if (!ENTRY_FIELDS.containsAll(value.keySet()) || !value.keySet().containsAll(requiredFields)) {
                     throw new IllegalArgumentException("license catalog entry has missing or unknown fields");
                 }
-                Entry entry = parseEntry(value);
+                Entry entry = parseEntry(value, schemaVersion >= 2);
                 if (entries.putIfAbsent(entry.id(), entry) != null) {
                     throw new IllegalArgumentException("license catalog entry ids must be unique");
                 }
             }
-            return new MediaDevVerifiedLicenseCatalog(entries);
+            return new MediaDevVerifiedLicenseCatalog(entries, schemaVersion);
         } catch (IOException | RuntimeException failure) {
             if (failure instanceof IllegalArgumentException invalid) throw invalid;
             throw new IllegalArgumentException("license catalog could not be loaded", failure);
@@ -151,9 +192,103 @@ final class MediaDevVerifiedLicenseCatalog {
 
     Entry entry(String id) { return entries.get(id); }
 
+    List<Entry> matchingPreparedArtifactSha256(String sha256) {
+        return entries.values().stream().filter(entry -> entry.preparedArtifactSha256().equals(sha256)).toList();
+    }
+
     boolean ready() { return !entries.isEmpty(); }
 
-    private static Entry parseEntry(Map<String, Object> value) {
+    /** Verifies publisher evidence and the exact preparation manifests against mounted source files. */
+    void verifyEvidence(Path evidenceRoot) {
+        verifyEvidence(evidenceRoot, EVIDENCE_ROOT_ENV);
+    }
+
+    void verifyProductEvidence(Path evidenceRoot) {
+        verifyEvidence(evidenceRoot, PRODUCT_EVIDENCE_ROOT_ENV);
+    }
+
+    private void verifyEvidence(Path evidenceRoot, String rootEnvironment) {
+        if (!ready()) return;
+        if (evidenceRoot == null || !evidenceRoot.isAbsolute()) {
+            throw new IllegalArgumentException(rootEnvironment + " must name an absolute mounted directory");
+        }
+        Path root = evidenceRoot.normalize();
+        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException(rootEnvironment + " must name a mounted directory, not a symlink");
+        }
+        for (Entry entry : entries.values()) {
+            verifyMountedEvidence(root, entry.verificationEvidenceRef(), entry.verificationEvidenceSha256(),
+                    "verified-license evidence");
+            if (!entry.preparationManifestRef().isEmpty()) {
+                verifyMountedEvidence(root, entry.preparationManifestRef(), entry.preparationManifestSha256(),
+                        "verified-license preparation manifest");
+            } else if (schemaVersion >= 2) {
+                throw new IllegalArgumentException("schemaVersion 2 entries must bind a preparation manifest");
+            }
+        }
+    }
+
+    private static void verifyMountedEvidence(Path root, String reference, String expectedSha256, String label) {
+        Path relative = evidencePath(reference);
+        Path file = root.resolve(relative).normalize();
+        if (!file.startsWith(root) || file.equals(root)) {
+            throw new IllegalArgumentException(label + " path escapes its mounted root");
+        }
+        Path cursor = root;
+        for (Path component : relative) {
+            cursor = cursor.resolve(component);
+            if (Files.isSymbolicLink(cursor)) {
+                throw new IllegalArgumentException(label + " path contains a symlink");
+            }
+        }
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException(label + " must be a mounted regular file");
+        }
+        try {
+            long size = Files.size(file);
+            if (size < 1 || size > MAX_EVIDENCE_BYTES) {
+                throw new IllegalArgumentException(label + " size is invalid");
+            }
+            byte[] bytes = Files.readAllBytes(file);
+            if (bytes.length != size || !sha256(bytes).equals(expectedSha256)) {
+                throw new IllegalArgumentException(label + " digest does not match the catalog");
+            }
+        } catch (IOException failure) {
+            throw new IllegalArgumentException(label + " could not be read", failure);
+        }
+    }
+
+    private static Path evidencePath(String reference) {
+        int marker = reference.lastIndexOf("repo:");
+        if (marker < 0) {
+            throw new IllegalArgumentException("verified-license evidence must include a repository-relative file reference");
+        }
+        String value = reference.substring(marker + "repo:".length());
+        if (value.isBlank() || !value.equals(value.strip()) || value.contains(";") || value.contains("\\")
+                || value.startsWith("/") || value.matches("^[A-Za-z]:.*")) {
+            throw new IllegalArgumentException("verified-license evidence path is malformed");
+        }
+        for (String component : value.split("/", -1)) {
+            if (component.isBlank() || component.equals(".") || component.equals("..")) {
+                throw new IllegalArgumentException("verified-license evidence path is malformed");
+            }
+        }
+        Path path = Path.of(value);
+        if (path.isAbsolute() || !path.toString().equals(value)) {
+            throw new IllegalArgumentException("verified-license evidence path is malformed");
+        }
+        return path;
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+    }
+
+    private static Entry parseEntry(Map<String, Object> value, boolean requirePreparationManifest) {
         if (!"PROCESSING".equals(value.get("scope"))) {
             throw new IllegalArgumentException("verified-license catalog entries must grant PROCESSING only");
         }
@@ -167,12 +302,18 @@ final class MediaDevVerifiedLicenseCatalog {
         if (licensePolicy.attributionRequired() && requiredAttribution.isBlank()) {
             throw new IllegalArgumentException("this verified-license catalog entry requires attribution");
         }
+        String preparationManifestRef = optionalString(value, "preparationManifestRef");
+        String preparationManifestSha256 = optionalString(value, "preparationManifestSha256");
+        if (requirePreparationManifest && (preparationManifestRef.isBlank() || preparationManifestSha256.isBlank())) {
+            throw new IllegalArgumentException("schemaVersion 2 entries require exact preparation-manifest provenance");
+        }
         Entry entry = new Entry(string(value, "id"), string(value, "catalogVersion"), optionalString(value, "tenantId"),
                 optionalString(value, "workspaceId"), string(value, "sourceOwner"), string(value, "publisher"),
                 licenseId, licenseVersion, string(value, "sourceUrl"),
                 string(value, "upstreamAssetSha256"), stringSet(value, "upstreamFileSha256s"),
                 optionalString(value, "upstreamArchiveSha256"), string(value, "preparedArtifactSha256"),
                 string(value, "verificationEvidenceRef"), string(value, "verificationEvidenceSha256"),
+                preparationManifestRef, preparationManifestSha256,
                 requiredAttribution, stringSet(value, "allowedProcessingPurposes"),
                 // PostgreSQL timestamps have microsecond precision. Floor the catalog bound before
                 // persistence so an exact replay compares identically and can never extend a grant.
@@ -226,6 +367,12 @@ final class MediaDevVerifiedLicenseCatalog {
 
     private static void requireExactFields(Map<String, ?> map, Set<String> expected, String field) {
         if (!map.keySet().equals(expected)) throw new IllegalArgumentException(field + " has missing or unknown fields");
+    }
+
+    private static Set<String> union(Set<String> first, Set<String> second) {
+        LinkedHashSet<String> result = new LinkedHashSet<>(first);
+        result.addAll(second);
+        return Set.copyOf(result);
     }
 
     private static String required(String value, String field, int max) {

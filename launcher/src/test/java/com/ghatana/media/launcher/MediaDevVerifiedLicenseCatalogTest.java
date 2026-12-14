@@ -31,6 +31,79 @@ class MediaDevVerifiedLicenseCatalogTest {
     }
 
     @Test
+    void currentSourceCatalogEvidenceMatchesExactRepositoryFiles() {
+        Path repository = mediaRepositoryRoot();
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+
+        catalog.verifyEvidence(repository);
+    }
+
+    @Test
+    void verifiesMountedEvidenceBytesAndRejectsDigestMismatchOrMissingEvidence() throws Exception {
+        Path evidenceRoot = tempDir.resolve("evidence-root");
+        Path evidenceFile = evidenceRoot.resolve("licenses/publisher-license.txt");
+        Path preparationManifest = evidenceRoot.resolve("licenses/preparation-manifest.json");
+        Files.createDirectories(evidenceFile.getParent());
+        byte[] evidence = "publisher license evidence\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] manifest = "{\"transform\":\"deterministic fixture preparation\"}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(evidenceFile, evidence);
+        Files.write(preparationManifest, manifest);
+        String catalogText = validCatalog("")
+                .replace("fixture:license-evidence", "repo:licenses/publisher-license.txt")
+                .replace("fixture:preparation-manifest", "repo:licenses/preparation-manifest.json")
+                .replace("e".repeat(64), sha256(evidence))
+                .replace("f".repeat(64), sha256(manifest));
+        MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(catalogText).toString())).verifyEvidence(evidenceRoot);
+
+        var mismatched = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(catalogText.replace(sha256(evidence), "f".repeat(64))).toString()));
+        assertThatThrownBy(() -> mismatched.verifyEvidence(evidenceRoot))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("digest does not match");
+
+        var missing = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(catalogText.replace("licenses/publisher-license.txt", "licenses/missing.txt")).toString()));
+        assertThatThrownBy(() -> missing.verifyEvidence(evidenceRoot))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("regular file");
+
+        var mismatchedManifest = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(catalogText.replace(sha256(manifest), "1".repeat(64))).toString()));
+        assertThatThrownBy(() -> mismatchedManifest.verifyEvidence(evidenceRoot))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("preparation manifest digest does not match");
+    }
+
+    @Test
+    void rejectsEvidencePathsOutsideMountedRootAndSymlinkComponents() throws Exception {
+        Path evidenceRoot = tempDir.resolve("evidence-root");
+        Files.createDirectories(evidenceRoot.resolve("licenses"));
+        Path outside = tempDir.resolve("outside.txt");
+        Files.writeString(outside, "publisher license evidence\n");
+        String escapedCatalog = validCatalog("")
+                .replace("fixture:license-evidence", "repo:../outside.txt")
+                .replace("e".repeat(64), sha256(Files.readAllBytes(outside)));
+        var escaped = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(escapedCatalog).toString()));
+        assertThatThrownBy(() -> escaped.verifyEvidence(evidenceRoot))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        Path link = evidenceRoot.resolve("linked");
+        Files.createSymbolicLink(link, outside);
+        String linkedCatalog = validCatalog("")
+                .replace("fixture:license-evidence", "repo:linked")
+                .replace("e".repeat(64), sha256(Files.readAllBytes(outside)));
+        var linked = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                write(linkedCatalog).toString()));
+        assertThatThrownBy(() -> linked.verifyEvidence(evidenceRoot))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("symlink");
+    }
+
+    @Test
     void exactCatalogEntryCanBeReusedAcrossArtifactWorkspacesAndBindsResolvedOwner() throws Exception {
         Path catalogFile = write(validCatalog(""));
         MediaDevVerifiedLicenseCatalog catalog = MediaDevVerifiedLicenseCatalog.load(
@@ -46,6 +119,39 @@ class MediaDevVerifiedLicenseCatalogTest {
         assertThat(provenance.workspaceId()).isEqualTo("workspace-from-artifact-row");
         assertThat(provenance.preparedArtifactSha256()).isEqualTo("d".repeat(64));
         assertThat(provenance.allowedProcessingPurposes()).containsExactly("audio.restore");
+    }
+
+    @Test
+    void productCatalogUsesTheSameVerifiedEntriesAndMatchesOnlyExactPreparedBytes() throws Exception {
+        Path catalogFile = write(validCatalog(""));
+        MediaDevVerifiedLicenseCatalog catalog = MediaDevVerifiedLicenseCatalog.loadProduct(
+                Map.of(MediaDevVerifiedLicenseCatalog.PRODUCT_FILE_ENV, catalogFile.toString()));
+
+        assertThat(catalog.matchingPreparedArtifactSha256("d".repeat(64)))
+                .extracting(MediaDevVerifiedLicenseCatalog.Entry::id)
+                .containsExactly("fixture-asset");
+        assertThat(catalog.matchingPreparedArtifactSha256("D".repeat(64))).isEmpty();
+        var provenance = catalog.entry("fixture-asset").provenance("oidc:verified-owner", "workspace-fixture");
+        assertThat(provenance.preparationManifestRef()).isEqualTo("fixture:preparation-manifest");
+        assertThat(provenance.preparationManifestSha256()).isEqualTo("f".repeat(64));
+    }
+
+    @Test
+    void productCatalogRequiresPreparationManifestSchemaButLegacyDevCatalogsRemainReadable() throws Exception {
+        String legacy = validCatalog("")
+                .replace("\"schemaVersion\":2", "\"schemaVersion\":1")
+                .replaceAll(",\\s*\"preparationManifestRef\":\"fixture:preparation-manifest\","
+                        + "\\s*\"preparationManifestSha256\":\"" + "f".repeat(64) + "\"", "");
+        Path catalogFile = write(legacy);
+
+        var devCatalog = MediaDevVerifiedLicenseCatalog.load(Map.of(
+                MediaDevVerifiedLicenseCatalog.FILE_ENV, catalogFile.toString()));
+        assertThat(devCatalog.entry("fixture-asset").provenance(
+                "oidc:verified-owner", "workspace-from-artifact-row").preparationManifestRef()).isEmpty();
+        assertThatThrownBy(() -> MediaDevVerifiedLicenseCatalog.loadProduct(Map.of(
+                MediaDevVerifiedLicenseCatalog.PRODUCT_FILE_ENV, catalogFile.toString())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("schemaVersion 2");
     }
 
     @Test
@@ -205,6 +311,10 @@ class MediaDevVerifiedLicenseCatalogTest {
                     .isEqualTo(expectedJ18EvidenceSha(file, manifest));
             assertThat(entry.path("verificationEvidenceRef").asString())
                     .isEqualTo(expectedJ18EvidenceRef(file));
+            assertThat(entry.path("preparationManifestRef").asString())
+                    .isEqualTo("repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json");
+            assertThat(entry.path("preparationManifestSha256").asString())
+                    .isEqualTo(sha256(Files.readAllBytes(prepared.resolve("manifest.json"))));
         }
         assertThat(observedCandidateFiles).containsExactlyInAnyOrderElementsOf(expectedCandidateFiles);
         Set<String> actualJ18EntryIds = new HashSet<>();
@@ -307,16 +417,18 @@ class MediaDevVerifiedLicenseCatalogTest {
 
     private static String validCatalog(String optionalPins) {
         return """
-                {"schemaVersion":1,"entries":[{
+                {"schemaVersion":2,"entries":[{
                   "id":"fixture-asset","catalogVersion":"2026-12-12"%s,
                   "sourceOwner":"Fixture Source Owner","publisher":"Fixture Publisher",
                   "licenseId":"CC0-1.0","licenseVersion":"1.0",
                   "sourceUrl":"https://example.test/asset","upstreamAssetSha256":"%s",
                   "upstreamFileSha256s":["%s"],"preparedArtifactSha256":"%s",
                   "verificationEvidenceRef":"fixture:license-evidence","verificationEvidenceSha256":"%s",
+                  "preparationManifestRef":"fixture:preparation-manifest","preparationManifestSha256":"%s",
                   "requiredAttribution":"","scope":"PROCESSING",
                   "allowedProcessingPurposes":["audio.restore"],"expiresAt":"2099-01-01T00:00:00Z"
                 }]}
-                """.formatted(optionalPins, "a".repeat(64), "b".repeat(64), "d".repeat(64), "e".repeat(64));
+                """.formatted(optionalPins, "a".repeat(64), "b".repeat(64), "d".repeat(64),
+                "e".repeat(64), "f".repeat(64));
     }
 }

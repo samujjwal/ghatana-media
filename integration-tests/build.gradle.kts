@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Locale
+
 /*
  * Build file for audio-video integration-tests module.
  *
@@ -93,9 +96,12 @@ if (focusedRuntimeIntegration) {
 }
 
 tasks.test {
-    // Only run integration tests when explicitly requested (require Docker)
+    // Keep ordinary integration verification bounded. Long-running soak cases
+    // have their own explicit task below so they cannot unexpectedly hold up a
+    // normal development test run.
     useJUnitPlatform {
         includeTags("integration")
+        excludeTags("soak")
     }
 
     // The image-gated test conditions inspect these environment-selected images.
@@ -123,6 +129,70 @@ val integrationTestRuntimeClasspath = sourceSets.named("test").get().runtimeClas
 tasks.named<Test>("test") {
     doFirst {
         systemProperty("media.child.classpath", integrationTestRuntimeClasspath.asPath)
+    }
+}
+
+tasks.register<Test>("integrationSoakTest") {
+    group = "verification"
+    description = "Run integration tests tagged soak; these may run for many hours."
+    dependsOn(tasks.named("testClasses"))
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = integrationTestRuntimeClasspath
+    // Gradle's default Test report locations are shared with the conventional `test`
+    // task unless each custom Test task selects its own locations. Keep the runner's
+    // exact-selector readback tied to this task and preserve the ordinary test report.
+    reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/integrationSoakTest"))
+    reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/integrationSoakTest"))
+    binaryResultsDirectory.set(layout.buildDirectory.dir("test-results/integrationSoakTest/binary"))
+    useJUnitPlatform {
+        includeTags("integration & soak")
+    }
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+
+    doFirst {
+        // Long soaks restart MediaLauncher after hours. Keep the test worker and each
+        // child JVM insulated from Gradle cache cleanup by snapshotting resolved file
+        // classpath entries into this build's invocation-owned temp directory. Project
+        // output directories stay in place because the single-writer Gradle contract
+        // keeps them stable while a selector runs.
+        val snapshotRoot = layout.buildDirectory.dir("tmp/integrationSoakTest-runtime-classpath").get().asFile
+        if (snapshotRoot.exists() && !snapshotRoot.deleteRecursively()) {
+            throw GradleException("Could not clear the prior integrationSoakTest runtime classpath snapshot")
+        }
+        if (!snapshotRoot.mkdirs() && !snapshotRoot.isDirectory) {
+            throw GradleException("Could not create the integrationSoakTest runtime classpath snapshot")
+        }
+
+        val stagedEntries = integrationTestRuntimeClasspath.asPath
+            .split(File.pathSeparatorChar)
+            .filter(String::isNotBlank)
+            .mapIndexedNotNull { index, entry ->
+                val source = File(entry)
+                if (source.isDirectory) {
+                    source
+                } else if (source.isFile) {
+                    val target = snapshotRoot.resolve("%04d-%s".format(Locale.ROOT, index, source.name))
+                    try {
+                        source.copyTo(target, overwrite = true)
+                    } catch (failure: Exception) {
+                        throw GradleException(
+                            "Could not stage integrationSoakTest classpath entry ${source.name}", failure)
+                    }
+                    target
+                } else if (!source.exists() && source.extension.isNotEmpty()) {
+                    throw GradleException("Required integrationSoakTest classpath entry is missing: ${source.name}")
+                } else if (!source.exists()) {
+                    // Some project classpath entries are output directories that are not
+                    // created when their owning project has no classes for this source set.
+                    null
+                } else {
+                    throw GradleException("Unsupported integrationSoakTest classpath entry: ${source.name}")
+                }
+            }
+        val stableClasspath = files(stagedEntries)
+        classpath = stableClasspath
+        systemProperty("media.child.classpath", stableClasspath.asPath)
     }
 }
 

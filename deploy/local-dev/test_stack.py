@@ -275,6 +275,7 @@ class LocalStackTest(unittest.TestCase):
                          state / "secrets/media-lifecycle-subscriber-client-secret",
                          state / "secrets/media-license-source-registrar-client-secret",
                          state / "secrets/media-licensed-source-ingester-client-secret",
+                         state / "secrets/media-product-license-registrar-client-secret",
                          state / "secrets/keycloak-admin-password", state / "certs/db.key",
                          state / "certs/shared-https.key", state / "certs/trust.p12",
                          state / "realm-import/ghatana-media-realm.json"):
@@ -282,7 +283,8 @@ class LocalStackTest(unittest.TestCase):
 
             env = stack._env_values(state)
             for secret_name in ("media-license-source-registrar-client-secret",
-                                "media-licensed-source-ingester-client-secret"):
+                                "media-licensed-source-ingester-client-secret",
+                                "media-product-license-registrar-client-secret"):
                 secret = stack._read_private(state / "secrets" / secret_name).decode().strip()
                 self.assertNotIn(secret, output)
             self.assertEqual(
@@ -611,7 +613,8 @@ class LocalStackTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
-            stack._generate_realm(state, "worker-secret", "subscriber-secret", "registrar-secret", "ingester-secret")
+            stack._generate_realm(state, "worker-secret", "subscriber-secret", "registrar-secret", "ingester-secret",
+                                  "product-registrar-secret")
             realm = json.loads((state / "realm-import/ghatana-media-realm.json").read_text())
             roles = realm["roles"]["realm"]
             self.assertIn(stack.LICENSE_REGISTRAR_ROLE, {role["name"] for role in roles})
@@ -624,6 +627,10 @@ class LocalStackTest(unittest.TestCase):
                                 if client.get("clientId") == stack.LICENSE_INGESTER_CLIENT]
             self.assertEqual(1, len(ingester_clients))
             self.assertEqual("ingester-secret", ingester_clients[0]["secret"])
+            product_clients = [client for client in realm["clients"]
+                               if client.get("clientId") == stack.PRODUCT_LICENSE_REGISTRAR_CLIENT]
+            self.assertEqual(1, len(product_clients))
+            self.assertEqual("product-registrar-secret", product_clients[0]["secret"])
 
     def test_licensed_source_ingester_claims_require_exact_identity_and_narrow_roles(self):
         now = 1_796_721_000
@@ -644,6 +651,43 @@ class LocalStackTest(unittest.TestCase):
                                                             stack.LICENSE_REGISTRAR_ROLE]}}
         self.assertFalse(stack._license_ingester_claims_valid(broad, claims["sub"], now))
 
+    def test_product_license_registrar_claims_require_exact_client_tenant_permission_and_subject(self):
+        now = 1_796_721_000
+        claims = {
+            "iss": stack.ISSUER, "azp": stack.PRODUCT_LICENSE_REGISTRAR_CLIENT,
+            "sub": "product-license-registrar-sub", "aud": stack.AUDIENCE,
+            "purpose": stack.PRODUCT_LICENSE_REGISTRAR_PURPOSE, "typ": "Bearer",
+            "tenant_id": "media-local", "tenantId": "media-local", "jti": "token-id",
+            "iat": now - 10, "nbf": now - 10, "exp": now + 290,
+            "realm_access": {"roles": [stack.PRODUCT_LICENSE_REGISTRAR_ROLE, "default-roles-ghatana-media"]},
+        }
+        self.assertTrue(stack._product_license_registrar_claims_valid(claims, claims["sub"], now))
+        invalid = (
+            {**claims, "azp": stack.LICENSE_REGISTRAR_CLIENT},
+            {**claims, "tenant_id": "other-tenant"},
+            {**claims, "tenantId": "other-tenant"},
+            {**claims, "realm_access": {"roles": [stack.PRODUCT_LICENSE_REGISTRAR_ROLE,
+                                                       "media:artifact:create"]}},
+        )
+        for changed in invalid:
+            with self.subTest(claims=changed):
+                self.assertFalse(stack._product_license_registrar_claims_valid(changed, claims["sub"], now))
+        self.assertFalse(stack._product_license_registrar_claims_valid(claims, "different-subject", now))
+
+    def test_product_license_registrar_is_a_distinct_narrow_confidential_client(self):
+        client = stack._product_license_registrar_client("product-private-secret")
+        self.assertEqual("media-license-registrar", client["clientId"])
+        self.assertEqual("product-private-secret", client["secret"])
+        self.assertFalse(client["publicClient"])
+        self.assertFalse(client["standardFlowEnabled"])
+        self.assertFalse(client["directAccessGrantsEnabled"])
+        self.assertTrue(client["serviceAccountsEnabled"])
+        self.assertNotEqual(stack.LICENSE_REGISTRAR_CLIENT, client["clientId"])
+        mappers = {mapper["name"]: mapper for mapper in client["protocolMappers"]}
+        self.assertIn("media-product-license-registrar-realm-roles", mappers)
+        self.assertEqual(stack.PRODUCT_LICENSE_REGISTRAR_PURPOSE,
+                         mappers["media-product-license-registrar-purpose"]["config"]["claim.value"])
+
     def test_compose_mounts_verified_source_catalog_read_only(self):
         source = stack.COMPOSE_FILE.read_text()
         self.assertIn("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE: /run/media/verified-source-license-catalog.json", source)
@@ -651,24 +695,88 @@ class LocalStackTest(unittest.TestCase):
         self.assertIn("target: /run/media/verified-source-license-catalog.json", source)
         self.assertIn("read_only: true", source)
         self.assertIn("create_host_path: false", source)
+        self.assertIn("MEDIA_DEV_LICENSE_EVIDENCE_ROOT: /run/media/license-evidence", source)
+        catalog_path = stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"
+        catalog = json.loads(catalog_path.read_text())
+        evidence_paths = {
+            reference.rsplit("repo:", 1)[1]
+            for entry in catalog["entries"]
+            for reference in (entry["verificationEvidenceRef"], entry["preparationManifestRef"])
+            if "repo:" in reference
+        }
+        self.assertEqual(2, catalog["schemaVersion"])
+        self.assertTrue(evidence_paths)
+        for relative in evidence_paths:
+            self.assertIn(
+                "      - type: bind\n"
+                f"        source: ${{MEDIA_ROOT}}/{relative}\n"
+                f"        target: /run/media/license-evidence/{relative}\n"
+                "        read_only: true\n"
+                "        bind:\n"
+                "          create_host_path: false",
+                source,
+                f"catalog evidence {relative} must be mounted at its exact read-only path",
+            )
         self.assertIn("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT: ${MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT:-}", source)
         self.assertIn("MEDIA_DEV_LICENSE_INPUT_SUBJECT: ${MEDIA_DEV_LICENSE_INPUT_SUBJECT:-}", source)
+        self.assertIn("MEDIA_LICENSE_SOURCE_CATALOG_FILE: /run/media/verified-source-license-catalog.json", source)
+        self.assertIn("MEDIA_LICENSE_EVIDENCE_ROOT: /run/media/license-evidence", source)
+        self.assertIn("MEDIA_LICENSE_REGISTRAR_CLIENT_ID: media-license-registrar", source)
+        self.assertIn("media-product-license-registrar-client-secret:/run/secrets/media-product-license-registrar-client-secret:ro", source)
+        self.assertIn("MEDIA_RIGHTS_AUTHORITY: ${MEDIA_RIGHTS_AUTHORITY:-postgresql}", source)
+        self.assertIn("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID: ${MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID:-postgresql-media-source-authorization}", source)
+
+    def test_licensed_source_test_environment_pins_repository_evidence_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            secrets = state / "secrets"
+            secrets.mkdir()
+            registrar_secret = secrets / "media-license-source-registrar-client-secret"
+            ingester_secret = secrets / "media-licensed-source-ingester-client-secret"
+            registrar_secret.write_text("test-registrar-secret")
+            ingester_secret.write_text("test-ingester-secret")
+            registrar_secret.chmod(0o400)
+            ingester_secret.chmod(0o400)
+            env = {}
+            with (
+                mock.patch.object(stack, "_env_values", return_value={}),
+                mock.patch.object(stack, "_ensure_license_registrar_identity", return_value="registrar-subject"),
+                mock.patch.object(stack, "_ensure_license_ingester_identity", return_value="ingester-subject"),
+                mock.patch.object(stack, "_read_private"),
+            ):
+                stack._licensed_source_test_environment(state, env)
+
+        self.assertEqual(str(stack.MEDIA_ROOT.resolve()), env["MEDIA_DEV_LICENSE_EVIDENCE_ROOT"])
+        self.assertEqual(str(stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"),
+                         env["MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE"])
 
     def test_compose_process_uses_target_subjects_instead_of_ambient_workload_overrides(self):
         with mock.patch.dict(os.environ, {
             "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": "ambient-registrar-override",
+            "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL": "https://attacker.example/token",
             "MEDIA_DEV_LICENSE_INPUT_SUBJECT": "ambient-ingester-override",
+            "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL": "https://attacker.example/token",
+            "MEDIA_LICENSE_REGISTRAR_SUBJECT": "ambient-product-registrar-override",
+            "MEDIA_LICENSE_REGISTRAR_TOKEN_URL": "https://attacker.example/token",
         }):
             env = stack._compose_process_environment()
         self.assertNotIn("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", env)
+        self.assertNotIn("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", env)
         self.assertNotIn("MEDIA_DEV_LICENSE_INPUT_SUBJECT", env)
+        self.assertNotIn("MEDIA_DEV_LICENSE_INPUT_TOKEN_URL", env)
+        self.assertNotIn("MEDIA_LICENSE_REGISTRAR_SUBJECT", env)
+        self.assertNotIn("MEDIA_LICENSE_REGISTRAR_TOKEN_URL", env)
         self.assertEqual(os.environ.get("PATH"), env.get("PATH"))
 
     def test_port_preflight_uses_non_authoritative_registrar_subject_only_for_config(self):
         completed = subprocess.CompletedProcess([], 0, stdout=b'{"services":{}}', stderr=b"")
         with mock.patch.dict(os.environ, {
             "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": "ambient-registrar-override",
+            "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL": "https://attacker.example/token",
             "MEDIA_DEV_LICENSE_INPUT_SUBJECT": "ambient-ingester-override",
+            "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL": "https://attacker.example/token",
+            "MEDIA_LICENSE_REGISTRAR_SUBJECT": "ambient-product-registrar-override",
+            "MEDIA_LICENSE_REGISTRAR_TOKEN_URL": "https://attacker.example/token",
         }), \
              mock.patch.object(stack, "_compose_args", return_value=["docker", "compose"]), \
              mock.patch.object(stack, "_run", return_value=completed) as run:
@@ -678,6 +786,11 @@ class LocalStackTest(unittest.TestCase):
         self.assertIs(completed, result)
         self.assertEqual("preflight-only-unresolved",
                          run.call_args.kwargs["env"]["MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT"])
+        self.assertEqual("preflight-only-unresolved",
+                         run.call_args.kwargs["env"]["MEDIA_LICENSE_REGISTRAR_SUBJECT"])
+        for token_url in ("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL",
+                          "MEDIA_LICENSE_REGISTRAR_TOKEN_URL"):
+            self.assertNotIn(token_url, run.call_args.kwargs["env"])
         self.assertNotIn("MEDIA_DEV_LICENSE_INPUT_SUBJECT", run.call_args.kwargs["env"])
         self.assertEqual(["docker", "compose", "config", "--format", "json"],
                          run.call_args.args[0])
@@ -790,6 +903,8 @@ class LocalStackTest(unittest.TestCase):
                  mock.patch.object(stack, "_install_tls_target") as install_tls, \
                  mock.patch.object(stack, "_ensure_license_registrar_identity",
                                    return_value="license-registrar-sub") as ensure_registrar, \
+                 mock.patch.object(stack, "_ensure_product_license_registrar_identity",
+                                   return_value="product-license-registrar-sub") as ensure_product_registrar, \
                  mock.patch.object(stack, "_ensure_license_ingester_identity",
                                    return_value="licensed-source-ingester-sub") as ensure_ingester, \
                  mock.patch.object(stack, "_license_ingester_membership_request",
@@ -822,11 +937,16 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(1, len(preflight_config_runs))
             self.assertEqual("preflight-only-unresolved", preflight_config_runs[0].kwargs["env"].get(
                 "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT"))
+            self.assertEqual("preflight-only-unresolved", preflight_config_runs[0].kwargs["env"].get(
+                "MEDIA_LICENSE_REGISTRAR_SUBJECT"))
             operational_compose_runs = [call for call in compose_runs if call not in preflight_config_runs]
             self.assertTrue(all("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT" not in call.kwargs["env"]
                                 for call in operational_compose_runs))
+            self.assertTrue(all("MEDIA_LICENSE_REGISTRAR_SUBJECT" not in call.kwargs["env"]
+                                for call in operational_compose_runs))
             install_tls.assert_called_once()
             ensure_registrar.assert_called_once_with(state, stack._env_values(state))
+            ensure_product_registrar.assert_called_once_with(state, stack._env_values(state))
             ensure_ingester.assert_called_once_with(state, stack._env_values(state))
             membership_request.assert_called_once_with(state, mock.ANY, "licensed-source-ingester-sub")
             apply_grant.assert_called_once_with(state, shared, ingester_membership, mock.ANY)
@@ -1490,6 +1610,12 @@ class LocalStackTest(unittest.TestCase):
     def test_gradle_clean_waits_for_interrupted_writer_but_isolated_build_runs(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
             base = pathlib.Path(tmp)
+            fake_jdk = base / "jdk-27"
+            java_bin = fake_jdk / "bin" / "java"
+            java_bin.parent.mkdir(parents=True)
+            java_bin.write_text("#!/bin/sh\nprintf 'openjdk version \"27.0.1\"\\n'\n")
+            java_bin.chmod(0o755)
+
             def workspace(name):
                 root = base / name / "media"
                 root.mkdir(parents=True)
@@ -1510,7 +1636,8 @@ class LocalStackTest(unittest.TestCase):
                 return cleanup.enter_context(subprocess.Popen(
                     [sys.executable, "-c", script], cwd=root,
                     env=dict(os.environ, PYTHONPATH=str(STACK_PATH.resolve().parent),
-                             MEDIA_SHARED_ROOT=str(root.parent / "ghatana-shared"))))
+                             MEDIA_SHARED_ROOT=str(root.parent / "ghatana-shared"),
+                             JAVA_HOME=str(fake_jdk))))
 
             root, peer, other = map(workspace, ("one", "two", "three"))
             shared = root.parent / "ghatana-shared"
@@ -1719,6 +1846,55 @@ sys.exit(7)
             stack._selector_report_path(selector),
         )
 
+    def test_timeline_restart_selector_is_exact_and_runner_uses_its_bounded_timeout(self):
+        selector = "timeline-restart"
+        test_class = "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT"
+        test_method = "ownerProjectTimelineCanBeReopenedAfterLauncherRestart"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual(test_method, stack.TEST_SELECTOR_METHODS[selector])
+        self.assertEqual(30 * 60, stack.TEST_SELECTOR_TIMEOUT_SECONDS[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertEqual(test_class + "." + test_method, command[command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=runtime-integration", command)
+        self.assertIn("--offline", command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
+        completed = subprocess.CompletedProcess(command, 0, b"", b"")
+        with (
+            mock.patch.object(stack, "_gradle_environment", return_value={}),
+            mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+            mock.patch.object(stack, "_report_signature", return_value=None),
+            mock.patch.object(stack, "_execute_gradle", return_value=completed) as execute,
+            mock.patch.object(stack, "_capture_junit_result", return_value=((1, 2, 3, 4), (1, 0, 0, 0))),
+            mock.patch.object(stack, "_validate_junit_freshness"),
+        ):
+            stack.run_test(selector)
+        self.assertEqual(30 * 60, execute.call_args.kwargs["timeout"])
+
+    def test_verified_license_ingestion_selector_targets_exact_runtime_journey(self):
+        selector = "verified-license-ingestion"
+        test_class = "com.ghatana.media.integration.MediaProductVerifiedLicenseIngestionIT"
+        test_method = "exactLicensedUploadAutomaticallyRegistersPostgresqlRightsAndReplaysAfterRestart"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual(test_method, stack.TEST_SELECTOR_METHODS[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertEqual(test_class + "." + test_method, command[command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=runtime-integration", command)
+        self.assertIn("--offline", command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
     def test_first_use_selectors_are_exact_and_soak_timeout_is_explicit(self):
         first_use_class = "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT"
         first_use_method = "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite"
@@ -1726,6 +1902,11 @@ sys.exit(7)
         first_use_command = stack._selector_gradle_command("first-use")
         self.assertEqual(first_use_class + "." + first_use_method,
                          first_use_command[first_use_command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:test", first_use_command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{first_use_class}.xml",
+            stack._selector_report_path("first-use"),
+        )
 
         selector = "first-use-soak"
         test_class = first_use_class
@@ -1735,11 +1916,11 @@ sys.exit(7)
 
         command = stack._selector_gradle_command(selector)
         self.assertEqual(test_class + "." + test_method, command[command.index("--tests") + 1])
-        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertIn(":services:media:integration-tests:integrationSoakTest", command)
         self.assertIn("--offline", command)
         self.assertEqual(26 * 60 * 60, stack.TEST_SELECTOR_TIMEOUT_SECONDS[selector])
         self.assertEqual(
-            stack.MEDIA_ROOT / "integration-tests/build/test-results/test"
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/integrationSoakTest"
             / f"TEST-{test_class}.xml",
             stack._selector_report_path(selector),
         )
@@ -1749,16 +1930,44 @@ sys.exit(7)
         self.assertEqual(smoke_method, stack.TEST_SELECTOR_METHODS[smoke_selector])
         smoke_command = stack._selector_gradle_command(smoke_selector)
         self.assertEqual(test_class + "." + smoke_method, smoke_command[smoke_command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:integrationSoakTest", smoke_command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/integrationSoakTest"
+            / f"TEST-{test_class}.xml",
+            stack._selector_report_path(smoke_selector),
+        )
 
         setup_selector = "first-use-soak-setup"
         setup_method = "oneHourPkceTokenCanCreateAProjectBeforeExpiry"
         self.assertEqual(setup_method, stack.TEST_SELECTOR_METHODS[setup_selector])
         setup_command = stack._selector_gradle_command(setup_selector)
         self.assertEqual(test_class + "." + setup_method, setup_command[setup_command.index("--tests") + 1])
+        self.assertIn(":services:media:integration-tests:integrationSoakTest", setup_command)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "integration-tests/build/test-results/integrationSoakTest"
+            / f"TEST-{test_class}.xml",
+            stack._selector_report_path(setup_selector),
+        )
 
     def test_verified_license_catalog_selector_targets_exact_launcher_test_class(self):
         selector = "verified-license-catalog"
         test_class = "com.ghatana.media.launcher.MediaDevVerifiedLicenseCatalogTest"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual("launcher", stack.TEST_SELECTOR_MODULES[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=launcher", command)
+        self.assertIn(":services:media:launcher:test", command)
+        self.assertEqual(test_class, command[command.index("--tests") + 1])
+        self.assertEqual(
+            stack.MEDIA_ROOT / "launcher/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
+    def test_verified_license_ingestion_unit_selector_targets_exact_launcher_test_class(self):
+        selector = "verified-license-ingestion-unit"
+        test_class = "com.ghatana.media.launcher.MediaVerifiedLicenseIngestionTest"
         self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
         self.assertEqual("launcher", stack.TEST_SELECTOR_MODULES[selector])
 

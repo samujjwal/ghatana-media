@@ -82,6 +82,9 @@ LIFECYCLE_SUBSCRIBER_CLIENT = "media-lifecycle-subscriber"
 LICENSE_REGISTRAR_CLIENT = "media-license-source-registrar"
 LICENSE_REGISTRAR_ROLE = "media:source-rights:dev:license-register"
 LICENSE_REGISTRAR_PURPOSE = "media-license-source-registrar"
+PRODUCT_LICENSE_REGISTRAR_CLIENT = "media-license-registrar"
+PRODUCT_LICENSE_REGISTRAR_ROLE = "media:source-rights:license-register"
+PRODUCT_LICENSE_REGISTRAR_PURPOSE = "media-license-registrar"
 LICENSE_INGESTER_CLIENT = "media-licensed-source-ingester"
 LICENSE_INGESTER_PURPOSE = "workspace-membership"
 LICENSE_INGESTER_ROLES = [
@@ -132,10 +135,13 @@ TEST_SELECTORS = {
     "events": "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT",
     "workload-delegation": "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT",
     "job-recovery": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+    "timeline-restart": "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT",
+    "verified-license-ingestion": "com.ghatana.media.integration.MediaProductVerifiedLicenseIngestionIT",
     "j18-canonical": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
     "dubbing-stale-alignment": "com.ghatana.media.production.dubbing.DubbingOrchestratorTest",
     "http-contract-parity": "com.ghatana.media.launcher.MediaHttpContractParityTest",
     "http-declared-route-parity": "com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest",
+    "verified-license-ingestion-unit": "com.ghatana.media.launcher.MediaVerifiedLicenseIngestionTest",
     "verified-license-catalog": "com.ghatana.media.launcher.MediaDevVerifiedLicenseCatalogTest",
     "postgres-consent-authority": "com.ghatana.media.provider.aws.PostgresqlMediaConsentAuthorityTest",
     "postgres-source-authorization": "com.ghatana.media.provider.aws.PostgresqlMediaSourceAuthorizationAuthorityTest",
@@ -150,6 +156,7 @@ TEST_SELECTORS = {
 TEST_SELECTOR_MODULES = {
     "http-contract-parity": "launcher",
     "http-declared-route-parity": "launcher",
+    "verified-license-ingestion-unit": "launcher",
     "verified-license-catalog": "launcher",
     "verified-license-provenance-bounds": "runtime-contracts",
     "postgres-consent-authority": "providers:aws-postgresql",
@@ -186,6 +193,9 @@ TEST_SELECTOR_METHODS = {
     "j19-licensed": "licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",
     "j19-faults": "licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode",
     "job-recovery": "ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
+    "timeline-restart": "ownerProjectTimelineCanBeReopenedAfterLauncherRestart",
+    "verified-license-ingestion":
+        "exactLicensedUploadAutomaticallyRegistersPostgresqlRightsAndReplaysAfterRestart",
     "j18-canonical": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart",
     "dubbing-stale-alignment": "alignmentResultBoundToPriorSourceVersionCannotExposeDubbedAudio",
     "storyboard-render-binding": "testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects",
@@ -194,7 +204,9 @@ TEST_SELECTOR_METHODS = {
 }
 TEST_SELECTOR_TIMEOUT_SECONDS = {
     "first-use-soak": 26 * 60 * 60,
+    "timeline-restart": 30 * 60,
 }
+SOAK_TEST_SELECTORS = {"first-use-soak", "first-use-soak-smoke", "first-use-soak-setup"}
 
 OWNER_SCOPES = [
     "media.operation-slice.list-projects.v1",
@@ -355,12 +367,20 @@ def _compose(state: pathlib.Path, shared_root: pathlib.Path, args: list[str], *,
 
 
 def _compose_process_environment() -> dict[str, str]:
-    # Generated target subjects are the authority for Compose interpolation.
-    # Docker Compose otherwise lets a caller's environment override the private
-    # target .env file and replace either workload's pinned OIDC subject.
+    # Generated target subjects and source-license workload token endpoints
+    # are the authority for Compose interpolation. Docker Compose otherwise lets
+    # a caller's environment override the private target .env file, replace a
+    # pinned OIDC subject, or redirect a client-secret POST to another HTTPS URL.
     env = os.environ.copy()
-    env.pop("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", None)
-    env.pop("MEDIA_DEV_LICENSE_INPUT_SUBJECT", None)
+    for name in (
+        "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT",
+        "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL",
+        "MEDIA_DEV_LICENSE_INPUT_SUBJECT",
+        "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL",
+        "MEDIA_LICENSE_REGISTRAR_SUBJECT",
+        "MEDIA_LICENSE_REGISTRAR_TOKEN_URL",
+    ):
+        env.pop(name, None)
     # Receiver identity and credentials are provisioned only in this target's
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
@@ -377,6 +397,7 @@ def _compose_config_for_port_preflight(state: pathlib.Path, shared_root: pathlib
     # `up_target` provisions and pins the real subject before launching Media.
     env = _compose_process_environment()
     env["MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT"] = "preflight-only-unresolved"
+    env["MEDIA_LICENSE_REGISTRAR_SUBJECT"] = "preflight-only-unresolved"
     return _run(_compose_args(state, shared_root) + ["config", "--format", "json"],
                 cwd=MEDIA_ROOT, timeout=30, env=env)
 
@@ -676,6 +697,55 @@ def _license_ingester_client(secret: str) -> dict:
     }
 
 
+def _product_license_registrar_mappers() -> list[dict]:
+    return [
+        _mapper("media-product-license-registrar-tenant-id", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenant_id", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-product-license-registrar-tenantId", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenantId", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-product-license-registrar-audience", "oidc-audience-mapper", {
+            "included.custom.audience": AUDIENCE, "id.token.claim": False,
+            "access.token.claim": True, "introspection.token.claim": True,
+            "userinfo.token.claim": False}),
+        _mapper("media-product-license-registrar-realm-roles", "oidc-usermodel-realm-role-mapper", {
+            "claim.name": "realm_access.roles", "jsonType.label": "String", "multivalued": True,
+            "user.attribute": "foo", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-product-license-registrar-purpose", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "purpose", "claim.value": PRODUCT_LICENSE_REGISTRAR_PURPOSE,
+            "jsonType.label": "String", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-product-license-registrar-not-before", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "nbf", "claim.value": "1700000000", "jsonType.label": "long",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+    ]
+
+
+def _product_license_registrar_client(secret: str) -> dict:
+    return {
+        "clientId": PRODUCT_LICENSE_REGISTRAR_CLIENT,
+        "name": "Media product verified-license registrar",
+        "description": "Confined product upload workload for catalog-scoped PROCESSING authorization",
+        "enabled": True,
+        "protocol": "openid-connect",
+        "publicClient": False,
+        "clientAuthenticatorType": "client-secret",
+        "secret": secret,
+        "defaultClientScopes": ["service_account"],
+        "standardFlowEnabled": False,
+        "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": True,
+        "authorizationServicesEnabled": False,
+        "protocolMappers": _product_license_registrar_mappers(),
+    }
+
+
 def _require_local_pkce_client(client: dict) -> None:
     attributes = client.get("attributes") or {}
     redirect_uris = client.get("redirectUris") or []
@@ -707,7 +777,8 @@ def _keycloak_client_field_matches(client: dict, key: str, expected: object) -> 
 
 
 def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscriber_secret: str,
-                    license_registrar_secret: str, license_ingester_secret: str) -> None:
+                    license_registrar_secret: str, license_ingester_secret: str,
+                    product_license_registrar_secret: str) -> None:
     base = MEDIA_ROOT / "deploy/keycloak/realm/ghatana-media-realm.json"
     realm = json.loads(base.read_text(encoding="utf-8"))
     roles = realm.setdefault("roles", {}).setdefault("realm", [])
@@ -717,6 +788,9 @@ def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscribe
     if not any(role.get("name") == LICENSE_REGISTRAR_ROLE for role in roles):
         roles.append({"name": LICENSE_REGISTRAR_ROLE,
                       "description": "Exact-version verified-license PROCESSING registrar workload"})
+    if not any(role.get("name") == PRODUCT_LICENSE_REGISTRAR_ROLE for role in roles):
+        roles.append({"name": PRODUCT_LICENSE_REGISTRAR_ROLE,
+                      "description": "Catalog-scoped product upload PROCESSING authorization workload"})
     for role_name in LICENSE_INGESTER_ROLES:
         if not any(role.get("name") == role_name for role in roles):
             roles.append({"name": role_name,
@@ -761,6 +835,9 @@ def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscribe
     if any(c.get("clientId") == LICENSE_INGESTER_CLIENT for c in clients):
         raise StackError("base realm unexpectedly contains the licensed-source ingester client")
     clients.append(_license_ingester_client(license_ingester_secret))
+    if any(c.get("clientId") == PRODUCT_LICENSE_REGISTRAR_CLIENT for c in clients):
+        raise StackError("base realm unexpectedly contains the product verified-license registrar client")
+    clients.append(_product_license_registrar_client(product_license_registrar_secret))
     import_dir = state / "realm-import"
     import_dir.mkdir(mode=0o700)
     _write_private(import_dir / "ghatana-media-realm.json",
@@ -848,6 +925,15 @@ def _new_env(state: pathlib.Path, target: dict, shared_root: pathlib.Path, secre
         "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE": "/run/media/verified-source-license-catalog.json",
         "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": "pending-local-keycloak-service-account",
         "MEDIA_DEV_LICENSE_INPUT_SUBJECT": "pending-local-keycloak-service-account",
+        "MEDIA_RIGHTS_AUTHORITY": "postgresql",
+        "MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID": "postgresql-media-source-authorization",
+        "MEDIA_LICENSE_SOURCE_CATALOG_FILE": "/run/media/verified-source-license-catalog.json",
+        "MEDIA_LICENSE_EVIDENCE_ROOT": "/run/media/license-evidence",
+        "MEDIA_LICENSE_REGISTRAR_SUBJECT": "pending-local-keycloak-service-account",
+        "MEDIA_LICENSE_REGISTRAR_TOKEN_URL":
+            "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+        "MEDIA_LICENSE_REGISTRAR_CLIENT_ID": PRODUCT_LICENSE_REGISTRAR_CLIENT,
+        "MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE": "/run/secrets/media-product-license-registrar-client-secret",
         "MEDIA_RIGHTS_DEV_ENABLED": "true",
         "TRUSTSTORE_PASSWORD": _read_private(state / "secrets/truststore-password").decode().strip(),
         "MEDIA_WORKLOAD_DELEGATION_MAX_LIFETIME_SECONDS": str(MAX_LIFETIME_SECONDS),
@@ -935,6 +1021,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             "lifecycle_subscriber_client": secrets.token_hex(32),
             "license_registrar_client": secrets.token_hex(32),
             "license_ingester_client": secrets.token_hex(32),
+            "product_license_registrar_client": secrets.token_hex(32),
             "shared_jwt": secrets.token_hex(32),
             "platform_jwt": secrets.token_hex(32),
             "shared_admin": secrets.token_hex(32),
@@ -948,6 +1035,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             "media-lifecycle-subscriber-client-secret": generated["lifecycle_subscriber_client"],
             "media-license-source-registrar-client-secret": generated["license_registrar_client"],
             "media-licensed-source-ingester-client-secret": generated["license_ingester_client"],
+            "media-product-license-registrar-client-secret": generated["product_license_registrar_client"],
             "keycloak-admin-password": generated["keycloak_admin"],
             "media-runtime-db-password": generated["media_runtime"],
             "media-timeline-db-password": generated["media_timeline"],
@@ -957,7 +1045,8 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             _write_private(state / "secrets" / name, value, 0o400, exclusive=True)
         _generate_certificates(state)
         _generate_realm(state, generated["worker_client"], generated["lifecycle_subscriber_client"],
-                        generated["license_registrar_client"], generated["license_ingester_client"])
+                        generated["license_registrar_client"], generated["license_ingester_client"],
+                        generated["product_license_registrar_client"])
         env = _new_env(state, target, shared_root, generated)
         _save_env(state, env, exclusive=True)
     finally:
@@ -1311,6 +1400,26 @@ def _license_ingester_claims_valid(claims: dict, subject: str, now: int) -> bool
     )
 
 
+def _product_license_registrar_claims_valid(claims: dict, subject: str, now: int) -> bool:
+    audience = claims.get("aud")
+    exact_audience = audience == AUDIENCE or (isinstance(audience, list) and audience == [AUDIENCE])
+    roles = claims.get("realm_access", {}).get("roles", []) \
+        if isinstance(claims.get("realm_access"), dict) else []
+    return (
+        claims.get("iss") == ISSUER and claims.get("azp") == PRODUCT_LICENSE_REGISTRAR_CLIENT
+        and claims.get("sub") == subject and exact_audience
+        and claims.get("purpose") == PRODUCT_LICENSE_REGISTRAR_PURPOSE and claims.get("typ") == "Bearer"
+        and claims.get("tenant_id") == "media-local" and claims.get("tenantId") == "media-local"
+        and isinstance(roles, list) and all(isinstance(role, str) for role in roles)
+        and {role for role in roles if role.startswith("media:")} == {PRODUCT_LICENSE_REGISTRAR_ROLE}
+        and isinstance(claims.get("jti"), str) and bool(claims.get("jti"))
+        and isinstance(claims.get("iat"), int) and isinstance(claims.get("nbf"), int)
+        and isinstance(claims.get("exp"), int) and claims["nbf"] <= now < claims["exp"]
+        and claims["iat"] <= now + 30 and claims["iat"] >= now - 330
+        and claims["exp"] > claims["iat"] and claims["exp"] - claims["iat"] <= 300
+    )
+
+
 def _assert_license_registrar_token(state: pathlib.Path, subject: str) -> None:
     secret = _read_private(state / "secrets/media-license-source-registrar-client-secret",
                            max_bytes=4_096).decode().strip()
@@ -1331,6 +1440,28 @@ def _assert_license_registrar_token(state: pathlib.Path, subject: str) -> None:
     claims = _decode_jwt_claims(token)
     if not _license_registrar_claims_valid(claims, subject, int(time.time())):
         raise StackError("Keycloak verified-license registrar token projection does not match its pinned contract")
+
+
+def _assert_product_license_registrar_token(state: pathlib.Path, subject: str) -> None:
+    secret = _read_private(state / "secrets/media-product-license-registrar-client-secret",
+                           max_bytes=4_096).decode().strip()
+    fields = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": PRODUCT_LICENSE_REGISTRAR_CLIENT,
+        "client_secret": secret,
+    }).encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:18180/realms/{REALM}/protocol/openid-connect/token",
+        data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            token = json.loads(response.read()).get("access_token")
+    except (OSError, TimeoutError, ValueError, urllib.error.HTTPError) as exc:
+        raise StackError("local product verified-license registrar client_credentials token could not be issued") from exc
+    if not isinstance(token, str):
+        raise StackError("local product verified-license registrar access token is unavailable")
+    claims = _decode_jwt_claims(token)
+    if not _product_license_registrar_claims_valid(claims, subject, int(time.time())):
+        raise StackError("Keycloak product registrar token projection does not match the pinned contract")
 
 
 def _assert_license_ingester_token(state: pathlib.Path, subject: str) -> None:
@@ -1448,6 +1579,98 @@ def _ensure_license_registrar_identity(state: pathlib.Path, env: dict[str, str])
     _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
     env["MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT"] = subject
     env["MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE"] = "/run/media/verified-source-license-catalog.json"
+    _save_env(state, env)
+    return subject
+
+
+def _ensure_product_license_registrar_identity(state: pathlib.Path, env: dict[str, str]) -> str:
+    target = _load_json(state / "target.json")
+    if target.get("tenant") != "media-local":
+        raise StackError("a media-local target is required for product verified-license registrar provisioning")
+    admin_token = _keycloak_admin_token(env)
+    _, clients = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients?clientId={PRODUCT_LICENSE_REGISTRAR_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) > 1:
+        raise StackError("local product verified-license registrar client identity is ambiguous")
+    secret_path = state / "secrets/media-product-license-registrar-client-secret"
+    if not secret_path.exists():
+        if clients:
+            raise StackError("product verified-license registrar exists without its pinned private credential file")
+        _write_private(secret_path, secrets.token_hex(32), 0o400, exclusive=True)
+    secret = _read_private(secret_path, max_bytes=4_096).decode().strip()
+    if not secret or any(ord(char) < 0x20 for char in secret):
+        raise StackError("local product verified-license registrar credential file is invalid")
+
+    if not clients:
+        status, _ = _api_json("POST", f"/admin/realms/{REALM}/clients", admin_token,
+                              _product_license_registrar_client(secret))
+        if status not in (201, 204):
+            raise StackError("local product verified-license registrar client could not be created")
+        _, clients = _api_json(
+            "GET", f"/admin/realms/{REALM}/clients?clientId={PRODUCT_LICENSE_REGISTRAR_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) != 1 or not isinstance(clients[0].get("id"), str):
+        raise StackError("local product verified-license registrar client was not installed exactly once")
+    client_id = clients[0]["id"]
+    expected_client = _product_license_registrar_client(secret)
+    for key in ("clientId", "enabled", "protocol", "publicClient", "clientAuthenticatorType",
+                "defaultClientScopes", "standardFlowEnabled", "implicitFlowEnabled",
+                "directAccessGrantsEnabled", "serviceAccountsEnabled", "authorizationServicesEnabled"):
+        if not _keycloak_client_field_matches(clients[0], key, expected_client[key]):
+            raise StackError("local product verified-license registrar client differs from its pinned contract")
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", admin_token)
+    expected_mappers = {mapper["name"]: mapper for mapper in _product_license_registrar_mappers()}
+    if status != 200 or not isinstance(mappers, list) or len(mappers) != len(expected_mappers):
+        raise StackError("local product verified-license registrar protocol mappers do not match the pinned contract")
+    for mapper in mappers:
+        expected = expected_mappers.get(mapper.get("name"))
+        if expected is None or mapper.get("protocolMapper") != expected.get("protocolMapper") \
+                or mapper.get("config") != expected.get("config"):
+            raise StackError("local product verified-license registrar mapper differs from the pinned contract")
+
+    status, account = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/service-account-user", admin_token)
+    if status != 200 or not isinstance(account, dict) or not isinstance(account.get("id"), str):
+        raise StackError("local product verified-license registrar service-account identity is unavailable")
+    subject = account["id"]
+    pinned_subject = target.get("productLicenseRegistrarSubject")
+    if pinned_subject is not None and pinned_subject != subject:
+        raise StackError("local product registrar subject changed; target trust is not replaced")
+    attributes = account.get("attributes") or {}
+    if attributes.get("tenant_id") not in (None, ["media-local"]):
+        raise StackError("local product registrar tenant binding differs from the target")
+    if attributes.get("tenant_id") != ["media-local"]:
+        account["attributes"] = {**attributes, "tenant_id": ["media-local"]}
+        status, _ = _api_json("PUT", f"/admin/realms/{REALM}/users/{subject}", admin_token, account)
+        if status not in (200, 204):
+            raise StackError("local product registrar tenant binding could not be installed")
+    role = _ensure_local_realm_role(
+        admin_token, PRODUCT_LICENSE_REGISTRAR_ROLE,
+        "Catalog-scoped product upload PROCESSING authorization workload")
+    if not isinstance(role.get("id"), str):
+        raise StackError("local product registrar permission role is unavailable")
+    status, assigned_roles = _api_json(
+        "GET", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token)
+    if status != 200 or not isinstance(assigned_roles, list):
+        raise StackError("local product registrar role readback is unavailable")
+    if not any(isinstance(item, dict) and item.get("id") == role["id"] for item in assigned_roles):
+        status, _ = _api_json(
+            "POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token, [role])
+        if status not in (200, 204):
+            raise StackError("local product registrar permission could not be installed")
+    _assert_product_license_registrar_token(state, subject)
+    target["productLicenseRegistrarSubject"] = subject
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    env.update({
+        "MEDIA_LICENSE_REGISTRAR_SUBJECT": subject,
+        "MEDIA_LICENSE_SOURCE_CATALOG_FILE": "/run/media/verified-source-license-catalog.json",
+        "MEDIA_LICENSE_EVIDENCE_ROOT": "/run/media/license-evidence",
+        "MEDIA_LICENSE_REGISTRAR_TOKEN_URL":
+            f"https://shared-https:9443/realms/{REALM}/protocol/openid-connect/token",
+        "MEDIA_LICENSE_REGISTRAR_CLIENT_ID": PRODUCT_LICENSE_REGISTRAR_CLIENT,
+        "MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE":
+            "/run/secrets/media-product-license-registrar-client-secret",
+    })
     _save_env(state, env)
     return subject
 
@@ -2439,6 +2662,7 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _compose(state, shared_root, ["build", "auth-gateway"], timeout=1800)
     _install_tls_target(state, shared_root, env)
     _ensure_license_registrar_identity(state, env)
+    _ensure_product_license_registrar_identity(state, env)
     ingester_subject = _ensure_license_ingester_identity(state, env)
     if "MEDIA_RIGHTS_DEV_ENABLED" not in env:
         env["MEDIA_RIGHTS_DEV_ENABLED"] = "true"
@@ -2699,6 +2923,10 @@ def _selector_module(selector: str) -> str:
         selector, "modules:production:dubbing" if selector == "dubbing-stale-alignment" else "integration-tests")
 
 
+def _selector_gradle_task(selector: str) -> str:
+    return "integrationSoakTest" if selector in SOAK_TEST_SELECTORS else "test"
+
+
 def _selector_gradle_command(selector: str, *, offline: bool = True) -> list[str]:
     if selector not in TEST_SELECTORS:
         raise StackError("test selector is not in the local runner allowlist")
@@ -2715,7 +2943,8 @@ def _selector_gradle_command(selector: str, *, offline: bool = True) -> list[str
     offline_args = ["--offline"] if offline else []
     return [
         "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
-        *profile, f":services:media:{_selector_module(selector)}:test", "--tests", test_filter, *offline_args,
+        *profile, f":services:media:{_selector_module(selector)}:{_selector_gradle_task(selector)}",
+        "--tests", test_filter, *offline_args,
     ]
 
 
@@ -2724,7 +2953,7 @@ def _selector_report_path(selector: str) -> pathlib.Path:
         raise StackError("test selector is not in the local runner allowlist")
     # Gradle writes one XML report per test class, even when --tests selects one method.
     module = MEDIA_ROOT.joinpath(*_selector_module(selector).split(":"))
-    return module / "build/test-results/test" / f"TEST-{TEST_SELECTORS[selector]}.xml"
+    return module / "build/test-results" / _selector_gradle_task(selector) / f"TEST-{TEST_SELECTORS[selector]}.xml"
 
 
 def _report_signature(path: pathlib.Path) -> tuple[int, int, int, int] | None:
@@ -2905,6 +3134,7 @@ def _licensed_source_test_environment(state: pathlib.Path, env: dict[str, str]) 
         "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL": token_url,
         "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE":
             str(MEDIA_ROOT / "config/development/verified-source-license-catalog.json"),
+        "MEDIA_DEV_LICENSE_EVIDENCE_ROOT": str(MEDIA_ROOT.resolve()),
         "MEDIA_RIGHTS_DEV_ENABLED": "true",
         "MEDIA_DEV_IDENTITY_ENABLED": "false",
         "MEDIA_OIDC_REQUIRED": "true",
@@ -3007,7 +3237,8 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         reused = re.search(
-            rf":services:media:{_selector_module(selector)}:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+            rf":services:media:{_selector_module(selector)}:{_selector_gradle_task(selector)} "
+            r"(?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
         signature, counts = _capture_junit_result(report, selector)
         _validate_junit_freshness(previous_report, signature, started_ns, reused=reused)
     tests, skipped, failures, errors = counts

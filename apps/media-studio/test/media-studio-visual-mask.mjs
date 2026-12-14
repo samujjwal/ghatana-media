@@ -13,28 +13,41 @@ export function prepareRecentJobsTimestampMask(statusElement) {
     throw new Error("The recent-jobs observation timestamp must be followed by its trailing period text node.");
   }
 
-  const originalHeight = timestamp.getBoundingClientRect().height;
-  if (!Number.isFinite(originalHeight) || originalHeight <= 0) {
-    throw new Error("The recent-jobs observation timestamp must have a measurable inline height.");
+  const rect = timestamp.getBoundingClientRect();
+  if (![rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(Number.isFinite)
+      || rect.width <= 0 || rect.height <= 0) {
+    throw new Error("The recent-jobs timestamp box must have measurable positive geometry.");
   }
-  const lineHeight = Number.parseFloat(getComputedStyle(timestamp).lineHeight);
-  const verticalAlignment = Number.isFinite(lineHeight)
-    ? -Math.max(0, Math.floor((lineHeight - originalHeight) / 2)) : 0;
-  const originalAttributes = {
-    style: timestamp.getAttribute("style"),
-    mask: timestamp.getAttribute("data-media-studio-visual-mask"),
-  };
-  timestamp.setAttribute("data-media-studio-visual-mask", "recent-jobs-timestamp");
-  // Preserve the pinned baseline's fractional field width so the unmasked period keeps its subpixel position.
-  timestamp.style.cssText = `display:inline-block;width:${221.515625}px;`
-    + `height:${originalHeight}px;line-height:${originalHeight}px;`
-    + `overflow:hidden;white-space:nowrap;vertical-align:${verticalAlignment}px;`;
-  return originalAttributes;
+
+  const document = statusElement.ownerDocument;
+  const punctuationRange = document.createRange();
+  punctuationRange.selectNode(trailingPunctuation);
+  const punctuationRect = punctuationRange.getBoundingClientRect();
+  if (![punctuationRect.left, punctuationRect.right, punctuationRect.top, punctuationRect.bottom,
+    punctuationRect.width, punctuationRect.height].every(Number.isFinite)
+      || punctuationRect.width <= 0 || punctuationRect.height <= 0) {
+    throw new Error("The recent-jobs trailing period must have measurable positive geometry.");
+  }
+
+  const left = Math.min(rect.left, punctuationRect.left);
+  const right = Math.max(rect.right, punctuationRect.right);
+  const top = Math.min(rect.top, punctuationRect.top);
+  const bottom = Math.max(rect.bottom, punctuationRect.bottom);
+  const mask = document.createElement("span");
+  mask.setAttribute("data-media-studio-visual-mask", "recent-jobs-timestamp");
+  mask.setAttribute("aria-hidden", "true");
+  mask.style.cssText = `position:fixed;left:${Math.floor(left)}px;top:${Math.floor(top)}px;`
+    + `width:${Math.max(1, Math.ceil(right) - Math.floor(left))}px;`
+    + `height:${Math.max(1, Math.round(bottom - top))}px;`
+    + "display:block;box-sizing:border-box;margin:0;padding:0;border:0;opacity:0;pointer-events:none;";
+  document.body.append(mask);
+
+  return 1;
 }
 
-export function restoreRecentJobsTimestampMask(timestamp, originalAttributes) {
-  if (originalAttributes.style === null) timestamp.removeAttribute("style");
-  else timestamp.setAttribute("style", originalAttributes.style);
-  if (originalAttributes.mask === null) timestamp.removeAttribute("data-media-studio-visual-mask");
-  else timestamp.setAttribute("data-media-studio-visual-mask", originalAttributes.mask);
+export function restoreRecentJobsTimestampMask(statusElement) {
+  for (const mask of statusElement.ownerDocument.querySelectorAll(
+    '[data-media-studio-visual-mask="recent-jobs-timestamp"]')) {
+    mask.remove();
+  }
 }

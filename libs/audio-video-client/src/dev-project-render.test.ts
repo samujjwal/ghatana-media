@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MediaDevOnlyProjectRenderClient } from "./dev-project-render.js";
+import { MediaDevOnlyProjectRenderClient, MediaDevOnlyRenderResponseError } from "./dev-project-render.js";
 
 const bytes = new Uint8Array([0x47, 0x49, 0x46, 0x38]);
 const digest = createHash("sha256").update(bytes).digest("hex");
@@ -93,6 +93,65 @@ describe("MediaDevOnlyProjectRenderClient", () => {
     expect(first.artifact.artifactVersionId).not.toBe(second.artifact.artifactVersionId);
     expect(first.lineage.sources[0]?.sha256).toBe(second.lineage.sources[0]?.sha256);
     expect(first.lineage.sources[0]?.artifactVersionId).not.toBe(second.lineage.sources[0]?.artifactVersionId);
+  });
+
+  it("retains verified MP4 encoding metadata for exact Studio preview", async () => {
+    const encoding = {
+      manifestSha256: "b".repeat(64),
+      videoCodec: "h264",
+      audioCodec: "aac",
+      videoFrameCount: 20,
+      videoPtsExact: true,
+      expectedDurationSeconds: 2,
+      streamCount: 2,
+      ffmpegVersion: "ffmpeg 8.1.2",
+      ffprobeVersion: "ffprobe 8.1.2",
+    };
+    const body = {
+      ...renderResponse,
+      artifact: { ...renderResponse.artifact, contentType: "video/mp4" },
+      lineage: { ...renderResponse.lineage, format: "mp4", encoding },
+    };
+    const client = new MediaDevOnlyProjectRenderClient(config(async () =>
+      new Response(JSON.stringify(body), { status: 201, headers: { "Content-Type": "application/json" } })));
+    const rendered = await client.renderProject("project-1", {
+      requestId: "request-1", revisionId: "revision-7", timelineId: "timeline-main",
+      width: 32, height: 24, framesPerSecond: 10, format: "mp4",
+    });
+    expect(rendered.lineage.encoding).toEqual(encoding);
+
+    const missingEncoding = { ...body, lineage: { ...body.lineage, encoding: undefined } };
+    await expect(new MediaDevOnlyProjectRenderClient(config(async () =>
+      new Response(JSON.stringify(missingEncoding), { status: 200, headers: { "Content-Type": "application/json" } })))
+      .getRender("project-1", "render-1")).rejects.toThrow(/render encoding/u);
+
+    const invalidEncodings = [
+      { ...encoding, manifestSha256: "not-a-digest" },
+      { ...encoding, videoFrameCount: 19 },
+      { ...encoding, videoPtsExact: false },
+    ];
+    for (const invalidEncoding of invalidEncodings) {
+      const malformed = { ...body, lineage: { ...body.lineage, encoding: invalidEncoding } };
+      await expect(new MediaDevOnlyProjectRenderClient(config(async () =>
+        new Response(JSON.stringify(malformed), { status: 200, headers: { "Content-Type": "application/json" } })))
+        .getRender("project-1", "render-1")).rejects.toThrow(/render encoding is invalid/u);
+    }
+  });
+
+  it("retains the successful HTTP status when a render POST body fails schema validation", async () => {
+    const malformed = {
+      ...renderResponse,
+      lineage: { ...renderResponse.lineage, projectId: "different-project" },
+    };
+    const client = new MediaDevOnlyProjectRenderClient(config(async () =>
+      new Response(JSON.stringify(malformed), { status: 201, headers: { "Content-Type": "application/json" } })));
+
+    const failure = await client.renderProject("project-1", {
+      requestId: "request-1", revisionId: "revision-7", timelineId: "timeline-main",
+      width: 32, height: 24, framesPerSecond: 10, format: "gif",
+    }).then(() => { throw new Error("malformed render response was accepted"); }, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(MediaDevOnlyRenderResponseError);
+    expect(failure).toMatchObject({ statusCode: 201, name: "MediaDevOnlyRenderResponseError" });
   });
 
   it.each(digestVersionAliases)("rejects %s as an output or source version even when its content SHA differs",

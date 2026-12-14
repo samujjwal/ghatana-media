@@ -350,6 +350,8 @@ final class MediaDevRightsRoutes {
         out.put("preparedArtifactSha256", provenance.preparedArtifactSha256());
         out.put("verificationEvidenceRef", provenance.verificationEvidenceRef());
         out.put("verificationEvidenceSha256", provenance.verificationEvidenceSha256());
+        out.put("preparationManifestRef", provenance.preparationManifestRef());
+        out.put("preparationManifestSha256", provenance.preparationManifestSha256());
         out.put("requiredAttribution", provenance.requiredAttribution());
         out.put("allowedProcessingPurposes", provenance.allowedProcessingPurposes().stream().sorted().toList());
         return out;

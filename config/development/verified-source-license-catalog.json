@@ -20,7 +20,9 @@
         "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
-      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4"
+      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "409685a855511053868822d8f8637f9771fd0338397b8ace69aa6d470f1cb71c"
     },
     {
       "allowedProcessingPurposes": [
@@ -42,7 +44,9 @@
         "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
-      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4"
+      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "409685a855511053868822d8f8637f9771fd0338397b8ace69aa6d470f1cb71c"
     },
     {
       "allowedProcessingPurposes": [
@@ -65,7 +69,9 @@
         "e07045693e4a2b3d165c424e3dab4c781d9ff8880a386880ac89a51315d7f831"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-impact-sounds-LICENSE.txt",
-      "verificationEvidenceSha256": "b49aa9c56b04528b95913de13e506a0f7c5e807b9925db9bfef86af1f91120db"
+      "verificationEvidenceSha256": "b49aa9c56b04528b95913de13e506a0f7c5e807b9925db9bfef86af1f91120db",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "50fe5c66484133e0dde36e71178e0ffc5f0d56340c7f7bdff539e1d5035d3c41"
     },
     {
       "allowedProcessingPurposes": [
@@ -88,7 +94,9 @@
         "e0215fcfd8b9d7877f74d5c46b239a13d7db0d25998da97b80404931ef9eef5d"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
-      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "50fe5c66484133e0dde36e71178e0ffc5f0d56340c7f7bdff539e1d5035d3c41"
     },
     {
       "allowedProcessingPurposes": [
@@ -111,7 +119,9 @@
         "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
-      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "50fe5c66484133e0dde36e71178e0ffc5f0d56340c7f7bdff539e1d5035d3c41"
     },
     {
       "allowedProcessingPurposes": [
@@ -134,7 +144,9 @@
         "8f702781627c95cf9f91724dab3bcdb46bb87cc0ccf2a350748798dba6bc82aa"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
-      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+      "preparationManifestSha256": "50fe5c66484133e0dde36e71178e0ffc5f0d56340c7f7bdff539e1d5035d3c41"
     },
     {
       "allowedProcessingPurposes": [
@@ -148,7 +160,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "fe7f01f1673d5489ebb32120f66685fff21c0725879fd4e26a8a2df2379ee4bd",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny, \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
+      "requiredAttribution": "Big Buck Bunny, © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -204,7 +216,9 @@
         "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+      "preparationManifestSha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
     },
     {
       "allowedProcessingPurposes": [
@@ -218,7 +232,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "c2ed43aa25f2c40a2f2715e43a01885bf0e407c4e96d47753a7329c03696111a",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny, \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
+      "requiredAttribution": "Big Buck Bunny, © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -274,7 +288,9 @@
         "f79b2a7854fdfbdc1ac47682e0a78876c44e25f322e1ded94c4d10d83614a2c0"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/calibration-big-buck-bunny-360p-04801-04848/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "71e832b1a1f3cb2c997b752352d956b42b6c97c3e5769cf3039be46c595c81de"
+      "verificationEvidenceSha256": "71e832b1a1f3cb2c997b752352d956b42b6c97c3e5769cf3039be46c595c81de",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+      "preparationManifestSha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
     },
     {
       "allowedProcessingPurposes": [
@@ -297,7 +313,9 @@
         "e3cf15383007de5c5f5dd68027ea87ee4c8c0a7e382a2252ead55c1f21608c60"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
-      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4"
+      "verificationEvidenceSha256": "373b1c880ee6c7a83c1ccf209f251cf45fc9ea9b1f0330844fa7be64a401adc4",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+      "preparationManifestSha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
     },
     {
       "allowedProcessingPurposes": [
@@ -320,7 +338,9 @@
         "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d"
       ],
       "verificationEvidenceRef": "repo:examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
-      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815"
+      "verificationEvidenceSha256": "654d24e000d1c3b2a1d2264151f49e273e8a26d24e26e9bffc2aeb48cea93815",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+      "preparationManifestSha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
     },
     {
       "allowedProcessingPurposes": [
@@ -334,7 +354,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "d42ad6750720282750928bf8abcbcc32e8270b1cdbfb9531f8354a80ee793baf",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny, \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
+      "requiredAttribution": "Big Buck Bunny, © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Licensed under Creative Commons Attribution 3.0 Unported. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Changes: selected source-frame excerpts were retimed to 12 fps, resampled to constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive WebVTT cues were authored for these excerpts.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -438,7 +458,9 @@
         "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "9d14adf121f37eb3c48d2a8b84a44c2ffbd0e5cdfbe960df3cf3ec46cc7c9bf8"
+      "verificationEvidenceSha256": "9d14adf121f37eb3c48d2a8b84a44c2ffbd0e5cdfbe960df3cf3ec46cc7c9bf8",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+      "preparationManifestSha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
     },
     {
       "allowedProcessingPurposes": [
@@ -453,7 +475,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "36105a975fb0fc2f0bd932e0ab2e33a6a39ccab6febfd6b5782676e7b15f61e3",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny excerpt; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
+      "requiredAttribution": "Big Buck Bunny excerpt; © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -509,7 +531,9 @@
         "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+      "preparationManifestSha256": "f9df1e5527a98ce69836c4f7f5ffff57b207301f3709a0e6f742dc56d64fad05"
     },
     {
       "allowedProcessingPurposes": [
@@ -524,7 +548,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny excerpt; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
+      "requiredAttribution": "Big Buck Bunny excerpt; © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frames: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: selected frames 02401-02448 assembled without audio into a 2-second reference; the reference was encoded losslessly as FFV1 in Matroska; the degraded source was encoded as H.264/AVC at CRF 32.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -580,7 +604,9 @@
         "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+      "preparationManifestSha256": "f9df1e5527a98ce69836c4f7f5ffff57b207301f3709a0e6f742dc56d64fad05"
     },
     {
       "allowedProcessingPurposes": [
@@ -594,7 +620,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "10c0735eca71b3ee820fdd2d3f48658a0dde6e5e8d31626ab2f5dce56e08e1d7",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny excerpt, \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org.\nSource frames 02401\u201302448 were published by Xiph.org at https://media.xiph.org/BBB/BBB-360-png/.\nLicensed under Creative Commons Attribution 3.0 Unported: https://creativecommons.org/licenses/by/3.0/legalcode\nChanges made: frames 02401\u201302448 were assembled without audio into a 2-second lossless FFV1 reference. The degraded derivative is H.264/AVC 640\u00d7360 at 24 fps, CRF 30, after deterministic temporal noise (noise=alls=18:allf=t+u:all_seed=424242), blur (boxblur=2:1), and color changes (eq=brightness=0.06:contrast=0.84:saturation=0.62).",
+      "requiredAttribution": "Big Buck Bunny excerpt, © copyright 2008, Blender Foundation / www.bigbuckbunny.org.\nSource frames 02401–02448 were published by Xiph.org at https://media.xiph.org/BBB/BBB-360-png/.\nLicensed under Creative Commons Attribution 3.0 Unported: https://creativecommons.org/licenses/by/3.0/legalcode\nChanges made: frames 02401–02448 were assembled without audio into a 2-second lossless FFV1 reference. The degraded derivative is H.264/AVC 640×360 at 24 fps, CRF 30, after deterministic temporal noise (noise=alls=18:allf=t+u:all_seed=424242), blur (boxblur=2:1), and color changes (eq=brightness=0.06:contrast=0.84:saturation=0.62).",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -650,7 +676,9 @@
         "f9fd17dd8cf4e2387fb1b84e6ce33cdf75337838eb7f2ff20c911c036864c510"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "a6cdb2a777df6ad1e7f7eb9ebdec214adc8482979522ba4a2f347d0fa77e6f9d"
+      "verificationEvidenceSha256": "a6cdb2a777df6ad1e7f7eb9ebdec214adc8482979522ba4a2f347d0fa77e6f9d",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/provenance.json",
+      "preparationManifestSha256": "c4b2ed084a5035e7962f6ac83571dc016934ebb23f2a816fd396a3787cba2086"
     },
     {
       "allowedProcessingPurposes": [
@@ -664,7 +692,7 @@
       "licenseVersion": "3.0 Unported",
       "preparedArtifactSha256": "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760",
       "publisher": "Xiph.org",
-      "requiredAttribution": "Big Buck Bunny frame 02401; \u00a9 copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frame from Xiph.org: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: source PNG was resized and composited into deterministic authored-template scenes; the template/version and seed are recorded in the scene-run provenance.",
+      "requiredAttribution": "Big Buck Bunny frame 02401; © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frame from Xiph.org: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: source PNG was resized and composited into deterministic authored-template scenes; the template/version and seed are recorded in the scene-run provenance.",
       "scope": "PROCESSING",
       "sourceOwner": "Blender Foundation",
       "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
@@ -673,8 +701,35 @@
         "54a41726fe34a405d95502505d0fa225f1024bb2671a7996bfc0d197c355a760"
       ],
       "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
-      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4"
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+      "preparationManifestSha256": "f9df1e5527a98ce69836c4f7f5ffff57b207301f3709a0e6f742dc56d64fad05"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.project.source-asset.attach",
+        "media.project.render"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-big-buck-bunny-storyboard-frame-02402",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0",
+      "publisher": "Xiph.org",
+      "requiredAttribution": "Big Buck Bunny frame 02402; © copyright 2008, Blender Foundation / www.bigbuckbunny.org. Source frame from Xiph.org: https://media.xiph.org/BBB/BBB-360-png/. Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/legalcode. Changes made: the source PNG is used unchanged as the storyboard input; the renderer resizes and composites it according to the persisted scene plan, with the exact plan version, source version, operation, and transformation recorded in output provenance.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://media.xiph.org/BBB/BBB-360-png/",
+      "upstreamAssetSha256": "c393089c7a9495ffe608d2ecac523c202107b21e86ee283224ff44681fac9823",
+      "upstreamFileSha256s": [
+        "d4c93c588a1328fbfd15ebb2fa1e4e132a5893e018b1f56e423f1ebf22c6a4f0"
+      ],
+      "verificationEvidenceRef": "https://peach.blender.org/about/;repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+      "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+      "preparationManifestSha256": "f9df1e5527a98ce69836c4f7f5ffff57b207301f3709a0e6f742dc56d64fad05"
     }
   ],
-  "schemaVersion": 1
+  "schemaVersion": 2
 }

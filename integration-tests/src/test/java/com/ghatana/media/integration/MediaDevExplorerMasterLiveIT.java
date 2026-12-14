@@ -287,7 +287,7 @@ class MediaDevExplorerMasterLiveIT {
         return repoRoot;
     }
 
-    private static Path findViteBinary(Path repoRoot) throws Exception {
+    static Path findViteBinary(Path repoRoot) throws Exception {
         Path local = repoRoot.resolve("apps/media-experience-explorer/node_modules/vite/bin/vite.js");
         if (Files.isRegularFile(local)) return local;
         Path pnpm = findPnpmPackageBinary(repoRoot, "vite@", "vite/bin/vite.js");
@@ -297,7 +297,7 @@ class MediaDevExplorerMasterLiveIT {
         return global;
     }
 
-    private static Path findPlaywrightModule(Path repoRoot) throws Exception {
+    static Path findPlaywrightModule(Path repoRoot) throws Exception {
         for (String candidate : List.of("node_modules/playwright/index.mjs",
                 "apps/media-experience-explorer/node_modules/playwright/index.mjs")) {
             Path path = repoRoot.resolve(candidate);
@@ -320,7 +320,7 @@ class MediaDevExplorerMasterLiveIT {
         }
     }
 
-    private static String packageVersion(Path executable) throws Exception {
+    static String packageVersion(Path executable) throws Exception {
         Path packageJson = executable.toRealPath().getParent().getParent().resolve("package.json");
         return JSON.readTree(Files.readString(packageJson)).path("version").asString();
     }

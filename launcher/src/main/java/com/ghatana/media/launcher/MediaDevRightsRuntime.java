@@ -11,18 +11,11 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
-import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseRegistration;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.DerivedLicenseRegistration;
-import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
-import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
-import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition;
-import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
-import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
-import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
 import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
@@ -152,6 +145,12 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         String registrarSubject = environment.getOrDefault(MediaDevVerifiedLicenseCatalog.REGISTRAR_SUBJECT_ENV, "");
         String licenseInputSubject = environment.getOrDefault(LICENSE_INPUT_SUBJECT_ENV, "");
         if (catalog.ready()) {
+            String evidenceRoot = environment.get(MediaDevVerifiedLicenseCatalog.EVIDENCE_ROOT_ENV);
+            if (evidenceRoot == null || evidenceRoot.isBlank() || !evidenceRoot.equals(evidenceRoot.strip())) {
+                throw new IllegalArgumentException(
+                        MediaDevVerifiedLicenseCatalog.EVIDENCE_ROOT_ENV + " is required for the configured license catalog");
+            }
+            catalog.verifyEvidence(java.nio.file.Path.of(evidenceRoot));
             if (!"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_OIDC_REQUIRED", "false"))) {
                 throw new IllegalArgumentException("a verified-license catalog requires MEDIA_OIDC_REQUIRED=true");
             }
@@ -291,98 +290,18 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         if (!entry.tenantId().isEmpty() && !entry.tenantId().equals(registrar.tenantId())) {
             throw new LicenseRegistrationException(LicenseRegistrationCode.CATALOG_SCOPE_DENIED);
         }
-        Instant now = clock.instant();
-        if (!entry.expiresAt().isAfter(now)) throw new LicenseRegistrationException(LicenseRegistrationCode.LICENSE_EXPIRED);
-        MediaRuntime.VerifiedLicenseArtifactBinding binding = runtime.verifiedLicenseArtifact(
-                registrar.tenantId(), request.artifactId(), request.artifactVersionId())
-                .orElseThrow(() -> new LicenseRegistrationException(
-                        LicenseRegistrationCode.ARTIFACT_VERSION_NOT_FOUND));
-        var artifact = binding.artifact();
-        if (!entry.workspaceId().isEmpty() && !binding.workspaceId().equals(entry.workspaceId())) {
-            throw new LicenseRegistrationException(LicenseRegistrationCode.ARTIFACT_WORKSPACE_MISMATCH);
-        }
-        if (!artifact.sha256().equals(entry.preparedArtifactSha256())) {
-            throw new LicenseRegistrationException(LicenseRegistrationCode.ARTIFACT_DIGEST_MISMATCH);
-        }
-        Instant expiresAt = entry.expiresAt().isBefore(artifact.expiresAt())
-                ? entry.expiresAt() : artifact.expiresAt();
-        VerifiedLicenseRegistration registration = new VerifiedLicenseRegistration(
-                artifact.artifactId(), artifact.versionId(), artifact.sha256(), expiresAt,
-                entry.provenance(artifact.principalId(), binding.workspaceId()));
-        var result = authority.registerVerifiedLicense(registrar.toAuthenticatedPrincipal(), registration);
-        provisionLicensedProjectSourceUse(registrar, entry, artifact, binding.workspaceId(),
-                result.record(), registration.provenance());
-        return new LicenseRegistrationResult(result.record(), result.replayed());
-    }
-
-    private static void provisionLicensedProjectSourceUse(
-            VerifiedIdentity registrar, MediaDevVerifiedLicenseCatalog.Entry entry, MediaArtifact artifact,
-            String workspaceId, AttestationRecord attestation,
-            VerifiedLicenseProvenance provenance) {
-        Instant licenseExpiresAt = attestation.attestation().expiresAt();
-        // The source-rights record persists expires_at as epoch milliseconds. Floor to that exact
-        // storage precision so it cannot outlive the current microsecond-canonical license record.
-        Instant sourceExpiresAt = Instant.ofEpochMilli(licenseExpiresAt.toEpochMilli());
-        if (!sourceExpiresAt.isAfter(Instant.now())) {
-            throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
-        }
-        String attestationId = attestation.attestation().attestationId();
-        Set<OperationPurposePair> pairs = licensedProjectSourceUsePairs(entry.allowedProcessingPurposes());
-        if (pairs.isEmpty()) return;
-        Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        Set<String> purposes = pairs.stream().map(OperationPurposePair::purpose)
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        String provenanceRef = "verified-license:" + attestationId;
-        RegisterRequest request = new RegisterRequest(artifact.tenantId(), artifact.principalId(),
-                artifact.artifactId(), artifact.versionId(), artifact.sha256(), provenance.sourceOwner(),
-                SourceKind.LICENSED_NONHUMAN, HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
-                operations, purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
-                "source-clock:not-applicable:license:" + attestationId, provenanceRef, sourceExpiresAt,
-                "license-source-use:" + attestationId, workspaceId, attestationId);
-        List<MediaSourceRightsAdministration> authorities = ServiceLoader.load(MediaSourceRightsAdministration.class)
-                .stream().map(ServiceLoader.Provider::get)
-                .filter(authority -> "postgresql-media-source-rights".equals(authority.administrationId()))
-                .toList();
-        if (authorities.size() != 1 || !authorities.getFirst().ready()) {
-            authorities.forEach(MediaSourceRightsAdministration::close);
-            throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
-        }
-        try (MediaSourceRightsAdministration sourceRights = authorities.getFirst()) {
-            var record = sourceRights.registerLicensed(request, attestationId, provenance,
-                    registrar.toAuthenticatedPrincipal());
-            if (!record.tenantId().equals(artifact.tenantId())
-                    || !record.artifactId().equals(artifact.artifactId())
-                    || !record.sourceVersion().equals(artifact.versionId())
-                    || !record.sourceSha256().equals(artifact.sha256())
-                    || !record.principalId().equals(artifact.principalId())
-                    || !record.sourceOwnerId().equals(provenance.sourceOwner())
-                    || !record.sourceWorkspaceId().equals(workspaceId)
-                    || !record.licenseAttestationId().equals(attestationId)
-                    || !record.allowedOperationPurposePairs().equals(pairs)
-                    || !record.provenanceRef().equals(provenanceRef)
-                    || !record.expiresAt().equals(sourceExpiresAt)) {
-                throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
-            }
+        try {
+            MediaVerifiedLicenseIngestion.Result result = MediaVerifiedLicenseIngestion.registerExact(
+                    runtime, authority, clock, licenseCatalog, registrarSubject, registrar, entry,
+                    registrar.tenantId(), request.artifactId(), request.artifactVersionId());
+            return new LicenseRegistrationResult(result.record(), result.replayed());
+        } catch (MediaVerifiedLicenseIngestion.RegistrationException failure) {
+            throw new LicenseRegistrationException(LicenseRegistrationCode.valueOf(failure.code().name()));
         }
     }
 
     static Set<OperationPurposePair> licensedProjectSourceUsePairs(Set<String> allowedProcessingPurposes) {
-        Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes");
-        Set<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
-        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
-                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
-        }
-        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
-        }
-        if (allowedProcessingPurposes.contains(J18_CANONICAL_RENDER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    J18_CANONICAL_RENDER_PURPOSE));
-        }
-        return Set.copyOf(pairs);
+        return MediaVerifiedLicenseIngestion.licensedProjectSourceUsePairs(allowedProcessingPurposes);
     }
 
     AttestationRecord revokeLicense(VerifiedIdentity registrar, String attestationId, String reason) {

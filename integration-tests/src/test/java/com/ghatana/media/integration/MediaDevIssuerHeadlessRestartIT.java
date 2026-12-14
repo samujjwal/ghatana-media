@@ -2100,6 +2100,52 @@ class MediaDevIssuerHeadlessRestartIT {
                     tenant, lostAckJobId)).isEqualTo(1L);
             assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), priorMuxInvocationCount + 1, 3);
 
+            // TEST-only current-rights denial for the exact synthetic ov-1 source. This fixture exercises the
+            // canonical no-effect path only; it is not the owner-authored overlay required by PXD-299.
+            String revokedJ18OverlayRequestId = "render-j18-overlay-rights-revoked-" + run;
+            J18ClientPreparation revokedJ18OverlayRequest = prepareJ18ClientRequest(port, tenant, principal,
+                    token, run, work, j18Project.projectId(), j18RevisionId, j18Sources.size(),
+                    revokedJ18OverlayRequestId, Map.of());
+            RecorderSource revokedJ18Overlay = j18Sources.get("overlay");
+            String j18HeadBeforeOverlayDenial = projectRevision(port, tenant, token, j18Project.projectId());
+            assertThat(j18HeadBeforeOverlayDenial).isEqualTo(j18RevisionId);
+            long j18JobsBeforeOverlayDenial = countRows(
+                    "SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant);
+            long j18AttemptsBeforeOverlayDenial = countRows(
+                    "SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=?", tenant);
+            long j18OutputsBeforeOverlayDenial = countRows(
+                    "SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=?", tenant);
+            long j18ArtifactsBeforeOverlayDenial = countRows(
+                    "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", tenant);
+            try (AutoCloseable installed = TestAwsStateInstall.install(environment);
+                 PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+                assertThat(rights.revoke(tenant, revokedJ18Overlay.artifactId(), revokedJ18Overlay.versionId(),
+                        new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                                tenant, principal, Instant.now()),
+                        "TEST: synthetic J18 ov-1 overlay rights revoked before canonical render effect"))
+                        .isPresent();
+            }
+            int j18MuxCountBeforeOverlayDenial = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            JsonNode revokedJ18OverlaySubmit = submitJ18ClientRequest(port, tenant, principal, token, run, work,
+                    j18Project.projectId(), j18RevisionId, revokedJ18OverlayRequestId,
+                    revokedJ18OverlayRequest.preparation());
+            assertThat(revokedJ18OverlaySubmit.path("outcome").asString()).isEqualTo("NOT_ADMITTED");
+            assertThat(revokedJ18OverlaySubmit.path("reason").asString()).contains("SOURCE_RIGHTS_NOT_ADMITTED");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, revokedJ18OverlayRequestId)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant))
+                    .isEqualTo(j18JobsBeforeOverlayDenial);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=?", tenant))
+                    .isEqualTo(j18AttemptsBeforeOverlayDenial);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=?", tenant))
+                    .isEqualTo(j18OutputsBeforeOverlayDenial);
+            assertThat(countRows("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", tenant))
+                    .isEqualTo(j18ArtifactsBeforeOverlayDenial);
+            assertThat(projectRevision(port, tenant, token, j18Project.projectId()))
+                    .isEqualTo(j18HeadBeforeOverlayDenial);
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(j18MuxCountBeforeOverlayDenial);
+
             // TEST-only current-rights denial: revoke one exact J18 source version before a new effect is admitted.
             String revokedJ18RequestId = "render-j18-rights-revoked-" + run;
             J18ClientPreparation revokedJ18Request = prepareJ18ClientRequest(port, tenant, principal,
@@ -4492,6 +4538,15 @@ class MediaDevIssuerHeadlessRestartIT {
             objects.contents().forEach(object -> s3.deleteObject(builder -> builder.bucket(bucket).key(object.key())));
             s3.deleteBucket(builder -> builder.bucket(bucket));
         } catch (Exception ignored) { }
+    }
+
+    private static long countRows(String sql, String tenant) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                        POSTGRES.getPassword());
+                var statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            try (var result = statement.executeQuery()) { result.next(); return result.getLong(1); }
+        }
     }
 
     private static long countRows(String sql, String tenant, String artifactId) throws Exception {

@@ -6,6 +6,12 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Objects;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import com.sun.net.httpserver.HttpHandler;
 
 /**
  * Standalone Media Runtime service launcher.
@@ -22,6 +28,9 @@ public final class MediaLauncher {
 
     public static void main(String[] args) {
         Map<String, String> environment = System.getenv();
+        boolean qualityWorkerMode = MediaDevQualityWorkerGate.enabled(environment);
+        MediaDevQualityWorkerGate.Bootstrap qualityWorkerBootstrap = qualityWorkerMode
+                ? MediaDevQualityWorkerGate.readBootstrap(System.in) : null;
         MediaRuntimeConfig config = MediaRuntimeConfig.fromEnvironment(environment);
         if (!config.runtimeEnabled()) {
             log.info("Media Runtime is disabled; no stores, providers, consent administration, privacy maintenance, or transport will start");
@@ -40,6 +49,7 @@ public final class MediaLauncher {
         MediaDevRequestLedger devLedger = null;
         MediaDevSpeechRuntime devSpeech = null;
         MediaDevQualityOptimizationRuntime devQuality = null;
+        MediaDevQualityOptimizationSupervisor qualitySupervisor = null;
         MediaDevRegionEditRuntime devRegionEdit = null;
         MediaDevErasureRuntime devErasure = null;
         try {
@@ -49,6 +59,8 @@ public final class MediaLauncher {
             devProjectTimeline = MediaDevProjectTimelineRuntime.compose(environment);
             devReview = MediaDevReviewRuntime.compose(environment, runtime, devProjectTimeline);
             devRights = MediaDevRightsRuntime.compose(environment, runtime);
+            runtime.configureVerifiedLicenseIngestion(environment,
+                    devRights == null ? null : devRights.authority());
             devIntake = MediaDevIntakeRuntime.compose(environment, runtime,
                     devRights == null ? null : devRights.resolver());
             MediaDevIntakeRuntime finalDevIntake = devIntake;
@@ -62,6 +74,12 @@ public final class MediaLauncher {
             MediaDevRequestLedger finalDevLedger = devLedger;
             devQuality = devLedger == null ? null : MediaDevQualityOptimizationRuntime.compose(runtime, environment,
                     devRights == null ? null : devRights.resolver(), devLedger, devRights);
+            if (qualityWorkerMode && devQuality == null) {
+                throw new IllegalStateException("the supervised quality worker requires the J-19 runtime");
+            }
+            qualitySupervisor = devQuality == null || qualityWorkerMode
+                    ? null : new MediaDevQualityOptimizationSupervisor(environment);
+            MediaDevQualityOptimizationSupervisor finalQualitySupervisor = qualitySupervisor;
             MediaDevQualityOptimizationRuntime finalDevQuality = devQuality;
             devRegionEdit = devLedger == null ? null : MediaDevRegionEditRuntime.compose(runtime, environment,
                     devRights == null ? null : devRights.resolver(), devLedger);
@@ -106,6 +124,10 @@ public final class MediaLauncher {
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 RuntimeException failure = null;
+                if (finalQualitySupervisor != null) {
+                    try { finalQualitySupervisor.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
                 if (devStoryboards != null) {
                     try { devStoryboards.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
@@ -146,10 +168,6 @@ public final class MediaLauncher {
                     try { finalDevFileNarrationApprovals.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
                 }
-                if (finalDevRights != null) {
-                    try { finalDevRights.close(); }
-                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
-                }
                 if (finalDevReview != null) {
                     try { finalDevReview.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
@@ -183,6 +201,10 @@ public final class MediaLauncher {
                 try { runtime.close(); }
                 catch (RuntimeException cleanupFailure) {
                     failure = appendShutdownFailure(failure, cleanupFailure);
+                }
+                if (finalDevRights != null) {
+                    try { finalDevRights.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
                 }
                 if (failure != null) log.error("Media Runtime shutdown failed", failure);
             }, "media-runtime-shutdown"));
@@ -239,7 +261,7 @@ public final class MediaLauncher {
                                                     finalDevLedger, finalDevRights))
                                     .withDevSimulation(finalDevLedger == null ? null
                                             : MediaDevSimulationRuntime.compose(runtime, environment, finalDevLedger))
-                                    .withDevQuality(finalDevQuality)
+                                    .withDevQuality(finalDevQuality, finalQualitySupervisor)
                                     .withDevAnimation(devAnimation)
                                     .withDevReferenceScenes(MediaDevReferenceSceneRuntime.compose(runtime,
                                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger,
@@ -258,9 +280,23 @@ public final class MediaLauncher {
                                             }).orElse(null))
                                     .withDevProviderCatalog(environment);
             requireStartupReadiness(runtime);
-            ServiceLauncherSupport.startHttpService(
-                    "Media", config.httpPort(), new MediaSecurityFilter(mediaHandler, config.profile()));
+            HttpHandler securedHandler = new MediaSecurityFilter(mediaHandler, config.profile());
+            HttpHandler serviceHandler = qualityWorkerMode
+                    ? new MediaDevQualityWorkerGate(securedHandler, qualityWorkerBootstrap.secret(),
+                            qualityWorkerBootstrap.credentials())
+                    : securedHandler;
+            if (qualityWorkerMode) {
+                ServiceLauncherSupport.startHttpService("Media J-19 worker",
+                        new InetSocketAddress("127.0.0.1", 0), serviceHandler,
+                        address -> publishWorkerBoundPort(environment, address));
+            } else {
+                ServiceLauncherSupport.startHttpService("Media", config.httpPort(), serviceHandler);
+            }
         } catch (RuntimeException failure) {
+            if (qualitySupervisor != null) {
+                try { qualitySupervisor.close(); }
+                catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            }
             if (devSpeech != null) {
                 try { devSpeech.close(); }
                 catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
@@ -289,10 +325,6 @@ public final class MediaLauncher {
                 try { devIntake.close(); }
                 catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
             }
-            if (devRights != null) {
-                try { devRights.close(); }
-                catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
-            }
             if (devReview != null) {
                 try { devReview.close(); }
                 catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
@@ -315,7 +347,25 @@ public final class MediaLauncher {
             }
             try { runtime.close(); }
             catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            if (devRights != null) {
+                try { devRights.close(); }
+                catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            }
             throw failure;
+        }
+    }
+
+    private static void publishWorkerBoundPort(Map<String, String> environment, InetSocketAddress address) {
+        String configured = environment.get(MediaDevQualityWorkerGate.BOUND_PORT_FILE_ENV);
+        if (configured == null || configured.isBlank() || address.getPort() < 1) {
+            throw new IllegalStateException("the supervised quality worker cannot publish its bound listener");
+        }
+        try {
+            Files.writeString(Path.of(configured), Integer.toString(address.getPort()), StandardCharsets.US_ASCII,
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("the supervised quality worker could not publish its bound listener",
+                    failure);
         }
     }
 

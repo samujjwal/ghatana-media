@@ -51,7 +51,8 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
             license_publisher,license_id,license_version,license_source_url,license_upstream_asset_sha256,
             license_upstream_file_sha256s,license_upstream_archive_sha256,license_prepared_artifact_sha256,
             license_verification_evidence_ref,license_verification_evidence_sha256,license_required_attribution,
-            license_allowed_processing_purposes,derived_license_provenance_json""";
+            license_allowed_processing_purposes,license_preparation_manifest_ref,license_preparation_manifest_sha256,
+            derived_license_provenance_json""";
 
     private final MediaAwsPostgresqlRuntimeState state;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -82,7 +83,7 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
         try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement insert = connection.prepareStatement("""
                      INSERT INTO media_rights_attestations (""" + ATTESTATION_COLUMNS + """
-                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)""")) {
+                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)""")) {
             insert.setString(1, a.tenantId());
             insert.setString(2, a.attestationId());
             insert.setString(3, a.artifactId());
@@ -118,7 +119,11 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
             insert.setString(31, license == null ? null : license.requiredAttribution());
             insert.setString(32, license == null
                     ? null : String.join(",", license.allowedProcessingPurposes().stream().sorted().toList()));
-            insert.setString(33, a.derivedLicenseProvenance() == null ? null
+            insert.setString(33, license == null || license.preparationManifestRef().isEmpty()
+                    ? null : license.preparationManifestRef());
+            insert.setString(34, license == null || license.preparationManifestSha256().isEmpty()
+                    ? null : license.preparationManifestSha256());
+            insert.setString(35, a.derivedLicenseProvenance() == null ? null
                     : json(a.derivedLicenseProvenance()));
             if (deadline != null) deadline.requireRemainingNanos();
             insert.executeUpdate();
@@ -483,6 +488,8 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
                         row.getString("license_prepared_artifact_sha256"),
                         row.getString("license_verification_evidence_ref"),
                         row.getString("license_verification_evidence_sha256"),
+                        row.getString("license_preparation_manifest_ref"),
+                        row.getString("license_preparation_manifest_sha256"),
                         row.getString("license_required_attribution"),
                         csvSet(row.getString("license_allowed_processing_purposes")))
                 : null;

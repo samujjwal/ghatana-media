@@ -104,7 +104,8 @@ export function RecentJobsScreen({
     </p>}
     {observation.state === "observed" && <>
       <p role="status" aria-live="polite" aria-atomic="true" data-state="observed">
-        Caller-scoped job snapshot observed at <time dateTime={observation.value.observedAt}>{observation.value.observedAt}</time>.
+        Caller-scoped job snapshot observed at <time className="media-recent-jobs__observed-at"
+          dateTime={observation.value.observedAt}>{observation.value.observedAt}</time>.
       </p>
       <p>Snapshot read version: <code>{observation.value.readVersion}</code></p>
       {observation.value.jobs.length === 0
