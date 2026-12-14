@@ -485,6 +485,12 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY bounded quality optimization routes (J-19). */
     MediaHttpHandler withDevQuality(MediaDevQualityOptimizationRuntime qualityRuntime) {
+        return withDevQuality(qualityRuntime, null);
+    }
+
+    /** Installs J-19 routes and the parent-side supervised worker for the 300-second execution budget. */
+    MediaHttpHandler withDevQuality(MediaDevQualityOptimizationRuntime qualityRuntime,
+                                    MediaDevQualityOptimizationSupervisor supervisor) {
         this.devQualityRuntime = qualityRuntime;
         this.devQuality = qualityRuntime == null ? null
                 : new MediaDevQualityRoutes(qualityRuntime, runtime, this::simulationRegistrationContext,
@@ -504,7 +510,7 @@ public final class MediaHttpHandler implements HttpHandler {
                                 return undoQualitySuccessor(exchange, tenantId, principalId, projectId, timelineId,
                                         clipId, command);
                             }
-                        });
+                        }, supervisor);
         return this;
     }
 
@@ -1883,6 +1889,42 @@ public final class MediaHttpHandler implements HttpHandler {
                         "scope", "DEV_ONLY"));
                 return;
             }
+            Matcher timelineCreateReceipt = Pattern.compile("^/dev/v1/projects/([^/]+)/timelines/receipt$")
+                    .matcher(path);
+            if (timelineCreateReceipt.matches()) {
+                if (!devProjectTimeline.editReceiptEnabled()) {
+                    error(exchange, 404, "NOT_FOUND", "Local timeline receipt observation is not enabled");
+                    return;
+                }
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                rejectQuery(exchange);
+                Map<String, Object> body = mapper.readValue(
+                        boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
+                if (body == null) throw new IllegalArgumentException("timeline create receipt request is required");
+                requireExactKeys(body, Set.of("expectedHeadRevisionId", "timelineId", "requestId"),
+                        "timeline create receipt request");
+                String requestId = requiredString(body.get("requestId"), "requestId");
+                String projectId = decodePathSegment(timelineCreateReceipt.group(1));
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId, projectId,
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+                Map<String, Object> observation = new LinkedHashMap<>(Map.of("scope", "DEV_ONLY", "requestId", requestId));
+                try {
+                    Revision receipt = devProjectTimeline.readTimelineCreateReceipt(tenantId, principalId, projectId,
+                            requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
+                            requiredString(body.get("timelineId"), "timelineId"), requestId);
+                    observation.put("outcome", receipt == null ? "OUTCOME_UNKNOWN" : "APPLIED");
+                    if (receipt != null) observation.put("revisionId", receipt.revisionId());
+                } catch (IdempotencyConflictException conflict) {
+                    observation.put("outcome", "IDEMPOTENCY_CONFLICT");
+                } catch (ProjectAccessDeniedException denied) {
+                    throw new ProjectNotFoundException();
+                } catch (IllegalStateException unavailable) {
+                    observation.put("outcome", "OUTCOME_UNKNOWN");
+                }
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                json(exchange, 200, observation);
+                return;
+            }
             Matcher timelines = Pattern.compile("^/dev/v1/projects/([^/]+)/timelines$").matcher(path);
             if (timelines.matches()) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
@@ -2258,8 +2300,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
         requireCurrentWorkspaceProducerAuthority(
                 exchange, ownerWorkspace, MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
-        json(exchange, 201, ArtifactResponse.from(
-                runtime.completeUpload(authenticatedPrincipal(exchange), uploadId)));
+        try {
+            json(exchange, 201, ArtifactResponse.from(
+                    runtime.completeUpload(authenticatedPrincipal(exchange), uploadId)));
+        } catch (MediaVerifiedLicenseIngestion.RegistrationException unavailable) {
+            error(exchange, 503, "LICENSE_REGISTRATION_UNAVAILABLE",
+                    "Upload is durable; authorized source-rights registration could not be confirmed");
+        }
     }
 
     private void upload(HttpExchange exchange, String tenantId, String principalId, String uploadId) throws IOException {

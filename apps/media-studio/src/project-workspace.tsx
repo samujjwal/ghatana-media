@@ -63,7 +63,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
   }, [client, accessToken, tenantId, principalId, project.projectId, project.tenantId,
     project.workspaceId, project.ownerPrincipalId, project.headRevisionId, revision.revisionId]);
   const outputs = React.useMemo(
-    () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch),
+    () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch, window.location.origin),
     [accessTokenProvider, tenantId, principalId],
   );
   const hasCurrentProjectReadback = projectReadbackBinding.client === client

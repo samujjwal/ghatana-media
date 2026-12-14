@@ -223,6 +223,8 @@ public final class MediaRightsConsentContracts {
             String preparedArtifactSha256,
             String verificationEvidenceRef,
             String verificationEvidenceSha256,
+            String preparationManifestRef,
+            String preparationManifestSha256,
             String requiredAttribution,
             Set<String> allowedProcessingPurposes) {
         public VerifiedLicenseProvenance {
@@ -242,17 +244,44 @@ public final class MediaRightsConsentContracts {
             preparedArtifactSha256 = digest(preparedArtifactSha256, "preparedArtifactSha256");
             verificationEvidenceRef = required(verificationEvidenceRef, "verificationEvidenceRef", 512);
             verificationEvidenceSha256 = digest(verificationEvidenceSha256, "verificationEvidenceSha256");
+            preparationManifestRef = optional(preparationManifestRef, "preparationManifestRef", 512);
+            preparationManifestSha256 = preparationManifestSha256 == null || preparationManifestSha256.isBlank()
+                    ? "" : digest(preparationManifestSha256, "preparationManifestSha256");
+            if (preparationManifestRef.isEmpty() != preparationManifestSha256.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "preparation manifest reference and digest must either both be present or both be absent");
+            }
             requiredAttribution = optional(requiredAttribution, "requiredAttribution", 2000);
             allowedProcessingPurposes = normalizedPurposes(allowedProcessingPurposes);
         }
 
+        /** Source-compatible constructor for verified-license records created before preparation binding. */
+        public VerifiedLicenseProvenance(
+                String catalogEntryId, String catalogVersion, String artifactOwnerPrincipalId, String workspaceId,
+                String sourceOwner, String publisher, String licenseId, String licenseVersion, String sourceUrl,
+                String upstreamAssetSha256, Set<String> upstreamFileSha256s, String upstreamArchiveSha256,
+                String preparedArtifactSha256, String verificationEvidenceRef, String verificationEvidenceSha256,
+                String requiredAttribution, Set<String> allowedProcessingPurposes) {
+            this(catalogEntryId, catalogVersion, artifactOwnerPrincipalId, workspaceId, sourceOwner, publisher,
+                    licenseId, licenseVersion, sourceUrl, upstreamAssetSha256, upstreamFileSha256s,
+                    upstreamArchiveSha256, preparedArtifactSha256, verificationEvidenceRef,
+                    verificationEvidenceSha256, "", "", requiredAttribution, allowedProcessingPurposes);
+        }
+
         /** Stable semantic digest for an exact catalog license record, independent of JSON field ordering. */
         public String provenanceSha256() {
-            return semanticSha256(List.of(catalogEntryId, catalogVersion, artifactOwnerPrincipalId, workspaceId,
+            List<String> fields = new ArrayList<>(List.of(catalogEntryId, catalogVersion,
+                    artifactOwnerPrincipalId, workspaceId,
                     sourceOwner, publisher, licenseId, licenseVersion, sourceUrl, upstreamAssetSha256,
                     String.join("\n", upstreamFileSha256s.stream().sorted().toList()), upstreamArchiveSha256,
                     preparedArtifactSha256, verificationEvidenceRef, verificationEvidenceSha256,
                     requiredAttribution, String.join("\n", allowedProcessingPurposes.stream().sorted().toList())));
+            // Keep the historical digest unchanged for records predating preparation-manifest binding.
+            if (!preparationManifestRef.isEmpty()) {
+                fields.add(preparationManifestRef);
+                fields.add(preparationManifestSha256);
+            }
+            return semanticSha256(fields);
         }
 
         private static Set<String> normalizedDigests(Set<String> values, String field) {

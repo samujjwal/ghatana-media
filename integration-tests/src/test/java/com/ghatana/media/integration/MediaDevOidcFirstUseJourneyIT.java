@@ -189,10 +189,12 @@ class MediaDevOidcFirstUseJourneyIT {
         Process launcher = null;
         Process browser = null;
         MediaSharedAuthGatewayFixture sharedAuthGateway = null;
+        Path launcherJvmOptionsFile = null;
         String firstProjectId = null;
         String firstHeadRevisionId = null;
         String firstProjectTitle = null;
         boolean passed = false;
+        Throwable primaryFailure = null;
         try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -271,7 +273,9 @@ class MediaDevOidcFirstUseJourneyIT {
                     POSTGRES.getPassword(), sharedPort, issuer, issuer + "/protocol/openid-connect/certs",
                     AUDIENCE, SHARED_PURPOSE, null, Math.max(900, pkceTokenLifetimeSeconds));
             environment.put("AUTH_GATEWAY_URL", sharedAuthGateway.baseUrl());
-            environment.put("JAVA_TOOL_OPTIONS", sharedAuthGateway.javaToolOptions());
+            launcherJvmOptionsFile = sharedAuthGateway.writeJavaOptionsArgFile(
+                    services.resolve("media-launcher-private.jvmargs"));
+            environment.remove("JAVA_TOOL_OPTIONS");
             List<Map<String, Object>> projectListRules = new ArrayList<>();
             Path policySnapshot = services.resolve("media-studio-live-policy.json");
             projectListRules.add(projectListBootstrapDenyRule(ownerTenant, fixturePrincipal, fixtureWorkspace,
@@ -279,7 +283,7 @@ class MediaDevOidcFirstUseJourneyIT {
             writeProjectListPolicy(policySnapshot, "media-studio-live-test-v0", projectListRules);
             environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
             environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
-            launcher = startLauncher(classpath, environment, log);
+            launcher = startLauncher(classpath, environment, log, launcherJvmOptionsFile);
             awaitReady(launcher, port);
             HttpResponse<String> directMembership = sharedAuthGateway.resolveMembership(
                     fixtureOwnerToken, ownerTenant, fixtureWorkspace, PROJECT_LIST_SCOPE);
@@ -397,7 +401,7 @@ class MediaDevOidcFirstUseJourneyIT {
                 // ---- 2. Real launcher restart, then the browser reopens the exact head ----
                 stopLauncher(launcher);
                 launcher = null;
-                launcher = startLauncher(classpath, environment, log);
+                launcher = startLauncher(classpath, environment, log, launcherJvmOptionsFile);
                 awaitReady(launcher, port);
                 in.write("host-restarted\n");
                 in.flush();
@@ -423,7 +427,7 @@ class MediaDevOidcFirstUseJourneyIT {
 
                     stopLauncher(launcher);
                     launcher = null;
-                    launcher = startLauncher(classpath, environment, log);
+                    launcher = startLauncher(classpath, environment, log, launcherJvmOptionsFile);
                     awaitReady(launcher, port);
                     in.write("pkce-soak-runtime-restarted\n");
                     in.flush();
@@ -643,7 +647,7 @@ class MediaDevOidcFirstUseJourneyIT {
             environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             stopLauncher(launcher);
             launcher = null;
-            launcher = startLauncher(classpath, environment, log);
+            launcher = startLauncher(classpath, environment, log, launcherJvmOptionsFile);
             awaitReady(launcher, port);
 
             // ---- 10. The same isolated launcher and OIDC realm exercise Media Studio in Chromium ----
@@ -696,7 +700,7 @@ class MediaDevOidcFirstUseJourneyIT {
 
                 stopLauncher(launcher);
                 launcher = null;
-                launcher = startLauncher(classpath, environment, log);
+                launcher = startLauncher(classpath, environment, log, launcherJvmOptionsFile);
                 awaitReady(launcher, port);
                 studioIn.write("studio-project-authorized\n");
                 studioIn.flush();
@@ -773,39 +777,63 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(browser.exitValue()).as("Media Studio browser journey; see " + browserLog).isZero();
             }
             passed = true;
+        } catch (Exception | Error failure) {
+            primaryFailure = failure;
+            throw failure;
         } finally {
-            if (browser != null && browser.isAlive()) stopProcessTree(browser);
-            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            Throwable cleanupFailure = null;
+            Process browserToStop = browser;
+            if (browserToStop != null && browserToStop.isAlive()) {
+                cleanupFailure = runCleanupStep(cleanupFailure, "browser process", () -> stopProcessTree(browserToStop));
+            }
+            Process launcherToStop = launcher;
+            if (launcherToStop != null && launcherToStop.isAlive()) {
+                cleanupFailure = runCleanupStep(cleanupFailure, "Media launcher process", () -> stopLauncher(launcherToStop));
+            }
             for (int index = temporaryStudioPackageLinks.size() - 1; index >= 0; index--) {
-                try { Files.deleteIfExists(temporaryStudioPackageLinks.get(index)); }
-                catch (Exception cleanupFailure) {
-                    System.err.println("Could not remove a temporary Studio dependency link: " + cleanupFailure);
-                }
+                Path link = temporaryStudioPackageLinks.get(index);
+                cleanupFailure = runCleanupStep(cleanupFailure, "temporary Studio dependency link", () -> Files.deleteIfExists(link));
             }
             for (int index = temporaryStudioPackageDirectories.size() - 1; index >= 0; index--) {
-                try { Files.deleteIfExists(temporaryStudioPackageDirectories.get(index)); }
-                catch (java.nio.file.DirectoryNotEmptyException ignored) {
-                    // Keep a directory if another installed package uses the shared scope.
-                } catch (Exception cleanupFailure) {
-                    System.err.println("Could not remove a temporary Studio dependency directory: " + cleanupFailure);
-                }
+                Path directory = temporaryStudioPackageDirectories.get(index);
+                cleanupFailure = runCleanupStep(cleanupFailure, "temporary Studio dependency directory", () -> {
+                    try { Files.deleteIfExists(directory); }
+                    catch (java.nio.file.DirectoryNotEmptyException ignored) {
+                        // Keep a directory if another installed package uses the shared scope.
+                    }
+                });
             }
             if (temporaryStudioDependencyLink) {
-                try { Files.deleteIfExists(studioNodeModules); }
-                catch (Exception cleanupFailure) {
-                    System.err.println("Could not remove temporary Studio node_modules link: " + cleanupFailure);
+                cleanupFailure = runCleanupStep(cleanupFailure, "temporary Studio node_modules link",
+                        () -> Files.deleteIfExists(studioNodeModules));
+            }
+            MediaSharedAuthGatewayFixture gatewayToClose = sharedAuthGateway;
+            if (gatewayToClose != null) {
+                cleanupFailure = runCleanupStep(cleanupFailure, "Shared Auth Gateway fixture", gatewayToClose::close);
+            }
+            cleanupFailure = runCleanupStep(cleanupFailure, "Media database schema", () -> dropSchema(schema));
+            cleanupFailure = runCleanupStep(cleanupFailure, "Shared Auth database schema", () -> dropSchema(authSchema));
+            cleanupFailure = runCleanupStep(cleanupFailure, "isolated S3 bucket", () -> deleteBucket(bucket));
+            if (Files.exists(services)) {
+                try (var paths = Files.walk(services)) {
+                    for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                        cleanupFailure = runCleanupStep(cleanupFailure, "temporary OIDC service file",
+                                () -> Files.deleteIfExists(path));
+                    }
+                } catch (Exception | Error failure) {
+                    cleanupFailure = appendCleanupFailure(cleanupFailure, "temporary OIDC service tree", failure);
                 }
             }
-            if (sharedAuthGateway != null) sharedAuthGateway.close();
-            dropSchema(schema);
-            dropSchema(authSchema);
-            deleteBucket(bucket);
-            if (passed) { Files.deleteIfExists(log); Files.deleteIfExists(browserLog); }
-            else System.err.println("OIDC journey logs retained at " + log + " and " + browserLog);
-            if (Files.exists(services)) try (var paths = Files.walk(services)) {
-                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
-                });
+            if (passed && cleanupFailure == null) {
+                cleanupFailure = runCleanupStep(cleanupFailure, "Media process log", () -> Files.deleteIfExists(log));
+                cleanupFailure = runCleanupStep(cleanupFailure, "browser process log", () -> Files.deleteIfExists(browserLog));
+            }
+            if (!passed || cleanupFailure != null) {
+                System.err.println("OIDC journey logs retained at " + log + " and " + browserLog);
+            }
+            if (cleanupFailure != null) {
+                if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+                else throw new AssertionError("J-01 cleanup failed after the journey completed", cleanupFailure);
             }
         }
     }
@@ -1218,7 +1246,8 @@ class MediaDevOidcFirstUseJourneyIT {
         } else {
             studioEnv.put("MEDIA_STUDIO_VISUAL_MODE", "strict");
             studioEnv.remove("MEDIA_STUDIO_VISUAL_CANDIDATE_DIR");
-            studioEnv.remove("MEDIA_STUDIO_UPDATE_VISUAL_BASELINE");
+            // Preserve an explicit named snapshot update for the browser harness,
+            // which independently requires pinned Chromium and the recorded contract.
         }
         studioEnv.remove("MEDIA_STUDIO_VISUAL_DIAGNOSTIC");
     }
@@ -1292,14 +1321,45 @@ class MediaDevOidcFirstUseJourneyIT {
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build();
     }
 
-    private static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
+    private static Process startLauncher(
+            String classpath, Map<String, String> env, Path log, Path privateJvmOptionsFile) throws Exception {
+        if (privateJvmOptionsFile == null || !Files.isRegularFile(privateJvmOptionsFile)) {
+            throw new IllegalStateException("Media launcher private JVM options file is unavailable");
+        }
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath,
+        ProcessBuilder builder = new ProcessBuilder(java, "@" + privateJvmOptionsFile, "-cp", classpath,
                 "com.ghatana.media.launcher.MediaLauncher");
-        builder.environment().putAll(env);
+        Map<String, String> childEnvironment = builder.environment();
+        childEnvironment.putAll(env);
+        // The JVM echoes JAVA_TOOL_OPTIONS/JDK_JAVA_OPTIONS to stderr. The private
+        // argfile carries TLS options without persisting its secret-valued password.
+        childEnvironment.remove("JAVA_TOOL_OPTIONS");
+        childEnvironment.remove("JDK_JAVA_OPTIONS");
+        childEnvironment.remove("_JAVA_OPTIONS");
         builder.redirectErrorStream(true);
         builder.redirectOutput(log.toFile());
         return builder.start();
+    }
+
+    @FunctionalInterface
+    private interface CleanupAction {
+        void run() throws Exception;
+    }
+
+    private static Throwable runCleanupStep(Throwable existing, String label, CleanupAction action) {
+        try {
+            action.run();
+        } catch (Exception | Error failure) {
+            return appendCleanupFailure(existing, label, failure);
+        }
+        return existing;
+    }
+
+    private static Throwable appendCleanupFailure(Throwable existing, String label, Throwable failure) {
+        AssertionError cleanup = new AssertionError("J-01 cleanup failed: " + label, failure);
+        if (existing == null) return cleanup;
+        existing.addSuppressed(cleanup);
+        return existing;
     }
 
     private static void awaitReady(Process process, int port) throws Exception {

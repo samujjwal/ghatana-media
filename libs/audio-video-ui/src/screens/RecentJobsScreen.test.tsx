@@ -30,6 +30,10 @@ describe("RecentJobsScreen", () => {
     expect(screen.getByText("request-1")).toBeTruthy();
     expect(screen.getByText("RUNNING")).toBeTruthy();
     expect(screen.getByText("read-version-1")).toBeTruthy();
+    const observedAt = screen.getByRole("status").querySelector("time");
+    expect(observedAt?.className).toBe("media-recent-jobs__observed-at");
+    expect(observedAt?.textContent).toBe(observed.observedAt);
+    expect(observedAt?.getAttribute("datetime")).toBe(observed.observedAt);
     expect(listJobs).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) }));
 
     const emptyClient = { listJobs: vi.fn().mockResolvedValue({ ...observed, jobs: [] }) } as unknown as CanonicalJobListReadClient;

@@ -1,11 +1,7 @@
 export const RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR: string;
 
-export function prepareRecentJobsTimestampMask(statusElement: Element): {
-  style: string | null;
-  mask: string | null;
-};
+export function prepareRecentJobsTimestampMask(statusElement: Element): number;
 
 export function restoreRecentJobsTimestampMask(
-  timestamp: HTMLTimeElement,
-  originalAttributes: { style: string | null; mask: string | null },
+  statusElement: Element,
 ): void;

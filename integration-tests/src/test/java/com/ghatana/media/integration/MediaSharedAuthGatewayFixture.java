@@ -17,6 +17,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.sql.Connection;
@@ -197,6 +198,11 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
     public String javaToolOptions() { return tlsProxy.javaToolOptions(); }
 
+    /** Writes private JVM TLS options for a child launcher without exposing them through JAVA_TOOL_OPTIONS. */
+    public Path writeJavaOptionsArgFile(Path destination) throws IOException {
+        return tlsProxy.writeJavaOptionsArgFile(destination);
+    }
+
     /** Installs this fixture's private CA as the process default for clients created inside the returned scope. */
     public AutoCloseable installClientTrustForCurrentProcess() throws Exception {
         return tlsProxy.installClientTrustForCurrentProcess();
@@ -313,6 +319,29 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             return "-Djavax.net.ssl.trustStore=" + trustStorePath
                     + " -Djavax.net.ssl.trustStoreType=PKCS12"
                     + " -Djavax.net.ssl.trustStorePassword=" + password;
+        }
+
+        private Path writeJavaOptionsArgFile(Path destination) throws IOException {
+            Path normalized = destination.toAbsolutePath().normalize();
+            if (normalized.getParent() == null || !Files.isDirectory(normalized.getParent())) {
+                throw new IOException("JVM option file parent directory is unavailable");
+            }
+            Files.createFile(normalized, PosixFilePermissions.asFileAttribute(
+                    PosixFilePermissions.fromString("rw-------")));
+            String options = String.join(System.lineSeparator(), List.of(
+                    quoteArgFileValue("-Djavax.net.ssl.trustStore=" + trustStorePath),
+                    quoteArgFileValue("-Djavax.net.ssl.trustStoreType=PKCS12"),
+                    quoteArgFileValue("-Djavax.net.ssl.trustStorePassword=" + password)))
+                    + System.lineSeparator();
+            Files.writeString(normalized, options, java.nio.charset.StandardCharsets.UTF_8);
+            return normalized;
+        }
+
+        private static String quoteArgFileValue(String value) throws IOException {
+            if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+                throw new IOException("JVM option contains a line break");
+            }
+            return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
         }
 
         private AutoCloseable installClientTrustForCurrentProcess() throws Exception {

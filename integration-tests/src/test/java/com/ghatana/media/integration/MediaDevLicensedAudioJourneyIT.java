@@ -17,8 +17,10 @@ import tools.jackson.databind.JsonNode;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -41,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -143,6 +146,8 @@ class MediaDevLicensedAudioJourneyIT {
                 "the licensed journey selector supplies the root catalog, two Keycloak client secret paths and local OIDC trust settings");
         if (includeJ07 || includeJ17) {
             assertThat(ffmpeg()).as("MEDIA_DEV_RENDER_FFMPEG / independent FFmpeg").isNotBlank();
+            assertThat(MediaDevVoiceJourneySupport.ffprobe())
+                    .as("MEDIA_DEV_RENDER_FFPROBE / independent FFprobe").isNotBlank();
         }
         String run = UUID.randomUUID().toString().replace("-", "");
         String journey = includeJ07 ? "J-07" : includeJ17 ? "J-17" : includeJ10 ? "J-10" : "J-18";
@@ -256,6 +261,7 @@ class MediaDevLicensedAudioJourneyIT {
             environment.put(REGISTRAR_SECRET_FILE_ENV, registrarSecretFile.toAbsolutePath().normalize().toString());
             environment.put("MEDIA_DEV_LICENSE_INPUT_SUBJECT", inputSubject);
             environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalogPath.toAbsolutePath().toString());
+            environment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toAbsolutePath().normalize().toString());
             environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -398,6 +404,8 @@ class MediaDevLicensedAudioJourneyIT {
         assertDerivedLicenseRights(port, tenant, ownerToken, j17.reportArtifactId(), j17.reportVersionId(),
                 j17.reportSha256(), j17.sources(), Set.of(MASTER_PURPOSE, TRANSCODE_PURPOSE), "master.mix");
 
+        verifyJ17LicensedOutputPlaybackInChromium(port, ownerToken, j17);
+
         // Exercise the shared mastering rights adapter with a prior derived output as its exact input. This
         // proves it carries the existing DERIVED_LICENSE node forward; the authority revalidates its complete
         // source-license ancestry, operation scope, currentness and revocation state before the new grant.
@@ -433,6 +441,77 @@ class MediaDevLicensedAudioJourneyIT {
                 .isEqualTo(artifactsBeforeChainedReplay);
         System.out.printf("J17-LICENSED master=%s LUFS report=%.2f/independent verified; truePeak report=%.2f dBTP%n",
                 j17.masterId(), j17.reportLufs(), j17.reportTruePeak());
+    }
+
+    private static void verifyJ17LicensedOutputPlaybackInChromium(int port, String ownerToken, J17Result j17)
+            throws Exception {
+        Path repo = repoRoot();
+        Path script = repo.resolve("apps/media-experience-explorer/test/dev-licensed-master-playback.mjs");
+        assertThat(script).isRegularFile();
+        Path viteBinary = MediaDevExplorerMasterLiveIT.findViteBinary(repo);
+        Path playwrightModule = MediaDevExplorerMasterLiveIT.findPlaywrightModule(repo);
+        Path log = Files.createTempFile("media-j17-licensed-browser-playback-", ".log");
+        Process browser = null;
+        boolean passed = false;
+        try {
+            ProcessBuilder builder = new ProcessBuilder("node", script.toString());
+            builder.directory(repo.toFile());
+            builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
+            Map<String, String> environment = builder.environment();
+            environment.put("MEDIA_J17_PLAYBACK_TOKEN", ownerToken);
+            environment.put("MEDIA_J17_PLAYBACK_MASTER_ID", j17.masterId());
+            environment.put("MEDIA_J17_PLAYBACK_WAV_ID", j17.wavArtifactId());
+            environment.put("MEDIA_J17_PLAYBACK_WAV_VERSION_ID", j17.wavVersionId());
+            environment.put("MEDIA_J17_PLAYBACK_WAV_SHA256", j17.wavSha256());
+            environment.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
+            environment.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
+            environment.put("MEDIA_DEV_VITE_VERSION", MediaDevExplorerMasterLiveIT.packageVersion(viteBinary));
+            environment.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+            browser = builder.start();
+
+            String line;
+            try (BufferedReader output = new BufferedReader(
+                    new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8))) {
+                FutureTask<String> lineTask = new FutureTask<>(output::readLine);
+                Thread reader = new Thread(lineTask, "media-j17-licensed-playback-browser-output");
+                reader.setDaemon(true);
+                reader.start();
+                line = lineTask.get(120, TimeUnit.SECONDS);
+            }
+            assertThat(line).as("licensed J-17 browser event; log=" + Files.readString(log)).isNotNull();
+            JsonNode event = JSON.readTree(line);
+            assertThat(browser.waitFor(60, TimeUnit.SECONDS)).as("licensed J-17 browser script exits").isTrue();
+            assertThat(browser.exitValue()).as("licensed J-17 browser playback must pass; see " + log).isZero();
+            assertThat(event.path("event").asString()).isEqualTo("licensed-master-playback-verified");
+            assertThat(event.path("masterId").asString()).isEqualTo(j17.masterId());
+            assertThat(event.path("wavArtifactId").asString()).isEqualTo(j17.wavArtifactId());
+            assertThat(event.path("wavArtifactVersionId").asString()).isEqualTo(j17.wavVersionId());
+            assertThat(event.path("wavSha256").asString()).isEqualTo(j17.wavSha256());
+            assertThat(event.path("masterReadCount").asInt()).isEqualTo(1);
+            assertThat(event.path("masterReadAuthorizedAsOwner").asBoolean()).isTrue();
+            assertThat(event.path("mastersResourceGetCount").asInt()).isEqualTo(2);
+            assertThat(event.path("exactVersionReadCount").asInt()).isEqualTo(1);
+            assertThat(event.path("exactContentReadAuthorizedAsOwner").asBoolean()).isTrue();
+            assertThat(event.path("exactContentResponseStatus").asInt()).isEqualTo(200);
+            assertThat(event.path("masterWriteCount").asInt()).isZero();
+            assertThat(event.path("durationSeconds").asDouble()).isCloseTo(4.0,
+                    org.assertj.core.data.Offset.offset(0.02));
+            assertThat(event.path("advancedSeconds").asDouble()).isGreaterThan(0.3);
+            System.out.println("J17_LICENSED_BROWSER_PLAYBACK " + event);
+            passed = true;
+        } finally {
+            if (browser != null && browser.isAlive()) stopProcessTree(browser);
+            if (passed) Files.deleteIfExists(log);
+            else System.err.println("J-17 licensed browser playback failure log retained at " + log);
+        }
+    }
+
+    private static void stopProcessTree(Process process) throws InterruptedException {
+        var descendants = process.toHandle().descendants().toList();
+        for (int index = descendants.size() - 1; index >= 0; index--) descendants.get(index).destroy();
+        process.destroy();
+        if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly();
+        for (ProcessHandle descendant : descendants) if (descendant.isAlive()) descendant.destroyForcibly();
     }
 
     private static void assertDerivedOfDerivedMasterOutput(int port, String tenant, String ownerToken,
@@ -809,6 +888,23 @@ class MediaDevLicensedAudioJourneyIT {
         try {
             Files.write(wavPath, wavBytes);
             Files.write(flacPath, flacBytes);
+            JsonNode wavProbe = MediaDevVoiceJourneySupport.probe(wavBytes, "wav");
+            JsonNode wavStream = MediaDevVoiceJourneySupport.stream(wavProbe, "audio");
+            assertThat(wavStream.path("codec_name").asString()).isEqualTo("pcm_s16le");
+            assertThat(wavStream.path("sample_fmt").asString()).isEqualTo("s16");
+            assertThat(wavStream.path("bits_per_sample").asInt()).isEqualTo(16);
+            assertThat(wavStream.path("sample_rate").asString()).isEqualTo("48000");
+            assertThat(wavStream.path("channels").asInt()).isEqualTo(2);
+            assertThat(wavStream.path("time_base").asString()).isEqualTo("1/48000");
+            assertThat(wavStream.path("duration_ts").asLong()).isEqualTo(192_000L);
+
+            JsonNode flacProbe = MediaDevVoiceJourneySupport.probe(flacBytes, "flac");
+            JsonNode flacStream = MediaDevVoiceJourneySupport.stream(flacProbe, "audio");
+            assertThat(flacStream.path("codec_name").asString()).isEqualTo("flac");
+            assertThat(flacStream.path("bits_per_raw_sample").asString()).isEqualTo("16");
+            assertThat(flacStream.path("sample_rate")).isEqualTo(wavStream.path("sample_rate"));
+            assertThat(flacStream.path("channels")).isEqualTo(wavStream.path("channels"));
+            assertThat(flacStream.path("duration_ts")).isEqualTo(wavStream.path("duration_ts"));
             independent = ebur128(wavPath);
             assertThat(decodePcm(wavPath)).isEqualTo(decodePcm(flacPath));
         } finally {
@@ -1240,7 +1336,7 @@ class MediaDevLicensedAudioJourneyIT {
         List<LicensedInput> inputs = new ArrayList<>();
         for (JsonNode file : manifest.path("files")) {
             String role = file.path("path").asString();
-            String catalogId = "j07-kenney-music-jingles-" + role.replace(".wav", "");
+            String catalogId = "kenney-music-jingles-j07-" + role.replace(".wav", "");
             Path relative = Path.of("examples/media-reference-pack/j07-licensed-kenney-v1").resolve(role);
             byte[] bytes = Files.readAllBytes(repo.resolve(relative));
             String preparedSha = file.path("sha256").asString();
@@ -1519,7 +1615,9 @@ class MediaDevLicensedAudioJourneyIT {
     private static List<LicensedInput> bindCatalogEntries(Path catalogPath, List<LicensedInput> inputs)
             throws Exception {
         JsonNode catalog = JSON.readTree(Files.readString(catalogPath));
-        assertThat(catalog.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(catalog.path("schemaVersion").asInt())
+                .as("catalog version supported by the runtime")
+                .isIn(1, 2);
         assertThat(catalog.path("entries").isArray()).isTrue();
         List<LicensedInput> bound = new ArrayList<>();
         for (LicensedInput input : inputs) {

@@ -91,6 +91,28 @@ export interface DevProjectRenderLineage extends Readonly<Record<string, unknown
   readonly frameCount: number;
   readonly sourceCount: number;
   readonly sources: readonly DevRenderSourceVersion[];
+  readonly encoding?: DevProjectRenderEncoding;
+}
+
+/** Verified MP4 stream metadata retained for hosts that display a render preview. */
+export interface DevProjectRenderEncoding extends Readonly<Record<string, unknown>> {
+  readonly manifestSha256: string;
+  readonly videoCodec: string;
+  readonly audioCodec: string;
+  readonly videoFrameCount: number;
+  readonly videoPtsExact: boolean;
+  readonly expectedDurationSeconds: number;
+  readonly streamCount: number;
+  readonly ffmpegVersion: string;
+  readonly ffprobeVersion: string;
+}
+
+/** A successful HTTP response whose body did not satisfy the render contract. */
+export class MediaDevOnlyRenderResponseError extends TypeError {
+  public constructor(public readonly statusCode: number, message: string) {
+    super(message);
+    this.name = "MediaDevOnlyRenderResponseError";
+  }
 }
 
 export interface DevExportRequest {
@@ -212,6 +234,7 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
   const height = positiveInt(lineage.height, "render lineage height");
   const framesPerSecond = positiveInt(lineage.framesPerSecond, "render lineage framesPerSecond");
   const frameCount = positiveInt(lineage.frameCount, "render lineage frameCount");
+  let encoding: DevProjectRenderEncoding | undefined;
   if (lineage.scope !== "DEV_ONLY" || lineage.projectId !== projectId
     || format === null || contentType !== RENDER_CONTENT_TYPES[format]
     || width < 1 || height < 1 || framesPerSecond < 1 || frameCount < 1
@@ -224,6 +247,27 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
     || (expected.format !== undefined && format !== expected.format)) {
     throw new TypeError("Canonical Media DEV_ONLY render lineage does not match the requested render.");
   }
+  if (format === "mp4") {
+    const rawEncoding = record(lineage.encoding, "render encoding");
+    const manifestSha256 = text(rawEncoding.manifestSha256, "render encoding manifest sha256", 64);
+    const videoCodec = text(rawEncoding.videoCodec, "render encoding video codec", 64);
+    const audioCodec = text(rawEncoding.audioCodec, "render encoding audio codec", 64);
+    const videoFrameCount = positiveInt(rawEncoding.videoFrameCount, "render encoding video frame count");
+    const videoPtsExact = rawEncoding.videoPtsExact;
+    const expectedDurationSeconds = rawEncoding.expectedDurationSeconds;
+    const streamCount = positiveInt(rawEncoding.streamCount, "render encoding stream count");
+    const ffmpegVersion = text(rawEncoding.ffmpegVersion, "render encoding FFmpeg version", 128);
+    const ffprobeVersion = text(rawEncoding.ffprobeVersion, "render encoding FFprobe version", 128);
+    if (!SHA256.test(manifestSha256) || videoPtsExact !== true
+      || typeof expectedDurationSeconds !== "number" || !Number.isFinite(expectedDurationSeconds) || expectedDurationSeconds <= 0
+      || videoFrameCount !== frameCount || streamCount < 1) {
+      throw new TypeError("Canonical Media DEV_ONLY render encoding is invalid.");
+    }
+    encoding = {
+      manifestSha256, videoCodec, audioCodec, videoFrameCount, videoPtsExact,
+      expectedDurationSeconds, streamCount, ffmpegVersion, ffprobeVersion,
+    };
+  }
   const summary: DevProjectRenderLineage = {
     scope: "DEV_ONLY",
     projectId, revisionId, timelineId,
@@ -233,6 +277,7 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
     timelineSemanticVersionId,
     requestId,
     engine,
+    ...(encoding ? { encoding } : {}),
   };
   return {
     scope: "DEV_ONLY",
@@ -241,6 +286,18 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
     replayed: value.replayed,
     lineage: summary,
   };
+}
+
+function parseRenderWithStatus(input: unknown, status: number, projectId: string,
+  expected: Partial<DevRenderRequest>, expectedRenderId?: string): DevRenderResult {
+  try {
+    return parseRender(input, projectId, expected, expectedRenderId);
+  } catch (failure) {
+    if (failure instanceof TypeError && failure.message.startsWith("Canonical Media DEV_ONLY")) {
+      throw new MediaDevOnlyRenderResponseError(status, failure.message);
+    }
+    throw failure;
+  }
 }
 
 function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpStatus: number, createRoute: boolean): DevExportResult {
@@ -329,7 +386,9 @@ export class MediaDevOnlyRenderExportClient {
       return await this.transport.request("POST", path, body, { parseWithStatus: parse }, signal, {}, () => { dispatched = true; });
     } catch (failure) {
       const definitive = failure instanceof MediaClientError && DEFINITIVE_STATUSES.has(failure.statusCode ?? 0);
-      if (dispatched && !definitive && !(failure instanceof TypeError && failure.message.startsWith("Canonical Media DEV_ONLY")) && !(failure instanceof SyntaxError)) {
+      if (dispatched && !definitive && !(failure instanceof MediaDevOnlyRenderResponseError)
+        && !(failure instanceof TypeError && failure.message.startsWith("Canonical Media DEV_ONLY"))
+        && !(failure instanceof SyntaxError)) {
         throw new MediaOperationAmbiguousError(path, failure, { requestId });
       }
       throw failure;
@@ -345,7 +404,7 @@ export class MediaDevOnlyRenderExportClient {
       ...(request.format === undefined ? {} : { format: request.format }) };
     const expected = { ...request, format: request.format ?? "gif" };
     return this.mutate(`/dev/v1/projects/${encodeURIComponent(projectId)}/renders`, body, request.requestId,
-      (input) => parseRender(input, projectId, expected), signal);
+      (input, status) => parseRenderWithStatus(input, status, projectId, expected), signal);
   }
 
   public getRender(projectId: string, renderId: string, signal?: AbortSignal): Promise<DevRenderResult> {
@@ -354,7 +413,7 @@ export class MediaDevOnlyRenderExportClient {
     }
     return this.transport.request("GET",
       `/dev/v1/projects/${encodeURIComponent(projectId)}/renders/${encodeURIComponent(renderId)}`, undefined,
-      { parse: (input) => parseRender(input, projectId, {}, renderId) }, signal);
+      { parseWithStatus: (input, status) => parseRenderWithStatus(input, status, projectId, {}, renderId) }, signal);
   }
 
   /** Reads the exact registered render version, then verifies its byte count, MIME type and SHA-256. */

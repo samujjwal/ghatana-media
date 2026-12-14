@@ -98,6 +98,11 @@ if (visualMode === "strict") {
     `strict visual verification requires Chromium ${chromiumVersion} revision ${chromiumRevision}; `
       + `found ${browserEvidence.kind} ${browserEvidence.browserVersion}`);
 }
+if (visualMode === "candidate") {
+  assert.equal(browserEvidence.kind, "PLAYWRIGHT_PINNED_CHROMIUM",
+    `visual candidates must use Chromium ${chromiumVersion} revision ${chromiumRevision}; `
+      + `found ${browserEvidence.kind} ${browserEvidence.browserVersion}; use off mode for functional-only fallback`);
+}
 
 const visualBaselineDirectory = resolve(studioRoot, "test/visual-baselines");
 const visualBaselineContractPath = resolve(visualBaselineDirectory, "media-studio.json");
@@ -151,7 +156,7 @@ if (requestedBaselineUpdates.size > 0) {
     "baseline updates must keep the approved browser, platform, viewport, and capture contract unchanged.");
 }
 
-async function checkVisualRegionBaseline(page, name, region, masks = []) {
+async function checkVisualRegionBaseline(page, name, region, masks = [], prepareCaptureMasks = null) {
   if (visualMode === "off") return;
   await region.evaluate(async (element) => {
     await document.fonts.ready;
@@ -159,9 +164,11 @@ async function checkVisualRegionBaseline(page, name, region, masks = []) {
     if (element instanceof HTMLElement) element.blur();
     if (element instanceof HTMLElement) element.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   });
+  const captureMasks = prepareCaptureMasks ? await prepareCaptureMasks() : [];
   const viewportWidth = await page.evaluate(() => window.innerWidth);
   await page.mouse.move(viewportWidth - 1, 0);
-  const image = await region.screenshot({ animations: "disabled", caret: "hide", mask: masks, maskColor: "#ff00ff" });
+  const image = await region.screenshot({ animations: "disabled", caret: "hide",
+    mask: [...masks, ...captureMasks], maskColor: "#ff00ff" });
   await compareVisualBaseline(name, image);
 }
 
@@ -177,6 +184,9 @@ async function compareVisualBaseline(name, image) {
   const imagePath = resolve(visualBaselineDirectory, name);
   if (updatesVisualBaseline(name)) {
     assert.equal(visualMode, "strict", "baseline updates are allowed only in strict visual mode.");
+    const recordedContract = await readVisualBaselineContract();
+    assert.deepEqual(recordedContract, visualBaselineContract,
+      "baseline updates must keep the approved browser, platform, viewport, and capture contract unchanged.");
     await mkdir(visualBaselineDirectory, { recursive: true });
     await writeFile(imagePath, image);
     await writeFile(visualBaselineContractPath, `${JSON.stringify(visualBaselineContract, null, 2)}\n`);
@@ -818,20 +828,26 @@ try {
     assert.equal(observed.requests.filter(({ path }) => path === "/api/v1/jobs").length, 1,
       "the read-only panel makes exactly one job-list request");
     const recentJobsStatus = recentJobsRegion.locator('[role="status"][data-state="observed"]');
-    const originalStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
-    const originalTimestampAttributes = await recentJobsStatus.evaluate(prepareRecentJobsTimestampMask);
-    const timestampMask = recentJobsRegion.locator(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
+    let timestampMasksPrepared = false;
+    const timestampMask = contextPage.locator(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
     try {
-      const maskedStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
-      assert.equal(maskedStatusLineBoxHeight, originalStatusLineBoxHeight,
-        "the fixed timestamp capture mask must not expand the recent-jobs status line box");
       await checkVisualRegionBaseline(contextPage, "recent-jobs-observed.png", recentJobsRegion, [
         recentJobsRegion.locator("code"),
-        timestampMask,
         recentJobsRegion.locator("tbody time"),
-      ]);
+      ], async () => {
+        const originalStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
+        timestampMasksPrepared = true;
+        const maskCount = await recentJobsStatus.evaluate(prepareRecentJobsTimestampMask);
+        assert.ok(maskCount > 0, "the timestamp box and trailing period produce a screenshot mask");
+        const maskedStatusLineBoxHeight = await recentJobsStatus.evaluate((element) => element.getBoundingClientRect().height);
+        assert.equal(maskedStatusLineBoxHeight, originalStatusLineBoxHeight,
+          "timestamp screenshot masks must preserve the recent-jobs status line box");
+        return [timestampMask];
+      });
     } finally {
-      await timestampMask.evaluate(restoreRecentJobsTimestampMask, originalTimestampAttributes);
+      if (timestampMasksPrepared) {
+        await recentJobsStatus.evaluate(restoreRecentJobsTimestampMask);
+      }
     }
 
     await contextPage.getByLabel("Classification").selectOption("INTERNAL");

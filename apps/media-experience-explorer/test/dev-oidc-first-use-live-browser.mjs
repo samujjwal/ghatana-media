@@ -9,6 +9,20 @@ import { performance } from "node:perf_hooks";
 import { access, readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { formatDiagnosticError, redactDiagnosticText, registerDiagnosticSecret } from "./dev-oidc-diagnostics.mjs";
+
+let fatalDiagnosticReported = false;
+function reportFatalDiagnostic(error) {
+  if (fatalDiagnosticReported) return;
+  fatalDiagnosticReported = true;
+  process.stderr.write(`Media DEV first-use browser journey failed:\n${formatDiagnosticError(error)}\n`);
+  process.exitCode = 1;
+}
+
+// Install before configuration reads and child-process startup so initialization, Playwright,
+// and assertion failures all pass through the same redaction boundary.
+process.on("uncaughtException", reportFatalDiagnostic);
+process.on("unhandledRejection", reportFatalDiagnostic);
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -149,7 +163,9 @@ async function signIn(page, baseUrl, username, password) {
     try { await signInButton.waitFor({ state: "visible", timeout: 10_000 }); loaded = true; } catch { /* reload */ }
   }
   if (!loaded) {
-    throw new Error(`OIDC sign-in button unavailable; status=${await page.locator("#status").textContent()}; diagnostics=${JSON.stringify(diagnostics)}`);
+    const status = await page.locator("#status").textContent();
+    throw new Error(redactDiagnosticText(`OIDC sign-in button unavailable; status=${status}; `
+      + `diagnostics=${JSON.stringify(diagnostics)}`));
   }
   await signInButton.click();
   await page.waitForURL((url) => url.href.startsWith(oidcIssuer), { timeout: 30_000 });
@@ -167,19 +183,38 @@ const diagnosticsByPage = new WeakMap();
 function pageDiagnostics(page) {
   if (!diagnosticsByPage.has(page)) {
     const entries = [];
-    page.on("console", (message) => entries.push(`${message.type()}: ${message.text()}`));
-    page.on("pageerror", (error) => entries.push(`pageerror: ${error.message}`));
-    page.on("requestfailed", (request) => entries.push(`requestfailed: ${request.url()} ${request.failure()?.errorText}`));
+    page.on("console", (message) => entries.push(redactDiagnosticText(`${message.type()}: ${message.text()}`)));
+    page.on("pageerror", (error) => entries.push(redactDiagnosticText(`pageerror: ${error.message}`)));
+    page.on("requestfailed", (request) => entries.push(redactDiagnosticText(
+      `requestfailed: ${request.url()} ${request.failure()?.errorText}`)));
+    page.on("framenavigated", (frame) => registerSensitiveOidcUrl(frame.url()));
     diagnosticsByPage.set(page, entries);
   }
   return diagnosticsByPage.get(page);
+}
+
+function registerSensitiveOidcUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    for (const [name, value] of url.searchParams) {
+      if (/^(?:code|state|access_token|refresh_token|id_token|code_verifier|code_challenge)$/iu.test(name)) {
+        registerDiagnosticSecret(value);
+      }
+    }
+    for (const [name, value] of new URLSearchParams(url.hash.slice(1))) {
+      if (/^(?:code|state|access_token|refresh_token|id_token|code_verifier|code_challenge)$/iu.test(name)) {
+        registerDiagnosticSecret(value);
+      }
+    }
+  } catch { /* malformed browser URLs are stripped by the diagnostic sanitizer */ }
 }
 /** Waits for visible text and, on failure, reports what the page and browser saw. */
 async function expectText(page, text, options) {
   try { await page.getByText(text, options).first().waitFor({ timeout: 30_000 }); }
   catch (error) {
-    throw new Error(`Timed out waiting for ${text}; url=${page.url().split("?")[0]}; status=${await page.locator("#status").textContent()}; `
-      + `diagnostics=${JSON.stringify(pageDiagnostics(page))}`);
+    const status = await page.locator("#status").textContent();
+    throw new Error(redactDiagnosticText(`Timed out waiting for ${text}; url=${page.url()}; `
+      + `status=${status}; diagnostics=${JSON.stringify(pageDiagnostics(page))}`));
   }
 }
 
@@ -200,13 +235,30 @@ let viteOutput = "";
 viteProcess.stdout.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 
+function safeApiPath(rawUrl) {
+  return new URL(rawUrl).pathname.replace(
+    /\/(projects|revisions|timelines|uploads|jobs|artifacts|workspaces)\/[^/]+(?=\/|$)/gu,
+    "/$1/:id",
+  );
+}
+
+function recentViteDiagnostics() {
+  const lines = viteOutput.split(/\r?\n/u)
+    .filter((line) => /\b(error|warn|warning|failed|failure|proxy|hmr)\b|\[vite\]|vite v/iu.test(line))
+    .slice(-16)
+    .map((line) => redactDiagnosticText(line).slice(0, 500));
+  return lines.length > 0 ? lines.join("\n") : "(no relevant Vite output captured)";
+}
+
 function observe(page) {
+  pageDiagnostics(page);
   const seen = { pageErrors: [], apiRequests: [], apiResponses: [], oidcTokenEvents: [] };
   page.on("pageerror", (error) => seen.pageErrors.push(error.message));
   page.on("request", (request) => {
     if (request.url().includes("/dev/v1/")) {
       const authorization = request.headers().authorization ?? "";
       const bearer = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
+      if (bearer) registerDiagnosticSecret(bearer);
       seen.apiRequests.push({ method: request.method(), url: request.url(), body: request.postData(),
         authorizationPresent: Boolean(bearer),
         ...(bearer ? { authorizationTokenDigest: createHash("sha256").update(bearer).digest("hex") } : {}),
@@ -215,10 +267,17 @@ function observe(page) {
   });
   page.on("response", async (response) => {
     if (new URL(response.url()).pathname.endsWith("/protocol/openid-connect/token")) {
-      const grantType = new URLSearchParams(response.request().postData() ?? "").get("grant_type") ?? "unknown";
+      const requestForm = new URLSearchParams(response.request().postData() ?? "");
+      for (const name of ["code", "state", "code_verifier", "refresh_token"]) {
+        registerDiagnosticSecret(requestForm.get(name));
+      }
+      const grantType = requestForm.get("grant_type") ?? "unknown";
       let tokenResponse;
       try { tokenResponse = await response.json(); } catch { tokenResponse = null; }
       if (tokenResponse && typeof tokenResponse.access_token === "string") {
+        for (const name of ["access_token", "refresh_token", "id_token"]) {
+          registerDiagnosticSecret(tokenResponse[name]);
+        }
         seen.oidcTokenEvents.push({
           sequence: seen.oidcTokenEvents.length + 1,
           grantType,
@@ -236,7 +295,7 @@ function observe(page) {
     if (response.url().includes("/dev/v1/")) {
       let text = "";
       try { text = await response.text(); } catch { /* body unavailable */ }
-      seen.apiResponses.push({ status: response.status(), url: response.url(), text });
+      seen.apiResponses.push({ method: response.request().method(), status: response.status(), url: response.url(), text });
     }
   });
   return seen;
@@ -269,15 +328,23 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(
       const url = new URL(response.url());
       return response.request().method() === "GET" && url.pathname === "/dev/v1/projects";
     }, { timeout: 15_000 });
-    await page.getByRole("button", { name: "Refresh project list", exact: true }).click();
-    listResponse = await listResponsePromise;
+    const refreshClickPromise = page.getByRole("button", { name: "Refresh project list", exact: true }).click();
+    // Attach rejection handlers to both Playwright operations immediately. If the
+    // response wait expires while click() is still pending, the catch below must
+    // receive it instead of Node treating it as an unhandled rejection.
+    [listResponse] = await Promise.all([listResponsePromise, refreshClickPromise]);
   } catch (error) {
     const recentRequests = seen.apiRequests.slice(-10).map((request) => ({
       method: request.method,
-      path: new URL(request.url).pathname,
+      path: safeApiPath(request.url),
       observedAt: request.observedAt,
       authorizationPresent: request.authorizationPresent,
       authorizationTokenDigest: request.authorizationTokenDigest,
+    }));
+    const recentResponses = seen.apiResponses.slice(-12).map((response) => ({
+      method: response.method,
+      path: safeApiPath(response.url),
+      status: response.status,
     }));
     const diagnosticText = async (selector) => {
       try { return await page.locator(selector).textContent(); } catch { return null; }
@@ -290,12 +357,16 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(
     ]);
     const pageUrl = new URL(page.url());
     throw new Error(`${label}: no authenticated project-list response after expiry; `
-      + `cause=${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}; `
+      + `cause=${redactDiagnosticText(error instanceof Error ? `${error.name}: ${error.message}` : String(error))}; `
       + `page=${pageUrl.origin}${pageUrl.pathname}; refreshEnabled=${refreshEnabled}; `
-      + `status=${JSON.stringify(status)}; projectListStatus=${JSON.stringify(projectListStatus)}; `
+      + `status=${JSON.stringify(redactDiagnosticText(status))}; `
+      + `projectListStatus=${JSON.stringify(redactDiagnosticText(projectListStatus))}; `
       + `tokenEvents=${JSON.stringify(seen.oidcTokenEvents.slice(-8))}; `
       + `recentApiRequests=${JSON.stringify(recentRequests)}; `
-      + `pageDiagnostics=${JSON.stringify(pageDiagnostics(page).slice(-12))}`);
+      + `recentApiResponses=${JSON.stringify(recentResponses)}; `
+      + `pageErrors=${JSON.stringify(seen.pageErrors.slice(-12).map(redactDiagnosticText))}; `
+      + `pageDiagnostics=${JSON.stringify(pageDiagnostics(page).slice(-12).map(redactDiagnosticText))}; `
+      + `viteDiagnostics=${JSON.stringify(recentViteDiagnostics())}`);
   }
   assert.equal(listResponse.status(), 200, `${label}: authenticated project-list read after token expiry`);
   const request = seen.apiRequests.slice().reverse().find((entry) => {
@@ -728,7 +799,7 @@ try {
 
   emit({ event: "done" });
 } catch (error) {
-  if (error !== STOP_AFTER_SOAK) throw error;
+  if (error !== STOP_AFTER_SOAK) reportFatalDiagnostic(error);
 } finally {
   process.stdin.destroy();
   if (browser) await browser.close();

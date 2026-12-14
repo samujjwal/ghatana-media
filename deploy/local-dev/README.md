@@ -44,6 +44,8 @@ Fresh owner membership includes the exact canonical job-submit scope alongside t
 
 The local realm adds the claims asserted by Media's existing first-use path: `aud=ghatana-media`, `purpose=workspace-membership`, `tenantId`, `tenant_id`, `nbf` and Keycloak's `jti`. The `media-job-worker` confidential service account is scoped to `aud=ghatana-media-workloads`, `purpose=media-job-worker`, `tenant_id=tenantId=media-local` and realm role `media:job:execute`; startup verifies an actual client-credentials token and pins the service-account subject in private Shared configuration. Its client secret is mounted read-only at `/run/secrets/media-job-worker-client-secret` and supplied by `MEDIA_JOB_WORKLOAD_CLIENT_SECRET_FILE`. Media obtains tokens through the internal TLS proxy `https://shared-https:9443`; Shared Auth Gateway uses the same internal HTTPS endpoint for JWKS, and both JVMs trust only the generated local CA via read-only PKCS12 truststores. The TLS proxy port is not published to the host.
 
+The ordinary product upload-completion path also has a distinct `media-license-registrar` client. `stack.py up` provisions its private per-target secret, exact `media:source-rights:license-register` role, `media-local` tenant binding and fixed service-account subject, then verifies the client-credentials token before starting Media. The runtime receives the existing read-only verified-license catalog/evidence and durable PostgreSQL rights authorities. It grants only exact catalog byte matches and their listed PROCESSING purposes; this client is separate from the broader DEV source-holder registrar and cannot grant project/upload access. The secret is mounted read-only at `/run/secrets/media-product-license-registrar-client-secret`.
+
 ### Local owner sign-in with PKCE
 
 After `up` and `owner` complete, run the Explorer against this target with the stack-specific Keycloak issuer and Media proxy port:
@@ -104,6 +106,8 @@ python3 deploy/local-dev/stack.py test first-use
 python3 deploy/local-dev/stack.py test j07
 python3 deploy/local-dev/stack.py test j17
 python3 deploy/local-dev/stack.py test j18-canonical
+python3 deploy/local-dev/stack.py test verified-license-ingestion
+python3 deploy/local-dev/stack.py test verified-license-ingestion-unit
 python3 deploy/local-dev/stack.py test dubbing-stale-alignment
 python3 deploy/local-dev/stack.py test j12
 python3 deploy/local-dev/stack.py test j13
@@ -120,6 +124,13 @@ python3 deploy/local-dev/stack.py test storyboard-render
 python3 deploy/local-dev/stack.py test storyboard-render-binding
 python3 deploy/local-dev/stack.py test timeline-contracts
 ```
+
+The ordinary Gradle `test` task excludes tests tagged `soak`, so normal focused runs do not wait for the full-day PKCE profile.
+Use `first-use-soak-smoke` for its 90-second token-refresh/restart check and `first-use-soak-setup` for the one-hour-token setup
+check during development. Reserve `first-use-soak` for final pre-release qualification on a frozen release candidate; it is
+not a development gate or prerequisite for independent feature work. The local runner sends these selectors to the separate
+`integrationSoakTest` task. The 24-hour duration checks repeated expiry and a midpoint restart; it is not a Media runtime
+feature requirement.
 
 `storyboard-render` exercises the existing J-09 PostgreSQL/S3/FFmpeg renderer and its source-rights, no-fake-readiness, stale-edit, replay, and restart fault paths with isolated test fixtures. It does not grant DEV source rights or admit the persisted ScenePlan renderer.
 

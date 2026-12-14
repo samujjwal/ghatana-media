@@ -7,52 +7,91 @@ import {
 } from "./media-studio-visual-mask.mjs";
 
 describe("recent-jobs visual timestamp mask", () => {
-  it("keeps the timestamp mask fixed and the trailing period at a stable position", () => {
+  it("masks the fixed fractional timestamp box and trailing period without changing layout", () => {
     const status = document.createElement("p");
-    status.style.lineHeight = "24px";
-    status.innerHTML = 'Caller-scoped job snapshot observed at <time id="observed-at" datetime="2026-12-13T11:10:09.123Z">'
+    status.innerHTML = 'Caller-scoped job snapshot observed at <time datetime="2026-12-13T11:10:09.123Z">'
       + "2026-12-13T11:10:09.123Z</time>.";
-    const style = document.createElement("style");
-    style.textContent = "#observed-at { line-height: 24px; }";
-    document.head.append(style);
-    const timestamp = status.querySelector<HTMLTimeElement>("time")!;
+    const originalText = status.textContent;
+    const timestamp = status.querySelector("time")!;
     vi.spyOn(timestamp, "getBoundingClientRect").mockReturnValue({
-      x: 0, y: 0, width: 221.515625, height: 17, top: 0, right: 221.515625, bottom: 17, left: 0,
+      x: 0.125, y: 219, width: 221.515625, height: 17,
+      top: 219, right: 221.640625, bottom: 236, left: 0.125,
+      toJSON: () => ({}),
+    });
+    const punctuationRange = {
+      selectNode: vi.fn(),
+      getBoundingClientRect: vi.fn(() => ({
+        x: 221.640625, y: 219, width: 4.1, height: 17,
+        top: 219, right: 225.740625, bottom: 236, left: 221.640625,
+        toJSON: () => ({}),
+      })),
+    } as unknown as Range;
+    vi.spyOn(document, "createRange").mockReturnValue(punctuationRange);
+    vi.spyOn(status, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 196, width: 343, height: 192, top: 196, right: 343, bottom: 388, left: 0,
       toJSON: () => ({}),
     });
 
-    const originalText = status.textContent;
-    const originalAttributes = prepareRecentJobsTimestampMask(status);
-
-    const mask = status.querySelector<HTMLTimeElement>(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
+    expect(prepareRecentJobsTimestampMask(status)).toBe(1);
+    const mask = document.querySelector<HTMLElement>(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
     expect(mask).not.toBeNull();
-    expect(mask?.textContent).toBe("2026-12-13T11:10:09.123Z");
-    expect(mask?.style.display).toBe("inline-block");
-    expect(mask?.style.width).toBe("221.515625px");
-    expect(mask?.style.height).toBe("17px");
-    expect(mask?.style.lineHeight).toBe("17px");
-    expect(mask?.style.verticalAlign).toBe("-3px");
-    expect(mask?.style.overflow).toBe("hidden");
-    expect(mask?.style.whiteSpace).toBe("nowrap");
-    expect(Number.parseFloat(mask?.style.height ?? "0"))
-      .toBeLessThan(Number.parseFloat(getComputedStyle(status).lineHeight));
-    expect(Number.parseFloat(mask?.style.lineHeight ?? "0"))
-      .toBeLessThan(Number.parseFloat(getComputedStyle(status).lineHeight));
+    expect([mask?.style.position, mask?.style.left, mask?.style.top, mask?.style.width, mask?.style.height])
+      .toEqual(["fixed", "0px", "219px", "226px", "17px"]);
+    expect(punctuationRange.selectNode).toHaveBeenCalledWith(timestamp.nextSibling);
+    expect(timestamp.nextSibling?.textContent).toBe(".");
+    expect(Number.parseFloat(mask?.style.left ?? "0") + Number.parseFloat(mask?.style.width ?? "0"))
+      .toBeGreaterThanOrEqual(punctuationRange.getBoundingClientRect().right);
     expect(status.textContent).toBe(originalText);
-    expect(status.querySelectorAll("time")).toHaveLength(1);
-    expect(status.querySelector("time")?.getAttribute("datetime")).toBe("2026-12-13T11:10:09.123Z");
-    expect(mask?.nextSibling?.textContent).toBe(".");
+    expect(timestamp.getAttribute("datetime")).toBe("2026-12-13T11:10:09.123Z");
+    expect(status.getBoundingClientRect().height).toBe(192);
 
-    restoreRecentJobsTimestampMask(mask!, originalAttributes);
-    expect(mask?.hasAttribute("data-media-studio-visual-mask")).toBe(false);
-    expect(mask?.hasAttribute("style")).toBe(false);
+    restoreRecentJobsTimestampMask(status);
+    expect(document.querySelectorAll(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR)).toHaveLength(0);
+    expect(status.textContent).toBe(originalText);
     vi.restoreAllMocks();
-    style.remove();
   });
 
   it("rejects a timestamp whose trailing punctuation is not capturable", () => {
     const status = document.createElement("p");
     status.innerHTML = '<time datetime="2026-12-13T11:10:09.123Z">2026-12-13T11:10:09.123Z</time> updated';
     expect(() => prepareRecentJobsTimestampMask(status)).toThrow(/trailing period/u);
+    expect(document.querySelectorAll(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR)).toHaveLength(0);
+  });
+
+  it("masks the timestamp box and a wrapped period when they extend past the status box", () => {
+    const status = document.createElement("p");
+    status.innerHTML = '<time datetime="2026-12-13T11:10:09.123Z">2026-12-13T11:10:09.123Z</time>.';
+    vi.spyOn(status, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 8, width: 40, height: 12, top: 8, right: 40, bottom: 20, left: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(status.querySelector("time")!, "getBoundingClientRect").mockReturnValue({
+      x: 10.25, y: 8.25, width: 31.95, height: 11.5,
+      top: 8.25, right: 42.2, bottom: 19.75, left: 10.25,
+      toJSON: () => ({}),
+    });
+    const punctuationRange = {
+      selectNode: vi.fn(),
+      getBoundingClientRect: vi.fn(() => ({
+        x: 10.25, y: 20.25, width: 4, height: 11.5,
+        top: 20.25, right: 14.25, bottom: 31.75, left: 10.25,
+        toJSON: () => ({}),
+      })),
+    } as unknown as Range;
+    vi.spyOn(document, "createRange").mockReturnValue(punctuationRange);
+
+    expect(prepareRecentJobsTimestampMask(status)).toBe(1);
+    const mask = document.querySelector<HTMLElement>(RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR);
+    expect(mask).not.toBeNull();
+    expect(mask?.style.left).toBe("10px");
+    expect(mask?.style.width).toBe("33px");
+    expect(mask?.style.height).toBe("24px");
+    expect(Number.parseFloat(mask?.style.left ?? "0") + Number.parseFloat(mask?.style.width ?? "0"))
+      .toBeGreaterThan(40);
+    expect(punctuationRange.selectNode).toHaveBeenCalledWith(status.querySelector("time")?.nextSibling);
+    expect(status.querySelector("time")?.nextSibling?.textContent).toBe(".");
+
+    restoreRecentJobsTimestampMask(status);
+    vi.restoreAllMocks();
   });
 });

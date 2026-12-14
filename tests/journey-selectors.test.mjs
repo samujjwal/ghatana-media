@@ -168,6 +168,58 @@ test('only class-level @Disabled blocks a class selector', () => {
   }
 });
 
+test('a listed selector must contain an active JUnit test method', () => {
+  const root = mkdtempSync(join(tmpdir(), 'journey-sel-no-test-'));
+  const pkgDir = join(root, 'integration-tests/src/test/java/com/ghatana/media/integration');
+  mkdirSync(pkgDir, { recursive: true });
+  const simpleName = 'MediaDevOidcFirstUseJourneyIT';
+  const fqcn = `com.ghatana.media.integration.${simpleName}`;
+  const fixturePath = join(pkgDir, `${simpleName}.java`);
+
+  const validateFixture = (source) => {
+    writeFileSync(fixturePath, source);
+    const m = clone(manifest);
+    m.classes = { [fqcn]: { file: `integration-tests/src/test/java/com/ghatana/media/integration/${simpleName}.java` } };
+    m.journeys.forEach((journey) => {
+      if (journey.id !== 'J-01') {
+        journey.classes = [];
+        journey.runnable = false;
+        journey.cpuOnly = false;
+        journey.selectorCount = 0;
+      }
+    });
+    const journey = m.journeys.find((item) => item.id === 'J-01');
+    journey.classes = [fqcn];
+    journey.runnable = true;
+    journey.selectorCount = 1;
+    journey.cpuOnly = true;
+    journey.needsLocalModel = false;
+    journey.needsChromium = false;
+    journey.needsNode = false;
+    journey.needsFfmpeg = false;
+    return check(m, root).errors;
+  };
+
+  try {
+    const noTestMethod = validateFixture(
+      `package com.ghatana.media.integration;\n@Tag("integration")\nclass ${simpleName} { void helper() {} }\n`,
+    );
+    assert.ok(noTestMethod.includes(`${fqcn}: has no active JUnit test method, Gradle would select no runnable tests`), noTestMethod.join('\n'));
+
+    const allDisabled = validateFixture(
+      `package com.ghatana.media.integration;\n@Tag("integration")\nclass ${simpleName} { @Test @Disabled("needs authority") void deferred() {} }\n`,
+    );
+    assert.ok(allDisabled.includes(`${fqcn}: has no active JUnit test method, Gradle would select no runnable tests`), allDisabled.join('\n'));
+
+    const activeMethod = validateFixture(
+      `package com.ghatana.media.integration;\n@Tag("integration")\nclass ${simpleName} { @Test @Disabled("deferred") void deferred() {} @Test void active() {} }\n`,
+    );
+    assert.ok(!activeMethod.includes(`${fqcn}: has no active JUnit test method, Gradle would select no runnable tests`), activeMethod.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('journey flags must match the flags of their classes', () => {
   const m = clone(manifest);
   const j = m.journeys.find((x) => x.id === 'J-24');

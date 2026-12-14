@@ -107,6 +107,9 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       if (!new RegExp(`\\bclass\\s+${simple}\\b`).test(src)) err(`${fqcn}: no class declaration in ${info.file}`);
       if (!/@Tag\("integration"\)/.test(src)) err(`${fqcn}: not @Tag("integration"), Gradle would skip it`);
       if (isClassDisabled(src, simple)) err(`${fqcn}: is @Disabled, Gradle would skip it`);
+      if (!hasRunnableTestMethod(src, simple)) {
+        err(`${fqcn}: has no active JUnit test method, Gradle would select no runnable tests`);
+      }
       if (!new RegExp(`\\b${simple}\\b`).test(evidence)) {
         err(`${id}: ${simple} is listed but ${id} evidence in ${task?.id ?? '(none)'} does not mention it`);
       }
@@ -177,6 +180,49 @@ function isClassDisabled(source, simpleName) {
 function hasDisabledAnnotation(annotationChain) {
   const withoutStrings = annotationChain.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu, '');
   return /@Disabled\b/u.test(withoutStrings);
+}
+
+function hasRunnableTestMethod(source, simpleName) {
+  const withoutCommentsOrStrings = source.replace(
+    /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu,
+    (match) => match.replace(/[^\r\n]/gu, ' '),
+  );
+  const classDeclaration = new RegExp(`\\bclass\\s+${simpleName}\\b`).exec(withoutCommentsOrStrings);
+  if (!classDeclaration) return false;
+
+  const bodyStart = withoutCommentsOrStrings.indexOf('{', classDeclaration.index + classDeclaration[0].length);
+  if (bodyStart < 0) return false;
+  let depth = 0;
+  let bodyEnd = -1;
+  for (let index = bodyStart; index < withoutCommentsOrStrings.length; index++) {
+    if (withoutCommentsOrStrings[index] === '{') depth++;
+    if (withoutCommentsOrStrings[index] === '}' && --depth === 0) {
+      bodyEnd = index;
+      break;
+    }
+  }
+  if (bodyEnd < 0) return false;
+
+  const body = withoutCommentsOrStrings.slice(bodyStart + 1, bodyEnd);
+  const annotation = /@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/gu;
+  let match;
+  while ((match = annotation.exec(body)) !== null) {
+    const nextAnnotation = annotation.lastIndex;
+    const nextTest = annotation.exec(body);
+    annotation.lastIndex = nextAnnotation;
+    const declarationEnd = nextTest?.index ?? body.length;
+    const candidate = body.slice(match.index, declarationEnd);
+    // JUnit methods in this tree use void or a concrete/generic return type.
+    // Limit the check to the annotation block so helper calls in the method
+    // body cannot make a selector appear runnable.
+    const declaration = /\b(?:void|[A-Za-z_$][\w$.[\]<>?,]*)\s+[A-Za-z_$][\w$]*\s*\(/u.exec(candidate);
+    if (!declaration) continue;
+
+    const previousMethodEnd = body.lastIndexOf('}', match.index);
+    const annotationsAndDeclaration = body.slice(previousMethodEnd + 1, match.index + declaration.index + declaration[0].length);
+    if (!hasDisabledAnnotation(annotationsAndDeclaration)) return true;
+  }
+  return false;
 }
 
 /** Gradle --tests arguments, one selector per class. */

@@ -972,6 +972,88 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void exactTimelineCreateReceiptIsReadOnlyAndOwnerScoped() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-timeline-create-receipt-");
+        MediaRuntime mediaRuntime = runtime(root);
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store, true);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Timeline create receipt");
+            String initial = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            String receiptPath = "/dev/v1/projects/" + projectId + "/timelines/receipt";
+            String timelinePath = "/dev/v1/projects/" + projectId + "/timelines";
+            Set<String> readOnly = Set.of("media:project:dev:read");
+            String request = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initial,
+                    "timelineId", "timeline-main", "requestId", "create-timeline"));
+
+            var unknown = send(base, "POST", receiptPath, request, PRINCIPAL, TENANT, readOnly, true);
+            assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(200);
+            assertThat(read(unknown.body())).isEqualTo(Map.of("scope", "DEV_ONLY", "requestId", "create-timeline",
+                    "outcome", "OUTCOME_UNKNOWN"));
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(initial);
+
+            var created = send(base, "POST", timelinePath, request, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            String createdRevision = (String) object(read(created.body()).get("revision")).get("revisionId");
+            var applied = send(base, "POST", receiptPath, request, PRINCIPAL, TENANT, readOnly, true);
+            assertThat(applied.statusCode()).as(applied.body()).isEqualTo(200);
+            assertThat(read(applied.body())).isEqualTo(Map.of("scope", "DEV_ONLY", "requestId", "create-timeline",
+                    "outcome", "APPLIED", "revisionId", createdRevision));
+            assertThat(applied.headers().firstValue("Cache-Control")).contains("no-store");
+
+            var changedRequest = send(base, "POST", receiptPath, request.replace("timeline-main", "timeline-other"),
+                    PRINCIPAL, TENANT, readOnly, true);
+            assertThat(changedRequest.statusCode()).as(changedRequest.body()).isEqualTo(200);
+            assertThat(read(changedRequest.body())).isEqualTo(Map.of("scope", "DEV_ONLY", "requestId", "create-timeline",
+                    "outcome", "IDEMPOTENCY_CONFLICT"));
+            assertThat(send(base, "POST", receiptPath, request, "other-principal", TENANT, readOnly, true).statusCode())
+                    .isEqualTo(404);
+            var wrongTenant = send(base, "POST", receiptPath, request, PRINCIPAL, "tenant-other", readOnly, true);
+            assertThat(wrongTenant.statusCode()).as(wrongTenant.body()).isEqualTo(404);
+            assertThat(wrongTenant.body()).doesNotContain(createdRevision);
+            assertThat(send(base, "POST", receiptPath, request, PRINCIPAL, TENANT,
+                    Set.of("media:project:dev:write"), true).statusCode()).isEqualTo(403);
+
+            String currentHead = projectRuntime.editTimeline(TENANT, PRINCIPAL, projectId, "timeline-main",
+                    createdRevision, List.of(new ProjectTimelineEngine.AddScene(new Scene("scene-one", 0))),
+                    "later-timeline-edit").revisionId();
+            var historicalReceipt = send(base, "POST", receiptPath, request, PRINCIPAL, TENANT, readOnly, true);
+            assertThat(read(historicalReceipt.body())).isEqualTo(Map.of("scope", "DEV_ONLY", "requestId", "create-timeline",
+                    "outcome", "APPLIED", "revisionId", createdRevision));
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(currentHead);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+        }
+    }
+
+    @Test
+    void timelineCreateReceiptObservationIsDisabledWithoutExplicitFlag() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-timeline-create-receipt-disabled-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), false);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Receipt disabled");
+            String initial = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            String request = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initial,
+                    "timelineId", "timeline-main", "requestId", "create-timeline-disabled"));
+            var response = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines/receipt", request,
+                    PRINCIPAL, TENANT, Set.of("media:project:dev:read"), true);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(initial);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+        }
+    }
+
+    @Test
     void devTimelinePersistsCreditRoleOnlyOnOverlayTracks() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-credit-role-");
         MediaRuntime mediaRuntime = runtime(root);

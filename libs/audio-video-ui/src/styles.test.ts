@@ -39,6 +39,17 @@ describe("central Media UI treatment", () => {
     expect(styles).toContain(".media-screen-body--artifact-intake { min-width: 0; overflow-wrap: anywhere; }");
   });
 
+  it("keeps observed job timestamps in a stable responsive, tabular inline box", () => {
+    const rule = /\.media-recent-jobs__observed-at\s*\{([^}]+)\}/u.exec(styles)?.[1] ?? "";
+
+    expect(rule).toContain("display: inline-block");
+    expect(rule).toContain("inline-size: min(13.875em, 100%)");
+    expect(rule).toContain("max-inline-size: 100%");
+    expect(rule).toContain("overflow-wrap: anywhere");
+    expect(rule).toContain("font-variant-numeric: tabular-nums");
+    expect(rule).toContain("line-height: 1.0625");
+  });
+
   it("keeps focus visible when the interactive player is rendered outside a family wrapper", () => {
     const rule = /\.media-interactive-demo-player :focus-visible\s*\{([^}]+)\}/u.exec(styles)?.[1] ?? "";
 

@@ -19,6 +19,7 @@ export { VoiceProductionWorkflow } from "./VoiceProductionWorkflow";
 export type {
   VoiceCapabilityState,
   VoiceConsentState,
+  VoiceConsentValidity,
   VoiceModelSummary,
   VoiceProductionWorkflowProps,
   VoiceSourceSummary,

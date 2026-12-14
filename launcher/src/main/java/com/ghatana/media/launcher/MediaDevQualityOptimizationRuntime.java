@@ -68,15 +68,18 @@ import java.util.function.Supplier;
  * PSNR/SSIM as the J-08 comparison. Every measured attempt is written to the semantic report; per-attempt resource
  * consumption is persisted alongside it in the registered report record and response envelope.
  *
- * <p>One runtime admits at most one optimizer search at a time. Child-process search work uses a 300-second
- * monotonic deadline and stops before the finalization reserve. Canonical PostgreSQL/S3 upload registration,
- * request-ledger completion and head application receive the same explicit remaining-time budget and enforce
- * per-call database/network timeouts; unsupported stores and scanners fail closed. The monotonic budget starts before
- * exact source metadata and PROCESSING-rights reads, and is checked through staged source reads, replay, workspace
- * confirmation and response lineage. Shared registration-authority lookups receive the remaining request timeout.
- * Local filesystem syscalls and final HTTP response serialization/writes have no cancellable deadline API, so the
- * report does not claim a hard end-to-end 300-second cap. An ambiguous deadline after durable registration begins is
- * reported as UNKNOWN and remains recoverable by the same request and upload idempotency keys.
+ * <p>One runtime admits at most one optimizer search at a time. After the parent authenticates the caller, checks
+ * route permission, and parses/validates the bounded request, the HTTP launcher supervises each invocation in a
+ * disposable loopback-only Media JVM and starts the 300-second monotonic clock before child startup/delegation. Thus
+ * inbound authentication and request-body parsing are outside the optimizer execution budget. The remaining budget
+ * is passed into the worker's {@link Run}; child-process search, filesystem staging, rights reads,
+ * canonical PostgreSQL/S3 upload registration, request-ledger completion and head application use that same deadline
+ * and bounded per-call process/store timeouts. If an uncancellable local operation stalls, the parent kills and
+ * reaps the complete worker process tree before releasing optimizer admission. An unconfirmed kill keeps that slot
+ * closed and a later same-request retry must reap the old tree first. The final response write from the parent to the
+ * remote caller is outside the optimizer-process budget, so this remains a hard bound on optimization execution and
+ * worker cleanup rather than a hard end-to-end HTTP socket-write cap. An ambiguous deadline after durable registration
+ * begins is reported as UNKNOWN and remains recoverable by the same request and upload idempotency keys.
  *
  * <p>Outcomes are typed. {@code SELECTED}: the best attempt that satisfied the target becomes a NEW immutable artifact
  * version and the lineage head moves to it (an {@code APPLY} event in the append-only head ledger); the source is never
@@ -1067,16 +1070,52 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     QualityResult optimize(MediaDevProjectRenderRuntime.RegistrationContext context,
                            String tenantId, String principalId, OptimizeRequest request) {
+        return optimize(context, tenantId, principalId, request, MAX_SEARCH_DURATION);
+    }
+
+    QualityResult optimize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, OptimizeRequest request, Duration maxDuration) {
         Objects.requireNonNull(request, "request");
-        requireContext(context, tenantId, principalId, request.requestId());
+        Run run = beginRun(tenantId, principalId, request.requestId(), maxDuration);
+        try {
+            return optimize(context, tenantId, principalId, request, run);
+        } finally {
+            finishRun(tenantId, principalId, request.requestId(), run);
+        }
+    }
+
+    Run beginRun(String tenantId, String principalId, String requestId, Duration maxDuration) {
+        Objects.requireNonNull(maxDuration, "maxDuration");
+        if (maxDuration.isZero() || maxDuration.isNegative() || maxDuration.compareTo(MAX_SEARCH_DURATION) > 0) {
+            throw new IllegalArgumentException("the quality optimization budget must be positive and at most 300 seconds");
+        }
         // Start the budget before any source metadata read or rights/admission lookup. Authentication and
-        // request-context validation above are route dispatch concerns and stay outside this operation budget.
-        Run run = new Run();
+        // request parsing and the child process's outer auth filter stay outside this operation budget.
+        Run run = new Run(maxDuration);
         if (!activeSearch.compareAndSet(null, run)) {
             throw new QualityRefusedException(409, "QUALITY_OPTIMIZATION_IN_PROGRESS",
                     "this runtime already has its single bounded optimizer slot in use; retry after it finishes",
                     Map.of("maxConcurrentSearches", MAX_CONCURRENT_SEARCHES));
         }
+        String key = runKey(tenantId, principalId, requestId);
+        if (inflight.putIfAbsent(key, run) != null) {
+            activeSearch.compareAndSet(run, null);
+            throw new QualityRefusedException(409, "REQUEST_IN_PROGRESS",
+                    "the same requestId is already searching in this process; retry the same requestId");
+        }
+        return run;
+    }
+
+    void finishRun(String tenantId, String principalId, String requestId, Run run) {
+        inflight.remove(runKey(tenantId, principalId, requestId), run);
+        activeSearch.compareAndSet(run, null);
+    }
+
+    QualityResult optimize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                           String tenantId, String principalId, OptimizeRequest request, Run run) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(run, "run");
+        requireContext(context, tenantId, principalId, request.requestId());
         try {
             run.requireTime();
             context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE, run);
@@ -1088,8 +1127,6 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         } catch (RuntimeException failure) {
             if (run.deadlineReached()) throw searchDeadlineRefused(run);
             throw failure;
-        } finally {
-            activeSearch.compareAndSet(run, null);
         }
     }
 
@@ -1327,11 +1364,6 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                                   MediaArtifact reference, Resolution resolution,
                                   Resolution referenceResolution, Map<String, Object> inputRightsProvenance,
                                   Run run) {
-        String key = runKey(tenantId, principalId, request.requestId());
-        if (inflight.putIfAbsent(key, run) != null) {
-            throw new QualityRefusedException(409, "REQUEST_IN_PROGRESS",
-                    "the same requestId is already searching in this process; retry the same requestId");
-        }
         Path dir = null;
         QualityResult result;
         try {
@@ -1357,7 +1389,6 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
             if (run.durableFinalizationStarted() && run.deadlineReached()) throw searchDeadlineRefused(run);
             throw failure;
         } finally {
-            inflight.remove(key, run);
             if (dir != null) MediaDevVideoRuntime.deleteTree(dir, run);
         }
         // Includes the final private-workspace cleanup in the request budget; after a published result this late
@@ -2080,6 +2111,8 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 "preparedArtifactSha256", provenance.preparedArtifactSha256(),
                 "verificationEvidenceRef", provenance.verificationEvidenceRef(),
                 "verificationEvidenceSha256", provenance.verificationEvidenceSha256(),
+                "preparationManifestRef", provenance.preparationManifestRef(),
+                "preparationManifestSha256", provenance.preparationManifestSha256(),
                 "requiredAttribution", provenance.requiredAttribution(),
                 "allowedProcessingPurposes", provenance.allowedProcessingPurposes().stream().sorted().toList());
     }

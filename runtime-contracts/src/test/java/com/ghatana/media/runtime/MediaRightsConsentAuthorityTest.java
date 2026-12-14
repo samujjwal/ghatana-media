@@ -125,6 +125,36 @@ class MediaRightsConsentAuthorityTest {
     }
 
     @Test
+    void preparationManifestBindingChangesNewProvenanceButPreservesHistoricalSemanticDigest() {
+        VerifiedLicenseProvenance legacy = licenseRegistration().provenance();
+        assertThat(legacy.provenanceSha256())
+                .isEqualTo("cd51ea0a90706e47c96567f25385b91d1b1d871120eaeb9946aa814b22bc6e29");
+
+        VerifiedLicenseProvenance bound = new VerifiedLicenseProvenance(
+                legacy.catalogEntryId(), legacy.catalogVersion(), legacy.artifactOwnerPrincipalId(),
+                legacy.workspaceId(), legacy.sourceOwner(), legacy.publisher(), legacy.licenseId(),
+                legacy.licenseVersion(), legacy.sourceUrl(), legacy.upstreamAssetSha256(),
+                legacy.upstreamFileSha256s(), legacy.upstreamArchiveSha256(), legacy.preparedArtifactSha256(),
+                legacy.verificationEvidenceRef(), legacy.verificationEvidenceSha256(),
+                "repo:reference-pack/preparation-manifest.json", "9".repeat(64),
+                legacy.requiredAttribution(), legacy.allowedProcessingPurposes());
+        assertThat(bound.preparationManifestRef()).isEqualTo("repo:reference-pack/preparation-manifest.json");
+        assertThat(bound.preparationManifestSha256()).isEqualTo("9".repeat(64));
+        assertThat(bound.provenanceSha256()).isNotEqualTo(legacy.provenanceSha256());
+
+        assertThatThrownBy(() -> new VerifiedLicenseProvenance(
+                legacy.catalogEntryId(), legacy.catalogVersion(), legacy.artifactOwnerPrincipalId(),
+                legacy.workspaceId(), legacy.sourceOwner(), legacy.publisher(), legacy.licenseId(),
+                legacy.licenseVersion(), legacy.sourceUrl(), legacy.upstreamAssetSha256(),
+                legacy.upstreamFileSha256s(), legacy.upstreamArchiveSha256(), legacy.preparedArtifactSha256(),
+                legacy.verificationEvidenceRef(), legacy.verificationEvidenceSha256(),
+                "repo:reference-pack/preparation-manifest.json", "", legacy.requiredAttribution(),
+                legacy.allowedProcessingPurposes()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must either both be present or both be absent");
+    }
+
+    @Test
     void verifiedLicenseRegistrationRejectsUnverifiedAndConflictingRegistrars() {
         AuthenticatedPrincipal unverified = who("test-license-worker");
         assertThatThrownBy(() -> authority.registerVerifiedLicense(unverified, licenseRegistration()))

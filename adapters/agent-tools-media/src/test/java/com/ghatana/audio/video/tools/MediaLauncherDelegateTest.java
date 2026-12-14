@@ -564,6 +564,14 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
         assertThat(run(binder(new InMemory()), envelope("av.vision-analysis", "n-6", Map.of("mediaSource",
                 Map.of("mediaArtifactId", "a1"), "analysisTypes", List.of("OCR"),
                 "sourceArtifactVersion", VERSION))).failure().code()).isEqualTo("VISION_ANALYSIS_TYPE_NOT_ADMITTED");
+        assertThat(run(binder(new InMemory()), envelope("av.vision-analysis", "n-7", Map.of("mediaSource",
+                Map.of("mediaArtifactId", "a1"), "analysisTypes", List.of("OBJECT_DETECTION"),
+                "maxResults", 25, "sourceArtifactVersion", VERSION))).failure().code())
+                .isEqualTo("VISION_MAX_RESULTS_NOT_ADMITTED");
+        assertThat(run(binder(new InMemory()), envelope("av.vision-analysis", "n-8", Map.of("mediaSource",
+                Map.of("mediaArtifactId", "a1"), "analysisTypes", List.of("OBJECT_DETECTION"),
+                "confidenceThreshold", 0.75, "sourceArtifactVersion", VERSION))).failure().code())
+                .isEqualTo("VISION_CONFIDENCE_THRESHOLD_NOT_ADMITTED");
         assertThat(seen).isEmpty();
     }
 }

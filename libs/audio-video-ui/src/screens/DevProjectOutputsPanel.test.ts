@@ -233,6 +233,23 @@ describe("DevProjectOutputsPanel render", () => {
     expect(ids2[1]).toBe(ids2[0]);
   });
 
+  it("reconciles INVALID_RESPONSE after HTTP 201 with the same requestId", async () => {
+    const port = fakePort();
+    port.requestRender.mockImplementationOnce(() => fail(201, "INVALID_RESPONSE"))
+      .mockImplementationOnce(() => ok(200, renderBody({ replayed: true })));
+    mount(port);
+    click("Render exact revision");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("INVALID_RESPONSE"));
+    expect(status("render-status")).toContain("outcome is unknown");
+    expect(screen.queryByRole("article", { name: /Registered render/u })).toBeNull();
+
+    click("Retry with the same request identity");
+    await waitFor(() => expect(status("render-status")).toContain("Replayed (HTTP 200)"));
+    const ids = port.requestRender.mock.calls.map((call) => (call[1] as { requestId: string }).requestId);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+  });
+
   it("treats 502 RENDER_EXECUTION_FAILED and transport loss as retryable/unknown, and a 409 drops the request identity", async () => {
     const port = fakePort();
     port.requestRender.mockImplementationOnce(() => fail(502, "RENDER_EXECUTION_FAILED")).mockImplementationOnce(() => fail(0, "OUTCOME_UNKNOWN"))

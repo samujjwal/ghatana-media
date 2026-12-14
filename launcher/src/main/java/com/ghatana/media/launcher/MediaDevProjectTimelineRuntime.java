@@ -269,6 +269,14 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         return engine.readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
     }
 
+    Revision readTimelineCreateReceipt(String tenantId, String principalId, String projectId,
+                                       String expectedHeadRevisionId, String timelineId, String requestId) {
+        ensureOpen();
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.readTimelineCreateReceipt(actor, projectId, expectedHeadRevisionId, timelineId, requestId);
+    }
+
     Revision readEditReceipt(String tenantId, String principalId, String projectId, String timelineId,
                              String expectedHeadRevisionId, List<Edit> edits, String requestId,
                              String requestFingerprintBinding) {

@@ -1,6 +1,12 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
+import com.ghatana.media.provider.aws.PostgresqlMediaSourceRightsAdministration;
+import com.ghatana.media.provider.aws.TestAwsStateInstall;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import com.sun.net.httpserver.HttpServer;
 import com.nimbusds.jose.JOSEObjectType;
@@ -50,6 +56,7 @@ import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -127,7 +134,6 @@ class MediaDevProjectTimelineRestartIT {
         String schema = "media_dev_" + run;
         String authSchema = "media_auth_" + run;
         int port;
-        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-project-services-");
         Path log = Files.createTempFile("media-dev-project-process-", ".log");
         Process launcher = null;
@@ -141,7 +147,6 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema, run);
             RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-project-timeline-" + run)
                     .algorithm(JWSAlgorithm.RS256).generate();
             idp = oidcJwksServer(signingKey);
@@ -149,13 +154,6 @@ class MediaDevProjectTimelineRestartIT {
             String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
             principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
             String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
-            environment.put("MEDIA_OIDC_ISSUER", issuer);
-            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
-            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
-            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
-            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
-            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
-            environment.put("MEDIA_OIDC_REQUIRED", "true");
             createSchema(authSchema);
             String authJdbcUrl = schemaJdbcUrl(authSchema);
             MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -174,13 +172,28 @@ class MediaDevProjectTimelineRestartIT {
             authGateway = MediaSharedAuthGatewayFixture.start(services.resolve("shared-auth"), authJdbcUrl,
                     POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
                     "ghatana-media", "workspace-membership");
+
+            // Allocate the launcher port after the slower container and auth-gateway setup, immediately before the
+            // process binds it. Holding a released ephemeral port through that setup makes unrelated local services
+            // more likely to claim it before Media starts.
+            try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+            Map<String, String> environment = environment(bucket, port, schema, run);
+            environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+            environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
             environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
             List<String> permissions = List.of("media:project:dev:read", "media:project:dev:write",
                     "media:project:dev:create", "media:artifact:create", "media:artifact:read", "media:artifact:write");
             String token = issueOidcToken(signingKey, issuer, tenant, subject, permissions);
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             selectWorkspaceContext(port, tenant, token, workspaceId);
 
             HttpResponse<String> context = send(port, tenant, token, "GET", "/dev/v1/context", null);
@@ -203,23 +216,35 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(initialRevisionId).isNotBlank();
             assertThat(createdBody.path("initialRevision").path("timelines").isEmpty()).isTrue();
 
+            String timelineRequestId = "timeline-create-" + run;
             HttpResponse<String> timeline = send(port, tenant, token, "POST",
                     "/dev/v1/projects/" + projectId + "/timelines",
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
-                            "timelineId", "timeline-main", "requestId", "timeline-create-" + run)));
+                            "timelineId", "timeline-main", "requestId", timelineRequestId)));
             assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
             JsonNode timelineRevision = JSON.readTree(timeline.body()).path("revision");
             String timelineRevisionId = timelineRevision.path("revisionId").asString();
+            String timelineSemanticVersionId = timelineRevision.path("timelines").get(0)
+                    .path("semanticVersionId").asString();
             assertThat(timelineRevision.path("parentRevisionId").asString()).isEqualTo(initialRevisionId);
             assertThat(timelineRevision.path("timelines").get(0).path("graph").path("timelineId").asString())
                     .isEqualTo("timeline-main");
-            assertThat(timelineRevision.path("timelines").get(0).path("semanticVersionId").asString())
-                    .isNotBlank();
+            assertThat(timelineSemanticVersionId).isNotBlank();
+
+            String artifactId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-restore",
+                    solidPng(0xff0000ff));
+            var sourceArtifact = storedArtifact(POSTGRES, tenant, principal, artifactId);
+            String sourceProvenanceRef = "test-fixture:j23-synthetic-png:" + run;
 
             stopLauncher(launcher);
             launcher = null;
+            provisionTimelineSourceRights(environment, tenant, principal, workspaceId, artifactId,
+                    sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, run);
+            writeTimelineSourceUsePolicy(services.resolve("j23-source-use-policy.json"), environment, run,
+                    tenant, principal, workspaceId, projectId, timelineRevisionId, timelineSemanticVersionId,
+                    artifactId, sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, "attach");
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             HttpResponse<String> reopened = send(port, tenant, token, "GET",
                     "/dev/v1/projects/" + projectId, null);
@@ -229,6 +254,18 @@ class MediaDevProjectTimelineRestartIT {
                     .isEqualTo(timelineRevisionId);
             assertThat(reopenedBody.path("currentRevision").path("timelines").get(0)
                     .path("graph").path("timelineId").asString()).isEqualTo("timeline-main");
+
+            HttpResponse<String> timelineReceipt = send(port, tenant, token, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/receipt",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-main", "requestId", timelineRequestId)));
+            assertThat(timelineReceipt.statusCode()).as(timelineReceipt.body()).isEqualTo(200);
+            JsonNode receiptBody = JSON.readTree(timelineReceipt.body());
+            assertThat(receiptBody.path("scope").asString()).isEqualTo("DEV_ONLY");
+            assertThat(receiptBody.path("outcome").asString()).isEqualTo("APPLIED");
+            assertThat(receiptBody.path("requestId").asString()).isEqualTo(timelineRequestId);
+            assertThat(receiptBody.path("revisionId").asString()).isEqualTo(timelineRevisionId);
+            assertThat(timelineReceipt.headers().firstValue("Cache-Control")).contains("no-store");
 
             HttpResponse<String> exactInitial = send(port, tenant, token, "GET",
                     "/dev/v1/projects/" + projectId + "/revisions/" + initialRevisionId, null);
@@ -258,9 +295,6 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(wrongTenant.statusCode()).as(wrongTenant.body()).isEqualTo(404);
             assertProjectAccessDeniedWithoutDisclosure(wrongTenant, projectId, initialRevisionId,
                     timelineRevisionId, "Restart-persisted project");
-            String artifactId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-restore",
-                    solidPng(0xff0000ff));
-            String artifactVersion = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
             HttpResponse<String> authored = send(port, tenant, token, "POST",
                     "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits",
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineRevisionId,
@@ -268,11 +302,20 @@ class MediaDevProjectTimelineRestartIT {
                                     Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                                     Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
                                             "trackKind", "VIDEO", "order", 0),
-                                    renderClip("clip-restore", artifactId, artifactVersion, 0)))));
+                                    renderClip("clip-restore", artifactId, sourceArtifact.versionId(), 0)))));
             assertThat(authored.statusCode()).as(authored.body()).isEqualTo(201);
             String authoredId = JSON.readTree(authored.body()).path("revision").path("revisionId").asString();
+            String authoredSemanticVersionId = JSON.readTree(authored.body()).path("revision").path("timelines")
+                    .get(0).path("semanticVersionId").asString();
+            stopLauncher(launcher);
+            launcher = null;
+            writeTimelineSourceUsePolicy(services.resolve("j23-source-use-policy.json"), environment, run,
+                    tenant, principal, workspaceId, projectId, authoredId, authoredSemanticVersionId,
+                    artifactId, sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, "restore");
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
             assertTimelineRestoreDoesNotReinstateExpiredSource(port, tenant, principal, token, projectId,
-                    authoredId, timelineRevisionId, artifactId, artifactVersion, run);
+                    authoredId, timelineRevisionId, artifactId, sourceArtifact.versionId(), run);
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             if (authGateway != null) authGateway.close();
@@ -593,8 +636,13 @@ class MediaDevProjectTimelineRestartIT {
         }
 
         HttpResponse<String> replay = send(port, tenant, token, "POST", path + "/restore", originalRequest);
-        assertThat(replay.statusCode()).as(replay.body()).isEqualTo(201);
-        assertThat(JSON.readTree(replay.body()).path("revision").path("revisionId").asString()).isEqualTo(acceptedId);
+        // A matching receipt cannot bypass current source availability. The expired source is refused, and the
+        // previously committed head remains intact because the replay creates no new restore effect.
+        assertThat(replay.statusCode()).as(replay.body()).isEqualTo(404);
+        assertThat(replay.body()).contains("SOURCE_VERSION_NOT_FOUND");
+        var afterExpiredReplay = JSON.readTree(send(port, tenant, token, "GET", path, null).body())
+                .path("currentRevision");
+        assertThat(afterExpiredReplay.path("revisionId").asString()).isEqualTo(acceptedId);
 
         HttpResponse<String> cleared = send(port, tenant, token, "POST", path + "/restore",
                 JSON.writeValueAsString(Map.of("expectedHeadRevisionId", acceptedId, "targetRevisionId", emptyRevision,
@@ -628,6 +676,103 @@ class MediaDevProjectTimelineRestartIT {
                         "rateDenominator", "1", "clock", "STORY"),
                 "storyDuration", Map.of("ticks", "24", "rateNumerator", "24", "rateDenominator", "1",
                         "clock", "STORY")));
+    }
+
+    private static void provisionTimelineSourceRights(
+            Map<String, String> environment, String tenant, String principal, String workspaceId,
+            String artifactId, String versionId, String sourceSha256, String provenanceRef, String run)
+            throws Exception {
+        var authenticatedFixtureOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                tenant, principal, Instant.now());
+        var attachPair = new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        var request = new MediaSourceRightsAdministration.RegisterRequest(
+                tenant, principal, artifactId, versionId, sourceSha256, principal,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of(attachPair.operation()), Set.of(attachPair.purpose()), Set.of(attachPair),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                "test-fixture:j23-synthetic-source-clock:" + run, provenanceRef,
+                Instant.now().plus(Duration.ofHours(2)), "test-fixture:j23-source-rights:" + run, workspaceId);
+        try (AutoCloseable installed = TestAwsStateInstall.install(environment);
+             PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+            var registered = rights.register(request, authenticatedFixtureOwner);
+            assertThat(registered.tenantId()).isEqualTo(tenant);
+            assertThat(registered.principalId()).isEqualTo(principal);
+            assertThat(registered.sourceOwnerId()).isEqualTo(principal);
+            assertThat(registered.sourceWorkspaceId()).isEqualTo(workspaceId);
+            assertThat(registered.sourceVersion()).isEqualTo(versionId);
+            assertThat(registered.sourceSha256()).isEqualTo(sourceSha256);
+            assertThat(registered.allowedOperationPurposePairs()).containsExactly(attachPair);
+            assertThat(registered.provenanceRef()).isEqualTo(provenanceRef);
+            assertThat(registered.revoked()).isFalse();
+        }
+    }
+
+    private static void writeTimelineSourceUsePolicy(
+            Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
+            String workspaceId, String projectId, String revisionId, String timelineSemanticVersionId,
+            String artifactId, String sourceVersionId, String sourceSha256, String provenanceRef, String phase)
+            throws Exception {
+        environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
+        Map<String, Object> sourceConditions = timelineSourceUseConditions(principal, workspaceId, projectId,
+                revisionId, timelineSemanticVersionId, artifactId, sourceVersionId, sourceSha256, provenanceRef,
+                "MEDIA_SOURCE_ARTIFACT", artifactId);
+        Map<String, Object> projectConditions = timelineSourceUseConditions(principal, workspaceId, projectId,
+                revisionId, timelineSemanticVersionId, artifactId, sourceVersionId, sourceSha256, provenanceRef,
+                "MEDIA_PROJECT", projectId);
+        List<Map<String, Object>> rules = List.of(
+                timelineSourceUseRule("j23-source-read-" + run + "-" + phase, tenant,
+                        "MEDIA_SOURCE_ARTIFACT", artifactId, "READ", sourceConditions),
+                timelineSourceUseRule("j23-project-write-" + run + "-" + phase, tenant,
+                        "MEDIA_PROJECT", projectId, "WRITE_REVERSIBLE", projectConditions));
+        byte[] bytes = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:j23-synthetic-source-use",
+                "version", "j23-source-use-" + run + "-" + phase,
+                "rules", rules));
+        Files.write(snapshotPath, bytes);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private static Map<String, Object> timelineSourceUseConditions(
+            String principal, String workspaceId, String projectId, String revisionId,
+            String timelineSemanticVersionId, String artifactId, String sourceVersionId,
+            String sourceSha256, String provenanceRef, String targetType, String targetId) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("actorPrincipalId", principal);
+        conditions.put("workspaceId", workspaceId);
+        conditions.put("operation", MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION);
+        conditions.put("policyTargetType", targetType);
+        conditions.put("policyTargetId", targetId);
+        conditions.put("effectMode", "LOCAL_METADATA_REFERENCE");
+        conditions.put("sourceWorkspaceId", workspaceId);
+        conditions.put("projectWorkspaceId", workspaceId);
+        conditions.put("projectId", projectId);
+        conditions.put("expectedHeadRevisionId", revisionId);
+        conditions.put("projectRevisionId", revisionId);
+        conditions.put("timelineId", "timeline-main");
+        conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
+        conditions.put("sourceVersion", sourceVersionId);
+        conditions.put("sourceSha256", sourceSha256);
+        conditions.put("processingBoundary", "LOCAL");
+        conditions.put("purpose", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        conditions.put("processingRegion", "local");
+        conditions.put("providerRetention", ProviderDataRetention.NONE.name());
+        conditions.put("provenanceRef", provenanceRef);
+        conditions.put("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT");
+        conditions.put("revocationEpoch", "0");
+        return Map.copyOf(conditions);
+    }
+
+    private static Map<String, Object> timelineSourceUseRule(
+            String id, String tenant, String targetType, String targetId, String actionClass,
+            Map<String, Object> conditions) {
+        return Map.of("id", id, "name", "J23 exact synthetic source-use " + targetType,
+                "priority", 1, "applicableActionClasses", List.of(actionClass),
+                "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(tenant),
+                "decision", "ALLOW", "conditions", conditions, "enabled", true);
     }
 
     private static byte[] solidPng(int argb) throws Exception {
@@ -1691,9 +1836,16 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     private static void awaitReady(Process process, int port) throws Exception {
+        awaitReady(process, port, null);
+    }
+
+    private static void awaitReady(Process process, int port, Path launcherLog) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) {
+                throw new AssertionError("MediaLauncher exited: " + process.exitValue()
+                        + startupFailureDetails(launcherLog));
+            }
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))
@@ -1703,6 +1855,28 @@ class MediaDevProjectTimelineRestartIT {
             Thread.sleep(200);
         }
         throw new AssertionError("MediaLauncher did not become ready");
+    }
+
+    private static String startupFailureDetails(Path launcherLog) {
+        if (launcherLog == null || !Files.isRegularFile(launcherLog)) return "; launcher log unavailable";
+        try {
+            List<String> lines = Files.readAllLines(launcherLog);
+            List<String> diagnostics = lines.stream()
+                    .filter(line -> line.matches(".*(?i)(\\bERROR\\b|\\bFATAL\\b|Exception|Caused by:|\\bfailed\\b).*"))
+                    .toList();
+            if (diagnostics.isEmpty()) diagnostics = lines.subList(Math.max(0, lines.size() - 8), lines.size());
+            String summary = diagnostics.stream().skip(Math.max(0, diagnostics.size() - 12L))
+                    .map(MediaDevProjectTimelineRestartIT::redactStartupDiagnostic)
+                    .reduce((left, right) -> left + System.lineSeparator() + right).orElse("no launcher output");
+            return "; launcher startup diagnostics:" + System.lineSeparator() + summary;
+        } catch (IOException ignored) {
+            return "; launcher log could not be read";
+        }
+    }
+
+    private static String redactStartupDiagnostic(String line) {
+        return line.replaceAll("(?i)(\\\"?(?:password|secret|token|authorization|client_secret)\\\"?\\s*[:=]\\s*\\\"?)[^\\s,;\\\"}]+", "$1[redacted]")
+                .replaceAll("\\b[A-Za-z0-9_-]{24,}\\.[A-Za-z0-9_-]{12,}\\.[A-Za-z0-9_-]{24,}\\b", "[jwt-redacted]");
     }
 
     private static HttpResponse<String> send(int port, String tenant, String token,

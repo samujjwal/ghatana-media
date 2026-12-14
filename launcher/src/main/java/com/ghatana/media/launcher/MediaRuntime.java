@@ -295,6 +295,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority;
     /** Statement-recording authority over the selected durable attestation store; internal composition only. */
     private final com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration;
+    /** Optional server-side catalog ingestion hook; configured only when a product license catalog is mounted. */
+    private volatile MediaVerifiedLicenseIngestion verifiedLicenseIngestion;
     private final MediaTranscriptStore transcriptStore;
     private final Clock clock;
     private final MediaSemanticRedactionRuntime semanticRedaction;
@@ -1140,6 +1142,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         audit.info("MEDIA_UPLOAD_COMPLETED tenantId={} uploadId={} artifactId={} size={} sha256={} classification={}",
                 tenantId, uploadId, artifact.artifactId(), artifact.sizeBytes(), artifact.sha256(),
                 artifact.classification());
+        registerCatalogMatchedLicense(artifact);
         return artifact;
     }
 
@@ -1161,7 +1164,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         audit.info("MEDIA_UPLOAD_COMPLETED tenantId={} uploadId={} artifactId={} size={} sha256={} classification={}",
                 tenantId, uploadId, artifact.artifactId(), artifact.sizeBytes(), artifact.sha256(),
                 artifact.classification());
+        registerCatalogMatchedLicense(artifact);
         return artifact;
+    }
+
+    private void registerCatalogMatchedLicense(MediaArtifact completedArtifact) {
+        MediaVerifiedLicenseIngestion ingestion = verifiedLicenseIngestion;
+        if (ingestion != null) ingestion.registerCompletedUpload(completedArtifact);
+    }
+
+    void configureVerifiedLicenseIngestion(Map<String, String> environment,
+                                           com.ghatana.media.runtime.MediaRightsConsentAuthority devRightsAuthority) {
+        com.ghatana.media.runtime.MediaRightsConsentAuthority authority = rightsConsentAdministration != null
+                ? rightsConsentAdministration : devRightsAuthority;
+        verifiedLicenseIngestion = MediaVerifiedLicenseIngestion.compose(
+                environment, this, authority, clock).orElse(null);
     }
 
     /** @deprecated Principal-less upload mutation cannot prove ownership and always fails closed. */
@@ -1380,7 +1397,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(value -> value.tenantId().equals(tenantId)
                         && value.artifactId().equals(artifactId)
                         && value.versionId().equals(artifactVersionId)
-                        && value.expiresAt().isAfter(Instant.now()))
+                        && value.expiresAt().isAfter(clock.instant()))
                 .filter(this::recorderOutputPublished);
         if (found.isEmpty()) return Optional.empty();
         MediaArtifact artifact = found.orElseThrow();

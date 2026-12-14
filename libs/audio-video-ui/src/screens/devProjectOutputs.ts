@@ -112,7 +112,7 @@ export interface DevExportRequest {
   readonly destinationId: string;
 }
 
-/** Typed host failure. `status` 0 means no response was observed (outcome unknown). */
+/** Typed host failure. `status` 0 means no authoritative HTTP status is available (outcome unknown). */
 export class DevOutputsHostError extends Error {
   constructor(
     readonly code: string,

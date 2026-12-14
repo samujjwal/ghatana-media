@@ -22,15 +22,34 @@ const renderBody = (revisionId = REVISION) => ({
   renderId: "render-artifact-1",
   artifact: {
     artifactId: "render-artifact-1", artifactVersionId: "artifact-version-4", contentType: "image/gif",
-    sizeBytes: 3, sha256: DIGEST,
+    sizeBytes: 3, sha256: DIGEST, artifactPath: "/api/v1/artifacts/render-artifact-1",
   },
   lineage: {
-    projectId: PROJECT, revisionId, timelineId: "timeline-2", timelineSemanticVersionId: "timeline-version-8",
-    engine: "fixture-renderer", format: "gif", frameCount: 1,
+    scope: "DEV_ONLY", projectId: PROJECT, revisionId, timelineId: "timeline-2", timelineSemanticVersionId: "timeline-version-8",
+    requestId: "render-request-1", engine: "fixture-renderer", format: "gif", width: 64, height: 64,
+    framesPerSecond: 24, frameCount: 1, sourceCount: 1,
     sources: [{ clipId: "clip-1", trackId: "track-1", artifactId: "source-1", artifactVersionId: "source-version-1" }],
   },
   replayed: false,
 });
+
+const mp4RenderBody = () => {
+  const body = renderBody();
+  return {
+    ...body,
+    artifact: { ...body.artifact, contentType: "video/mp4" },
+    lineage: {
+      ...body.lineage,
+      format: "mp4",
+      frameCount: 24,
+      encoding: {
+        manifestSha256: DIGEST, videoCodec: "h264", audioCodec: "aac", videoFrameCount: 24,
+        videoPtsExact: true, expectedDurationSeconds: 1, streamCount: 2,
+        ffmpegVersion: "ffmpeg 7.0", ffprobeVersion: "ffprobe 7.0",
+      },
+    },
+  };
+};
 
 const exportBody = (artifactVersionId = "artifact-version-4") => ({
   scope: "DEV_ONLY", requestId: "export-request-2", artifactId: "render-artifact-1", artifactVersionId,
@@ -69,7 +88,7 @@ describe("Media Studio DEV project outputs adapter", () => {
     expect(rendered).toEqual({ status: 201, body: renderBody() });
     expect(parseRenderView(rendered.body, { projectId: PROJECT, revisionId: REVISION, format: "gif" }).artifactVersionId)
       .toBe("artifact-version-4");
-    expect(calls[0]?.input).toBe(`/dev/v1/projects/${PROJECT}/renders`);
+    expect(calls[0]?.input).toBe(`http://127.0.0.1/dev/v1/projects/${PROJECT}/renders`);
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
       requestId: "render-request-1", revisionId: REVISION, timelineId: "timeline-2",
       width: 64, height: 64, framesPerSecond: 24, format: "gif",
@@ -80,7 +99,7 @@ describe("Media Studio DEV project outputs adapter", () => {
     expect(parseRenderView(reopened.body, { projectId: PROJECT, revisionId: REVISION }).revisionId).toBe(REVISION);
     expect(() => parseRenderView(renderBody("revision-older"), { projectId: PROJECT, revisionId: REVISION }))
       .toThrow(/exact project revision/u);
-    expect(calls[1]?.input).toBe(`/dev/v1/projects/${PROJECT}/renders/render-artifact-1`);
+    expect(calls[1]?.input).toBe(`http://127.0.0.1/dev/v1/projects/${PROJECT}/renders/render-artifact-1`);
 
     const exportRequest = {
       requestId: "export-request-2", artifactId: "render-artifact-1", artifactVersionId: "artifact-version-4",
@@ -98,7 +117,7 @@ describe("Media Studio DEV project outputs adapter", () => {
     const exportRead = await outputs.getExport(exportRequest.requestId);
     expect(exportRead).toEqual({ status: 200, body: exportBody() });
     expect(calls[3]?.input).toBe(`/dev/v1/exports/${exportRequest.requestId}`);
-    for (const call of calls) {
+    for (const [index, call] of calls.entries()) {
       const init = call.init;
       expect(init?.credentials).toBe("omit");
       expect(init?.cache).toBe("no-store");
@@ -107,8 +126,47 @@ describe("Media Studio DEV project outputs adapter", () => {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer host-bearer-token");
       expect(headers.get("X-Tenant-ID")).toBe("tenant-3");
-      expect(headers.has("X-Principal-Id")).toBe(false);
+      expect(headers.get("X-Principal-Id")).toBe(index < 2 ? "principal-9" : null);
     }
+  });
+
+  it("preserves verified MP4 encoding metadata through the canonical SDK adapter", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const outputs = createMediaStudioDevProjectOutputsPort("token", "tenant-3", "principal-9", async (input, init) => {
+      calls.push({ input, init });
+      return fetchResponse(201, mp4RenderBody());
+    });
+
+    const result = await outputs.requestRender(PROJECT, {
+      requestId: "render-request-1", revisionId: REVISION, timelineId: "timeline-2",
+      width: 64, height: 64, framesPerSecond: 24, format: "mp4",
+    });
+    const view = parseRenderView(result.body, { projectId: PROJECT, revisionId: REVISION, format: "mp4" });
+    expect(view.encoding).toEqual({
+      manifestSha256: DIGEST, videoCodec: "h264", audioCodec: "aac", videoPtsExact: true,
+      videoFrameCount: 24, expectedDurationSeconds: 1,
+    });
+    expect(calls[0]?.input).toBe(`http://127.0.0.1/dev/v1/projects/${PROJECT}/renders`);
+  });
+
+  it("preserves the 201 status for a schema-invalid render response", async () => {
+    const malformed = {
+      ...renderBody(),
+      lineage: { ...renderBody().lineage, projectId: "different-project" },
+    };
+    const outputs = createMediaStudioDevProjectOutputsPort("token", "tenant-3", "principal-9", async () =>
+      fetchResponse(201, malformed));
+
+    let failure: unknown;
+    try {
+      await outputs.requestRender(PROJECT, {
+        requestId: "render-request-1", revisionId: REVISION, timelineId: "timeline-2",
+        width: 64, height: 64, framesPerSecond: 24, format: "gif",
+      });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({ name: "DevOutputsHostError", code: "INVALID_RESPONSE", status: 201 });
   });
 
   it("preserves exact review subject and closed comment fields without forwarding annotation data", async () => {
@@ -189,6 +247,36 @@ describe("Media Studio DEV project outputs adapter", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("marks unreadable successful or server-error writes as ambiguous while keeping malformed reads invalid", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const unreadable = (status: number) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => { throw new SyntaxError("truncated JSON"); },
+    } as unknown as Response);
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", "principal-9", async (input, init) => {
+      calls.push({ input, init });
+      return unreadable(init?.method === "GET" ? 200 : calls.length === 1 ? 201 : 500);
+    });
+    const comment = {
+      requestId: "comment-request-ambiguous",
+      expectedCaseRevision: 4,
+      text: "Keep the exact frame timing.",
+      disposition: "OPEN" as const,
+    };
+
+    await expect(outputs.addReviewComment("review.case-1", comment))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 201 });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual(comment);
+    await expect(outputs.requestExport({
+      requestId: "export-request-ambiguous", artifactId: "render-artifact-1",
+      artifactVersionId: "artifact-version-4", destinationId: "destination-1",
+    })).rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 500 });
+    await expect(outputs.getReview("review.case-1"))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_RESPONSE", status: 200 });
+    expect(calls).toHaveLength(3);
+  });
+
   it("sends exact assignment and revocation bodies and rejects unsupported actor fields before fetch", async () => {
     const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -265,17 +353,22 @@ describe("Media Studio DEV project outputs adapter", () => {
   });
 
   it("keeps denied and interrupted output requests typed and rejects oversized content before exposing bytes", async () => {
-    const deniedPort = createMediaStudioDevProjectOutputsPort("token", "tenant-3", null, async () => fetchResponse(403, {
-      error: { code: "ARTIFACT_PERMISSION_REQUIRED", message: "Denied" },
+    const deniedPort = createMediaStudioDevProjectOutputsPort("token", "tenant-3", "principal-9", async () => fetchResponse(403, {
+      error: { code: "ARTIFACT_PERMISSION_REQUIRED", message: "Denied", retryable: false },
+      meta: { correlationId: "correlation-1" },
     }));
     await expect(deniedPort.requestRender(PROJECT, {
       requestId: "render-request-1", revisionId: REVISION, timelineId: "timeline-2",
       width: 64, height: 64, framesPerSecond: 24, format: "gif",
     })).rejects.toMatchObject({ name: "DevOutputsHostError", code: "ARTIFACT_PERMISSION_REQUIRED", status: 403 });
 
-    const unknownPort = createMediaStudioDevProjectOutputsPort("token", "tenant-3", null, async () => {
+    const unknownPort = createMediaStudioDevProjectOutputsPort("token", "tenant-3", "principal-9", async () => {
       throw new TypeError("connection failed");
     });
+    await expect(unknownPort.requestRender(PROJECT, {
+      requestId: "render-request-1", revisionId: REVISION, timelineId: "timeline-2",
+      width: 64, height: 64, framesPerSecond: 24, format: "gif",
+    })).rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 0 });
     await expect(unknownPort.getRender(PROJECT, "render-artifact-1"))
       .rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 0 });
     await expect(unknownPort.readArtifactContent!({

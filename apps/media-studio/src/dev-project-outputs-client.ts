@@ -6,6 +6,11 @@ import {
   type DevExportRequest,
   type DevRenderRequest,
 } from "@audio-video/ui/screens";
+import {
+  MediaDevOnlyProjectRenderClient,
+  MediaDevOnlyRenderResponseError,
+} from "@audio-video/client/dev-project-render";
+import { MediaClientError, MediaOperationAmbiguousError } from "@audio-video/client/http-core";
 
 type JsonRecord = Record<string, unknown>;
 type ReviewCommentRequest = Parameters<DevProjectOutputsPort["addReviewComment"]>[1];
@@ -153,6 +158,7 @@ export function createMediaStudioDevProjectOutputsPort(
   tenantId: string | null,
   principalId: string | null,
   fetchImpl: typeof fetch,
+  baseUrl = "http://127.0.0.1",
 ): DevProjectOutputsPort {
   const identity = async (): Promise<{ token: string; tenant: string }> => {
     const tokenValue = typeof accessToken === "function" ? await accessToken() : accessToken;
@@ -193,6 +199,11 @@ export function createMediaStudioDevProjectOutputsPort(
     try {
       payload = await response.json();
     } catch {
+      const ambiguousWrite = method === "POST" && (response.ok || response.status >= 500);
+      if (ambiguousWrite) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status,
+          "The Media host may have accepted this write, but its response could not be read. Reconcile the request before retrying.");
+      }
       throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The Media host returned invalid JSON.");
     }
     if (!response.ok) {
@@ -200,6 +211,54 @@ export function createMediaStudioDevProjectOutputsPort(
       throw new DevOutputsHostError(failure.code, response.status, failure.message, failure.details);
     }
     return { status: response.status, body: payload };
+  };
+
+  const projectRenderClient = principalId?.trim() && tenantId?.trim()
+    ? new MediaDevOnlyProjectRenderClient({
+      baseUrl,
+      tenantId: tenantId.trim(),
+      defaultHeaders: { "X-Principal-Id": principalId.trim() },
+      getAccessToken: async () => (await identity()).token,
+      fetchImpl: (input, init) => fetchImpl(input, {
+        ...init,
+        credentials: "omit",
+        cache: "no-store",
+        mode: "same-origin",
+      }),
+    })
+    : null;
+
+  const renderFailure = (failure: unknown): DevOutputsHostError => {
+    if (failure instanceof DevOutputsHostError) return failure;
+    if (failure instanceof MediaOperationAmbiguousError) {
+      return new DevOutputsHostError("OUTCOME_UNKNOWN", 0,
+        "The render request may have reached Media, but no authoritative result was returned.");
+    }
+    if (failure instanceof MediaClientError) {
+      return new DevOutputsHostError(failure.detail.code, failure.statusCode ?? 0, failure.detail.message);
+    }
+    if (failure instanceof MediaDevOnlyRenderResponseError) {
+      return new DevOutputsHostError("INVALID_RESPONSE", failure.statusCode,
+        "The Media host returned a render result that did not match the requested exact revision.");
+    }
+    if (failure instanceof TypeError && failure.message.startsWith("Canonical Media DEV_ONLY")) {
+      return new DevOutputsHostError("INVALID_RESPONSE", 0,
+        "The Media host returned a render result that did not match the requested exact revision.");
+    }
+    if (failure instanceof SyntaxError) {
+      return new DevOutputsHostError("INVALID_RESPONSE", 0,
+        "The Media host returned a render response that could not be decoded.");
+    }
+    return new DevOutputsHostError("OUTCOME_UNKNOWN", 0,
+      "The Media host did not return an authoritative render result.");
+  };
+
+  const renderClient = (): MediaDevOnlyProjectRenderClient => {
+    if (!projectRenderClient) {
+      throw new DevOutputsHostError("CALLER_CONTEXT_UNAVAILABLE", 401,
+        "Render readback requires the host-verified tenant and principal. No render request was sent.");
+    }
+    return projectRenderClient;
   };
 
   const readArtifactContent = async (content: DevArtifactContentRequest) => {
@@ -284,10 +343,22 @@ export function createMediaStudioDevProjectOutputsPort(
 
   return {
     principalId: principalId?.trim() || undefined,
-    requestRender: (projectId: string, render: DevRenderRequest) => request(
-      `/dev/v1/projects/${pathSegment(projectId, "projectId")}/renders`, "POST", render),
-    getRender: (projectId: string, renderId: string) => request(
-      `/dev/v1/projects/${pathSegment(projectId, "projectId")}/renders/${pathSegment(renderId, "renderId")}`, "GET"),
+    requestRender: async (projectId: string, render: DevRenderRequest) => {
+      try {
+        const result = await renderClient().renderProject(projectId, render);
+        return { status: result.replayed ? 200 : 201, body: result };
+      } catch (failure) {
+        throw renderFailure(failure);
+      }
+    },
+    getRender: async (projectId: string, renderId: string) => {
+      try {
+        const result = await renderClient().getRender(projectId, renderId);
+        return { status: 200, body: result };
+      } catch (failure) {
+        throw renderFailure(failure);
+      }
+    },
     openReview: (subject) => request("/dev/v1/reviews", "POST", { subject }),
     getReview: (reviewCaseId) => request(`/dev/v1/reviews/${pathSegment(reviewCaseId, "reviewCaseId")}`, "GET"),
     addReviewComment: async (reviewCaseId, payload) => request(

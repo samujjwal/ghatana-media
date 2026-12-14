@@ -84,8 +84,35 @@ class MediaDevQualityOptimizationIT {
     private static final String OPTIMIZATIONS = "/dev/v1/quality/optimizations";
     private static final String LINEAGES = "/dev/v1/quality/lineages/";
     private static final String LICENSE_REGISTRATIONS = "/dev/v1/rights/license-registrations";
+    private static final String J19_FROZEN_EVALUATION_CONFIG_SHA256 =
+            "de771424509fd7d9ef601b7f7226c8c8d1120402c56677fcca4cc32552e51f68";
+    private static final String J19_FROZEN_CALIBRATION_RESULTS_SHA256 =
+            "1071a680910152a39cd2ea3cf2ae0855ed10de922075fb9709c3582d93c2fb7f";
     private static String referenceArtifactId;
     private static String referenceArtifactVersion;
+
+    private record J19OptimizerProfile(
+            String objective,
+            String metric,
+            String comparisonBasis,
+            double minimumQuality,
+            int crfMin,
+            int crfMax,
+            int maxAttempts,
+            long maxSearchDurationMillis,
+            int encoderConcurrency,
+            long maxCandidateStorageBytes,
+            String candidateEncoder,
+            String selection,
+            String noEligibleCandidate,
+            String secondaryMetric,
+            String secondaryMetricRole,
+            int width,
+            int height,
+            int frameCount,
+            String heldOutFixtureId) { }
+
+    private record J19MeasuredQuality(double ssimY, double psnrY) { }
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -141,6 +168,9 @@ class MediaDevQualityOptimizationIT {
         int port = MediaDevProjectTimelineRestartIT.freePort();
         Path repo = findMediaRepoRoot();
         Path fixture = repo.resolve("test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448");
+        Path calibrationFixture = repo.resolve(
+                "test-fixtures/journeys/J-19/calibration-big-buck-bunny-360p-04801-04848");
+        J19OptimizerProfile optimizerProfile = readJ19OptimizerProfile(calibrationFixture);
         Path restorationFixture = repo.resolve(
                 "test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration");
         Path services = Files.createTempDirectory("media-dev-j19-bbb-services-");
@@ -163,7 +193,11 @@ class MediaDevQualityOptimizationIT {
 
             Path provenancePath = fixture.resolve("provenance.json");
             JsonNode provenance = JSON.readTree(Files.readAllBytes(provenancePath));
+            String preparationManifestSha = sha256(Files.readAllBytes(provenancePath));
             assertThat(provenance.path("fixtureId").asString()).isEqualTo("J-19-BBB-360p-frames-02401-02448");
+            assertThat(provenance.path("fixtureId").asString())
+                    .as("the measured sequence is distinct from the frozen held-out calibration range")
+                    .isNotEqualTo(optimizerProfile.heldOutFixtureId());
             assertThat(provenance.path("source").path("selectedFrameNumbersInclusive").get(0).asInt()).isEqualTo(2401);
             assertThat(provenance.path("source").path("selectedFrameNumbersInclusive").get(1).asInt()).isEqualTo(2448);
             String expectedAttribution = provenance.path("source").path("license").path("attribution").asString();
@@ -267,6 +301,15 @@ class MediaDevQualityOptimizationIT {
             JsonNode degradedEntry = qualityLicenseCatalogEntry(catalog, restorationOnly
                     ? "blender-big-buck-bunny-j08-restoration-source"
                     : "blender-big-buck-bunny-j19-degraded-source");
+            assertCatalogPreparationManifest(referenceEntry, provenancePath, repo);
+            assertCatalogPreparationManifest(degradedEntry,
+                    restorationOnly ? restorationFixture.resolve("provenance.json") : provenancePath, repo);
+            assertThat(referenceEntry.path("preparationManifestSha256").asString())
+                    .isEqualTo(preparationManifestSha);
+            if (!restorationOnly) {
+                assertThat(degradedEntry.path("preparationManifestSha256").asString())
+                        .isEqualTo(preparationManifestSha);
+            }
             assertBigBuckBunnyCatalogEntry(referenceEntry, referenceSha, frameShas, expectedAttribution,
                     sourceSequenceUrl, checksumManifestSha, attributionSha,
                     Set.of("video.optimize", "video.enhance", "video.compare"));
@@ -341,6 +384,7 @@ class MediaDevQualityOptimizationIT {
             environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE",
                     registrarSecretFile.toAbsolutePath().normalize().toString());
             environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalogPath.toAbsolutePath().toString());
+            environment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toAbsolutePath().normalize().toString());
             environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -368,7 +412,7 @@ class MediaDevQualityOptimizationIT {
 
             Map<String, Object> request = licensedBbbOptimizationRequest(
                     "j19-bbb-opt-" + run, "j19-bbb-lineage-" + run,
-                    sourceId, sourceVersion, referenceId, referenceVersion);
+                    sourceId, sourceVersion, referenceId, referenceVersion, optimizerProfile);
             int videoCountBeforeRights = countArtifacts(tenant, principal, "video/mp4");
             int reportCountBeforeRights = countArtifacts(tenant, principal, "application/json");
             if (restorationOnly) {
@@ -440,6 +484,8 @@ class MediaDevQualityOptimizationIT {
                 assertThat(rights.path("attestations")).hasSize(1);
                 assertThat(rights.path("attestations").get(0).path("origin").asString())
                         .isEqualTo("VERIFIED_LICENSE");
+                assertPreparationManifestReadback(rights,
+                        exact[0].equals(referenceId) ? referenceEntry : degradedEntry);
                 for (String purpose : restorationOnly ? List.of("video.enhance", "video.compare")
                         : List.of("video.optimize")) {
                     assertThat(rights.path("processingAdmissionByPurpose").path(purpose).path("verdict").asString())
@@ -476,46 +522,49 @@ class MediaDevQualityOptimizationIT {
             CompletableFuture<HttpResponse<String>> searchFuture = background(port, tenant, ownerToken, request);
             HttpResponse<String> searchResponse;
             try {
-                searchResponse = searchFuture.get(300, TimeUnit.SECONDS);
+                searchResponse = searchFuture.get(optimizerProfile.maxSearchDurationMillis(), TimeUnit.MILLISECONDS);
             } catch (java.util.concurrent.TimeoutException timeout) {
                 send(port, tenant, ownerToken, "POST", OPTIMIZATIONS + "/"
                         + request.get("requestId") + "/cancel", "{}");
                 try { searchFuture.get(30, TimeUnit.SECONDS); }
                 catch (Exception ignored) { }
-                throw new AssertionError("the frozen J-19 quality search exceeded its 300 second bound", timeout);
+                throw new AssertionError("the frozen J-19 quality search exceeded its configured bound", timeout);
             } finally {
                 observeEncoders.set(false);
                 encoderObserver.join(2_000);
             }
             long searchElapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - searchStarted);
             assertThat(searchResponse.statusCode()).as(searchResponse.body()).isEqualTo(201);
-            assertThat(searchElapsedMillis).as("J-19 bounded search wall clock").isLessThanOrEqualTo(300_000L);
+            assertThat(searchElapsedMillis).as("J-19 bounded search wall clock")
+                    .isLessThanOrEqualTo(optimizerProfile.maxSearchDurationMillis());
             assertThat(maximumEncoders.get()).as("at most one real libx264 encoder runs at once")
-                    .isLessThanOrEqualTo(1);
+                    .isLessThanOrEqualTo(optimizerProfile.encoderConcurrency());
             JsonNode created = JSON.readTree(searchResponse.body());
             assertThat(created.path("replayed").asBoolean()).isFalse();
             JsonNode report = created.path("report");
             assertThat(report.path("method").path("lumaNormalization").asText())
                     .contains("BT.709 limited-range YUV");
-            assertThat(report.path("bounds").path("maxSearchDurationMillis").asLong()).isEqualTo(300_000L);
-            assertThat(report.path("bounds").path("maxConcurrentSearches").asInt()).isEqualTo(1);
+            assertThat(report.path("bounds").path("maxSearchDurationMillis").asLong())
+                    .isEqualTo(optimizerProfile.maxSearchDurationMillis());
+            assertThat(report.path("bounds").path("maxConcurrentSearches").asInt())
+                    .isEqualTo(optimizerProfile.encoderConcurrency());
             assertThat(created.path("resourceConsumption").path("totalSearchElapsedMillis").asLong())
-                    .isBetween(0L, 300_000L);
+                    .isBetween(0L, optimizerProfile.maxSearchDurationMillis());
             assertThat(created.path("resourceConsumption").path("maxSearchDurationMillis").asLong())
-                    .isEqualTo(300_000L);
-            assertThat(report.path("comparisonBasis").asString()).isEqualTo("INDEPENDENT_REFERENCE");
+                    .isEqualTo(optimizerProfile.maxSearchDurationMillis());
+            assertThat(report.path("comparisonBasis").asString()).isEqualTo(optimizerProfile.comparisonBasis());
             assertThat(report.path("source").path("artifactId").asString()).isEqualTo(sourceId);
             assertThat(report.path("source").path("artifactVersionId").asString()).isEqualTo(sourceVersion);
             assertThat(report.path("reference").path("artifactId").asString()).isEqualTo(referenceId);
             assertThat(report.path("reference").path("artifactVersionId").asString()).isEqualTo(referenceVersion);
             assertThat(report.path("source").path("sha256").asString()).isEqualTo(sourceSha);
             assertThat(report.path("reference").path("sha256").asString()).isEqualTo(referenceSha);
-            assertThat(report.path("source").path("width").asInt()).isEqualTo(640);
-            assertThat(report.path("source").path("height").asInt()).isEqualTo(360);
-            assertThat(report.path("source").path("frameCount").asInt()).isEqualTo(48);
-            assertThat(report.path("reference").path("width").asInt()).isEqualTo(640);
-            assertThat(report.path("reference").path("height").asInt()).isEqualTo(360);
-            assertThat(report.path("reference").path("frameCount").asInt()).isEqualTo(48);
+            assertThat(report.path("source").path("width").asInt()).isEqualTo(optimizerProfile.width());
+            assertThat(report.path("source").path("height").asInt()).isEqualTo(optimizerProfile.height());
+            assertThat(report.path("source").path("frameCount").asInt()).isEqualTo(optimizerProfile.frameCount());
+            assertThat(report.path("reference").path("width").asInt()).isEqualTo(optimizerProfile.width());
+            assertThat(report.path("reference").path("height").asInt()).isEqualTo(optimizerProfile.height());
+            assertThat(report.path("reference").path("frameCount").asInt()).isEqualTo(optimizerProfile.frameCount());
             assertThat(report.path("sourceProcessingAdmission").path("scope").asString()).isEqualTo("PROCESSING");
             assertThat(report.path("sourceProcessingAdmission").path("status").asString()).isEqualTo("ADMITTED");
             assertThat(report.path("referenceProcessingAdmission").path("scope").asString()).isEqualTo("PROCESSING");
@@ -523,32 +572,40 @@ class MediaDevQualityOptimizationIT {
             assertBigBuckBunnyOptimizerRightsProvenance(report, sourceRow, referenceRow,
                     degradedEntry, referenceEntry, degradedRegistration, referenceRegistration,
                     frameShas, expectedAttribution);
-            assertThat(report.path("target").path("type").asString()).isEqualTo("MIN_BYTES_AT_QUALITY");
-            assertThat(report.path("target").path("metric").asString()).isEqualTo("ssim");
-            assertThat(report.path("target").path("minQuality").asDouble()).isEqualTo(0.95);
-            assertThat(report.path("bounds").path("crfMin").asInt()).isEqualTo(12);
-            assertThat(report.path("bounds").path("crfMax").asInt()).isEqualTo(45);
-            assertThat(report.path("bounds").path("maxAttempts").asInt()).isEqualTo(8);
+            assertThat(report.path("target").path("type").asString()).isEqualTo(optimizerProfile.objective());
+            assertThat(report.path("target").path("metric").asString()).isEqualTo(optimizerProfile.metric());
+            assertThat(report.path("target").path("minQuality").asDouble())
+                    .isEqualTo(optimizerProfile.minimumQuality());
+            assertThat(report.path("bounds").path("crfMin").asInt()).isEqualTo(optimizerProfile.crfMin());
+            assertThat(report.path("bounds").path("crfMax").asInt()).isEqualTo(optimizerProfile.crfMax());
+            assertThat(report.path("bounds").path("maxAttempts").asInt()).isEqualTo(optimizerProfile.maxAttempts());
             assertThat(report.path("bounds").path("maxCandidateStorageBytes").asLong())
-                    .isEqualTo(64L * 1024L * 1024L);
-            assertThat(report.path("method").path("encoder").path("videoCodec").asString()).isEqualTo("libx264");
-            assertThat(report.path("method").path("encoder").path("threads").asInt()).isEqualTo(1);
+                    .isEqualTo(optimizerProfile.maxCandidateStorageBytes());
+            assertThat(report.path("method").path("encoder").path("videoCodec").asString())
+                    .isEqualTo(optimizerProfile.candidateEncoder());
+            assertThat(report.path("method").path("encoder").path("threads").asInt())
+                    .isEqualTo(optimizerProfile.encoderConcurrency());
             assertThat(report.path("method").path("encoder").path("frameRateMode").asString())
                     .isEqualTo("PASSTHROUGH_SOURCE_PTS");
             JsonNode attempts = report.path("attempts");
-            assertThat(attempts.size()).isBetween(1, 8);
-            long maxCandidateBytes = 64L * 1024L * 1024L;
+            assertThat(attempts.size()).isBetween(1, optimizerProfile.maxAttempts());
+            long maxCandidateBytes = optimizerProfile.maxCandidateStorageBytes();
             JsonNode smallestEligible = null;
             List<String> attemptSummary = new ArrayList<>();
+            Map<Integer, J19MeasuredQuality> independentlyMeasuredAttempts = new HashMap<>();
             for (JsonNode attempt : attempts) {
                 int crf = attempt.path("crf").asInt();
                 long candidateBytes = attempt.path("bytes").asLong();
                 double ssim = attempt.path("meanSsimY").asDouble(Double.NaN);
-                assertThat(crf).isBetween(12, 45);
+                assertThat(crf).isBetween(optimizerProfile.crfMin(), optimizerProfile.crfMax());
                 assertThat(candidateBytes).isBetween(1L, maxCandidateBytes);
-                assertThat(attempt.path("globalPsnrY").isNumber()).isTrue();
+                assertThat(attempt.path("globalPsnrY").isNumber())
+                        .as("%s remains a %s metric", optimizerProfile.secondaryMetric(),
+                                optimizerProfile.secondaryMetricRole())
+                        .isTrue();
                 assertThat(attempt.path("meanSsimY").isNumber()).isTrue();
-                boolean expectedEligible = ssim >= 0.95 && candidateBytes < sourceBytes.length;
+                boolean expectedEligible = ssim >= optimizerProfile.minimumQuality()
+                        && candidateBytes < sourceBytes.length;
                 assertThat(attempt.path("feasible").asBoolean()).isEqualTo(expectedEligible);
                 if (expectedEligible && (smallestEligible == null
                         || candidateBytes < smallestEligible.path("bytes").asLong()
@@ -566,14 +623,18 @@ class MediaDevQualityOptimizationIT {
                 assertThat(QualityOptimizationFixture.streamSha256(ffmpeg, independentPath))
                         .as("independent CRF %d video stream digest", crf)
                         .isEqualTo(attempt.path("videoStreamSha256").asString());
-                assertThat(VideoEnhancementFixture.ffmpegSsimYForQualityOptimization(
-                        ffmpeg, ffprobe, independentPath, referenceFile))
+                double independentSsim = VideoEnhancementFixture.ffmpegSsimYForQualityOptimization(
+                        ffmpeg, ffprobe, independentPath, referenceFile);
+                assertThat(independentSsim)
                         .as("independent CRF %d luma SSIM", crf)
                         .isCloseTo(ssim, offset(0.02));
-                assertThat(VideoEnhancementFixture.ffmpegPsnrYForQualityOptimization(
-                        ffmpeg, ffprobe, independentPath, referenceFile))
+                double independentPsnr = VideoEnhancementFixture.ffmpegPsnrYForQualityOptimization(
+                        ffmpeg, ffprobe, independentPath, referenceFile);
+                assertThat(independentPsnr)
                         .as("independent CRF %d luma PSNR", crf)
                         .isCloseTo(attempt.path("globalPsnrY").asDouble(), offset(0.3));
+                independentlyMeasuredAttempts.put(attempt.path("attempt").asInt(),
+                        new J19MeasuredQuality(independentSsim, independentPsnr));
                 VideoEnhancementFixture.Probe independentProbe = VideoEnhancementFixture.probe(ffprobe, independentPath);
                 assertThat(independentProbe.pts()).containsExactlyElementsOf(sourceProbe.pts());
                 assertThat(independentProbe.audioStreams()).isZero();
@@ -582,7 +643,7 @@ class MediaDevQualityOptimizationIT {
                         + attempt.path("globalPsnrY").asText() + ",eligible=" + attempt.path("feasible").asBoolean());
             }
             assertThat(created.path("resourceConsumption").path("totalCandidateOutputBytes").asLong())
-                    .isLessThanOrEqualTo(64L * 1024L * 1024L);
+                    .isLessThanOrEqualTo(optimizerProfile.maxCandidateStorageBytes());
             double sourceSsim = VideoEnhancementFixture.ffmpegSsimYForQualityOptimization(
                     ffmpeg, ffprobe, sourceFile, referenceFile);
             double sourcePsnr = VideoEnhancementFixture.ffmpegPsnrYForQualityOptimization(
@@ -595,11 +656,13 @@ class MediaDevQualityOptimizationIT {
             int comparisonAttempt = "SELECTED".equals(report.path("outcome").asString())
                     ? report.path("chosenAttempt").asInt() : report.path("declineCandidateAttempt").asInt();
             JsonNode comparedCandidate = attempts.get(comparisonAttempt - 1);
+            J19MeasuredQuality independentlyMeasuredCandidate = independentlyMeasuredAttempts.get(comparisonAttempt);
+            assertThat(independentlyMeasuredCandidate)
+                    .as("the compared candidate was independently re-encoded and measured")
+                    .isNotNull();
             JsonNode referenceImprovement = report.path("referenceImprovement");
-            boolean independentlyMeasuredImprovement = comparedCandidate.path("globalPsnrY").asDouble()
-                    > originalMeasurement.path("globalPsnrY").asDouble()
-                    && comparedCandidate.path("meanSsimY").asDouble()
-                    > originalMeasurement.path("meanSsimY").asDouble();
+            boolean independentlyMeasuredImprovement = independentlyMeasuredCandidate.psnrY() > sourcePsnr
+                    && independentlyMeasuredCandidate.ssimY() > sourceSsim;
             assertThat(referenceImprovement.path("status").asString())
                     .isEqualTo(independentlyMeasuredImprovement ? "IMPROVED" : "NOT_IMPROVED");
             assertThat(referenceImprovement.path("sourceGlobalPsnrY").asDouble())
@@ -610,6 +673,12 @@ class MediaDevQualityOptimizationIT {
                     .isCloseTo(comparedCandidate.path("globalPsnrY").asDouble(), offset(0.0001));
             assertThat(referenceImprovement.path("candidateMeanSsimY").asDouble())
                     .isCloseTo(comparedCandidate.path("meanSsimY").asDouble(), offset(0.0001));
+            assertThat(referenceImprovement.path("candidateGlobalPsnrY").asDouble())
+                    .as("improvement report agrees with independent FFmpeg PSNR")
+                    .isCloseTo(independentlyMeasuredCandidate.psnrY(), offset(0.3));
+            assertThat(referenceImprovement.path("candidateMeanSsimY").asDouble())
+                    .as("improvement report agrees with independent FFmpeg SSIM")
+                    .isCloseTo(independentlyMeasuredCandidate.ssimY(), offset(0.02));
 
             int videoCountAfterSearch = countArtifacts(tenant, principal, "video/mp4");
             int reportCountAfterSearch = countArtifacts(tenant, principal, "application/json");
@@ -622,7 +691,8 @@ class MediaDevQualityOptimizationIT {
             if ("SELECTED".equals(report.path("outcome").asString())) {
                 assertThat(smallestEligible).as("the search chose its smallest eligible real encode").isNotNull();
                 int chosenIndex = report.path("chosenAttempt").asInt();
-                assertThat(chosenIndex).isEqualTo(smallestEligible.path("attempt").asInt());
+                assertThat(chosenIndex).as("frozen selection policy: %s", optimizerProfile.selection())
+                        .isEqualTo(smallestEligible.path("attempt").asInt());
                 assertThat(created.path("chosen").path("artifactId").asString()).isNotEqualTo(sourceId);
                 assertThat(report.path("attempts").get(chosenIndex - 1)
                         .path("candidateArtifactVersionRef").path("artifactId").asString())
@@ -695,7 +765,7 @@ class MediaDevQualityOptimizationIT {
                     : created.path("declineCandidate").path("sha256").asString();
             Map<String, Object> chainedDerivedInputRequest = licensedBbbOptimizationRequest(
                     "j19-derived-input-" + run, "j19-derived-lineage-" + run, derivedInputId,
-                    derivedInputVersion, referenceId, referenceVersion);
+                    derivedInputVersion, referenceId, referenceVersion, optimizerProfile);
             chainedDerivedInputRequest = new LinkedHashMap<>(chainedDerivedInputRequest);
             chainedDerivedInputRequest.put("search", Map.of("crfMin", 30, "crfMax", 30, "maxAttempts", 1));
             int videoCountBeforeDerivedInput = countArtifacts(tenant, principal, "video/mp4");
@@ -777,6 +847,8 @@ class MediaDevQualityOptimizationIT {
                     .isEqualTo("ADMITTED");
             assertThat(sourceRightsAfterRestart.path("attestations")).hasSize(1);
             assertThat(referenceRightsAfterRestart.path("attestations")).hasSize(1);
+            assertPreparationManifestReadback(referenceRightsAfterRestart, referenceEntry);
+            assertPreparationManifestReadback(sourceRightsAfterRestart, degradedEntry);
             JsonNode sourceRegistrationAfterRestart = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
                     Map.of("catalogEntryId", "blender-big-buck-bunny-j19-degraded-source", "artifactId", sourceId,
                             "artifactVersionId", sourceVersion), 200);
@@ -814,8 +886,9 @@ class MediaDevQualityOptimizationIT {
                         .isEqualTo(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, candidateId)));
                 JsonNode declined = post(port, tenant, ownerToken,
                         OPTIMIZATIONS + "/" + reportId + "/local-choice",
-                        Map.of("reportArtifactVersionId", reportVersion, "choice", "DECLINE_SUCCESSOR"), 200);
-                assertThat(declined.path("choice").asString()).isEqualTo("DECLINE_SUCCESSOR");
+                        Map.of("reportArtifactVersionId", reportVersion,
+                                "choice", optimizerProfile.noEligibleCandidate()), 200);
+                assertThat(declined.path("choice").asString()).isEqualTo(optimizerProfile.noEligibleCandidate());
                 assertThat(declined.path("effect").asString())
                         .isEqualTo("LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
                 assertThat(declined.path("selectedArtifactVersionRef").isNull()).isTrue();
@@ -854,13 +927,13 @@ class MediaDevQualityOptimizationIT {
             }
             if (includeFaultScenarios) {
                 exerciseLicensedJ19FaultScenarios(port, tenant, principal, ownerToken, launcher, sourceId,
-                        sourceVersion, referenceId, referenceVersion, run);
+                        sourceVersion, referenceId, referenceVersion, optimizerProfile, run);
             }
             int videosBeforeEncodeTimeRevocation = countArtifacts(tenant, principal, "video/mp4");
             int reportsBeforeEncodeTimeRevocation = countArtifacts(tenant, principal, "application/json");
             Map<String, Object> encodeTimeRevocationRequest = new LinkedHashMap<>(licensedBbbOptimizationRequest(
                     "j19-encode-time-revoke-" + run, "j19-encode-time-revoke-lineage-" + run,
-                    sourceId, sourceVersion, referenceId, referenceVersion));
+                    sourceId, sourceVersion, referenceId, referenceVersion, optimizerProfile));
             encodeTimeRevocationRequest.put("search", Map.of("crfMin", 30, "crfMax", 30, "maxAttempts", 1));
             CompletableFuture<HttpResponse<String>> encodeTimeRevocationSearch = background(
                     port, tenant, ownerToken, encodeTimeRevocationRequest);
@@ -888,7 +961,7 @@ class MediaDevQualityOptimizationIT {
             int reportsBeforeRevokedDerivedInput = countArtifacts(tenant, principal, "application/json");
             Map<String, Object> revokedDerivedInputRequest = licensedBbbOptimizationRequest(
                     "j19-revoked-derived-input-" + run, "j19-revoked-derived-lineage-" + run,
-                    derivedInputId, derivedInputVersion, referenceId, referenceVersion);
+                    derivedInputId, derivedInputVersion, referenceId, referenceVersion, optimizerProfile);
             JsonNode revokedDerivedInput = post(port, tenant, ownerToken, OPTIMIZATIONS,
                     revokedDerivedInputRequest, 403);
             assertThat(revokedDerivedInput.path("error").path("code").asString()).isEqualTo("RIGHTS_REVOKED");
@@ -921,13 +994,13 @@ class MediaDevQualityOptimizationIT {
 
     private static void exerciseLicensedJ19FaultScenarios(int port, String tenant, String principal, String token,
             Process launcher, String sourceId, String sourceVersion, String referenceId, String referenceVersion,
-            String run) throws Exception {
+            J19OptimizerProfile optimizerProfile, String run) throws Exception {
         int videosBeforeCancel = countArtifacts(tenant, principal, "video/mp4");
         int reportsBeforeCancel = countArtifacts(tenant, principal, "application/json");
         String cancelRequestId = "j19-cancel-" + run;
         String cancelLineageId = "j19-cancel-lineage-" + run;
         Map<String, Object> cancelRequest = licensedBbbOptimizationRequest(cancelRequestId, cancelLineageId,
-                sourceId, sourceVersion, referenceId, referenceVersion);
+                sourceId, sourceVersion, referenceId, referenceVersion, optimizerProfile);
         CompletableFuture<HttpResponse<String>> cancelledSearch = background(port, tenant, token, cancelRequest);
         ProcessHandle cancelledEncoder = awaitEncoder(launcher);
         assertThat(cancelledEncoder).as("licensed J-19 FFmpeg child is running before cancellation").isNotNull();
@@ -945,7 +1018,7 @@ class MediaDevQualityOptimizationIT {
         assertThat(headKinds(tenant, cancelLineageId)).isEmpty();
 
         JsonNode afterCancelRetry = post(port, tenant, token, OPTIMIZATIONS, cancelRequest, 201);
-        assertDeclinedJ19Result(port, tenant, token, sourceVersion, afterCancelRetry);
+        assertDeclinedJ19Result(port, tenant, token, sourceVersion, optimizerProfile, afterCancelRetry);
         assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(videosBeforeCancel + 1);
         assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(reportsBeforeCancel + 1);
         assertThat(headKinds(tenant, cancelLineageId)).isEmpty();
@@ -955,7 +1028,7 @@ class MediaDevQualityOptimizationIT {
         String killRequestId = "j19-kill-" + run;
         String killLineageId = "j19-kill-lineage-" + run;
         Map<String, Object> killRequest = licensedBbbOptimizationRequest(killRequestId, killLineageId,
-                sourceId, sourceVersion, referenceId, referenceVersion);
+                sourceId, sourceVersion, referenceId, referenceVersion, optimizerProfile);
         CompletableFuture<HttpResponse<String>> killedSearch = background(port, tenant, token, killRequest);
         ProcessHandle killedEncoder = awaitEncoder(launcher);
         assertThat(killedEncoder).as("licensed J-19 FFmpeg child is running before SIGKILL").isNotNull();
@@ -969,7 +1042,7 @@ class MediaDevQualityOptimizationIT {
         assertThat(headKinds(tenant, killLineageId)).isEmpty();
 
         JsonNode afterKillRetry = post(port, tenant, token, OPTIMIZATIONS, killRequest, 201);
-        assertDeclinedJ19Result(port, tenant, token, sourceVersion, afterKillRetry);
+        assertDeclinedJ19Result(port, tenant, token, sourceVersion, optimizerProfile, afterKillRetry);
         JsonNode replay = post(port, tenant, token, OPTIMIZATIONS, killRequest, 200);
         assertThat(replay.path("replayed").asBoolean()).isTrue();
         assertThat(replay.path("reportArtifact")).isEqualTo(afterKillRetry.path("reportArtifact"));
@@ -980,7 +1053,7 @@ class MediaDevQualityOptimizationIT {
     }
 
     private static void assertDeclinedJ19Result(int port, String tenant, String token, String sourceVersion,
-                                                JsonNode created) throws Exception {
+            J19OptimizerProfile optimizerProfile, JsonNode created) throws Exception {
         assertThat(created.path("replayed").asBoolean()).isFalse();
         JsonNode report = created.path("report");
         assertThat(report.path("outcome").asString()).isEqualTo("ABSTAINED");
@@ -991,8 +1064,9 @@ class MediaDevQualityOptimizationIT {
         String reportId = created.path("reportArtifact").path("artifactId").asString();
         String reportVersion = created.path("reportArtifact").path("artifactVersionId").asString();
         JsonNode declined = post(port, tenant, token, OPTIMIZATIONS + "/" + reportId + "/local-choice",
-                Map.of("reportArtifactVersionId", reportVersion, "choice", "DECLINE_SUCCESSOR"), 200);
-        assertThat(declined.path("choice").asString()).isEqualTo("DECLINE_SUCCESSOR");
+                Map.of("reportArtifactVersionId", reportVersion,
+                        "choice", optimizerProfile.noEligibleCandidate()), 200);
+        assertThat(declined.path("choice").asString()).isEqualTo(optimizerProfile.noEligibleCandidate());
         assertThat(declined.path("selectedArtifactVersionRef").isNull()).isTrue();
         assertThat(declined.path("originalArtifactVersionRef").path("artifactVersionId").asString())
                 .isEqualTo(sourceVersion);
@@ -1002,6 +1076,125 @@ class MediaDevQualityOptimizationIT {
                 .isEqualTo(candidateVersion);
         assertThat(declined.path("effect").asString())
                 .isEqualTo("LOCAL_ONLY_NO_PROJECT_OR_VERSIONED_OBJECT_MUTATION");
+    }
+
+    private static J19OptimizerProfile readJ19OptimizerProfile(Path calibrationFixture) throws Exception {
+        byte[] configBytes = Files.readAllBytes(calibrationFixture.resolve("evaluation-config.json"));
+        byte[] calibrationBytes = Files.readAllBytes(calibrationFixture.resolve("calibration-results.json"));
+        JsonNode config = JSON.readTree(configBytes);
+        JsonNode calibration = JSON.readTree(calibrationBytes);
+        String configSha256 = sha256(configBytes);
+        String calibrationResultsSha256 = sha256(calibrationBytes);
+
+        assertThat(config.path("schema").asString()).isEqualTo("media.j19.held-out-calibration-config.v1");
+        assertThat(config.path("status").asString()).isEqualTo("FROZEN_BEFORE_MEASUREMENT");
+        assertThat(config.path("thresholdChangeAfterMeasurement").asString()).isEqualTo("prohibited");
+        assertThat(configSha256)
+                .as("the checked-in held-out evaluation config remains the reviewed frozen input")
+                .isEqualTo(J19_FROZEN_EVALUATION_CONFIG_SHA256);
+        assertThat(calibration.path("schema").asString()).isEqualTo("media.j19.held-out-calibration-result.v2");
+        assertThat(calibrationResultsSha256)
+                .as("the checked-in held-out calibration results remain the reviewed frozen artifact")
+                .isEqualTo(J19_FROZEN_CALIBRATION_RESULTS_SHA256);
+        assertThat(calibration.path("status").asString())
+                .isEqualTo("OBJECTIVE_RESPONSE_CURVE_MEASURED_NO_SELECTION");
+        assertThat(calibration.path("evaluationConfigSha256").asString()).isEqualTo(configSha256);
+        assertThat(calibration.path("fixtureId").asString()).isEqualTo(config.path("heldOutFixtureId").asString());
+        assertThat(calibration.path("purpose").asString())
+                .contains("no optimizer search", "perceptual claim");
+        assertThat(calibration.path("execution").path("optimizerInvoked").asBoolean()).isFalse();
+        assertThat(calibration.path("execution").path("optimizerCandidatesGenerated").asInt()).isZero();
+        assertThat(calibration.path("execution").path("selectedEvaluationSequenceExamined").asBoolean()).isFalse();
+        assertThat(calibration.path("measurements").path("optimizerSearchInvoked").asBoolean()).isFalse();
+        assertThat(calibration.path("measurements").path("candidateSelection").asString()).isEqualTo("NONE");
+        assertThat(calibration.path("measurements").path("perceptualThresholdCalibration").asString())
+                .startsWith("NOT_ESTABLISHED");
+
+        JsonNode measurement = config.path("measurement");
+        String qualityMetric = measurement.path("qualityMetric").asString();
+        String metric = switch (qualityMetric) {
+            case "mean luma SSIM (8x8 windows, stride 4)" -> "ssim";
+            default -> throw new AssertionError("unsupported frozen J-19 quality metric: " + qualityMetric);
+        };
+        String secondaryMetric = measurement.path("secondaryMetric").asString();
+        String secondaryMetricRole = measurement.path("secondaryMetricRole").asString();
+        assertThat(qualityMetric).isEqualTo("mean luma SSIM (8x8 windows, stride 4)");
+        assertThat(secondaryMetric).isEqualTo("global luma PSNR");
+        assertThat(secondaryMetricRole).isEqualTo("report-only");
+        assertThat(calibration.path("measurementMethod").path("methodRef").asString())
+                .isEqualTo(measurement.path("methodRef").asString());
+        assertThat(calibration.path("measurementMethod").path("methodVersion").asString())
+                .isEqualTo(measurement.path("methodVersion").asString());
+        double minimumQuality = measurement.path("threshold").asDouble(Double.NaN);
+        assertThat(calibration.path("measurements").path("threshold").asDouble(Double.NaN))
+                .isEqualTo(minimumQuality);
+        assertThat(calibration.path("priorFixedInputCheck").path("measurements").path("threshold").asDouble())
+                .isEqualTo(minimumQuality);
+        assertThat(minimumQuality).isEqualTo(0.95);
+
+        JsonNode optimizer = config.path("optimizerPolicy");
+        String objective = optimizer.path("goal").asString();
+        int crfMin = optimizer.path("crfMin").asInt();
+        int crfMax = optimizer.path("crfMax").asInt();
+        int maxAttempts = optimizer.path("maxAttempts").asInt();
+        long maxSearchDurationMillis = Math.multiplyExact(optimizer.path("deadlineSeconds").asLong(), 1_000L);
+        int encoderConcurrency = optimizer.path("encoderConcurrency").asInt();
+        long maxCandidateStorageBytes = optimizer.path("maxCumulativeCandidateBytes").asLong();
+        String candidateEncoder = optimizer.path("candidateEncoder").asString();
+        String selection = optimizer.path("selection").asString();
+        String noEligibleCandidate = optimizer.path("noEligibleCandidate").asString();
+        assertThat(objective).isEqualTo("MIN_BYTES_AT_QUALITY");
+        assertThat(crfMin).isEqualTo(12);
+        assertThat(crfMax).isEqualTo(45);
+        assertThat(maxAttempts).isEqualTo(8);
+        assertThat(maxSearchDurationMillis).isEqualTo(300_000L);
+        assertThat(encoderConcurrency).isEqualTo(1);
+        assertThat(maxCandidateStorageBytes).isEqualTo(64L * 1024L * 1024L);
+        assertThat(candidateEncoder).isEqualTo("libx264");
+        assertThat(selection).isEqualTo("smallest valid eligible candidate");
+        assertThat(noEligibleCandidate).isEqualTo("DECLINE_SUCCESSOR");
+
+        JsonNode probes = config.path("heldOutCalibrationProbes");
+        assertThat(calibration.path("execution").path("maxProbeEncodes").asInt())
+                .isEqualTo(probes.path("maxProbeEncodes").asInt());
+        assertThat(calibration.path("execution").path("fixedCalibrationProbesGenerated").asInt())
+                .isEqualTo(probes.path("maxProbeEncodes").asInt());
+        assertThat(calibration.path("execution").path("maxTotalExecutionSeconds").asInt())
+                .isEqualTo(probes.path("maxTotalExecutionSeconds").asInt());
+        assertThat(calibration.path("execution").path("maxCumulativeEncodedBytes").asLong())
+                .isEqualTo(probes.path("maxCumulativeEncodedBytes").asLong());
+        assertThat(calibration.path("execution").path("encoderConcurrency").asInt())
+                .isEqualTo(probes.path("encoderConcurrency").asInt());
+        assertThat(calibration.path("execution").path("cumulativeEncodedBytes").asLong())
+                .isLessThanOrEqualTo(probes.path("maxCumulativeEncodedBytes").asLong());
+        assertThat(calibration.path("measurements").path("probeGrid")).hasSize(probes.path("maxProbeEncodes").asInt());
+
+        JsonNode comparison = config.path("comparison");
+        JsonNode comparisonReference = config.path("comparisonReferenceProfile");
+        assertThat(comparisonReference.path("lossless").asBoolean()).isTrue();
+        String comparisonBasis = "INDEPENDENT_REFERENCE";
+        JsonNode alignment = calibration.path("alignment");
+        int width = comparison.path("width").asInt();
+        int height = comparison.path("height").asInt();
+        String framesPerSecond = comparison.path("framesPerSecond").asString();
+        int frameCount = comparison.path("frameCount").asInt();
+        String audio = comparison.path("audio").asString();
+        assertThat(width).isEqualTo(640);
+        assertThat(height).isEqualTo(360);
+        assertThat(framesPerSecond).isEqualTo("24/1");
+        assertThat(frameCount).isEqualTo(48);
+        assertThat(audio).isEqualTo("none");
+        assertThat(alignment.path("width").asInt()).isEqualTo(width);
+        assertThat(alignment.path("height").asInt()).isEqualTo(height);
+        assertThat(alignment.path("framesPerSecond").asString()).isEqualTo(framesPerSecond);
+        assertThat(alignment.path("alignedFrames").asInt()).isEqualTo(frameCount);
+        assertThat(alignment.path("audio").asString()).isEqualTo(audio);
+        assertThat(alignment.path("presentationTimesMatch").asBoolean()).isTrue();
+
+        return new J19OptimizerProfile(objective, metric, comparisonBasis, minimumQuality, crfMin, crfMax, maxAttempts,
+                maxSearchDurationMillis, encoderConcurrency, maxCandidateStorageBytes, candidateEncoder, selection,
+                noEligibleCandidate, secondaryMetric, secondaryMetricRole, width, height, frameCount,
+                config.path("heldOutFixtureId").asString());
     }
 
     private static String requiredQualityEnvironment(String name) {
@@ -1276,6 +1469,10 @@ class MediaDevQualityOptimizationIT {
         assertThat(provenance.path("licenseId").asString()).isEqualTo("CC-BY-3.0");
         assertThat(provenance.path("licenseVersion").asString()).isEqualTo("3.0 Unported");
         assertThat(provenance.path("preparedArtifactSha256").asString()).isEqualTo(preparedSha);
+        assertThat(provenance.path("preparationManifestRef").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestRef").asString());
+        assertThat(provenance.path("preparationManifestSha256").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestSha256").asString());
         Set<String> registeredPurposes = new LinkedHashSet<>();
         for (JsonNode purpose : provenance.path("allowedProcessingPurposes")) {
             registeredPurposes.add(purpose.asString());
@@ -1293,6 +1490,27 @@ class MediaDevQualityOptimizationIT {
         for (JsonNode sha : provenance.path("upstreamFileSha256s")) registeredFrameShas.add(sha.asString());
         assertThat(registeredFrameShas).as("registered license provenance preserves all source frame hashes")
                 .containsExactlyInAnyOrderElementsOf(frameShas);
+    }
+
+    private static void assertCatalogPreparationManifest(JsonNode catalogEntry, Path manifestPath, Path repo)
+            throws Exception {
+        Path normalized = manifestPath.toAbsolutePath().normalize();
+        assertThat(Files.isRegularFile(normalized) && !Files.isSymbolicLink(normalized)).isTrue();
+        String expectedRef = "repo:" + repo.toAbsolutePath().normalize().relativize(normalized)
+                .toString().replace(java.io.File.separatorChar, '/');
+        assertThat(catalogEntry.path("preparationManifestRef").asString()).isEqualTo(expectedRef);
+        assertThat(catalogEntry.path("preparationManifestSha256").asString())
+                .isEqualTo(sha256(Files.readAllBytes(normalized)));
+    }
+
+    private static void assertPreparationManifestReadback(JsonNode rightsPayload, JsonNode catalogEntry) {
+        JsonNode attestations = rightsPayload.path("attestations");
+        assertThat(attestations).hasSize(1);
+        JsonNode provenance = attestations.get(0).path("licenseProvenance");
+        assertThat(provenance.path("preparationManifestRef").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestRef").asString());
+        assertThat(provenance.path("preparationManifestSha256").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestSha256").asString());
     }
 
     private static void assertBigBuckBunnyOptimizerRightsProvenance(JsonNode report,
@@ -1470,15 +1688,16 @@ class MediaDevQualityOptimizationIT {
     }
 
     private static Map<String, Object> licensedBbbOptimizationRequest(String requestId, String lineageId,
-                                                                       String sourceId, String sourceVersion,
-                                                                       String referenceId, String referenceVersion) {
+            String sourceId, String sourceVersion, String referenceId, String referenceVersion,
+            J19OptimizerProfile profile) {
         return Map.of("requestId", requestId, "lineageId", lineageId,
                 "artifactId", sourceId, "artifactVersionId", sourceVersion,
-                "comparisonBasis", "INDEPENDENT_REFERENCE",
+                "comparisonBasis", profile.comparisonBasis(),
                 "reference", Map.of("artifactId", referenceId, "artifactVersionId", referenceVersion,
                         "provenanceRef", "j19-bbb-02401-02448-lossless-reference-v1"),
-                "target", minBytes("ssim", 0.95),
-                "search", Map.of("crfMin", 12, "crfMax", 45, "maxAttempts", 8));
+                "target", minBytes(profile.metric(), profile.minimumQuality()),
+                "search", Map.of("crfMin", profile.crfMin(), "crfMax", profile.crfMax(),
+                        "maxAttempts", profile.maxAttempts()));
     }
 
     /** Independently replays the runtime's exact single-threaded libx264 command for one measured attempt. */

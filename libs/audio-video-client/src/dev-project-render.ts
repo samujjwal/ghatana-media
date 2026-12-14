@@ -8,12 +8,14 @@ import type { CanonicalFinalRenderJobReadback } from "./canonical-operations.js"
 import type { MediaTransportConfig } from "./http-core.js";
 
 export type {
+  DevProjectRenderEncoding,
   DevProjectRenderLineage,
   DevRenderFormat,
   DevRenderRequest,
   DevRenderResult,
   DevRenderSourceVersion,
 } from "./dev-render-export.js";
+export { MediaDevOnlyRenderResponseError } from "./dev-render-export.js";
 
 export interface RecorderPlaybackBundleOptions {
   readonly maxVideoBytes?: number;

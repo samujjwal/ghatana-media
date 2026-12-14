@@ -269,6 +269,30 @@ public final class ProjectTimelineEngine {
                         requestId, fingerprint, revisionId, next));
     }
 
+    /** Observes the exact empty-timeline creation receipt without invoking the mutation path. */
+    public Revision readTimelineCreateReceipt(Actor actor, String projectId, String expectedHeadRevisionId,
+                                              String timelineId, String requestId) {
+        Objects.requireNonNull(actor, "actor");
+        requiredOpaqueId(projectId, "projectId");
+        requireExpectedHead(expectedHeadRevisionId);
+        requiredOpaqueId(timelineId, "timelineId");
+        requireRequestId(requestId);
+        Project selected = project(actor, projectId);
+        if (!actor.principalId().equals(selected.ownerPrincipalId())) throw new ProjectNotFoundException();
+        String fingerprint = requestFingerprint(PROJECT_UPDATE_OPERATION, projectId, expectedHeadRevisionId,
+                "create-timeline", timelineId);
+        Revision recorded = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
+        if (recorded == null) return null;
+        Revision successor = requireSuccessor(actor, projectId, expectedHeadRevisionId, recorded.revisionId(), recorded);
+        List<TimelineSnapshot> matches = successor.timelines().stream()
+                .filter(snapshot -> snapshot.graph().timelineId().equals(timelineId)).toList();
+        if (matches.size() != 1 || !matches.getFirst().graph().scenes().isEmpty()
+                || !matches.getFirst().graph().tracks().isEmpty() || !matches.getFirst().graph().clips().isEmpty()) {
+            throw new IllegalStateException(REVISION_SCOPE_MISMATCH);
+        }
+        return successor;
+    }
+
     public Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
                          List<Edit> edits) {
         return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, java.util.UUID.randomUUID().toString());
