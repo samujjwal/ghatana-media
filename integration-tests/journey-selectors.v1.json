@@ -668,7 +668,7 @@
     {
       "id": "J-07",
       "taskId": "media.dev.outcome-audio-restoration",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 3,
       "classes": [
@@ -921,7 +921,7 @@
     {
       "id": "J-17",
       "taskId": "media.dev.outcome-music-effects-master",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 4,
       "classes": [
@@ -975,7 +975,7 @@
     {
       "id": "J-19",
       "taskId": "media.dev.outcome-bounded-quality-improvement",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 5,
       "classes": [

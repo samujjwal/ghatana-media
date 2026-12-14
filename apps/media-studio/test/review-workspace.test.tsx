@@ -247,6 +247,36 @@ describe("Media Studio DEV project outputs adapter", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("marks unreadable successful or server-error writes as ambiguous while keeping malformed reads invalid", async () => {
+    const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+    const unreadable = (status: number) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => { throw new SyntaxError("truncated JSON"); },
+    } as unknown as Response);
+    const outputs = createMediaStudioDevProjectOutputsPort("host-bearer-token", "tenant-3", "principal-9", async (input, init) => {
+      calls.push({ input, init });
+      return unreadable(init?.method === "GET" ? 200 : calls.length === 1 ? 201 : 500);
+    });
+    const comment = {
+      requestId: "comment-request-ambiguous",
+      expectedCaseRevision: 4,
+      text: "Keep the exact frame timing.",
+      disposition: "OPEN" as const,
+    };
+
+    await expect(outputs.addReviewComment("review.case-1", comment))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 201 });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual(comment);
+    await expect(outputs.requestExport({
+      requestId: "export-request-ambiguous", artifactId: "render-artifact-1",
+      artifactVersionId: "artifact-version-4", destinationId: "destination-1",
+    })).rejects.toMatchObject({ name: "DevOutputsHostError", code: "OUTCOME_UNKNOWN", status: 500 });
+    await expect(outputs.getReview("review.case-1"))
+      .rejects.toMatchObject({ name: "DevOutputsHostError", code: "INVALID_RESPONSE", status: 200 });
+    expect(calls).toHaveLength(3);
+  });
+
   it("sends exact assignment and revocation bodies and rejects unsupported actor fields before fetch", async () => {
     const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {

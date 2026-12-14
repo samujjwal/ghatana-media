@@ -199,6 +199,11 @@ export function createMediaStudioDevProjectOutputsPort(
     try {
       payload = await response.json();
     } catch {
+      const ambiguousWrite = method === "POST" && (response.ok || response.status >= 500);
+      if (ambiguousWrite) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status,
+          "The Media host may have accepted this write, but its response could not be read. Reconcile the request before retrying.");
+      }
       throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The Media host returned invalid JSON.");
     }
     if (!response.ok) {
