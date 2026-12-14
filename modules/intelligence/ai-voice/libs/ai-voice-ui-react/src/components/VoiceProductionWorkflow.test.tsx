@@ -143,6 +143,36 @@ describe("VoiceProductionWorkflow", () => {
     expect(html).toContain("Approve output");
   });
 
+  it.each([
+    ["revoked", "alert", "revoked. No voice processing or export may proceed."],
+    ["expired", "alert", "expired. No voice processing or export may proceed."],
+    ["unknown", "status", "status is unknown. No voice processing or export may proceed."],
+    ["not-established", "status", "not established current consent."],
+  ] as const)("announces host consent state %s and keeps approval disabled", (validity, role, message) => {
+    const onApprove = vi.fn();
+    const { container } = render(
+      <VoiceProductionWorkflow
+        projectName="Voice campaign"
+        currentStep="approve"
+        completedSteps={["process", "review"]}
+        source={{ artifactVersionRef: exactSourceVersion, artifactId: "source-1", fileName: "source.wav" }}
+        consent={{ rightsAttested: true, consentReference: "consent-1" }}
+        hostConsentValidity={validity}
+        capabilities={activeCapabilities}
+        onApprove={onApprove}
+      />,
+    );
+
+    const observation = container.querySelector("[data-host-consent-validity]");
+    expect(observation?.getAttribute("data-host-consent-validity")).toBe(validity);
+    expect(observation?.getAttribute("role")).toBe(role);
+    expect(observation?.textContent).toContain(message);
+    const approvalButtons = screen.getAllByRole("button", { name: "Approve output" });
+    expect(approvalButtons.length).toBeGreaterThan(0);
+    expect(approvalButtons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
   it("does not admit export from approval and a supplied source tuple alone", () => {
     const html = renderToStaticMarkup(
       <VoiceProductionWorkflow
@@ -324,6 +354,7 @@ describe("VoiceProductionWorkflow", () => {
         currentStep="process"
         source={{ artifactVersionRef: exactSourceVersion, fileName: "source.wav" }}
         consent={{ rightsAttested: true, consentReference: "consent-1" }}
+        hostConsentValidity="active"
         capabilities={activeCapabilities}
         onProcess={onProcess}
       />,

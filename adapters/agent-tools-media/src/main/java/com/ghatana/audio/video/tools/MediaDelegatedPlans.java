@@ -180,6 +180,11 @@ final class MediaDelegatedPlans {
         Object confidence = input.getOrDefault("confidenceThreshold", 0.5);
         if (!(confidence instanceof Number n) || !Double.isFinite(n.doubleValue()) || n.doubleValue() < 0 || n.doubleValue() > 1)
             throw new IllegalArgumentException("INVALID_CONFIDENCE_THRESHOLD");
+        // The DEV launcher analysis route currently accepts tasks only. Until it binds these controls to the
+        // exact analysis request, do not claim that a caller-selected result cap or threshold was applied.
+        if (maxResults != 10) throw new NotAdmittedException("VISION_MAX_RESULTS_NOT_ADMITTED");
+        if (Double.compare(((Number) confidence).doubleValue(), 0.5) != 0)
+            throw new NotAdmittedException("VISION_CONFIDENCE_THRESHOLD_NOT_ADMITTED");
         String version = launcherSourceVersion(input, artifactId);
         Set<String> tasks = new LinkedHashSet<>();
         for (Object type : types) {

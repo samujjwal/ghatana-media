@@ -45,6 +45,7 @@ export type {
   TrainingProgressProps,
   VoiceCapabilityState,
   VoiceConsentState,
+  VoiceConsentValidity,
   VoiceModelSummary,
   VoiceProductionWorkflowProps,
   VoiceSourceSummary,

@@ -296,6 +296,63 @@ describe("PinnedFfmpegFinalRenderMuxer", () => {
     }
   }, 60_000);
 
+  it("rejects a probed render whose decoded frame count does not fill the exact timeline", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-frame-count-"));
+    try {
+      const source = join(root, "scene.mp4");
+      await writeFile(source, new Uint8Array([1]));
+      const ffmpegStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffmpeg version ${expectedVersion}'
+  exit 0
+fi
+case " $* " in
+  *" -filter_complex "*)
+    for arg in "$@"; do output=$arg; done
+    printf '%s' 'fixture output' > "$output"
+    ;;
+esac
+`;
+      const ffprobeStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffprobe version ${expectedVersion}'
+else
+  printf '%s\\n' '{"streams":[{"codec_type":"video","avg_frame_rate":"30/1","time_base":"1/90000","duration_ts":"90000","nb_read_frames":"29"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}'
+fi
+`;
+      const ffmpegStubPath = join(root, "ffmpeg-fixture");
+      const ffprobeStubPath = join(root, "ffprobe-fixture");
+      await writeFile(ffmpegStubPath, ffmpegStub, { mode: 0o700 });
+      await writeFile(ffprobeStubPath, ffprobeStub, { mode: 0o700 });
+      const plan = orchestrateScenario({ scenarioId: "wrong-frame-count", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene",
+        sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: [], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/wrong-frame-count/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [], creditRefs: [], fileName: "wrong-frame-count.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath: ffmpegStubPath, ffmpegSha256: digest(ffmpegStub),
+        ffprobePath: ffprobeStubPath, ffprobeSha256: digest(ffprobeStub), expectedVersion,
+        sourceRoot: root,
+        resolver: { resolveSceneSource: () => source, resolveNarrationSource: () => source,
+          resolveCaptionText: () => "Unused caption" },
+        developmentLicenseProfileRef: "fixture-only",
+      });
+
+      await expect(muxer.muxAndVerify(request))
+        .rejects.toThrow(/decoded frame count differs from the requested timeline/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a decodable render that ends before the requested timeline", async () => {
     const root = await mkdtemp(join(tmpdir(), "media-short-scene-render-"));
     try {

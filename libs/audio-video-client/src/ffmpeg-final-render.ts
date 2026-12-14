@@ -144,6 +144,21 @@ function durationMatchesRequest(
     === BigInt(request.durationTicks) * BigInt(request.timeBase.numerator) * BigInt(observedTimeBase.denominator);
 }
 
+function expectedFrameCount(request: FinalRenderRequest): number | null {
+  const { frameRate, timeBase, durationTicks } = request;
+  if (!frameRate || !timeBase
+    || !Number.isSafeInteger(frameRate.numerator) || frameRate.numerator <= 0
+    || !Number.isSafeInteger(frameRate.denominator) || frameRate.denominator <= 0
+    || !Number.isSafeInteger(timeBase.numerator) || timeBase.numerator !== 1
+    || !Number.isSafeInteger(timeBase.denominator) || timeBase.denominator <= 0
+    || !Number.isSafeInteger(durationTicks) || durationTicks <= 0) return null;
+  const numerator = BigInt(durationTicks) * BigInt(timeBase.numerator) * BigInt(frameRate.numerator);
+  const denominator = BigInt(timeBase.denominator) * BigInt(frameRate.denominator);
+  if (numerator % denominator !== 0n) return null;
+  const frames = numerator / denominator;
+  return frames > 0n && frames <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(frames) : null;
+}
+
 export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort {
   private readonly sourceRoot: string;
   private readonly width: number;
@@ -181,6 +196,8 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     if (!request.fileName.toLowerCase().endsWith(".mp4") || request.variableFrameRate || request.creditRefs.length > 0
       || request.timeBase.numerator !== 1 || request.plan.sceneRuns.length < 1
       || request.plan.sceneRuns.length > MAX_INPUTS) throw new Error("unsupported local render profile");
+    const expectedFrames = expectedFrameCount(request);
+    if (expectedFrames === null) throw new Error("render timeline does not resolve to a positive exact frame count");
     const totalMillis = request.plan.sceneRuns.reduce((total, run) => total + run.durationMillis, 0);
     if (!Number.isSafeInteger(totalMillis)
       || BigInt(totalMillis) * BigInt(request.timeBase.denominator) !== BigInt(request.durationTicks) * 1000n) {
@@ -297,6 +314,9 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       if (!sameRational(frameRate, request.frameRate)) throw new Error("render frame rate differs from the requested timeline");
       if (!durationMatchesRequest(durationTicks, timeBase, request)) {
         throw new Error("render duration differs from the requested timeline");
+      }
+      if (decodedFrameCount !== expectedFrames) {
+        throw new Error("render decoded frame count differs from the requested timeline");
       }
       const audioStreams = metadata.streams.filter((stream) => stream.codec_type === "audio");
       const subtitleStreams = metadata.streams.filter((stream) => stream.codec_type === "subtitle");

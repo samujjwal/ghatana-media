@@ -60,6 +60,8 @@ export interface VoiceConsentState {
   readonly approvedAt?: string;
 }
 
+export type VoiceConsentValidity = MediaComponentValueTypes.MediaComponentValueTypes.ConsentValidity;
+
 export interface VoiceProductionWorkflowProps {
   readonly projectName: string;
   readonly currentStep: MediaTaskStepId;
@@ -67,6 +69,8 @@ export interface VoiceProductionWorkflowProps {
   readonly source?: VoiceSourceSummary;
   readonly selectedModel?: VoiceModelSummary;
   readonly consent: VoiceConsentState;
+  /** Current host observation only; `active` does not admit an effect or prove exact source scope. */
+  readonly hostConsentValidity?: VoiceConsentValidity;
   readonly capabilities: Readonly<
     Partial<Record<MediaTaskStepId, VoiceCapabilityState>>
   >;
@@ -174,6 +178,21 @@ function formatQualityScore(score: number | undefined): string {
   return `${Math.round(score * 100)}%`;
 }
 
+function hostConsentMessage(validity: VoiceConsentValidity): string {
+  switch (validity) {
+    case "active":
+      return "The host reports consent as active. This observation does not verify this exact source or scope; the host must recheck before each effect.";
+    case "revoked":
+      return "The host reports consent as revoked. No voice processing or export may proceed.";
+    case "expired":
+      return "The host reports consent as expired. No voice processing or export may proceed.";
+    case "not-established":
+      return "The host has not established current consent. No voice processing or export may proceed.";
+    case "unknown":
+      return "Current host consent status is unknown. No voice processing or export may proceed.";
+  }
+}
+
 function hasExactArtifactVersionRef(
   reference: MediaComponentValueTypes.MediaComponentValueTypes.ExactArtifactVersionRef | undefined,
 ): reference is MediaComponentValueTypes.MediaComponentValueTypes.ExactArtifactVersionRef {
@@ -192,6 +211,7 @@ export function VoiceProductionWorkflow({
   source,
   selectedModel,
   consent,
+  hostConsentValidity = "unknown",
   capabilities,
   operation,
   onStepChange,
@@ -232,6 +252,8 @@ export function VoiceProductionWorkflow({
   const approved = completed.has("approve") || completed.has("export");
   const userAttestationRecorded =
     consent.rightsAttested && Boolean(consent.consentReference?.trim());
+  const hostConsentCurrent = hostConsentValidity === "active";
+  const hostConsentObservationMessage = hostConsentMessage(hostConsentValidity);
   const currentCapabilityAnnouncement = capabilityAnnouncement(
     currentStep,
     capabilities[currentStep],
@@ -288,7 +310,7 @@ export function VoiceProductionWorkflow({
               id: "process-source",
               label: processed ? "Process again" : "Start processing",
               onAction: onProcess,
-              disabled: !sourceAuthorityAdmitted || Boolean(unavailableReason(capabilities.process)),
+              disabled: !sourceAuthorityAdmitted || !hostConsentCurrent || Boolean(unavailableReason(capabilities.process)),
               disabledReason:
                 (!sourceAuthorityAdmitted
                   ? sourceSelected
@@ -323,6 +345,7 @@ export function VoiceProductionWorkflow({
                 !sourceAuthorityAdmitted ||
                 !processed ||
                 !userAttestationRecorded ||
+                !hostConsentCurrent ||
                 Boolean(unavailableReason(capabilities.approve)),
               disabledReason:
                 (!sourceAuthorityAdmitted
@@ -340,7 +363,7 @@ export function VoiceProductionWorkflow({
               id: "export-output",
               label: "Export governed artifact",
               onAction: onExport,
-              disabled: !sourceAuthorityAdmitted || !approved || Boolean(unavailableReason(capabilities.export)),
+              disabled: !sourceAuthorityAdmitted || !approved || !hostConsentCurrent || Boolean(unavailableReason(capabilities.export)),
               disabledReason:
                 (!sourceAuthorityAdmitted
                   ? sourceBlockedReason
@@ -580,6 +603,17 @@ export function VoiceProductionWorkflow({
           <div>
             <dt className="text-xs" style={{ color: colors.contentSecondary }}>Rights evidence</dt>
             <dd>{userAttestationRecorded ? "User assertion recorded; authority unverified" : "User assertion required before review"}</dd>
+          </div>
+          <div>
+            <dt className="text-xs" style={{ color: colors.contentSecondary }}>Host consent observation</dt>
+            <dd
+              role={hostConsentValidity === "revoked" || hostConsentValidity === "expired" ? "alert" : "status"}
+              aria-live={hostConsentValidity === "revoked" || hostConsentValidity === "expired" ? "assertive" : "polite"}
+              aria-atomic="true"
+              data-host-consent-validity={hostConsentValidity}
+            >
+              {hostConsentObservationMessage}
+            </dd>
           </div>
         </dl>
       }
