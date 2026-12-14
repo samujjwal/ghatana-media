@@ -256,6 +256,85 @@ describe("OfflineReconnectCoordinator", () => {
     ]);
   });
 
+  it("snapshots every reviewed edit before async queue verification can observe later mutations", async () => {
+    const q = await queue();
+    const secondEdit = { ...edit, editId: "edit-b", idempotencyKey: "idem-b",
+      payload: { ...edit.payload, position: 8 } };
+    await q.enqueue(edit);
+    await q.enqueue(secondEdit);
+    const reviewedQueue = (await q.readEdits<typeof edit.payload>(scope)).map(({ edit: queuedEdit, state }) => ({
+      edit: { ...queuedEdit, payload: { ...queuedEdit.payload } }, state,
+    }));
+    const laterReview = reviewedQueue[1]!;
+    const mutablePayload = laterReview.edit.payload as { position: number };
+    // The owner reviewed position 999, which does not match the encrypted row.
+    // A caller mutation after reconnect starts must not replace that observation
+    // while verification of the first row is awaiting WebCrypto.
+    mutablePayload.position = 999;
+
+    const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    if (!originalCryptoDescriptor?.configurable) throw new Error("test crypto property cannot be restored");
+    const nativeCrypto = globalThis.crypto;
+    let notifyDecryptStarted!: () => void;
+    const decryptStarted = new Promise<void>((resolve) => { notifyDecryptStarted = resolve; });
+    let releaseDecrypt!: () => void;
+    const decryptGate = new Promise<void>((resolve) => { releaseDecrypt = resolve; });
+    let holdFirstDecrypt = true;
+    const gatedSubtle = new Proxy(nativeCrypto.subtle, {
+      get(target, property) {
+        if (property !== "decrypt") {
+          const value = Reflect.get(target, property, target) as unknown;
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return async (...args: Parameters<SubtleCrypto["decrypt"]>) => {
+          if (holdFirstDecrypt) {
+            holdFirstDecrypt = false;
+            notifyDecryptStarted();
+            await decryptGate;
+          }
+          return target.decrypt(...args);
+        };
+      },
+    }) as SubtleCrypto;
+    const gatedCrypto = new Proxy(nativeCrypto, {
+      get(target, property) {
+        if (property === "subtle") return gatedSubtle;
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Crypto;
+
+    let applyCalls = 0;
+    let result: Awaited<ReturnType<OfflineReconnectCoordinator<typeof edit.payload>["reconnect"]>>;
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        enumerable: originalCryptoDescriptor.enumerable,
+        writable: true,
+        value: gatedCrypto,
+      });
+      const replayQueue = await queue();
+      const pending = new OfflineReconnectCoordinator(replayQueue, scope, operations({
+        applyEdit: async (...args) => { applyCalls++; return operations().applyEdit(...args); },
+      })).reconnect(true, { reviewedQueue });
+      await decryptStarted;
+      // This now matches the stored row but is not the value the owner reviewed.
+      mutablePayload.position = 8;
+      releaseDecrypt();
+      result = await pending;
+    } finally {
+      releaseDecrypt();
+      Object.defineProperty(globalThis, "crypto", originalCryptoDescriptor);
+    }
+
+    expect(result).toEqual({ status: "REVIEW_REQUIRED", dirty: true });
+    expect(applyCalls).toBe(0);
+    expect(await q.readEdits(scope)).toMatchObject([
+      { edit, state: "PENDING" },
+      { edit: secondEdit, state: "PENDING" },
+    ]);
+  });
+
   it("keeps the constructor-time tenant and project scope when the caller mutates its input", async () => {
     const q = await queue();
     await q.enqueue(edit);

@@ -561,7 +561,14 @@ export class OfflineEditQueue {
       || reviewedQueue.length !== records.length) {
       throw new OfflineEditQueueError("REVIEW_REQUIRED");
     }
-    const reviewedById = new Map<string, OfflineEditReviewEntry<T>>();
+    const reviewedById = new Map<string, {
+      readonly tenantId: string;
+      readonly projectId: string;
+      readonly idempotencyKey: string;
+      readonly expectedVersion: string;
+      readonly state: OfflineEditState;
+      readonly payloadBytes: Uint8Array;
+    }>();
     try {
       for (let index = 0; index < reviewedQueue.length; index++) {
         const descriptor = Object.getOwnPropertyDescriptor(reviewedQueue, String(index));
@@ -569,13 +576,18 @@ export class OfflineEditQueue {
         const entry = descriptor.value as OfflineEditReviewEntry<T>;
         const edit = reviewDataProperty<OfflineEdit<T>>(entry, "edit");
         const editId = reviewDataProperty<string>(edit, "editId");
-        reviewDataProperty<string>(edit, "tenantId");
-        reviewDataProperty<string>(edit, "projectId");
-        reviewDataProperty<string>(edit, "idempotencyKey");
-        reviewDataProperty<string>(edit, "expectedVersion");
+        const tenantId = reviewDataProperty<string>(edit, "tenantId");
+        const projectId = reviewDataProperty<string>(edit, "projectId");
+        const idempotencyKey = reviewDataProperty<string>(edit, "idempotencyKey");
+        const expectedVersion = reviewDataProperty<string>(edit, "expectedVersion");
         const state = reviewDataProperty<OfflineEditState>(entry, "state");
         if (!editId || reviewedById.has(editId)) throw new OfflineEditQueueError("REVIEW_REQUIRED");
-        reviewedById.set(editId, { edit, state });
+        // Serialize every reviewed payload before the first asynchronous row
+        // decryption below. The host's presented queue is caller-owned and may
+        // otherwise change while an earlier record is being verified.
+        const payload = reviewDataProperty<unknown>(edit, "payload");
+        const payloadBytes = encoder.encode(serializeJsonPayload(payload, this.maximumPayloadBytes));
+        reviewedById.set(editId, { tenantId, projectId, idempotencyKey, expectedVersion, state, payloadBytes });
       }
     } catch {
       throw new OfflineEditQueueError("REVIEW_REQUIRED");
@@ -584,20 +596,13 @@ export class OfflineEditQueue {
       const reviewed = reviewedById.get(record.editId);
       const expectedState = record.envelopeVersion === 2 ? record.state : "OUTCOME_UNKNOWN";
       if (!reviewed || reviewed.state !== expectedState
-        || reviewDataProperty<string>(reviewed.edit, "tenantId") !== record.tenantId
-        || reviewDataProperty<string>(reviewed.edit, "projectId") !== record.projectId
-        || reviewDataProperty<string>(reviewed.edit, "idempotencyKey") !== record.idempotencyKey
-        || reviewDataProperty<string>(reviewed.edit, "expectedVersion") !== record.expectedVersion) {
+        || reviewed.tenantId !== record.tenantId
+        || reviewed.projectId !== record.projectId
+        || reviewed.idempotencyKey !== record.idempotencyKey
+        || reviewed.expectedVersion !== record.expectedVersion) {
         throw new OfflineEditQueueError("REVIEW_REQUIRED");
       }
-      let reviewedPayload: Uint8Array;
-      try {
-        const payload = reviewDataProperty<unknown>(reviewed.edit, "payload");
-        reviewedPayload = encoder.encode(serializeJsonPayload(payload, this.maximumPayloadBytes));
-      } catch {
-        throw new OfflineEditQueueError("REVIEW_REQUIRED");
-      }
-      if (!equalBytes(await this.decryptPayloadBytes(record), reviewedPayload)) {
+      if (!equalBytes(await this.decryptPayloadBytes(record), reviewed.payloadBytes)) {
         throw new OfflineEditQueueError("REVIEW_REQUIRED");
       }
     }
