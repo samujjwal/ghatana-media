@@ -274,6 +274,38 @@ describe("DevStoryboardPlanPanel", () => {
     expect(resolveGraphs).toHaveBeenCalledWith(project.projectId, originalRequest);
   });
 
+  it.each([
+    ["tenant", { project: { tenantId: "tenant-other" }, revision: { tenantId: "tenant-other" } }],
+    ["workspace", { project: { workspaceId: "workspace-other" } }],
+    ["owner principal", { project: { ownerPrincipalId: "principal-other" } }],
+    ["revision", { project: { headRevisionId: "revision-8" }, revision: { revisionId: "revision-8" } }],
+  ] as const)("does not reconcile a pending save after only the %s binding changes", async (_binding, change) => {
+    let finishSave!: () => void;
+    const savePending = new Promise<void>((resolve) => { finishSave = resolve; });
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => {
+      await savePending;
+      return acknowledged(request);
+    });
+    const props = { client: { saveStoryboardPlan: save,
+      resolveStoryboardSceneGraphs: vi.fn(async () => sceneGraphObservation) } as never,
+      project, revision, locked: false, newRequestId: () => "storyboard-request-1", onRefreshHead: vi.fn(async () => undefined) };
+    const view = render(React.createElement(DevStoryboardPlanPanel, props));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    expect(save).toHaveBeenCalledTimes(1);
+
+    const nextProject = { ...project, ...change.project };
+    const nextRevision = { ...revision, ...("revision" in change ? change.revision : {}) };
+    view.rerender(React.createElement(DevStoryboardPlanPanel, { ...props, project: nextProject, revision: nextRevision }));
+    await screen.findByText(/Return to its original context to reconcile/);
+
+    await act(async () => { finishSave(); await savePending; });
+    await screen.findByText(/completed while a different project or revision was displayed/);
+    expect(screen.queryByRole("article", { name: "Persisted storyboard edition" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry exact request to reconcile" })).toHaveProperty("disabled", true);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("does not attach a late exact-metadata response to a newly displayed project", async () => {
     let finishMetadata!: (value: DevStoryboardSceneGraphObservation) => void;
     const metadataPending = new Promise<DevStoryboardSceneGraphObservation>((resolve) => { finishMetadata = resolve; });

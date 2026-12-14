@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaTaskScreen } from "./MediaTaskScreen";
 import { MediaTaskFlow } from "../components/MediaTaskFlow";
@@ -256,6 +256,51 @@ describe("MediaProductRenderer", () => {
     expect(element.type).toBe(JobRecoveryScreen);
     expect((element.props as { canonicalJobReadClient?: unknown }).canonicalJobReadClient).toBe(canonicalJobReadClient);
     expect(MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS["job-recovery"].productRoute).toBe("NOT_ADMITTED");
+  });
+
+  it("discards a pending caller-scoped job read when the authenticated host client changes", async () => {
+    const firstSnapshot = {
+      observedAt: "2026-12-12T18:00:00Z",
+      readVersion: "read-version-old-caller",
+      jobs: [{ jobId: "old-caller-job", requestId: "old-caller-request", status: "RUNNING" as const,
+        createdAt: "2026-12-12T17:59:00Z", version: 2 }],
+    };
+    const nextSnapshot = {
+      ...firstSnapshot,
+      readVersion: "read-version-new-caller",
+      jobs: [{ jobId: "new-caller-job", requestId: "new-caller-request", status: "QUEUED" as const,
+        createdAt: "2026-12-12T18:01:00Z", version: 1 }],
+    };
+    let oldSignal: AbortSignal | undefined;
+    let resolveOldRead: ((value: typeof firstSnapshot) => void) | undefined;
+    const oldClient = {
+      listJobs: vi.fn(({ signal }: { signal: AbortSignal }) => {
+        oldSignal = signal;
+        return new Promise<typeof firstSnapshot>((resolve) => { resolveOldRead = resolve; });
+      }),
+    } as unknown as NonNullable<React.ComponentProps<typeof RecentJobsScreen>["client"]>;
+    const nextClient = {
+      listJobs: vi.fn().mockResolvedValue(nextSnapshot),
+    } as unknown as NonNullable<React.ComponentProps<typeof RecentJobsScreen>["client"]>;
+    const { rerender } = render(React.createElement(RecentJobsScreen, { client: oldClient }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
+    expect(await screen.findByRole("button", { name: "Cancel read" })).toBeTruthy();
+
+    rerender(React.createElement(RecentJobsScreen, { client: nextClient }));
+    await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+    await act(async () => {
+      resolveOldRead?.(firstSnapshot);
+    });
+
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("old-caller-job")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recent jobs" }));
+
+    expect(await screen.findByText("new-caller-job")).toBeTruthy();
+    expect(screen.queryByText("old-caller-job")).toBeNull();
+    expect(oldClient.listJobs).toHaveBeenCalledTimes(1);
+    expect(nextClient.listJobs).toHaveBeenCalledTimes(1);
   });
 
   it("forwards the bounded artifact metadata reader and trusted host scope without admitting the route", async () => {
