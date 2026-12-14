@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class MediaDevRightsRuntime implements AutoCloseable {
     static final String ENABLED = "MEDIA_RIGHTS_DEV_ENABLED";
     private static final String LICENSE_INPUT_SUBJECT_ENV = "MEDIA_DEV_LICENSE_INPUT_SUBJECT";
+    static final String J18_CANONICAL_RENDER_PURPOSE = MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE;
 
     /** The attester cannot read the exact artifact version (or the version does not exist). */
     static final class ArtifactVersionUnavailableException extends RuntimeException {
@@ -326,15 +327,7 @@ final class MediaDevRightsRuntime implements AutoCloseable {
             throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
         }
         String attestationId = attestation.attestation().attestationId();
-        Set<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
-        if (entry.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
-                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
-        }
-        if (entry.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
-        }
+        Set<OperationPurposePair> pairs = licensedProjectSourceUsePairs(entry.allowedProcessingPurposes());
         if (pairs.isEmpty()) return;
         Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -372,6 +365,24 @@ final class MediaDevRightsRuntime implements AutoCloseable {
                 throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
             }
         }
+    }
+
+    static Set<OperationPurposePair> licensedProjectSourceUsePairs(Set<String> allowedProcessingPurposes) {
+        Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes");
+        Set<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(J18_CANONICAL_RENDER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    J18_CANONICAL_RENDER_PURPOSE));
+        }
+        return Set.copyOf(pairs);
     }
 
     AttestationRecord revokeLicense(VerifiedIdentity registrar, String attestationId, String reason) {

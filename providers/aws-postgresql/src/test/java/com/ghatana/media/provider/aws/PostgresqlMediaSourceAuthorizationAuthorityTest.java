@@ -134,7 +134,9 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                             MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE),
                     new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                            MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+                            MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE),
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                            MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
             Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
             Set<String> purposes = pairs.stream().map(OperationPurposePair::purpose)
@@ -152,6 +154,28 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     "source-clock:not-applicable:license:" + licenseId, "verified-license:" + licenseId,
                     requestedExpiry, "corr-licensed-expiry", workspace, licenseId);
 
+            Set<OperationPurposePair> crossPurposePairs = Set.of(
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                            MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE),
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                            MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE),
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                            MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
+            var crossPurposeRequest = new RegisterRequest(
+                    tenant, principal, artifact, versionId(DIGEST), DIGEST, sourceOwner,
+                    MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    operations, purposes, crossPurposePairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                    "source-clock:not-applicable:license:" + licenseId, "verified-license:" + licenseId,
+                    requestedExpiry, "corr-licensed-expiry-invalid-pairs", workspace, licenseId);
+            assertThatThrownBy(() -> fixture.administration().registerLicensed(
+                    crossPurposeRequest, licenseId, provenance, registrar))
+                    .as("recording.render is admitted only on the exact submit-render operation pair")
+                    .isInstanceOf(SecurityException.class);
+            assertThat(fixture.administration().record(tenant, artifact, versionId(DIGEST)))
+                    .as("a wrong recording.render operation-purpose pair creates no durable source record")
+                    .isEmpty();
+
             var registered = fixture.administration().registerLicensed(
                     request, licenseId, provenance, registrar);
             var readback = fixture.administration().record(tenant, artifact, versionId(DIGEST)).orElseThrow();
@@ -161,6 +185,7 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             assertThat(readback).isEqualTo(registered);
             assertThat(readback.licenseAttestationId()).isEqualTo(licenseId);
             assertThat(readback.sourceOwnerId()).isEqualTo(sourceOwner);
+            assertThat(readback.allowedOperationPurposePairs()).containsExactlyInAnyOrderElementsOf(pairs);
 
             String operationsCsv = operations.stream().sorted().collect(java.util.stream.Collectors.joining(","));
             String purposesCsv = purposes.stream().sorted().collect(java.util.stream.Collectors.joining(","));

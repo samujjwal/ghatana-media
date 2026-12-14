@@ -1756,6 +1756,38 @@ sys.exit(7)
         setup_command = stack._selector_gradle_command(setup_selector)
         self.assertEqual(test_class + "." + setup_method, setup_command[setup_command.index("--tests") + 1])
 
+    def test_verified_license_catalog_selector_targets_exact_launcher_test_class(self):
+        selector = "verified-license-catalog"
+        test_class = "com.ghatana.media.launcher.MediaDevVerifiedLicenseCatalogTest"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual("launcher", stack.TEST_SELECTOR_MODULES[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=launcher", command)
+        self.assertIn(":services:media:launcher:test", command)
+        self.assertEqual(test_class, command[command.index("--tests") + 1])
+        self.assertEqual(
+            stack.MEDIA_ROOT / "launcher/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
+    def test_verified_license_provenance_bounds_selector_targets_exact_runtime_contracts_class(self):
+        selector = "verified-license-provenance-bounds"
+        test_class = "com.ghatana.media.runtime.MediaRightsConsentAuthorityTest"
+        self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
+        self.assertEqual("runtime-contracts", stack.TEST_SELECTOR_MODULES[selector])
+
+        command = stack._selector_gradle_command(selector)
+        self.assertIn("-Pghatana.media.compositeScope=FOCUSED", command)
+        self.assertIn("-Pghatana.media.focusedModules=launcher", command)
+        self.assertIn(":services:media:runtime-contracts:test", command)
+        self.assertEqual(test_class, command[command.index("--tests") + 1])
+        self.assertEqual(
+            stack.MEDIA_ROOT / "runtime-contracts/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
     def test_licensed_source_selectors_use_exact_full_composite_methods(self):
         cases = {
             "j07-licensed": (
@@ -1773,6 +1805,10 @@ sys.exit(7)
             "j17-licensed": (
                 "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
                 "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
+            ),
+            "j18-licensed-rights": (
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
+                "j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart",
             ),
             "j19-licensed": (
                 "com.ghatana.media.integration.MediaDevQualityOptimizationIT",

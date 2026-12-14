@@ -5,11 +5,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class MediaDevVerifiedLicenseCatalogTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Set<String> J18_PURPOSES = Set.of(
+            MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+            MediaDevRightsRuntime.J18_CANONICAL_RENDER_PURPOSE);
     @TempDir Path tempDir;
 
     @Test
@@ -114,6 +127,169 @@ class MediaDevVerifiedLicenseCatalogTest {
         assertThatThrownBy(() -> MediaDevVerifiedLicenseCatalog.load(
                 Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV, link.toString())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void licensedSourceUseMapsOnlyExactDeclaredPurposePairs() {
+        OperationPurposePair attach = new OperationPurposePair(
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        OperationPurposePair j18Render = new OperationPurposePair(
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaDevRightsRuntime.J18_CANONICAL_RENDER_PURPOSE);
+        OperationPurposePair projectRender = new OperationPurposePair(
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+
+        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(J18_PURPOSES))
+                .containsExactlyInAnyOrder(attach, j18Render);
+        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(
+                Set.of(MediaDevRightsRuntime.J18_CANONICAL_RENDER_PURPOSE)))
+                .containsExactly(j18Render);
+        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(
+                Set.of(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)))
+                .containsExactly(projectRender);
+        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(Set.of("master.mix"))).isEmpty();
+    }
+
+    @Test
+    void j18CatalogEntriesBindOnlyExactPreparedCandidatesAndPreserveOtherLicenseScopes() throws Exception {
+        Path repository = mediaRepositoryRoot();
+        Path prepared = repository.resolve("examples/media-reference-pack/j18-licensed-v1/prepared");
+        JsonNode manifest = JSON.readTree(Files.readAllBytes(prepared.resolve("manifest.json")));
+        JsonNode catalog = JSON.readTree(Files.readAllBytes(
+                repository.resolve("config/development/verified-source-license-catalog.json")));
+        assertThat(manifest.path("acceptance").asString()).startsWith("PREPARED_ONLY;");
+        assertThat(manifest.path("sourceRightsStatus").asString())
+                .isEqualTo("PUBLISHER_LICENSE_BASIS_VERIFIED; EXACT_MEDIA_REGISTRATION_NOT_PERFORMED");
+        assertThat(manifest.path("ownerAuthoredOverlay").path("status").asString()).isEqualTo("NOT_PROVIDED");
+        assertThat(manifest.path("humanVoiceOrRecording").asString()).isEqualTo("NONE");
+
+        Set<String> expectedCandidateFiles = Set.of(
+                "video-a.mp4", "video-b.mp4", "music-jingle.wav", "digital-tone.wav", "captions.vtt");
+        Set<String> observedCandidateFiles = new HashSet<>();
+        Set<String> expectedEntryIds = new HashSet<>();
+        for (JsonNode file : manifest.path("files")) {
+            String path = file.path("path").asString();
+            observedCandidateFiles.add(path);
+            String entryId = file.path("proposedCatalogEntryId").asString();
+            expectedEntryIds.add(entryId);
+            JsonNode entry = onlyCatalogEntry(catalog, entryId);
+            String preparedSha = file.path("sha256").asString();
+            assertThat(sha256(Files.readAllBytes(prepared.resolve(path)))).isEqualTo(preparedSha);
+            assertThat(entry.path("preparedArtifactSha256").asString()).isEqualTo(preparedSha);
+            assertThat(entry.path("scope").asString()).isEqualTo("PROCESSING");
+            assertThat(stringValues(entry.path("allowedProcessingPurposes")))
+                    .containsExactly(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                            MediaDevRightsRuntime.J18_CANONICAL_RENDER_PURPOSE);
+            assertThat(file.path("registration").asString()).isEqualTo("NOT_PERFORMED");
+
+            JsonNode license = file.path("license");
+            assertThat(entry.path("licenseId").asString()).isEqualTo(license.path("licenseId").asString());
+            assertThat(entry.path("licenseVersion").asString()).isEqualTo(license.path("licenseVersion").asString());
+            assertThat(entry.path("sourceOwner").asString()).isEqualTo(license.path("sourceOwner").asString());
+            assertThat(entry.path("publisher").asString()).isEqualTo(license.path("publisher").asString());
+            String sourceUrl = license.path("sourceUrl").asString();
+            if (sourceUrl.isBlank()) sourceUrl = license.path("sourceSequenceUrl").asString();
+            if (sourceUrl.isBlank()) sourceUrl = license.path("sourceUrls").get(0).asString();
+            assertThat(entry.path("sourceUrl").asString()).isEqualTo(sourceUrl);
+            assertThat(entry.path("requiredAttribution").asString())
+                    .isEqualTo(license.path("attribution").isMissingNode()
+                            ? license.path("requiredAttribution").asString()
+                            : license.path("attribution").asString());
+            assertThat(entry.path("upstreamAssetSha256").asString())
+                    .isEqualTo(expectedJ18UpstreamAssetSha(file));
+            assertThat(stringValues(entry.path("upstreamFileSha256s")))
+                    .containsExactlyInAnyOrderElementsOf(expectedJ18UpstreamFiles(file));
+            assertThat(entry.path("verificationEvidenceSha256").asString())
+                    .isEqualTo(expectedJ18EvidenceSha(file, manifest));
+            assertThat(entry.path("verificationEvidenceRef").asString())
+                    .isEqualTo(expectedJ18EvidenceRef(file));
+        }
+        assertThat(observedCandidateFiles).containsExactlyInAnyOrderElementsOf(expectedCandidateFiles);
+        Set<String> actualJ18EntryIds = new HashSet<>();
+        for (JsonNode entry : catalog.path("entries")) {
+            if (entry.path("id").asString().startsWith("media.verified-license.j18.")) {
+                actualJ18EntryIds.add(entry.path("id").asString());
+            }
+        }
+        assertThat(actualJ18EntryIds).containsExactlyInAnyOrderElementsOf(expectedEntryIds);
+
+        assertCatalogPurposes(catalog, "kenney-music-jingles-j07-clean-reference", Set.of("audio.restore"));
+        assertCatalogPurposes(catalog, "kenney-music-jingles-j07-degraded-source", Set.of("audio.restore"));
+        for (String id : List.of("kenney-impact-sounds-j17-kick", "kenney-digital-audio-j17-bass",
+                "kenney-digital-audio-j17-pad", "kenney-digital-audio-j17-texture")) {
+            assertCatalogPurposes(catalog, id, Set.of("master.mix", "media.deliver.transcode"));
+        }
+    }
+
+    private static JsonNode onlyCatalogEntry(JsonNode catalog, String id) {
+        List<JsonNode> found = new ArrayList<>();
+        for (JsonNode entry : catalog.path("entries")) {
+            if (id.equals(entry.path("id").asString())) found.add(entry);
+        }
+        assertThat(found).as("one verified-license entry for %s", id).hasSize(1);
+        return found.getFirst();
+    }
+
+    private static void assertCatalogPurposes(JsonNode catalog, String id, Set<String> expected) {
+        assertThat(stringValues(onlyCatalogEntry(catalog, id).path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrderElementsOf(expected);
+    }
+
+    private static String expectedJ18UpstreamAssetSha(JsonNode file) {
+        JsonNode license = file.path("license");
+        if (license.has("sourceSha256")) return license.path("sourceSha256").asString();
+        if (license.has("sourceChecksumManifestSha256")) return license.path("sourceChecksumManifestSha256").asString();
+        return license.path("upstreamAssetSha256").asString();
+    }
+
+    private static Set<String> expectedJ18UpstreamFiles(JsonNode file) {
+        JsonNode license = file.path("license");
+        JsonNode frames = license.has("frameSha256s") ? license.path("frameSha256s")
+                : license.has("upstreamFrameSha256s") ? license.path("upstreamFrameSha256s") : null;
+        if (frames != null && frames.isArray()) return new HashSet<>(stringValues(frames));
+        return Set.of(license.path("sourceSha256").asString());
+    }
+
+    private static String expectedJ18EvidenceSha(JsonNode file, JsonNode manifest) {
+        JsonNode license = file.path("license");
+        if (license.has("licenseEvidenceSha256")) return license.path("licenseEvidenceSha256").asString();
+        if (license.has("evidenceSha256")) return license.path("evidenceSha256").asString();
+        return manifest.path("attributionFileSha256").asString();
+    }
+
+    private static String expectedJ18EvidenceRef(JsonNode file) {
+        JsonNode license = file.path("license");
+        if (license.has("licenseEvidencePath")) {
+            return "repo:" + license.path("licenseEvidencePath").asString();
+        }
+        if (license.has("evidence")) {
+            return license.path("creatorLicenseStatementUrl").asString() + ";repo:"
+                    + license.path("evidence").asString();
+        }
+        return "https://peach.blender.org/about/;repo:"
+                + "examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt";
+    }
+
+    private static List<String> stringValues(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        array.forEach(value -> values.add(value.asString()));
+        return values;
+    }
+
+    private static Path mediaRepositoryRoot() {
+        Path candidate = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (candidate != null && !Files.isRegularFile(
+                candidate.resolve("config/development/verified-source-license-catalog.json"))) {
+            candidate = candidate.getParent();
+        }
+        if (candidate == null) throw new IllegalStateException("Media repository root is unavailable");
+        return candidate;
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
     private void assertInvalid(String contents) throws Exception {

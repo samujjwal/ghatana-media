@@ -126,6 +126,11 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
             exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
                     MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
         }
+        if (provenance.allowedProcessingPurposes()
+                .contains(MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE)) {
+            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
+        }
         Set<String> expectedPurposes = exactPairs.stream().map(OperationPurposePair::purpose)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         Set<String> expectedOperations = exactPairs.stream().map(OperationPurposePair::operation)

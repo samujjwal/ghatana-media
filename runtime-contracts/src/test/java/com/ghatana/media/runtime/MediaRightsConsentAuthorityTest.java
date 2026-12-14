@@ -457,6 +457,30 @@ class MediaRightsConsentAuthorityTest {
     }
 
     @Test
+    void verifiedLicenseProvenanceBoundsExactUpstreamFileDigestsAt128() {
+        Set<String> maximum = java.util.stream.IntStream.range(0, 128)
+                .mapToObj(index -> String.format("%064x", index)).collect(java.util.stream.Collectors.toSet());
+        VerifiedLicenseProvenance accepted = licenseProvenanceWithDigests(maximum);
+        assertThat(accepted.upstreamFileSha256s()).containsExactlyInAnyOrderElementsOf(maximum);
+
+        Set<String> overLimit = new java.util.HashSet<>(maximum);
+        overLimit.add("f".repeat(64));
+        assertThat(overLimit).hasSize(129);
+        assertThatThrownBy(() -> licenseProvenanceWithDigests(overLimit))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("upstreamFileSha256s must contain 1 to 128 exact digests");
+    }
+
+    private static VerifiedLicenseProvenance licenseProvenanceWithDigests(Set<String> digests) {
+        VerifiedLicenseProvenance base = licenseRegistration().provenance();
+        return new VerifiedLicenseProvenance(base.catalogEntryId(), base.catalogVersion(),
+                base.artifactOwnerPrincipalId(), base.workspaceId(), base.sourceOwner(), base.publisher(),
+                base.licenseId(), base.licenseVersion(), base.sourceUrl(), base.upstreamAssetSha256(), digests,
+                base.upstreamArchiveSha256(), base.preparedArtifactSha256(), base.verificationEvidenceRef(),
+                base.verificationEvidenceSha256(), base.requiredAttribution(), base.allowedProcessingPurposes());
+    }
+
+    @Test
     void externalDeliveryIsDeniedUntilADifferentPrincipalConfirms() {
         AttestationRecord attested = authority.attest(who(UPLOADER),
                 request(StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING, Scope.EXTERNAL_DELIVERY), null, null));

@@ -257,8 +257,8 @@ public final class MediaRightsConsentContracts {
 
         private static Set<String> normalizedDigests(Set<String> values, String field) {
             Objects.requireNonNull(values, field);
-            if (values.isEmpty() || values.size() > 64) {
-                throw new IllegalArgumentException(field + " must contain 1 to 64 exact digests");
+            if (values.isEmpty() || values.size() > 128) {
+                throw new IllegalArgumentException(field + " must contain 1 to 128 exact digests");
             }
             java.util.TreeSet<String> out = new java.util.TreeSet<>();
             for (String value : values) {

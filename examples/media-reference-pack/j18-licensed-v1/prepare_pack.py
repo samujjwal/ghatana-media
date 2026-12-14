@@ -31,6 +31,7 @@ BBB_ATTRIBUTION = (
     "constant 25 fps, and encoded as H.264/AVC with no source audio. Descriptive "
     "WebVTT cues were authored for these excerpts."
 )
+J18_PROCESSING_PURPOSES = ["media.project.source-asset.attach", "media.recording.render"]
 
 
 def sha256(path: Path) -> str:
@@ -141,7 +142,7 @@ def kenney_source(pack: Path, source_name: str, license_name: str, pack_name: st
         "licenseVersion": str(version),
         "licenseEvidencePath": str(license_file.relative_to(REPO)),
         "licenseEvidenceSha256": sha256(license_file),
-        "catalogPurpose": "media.project.render",
+        "catalogPurpose": "media.recording.render",
     }
 
 
@@ -165,7 +166,7 @@ def file_record(path: Path, role: str, license_record: dict[str, object], ffprob
         "sha256": sha256(path),
         "license": license_record,
         "probe": probe(ffprobe, path),
-        "allowedProcessingPurposes": ["media.project.source-asset.attach", "media.project.render"],
+        "allowedProcessingPurposes": J18_PROCESSING_PURPOSES,
         "registration": "NOT_PERFORMED",
     }
 
@@ -267,7 +268,7 @@ def main() -> None:
         "upstreamFrameSha256s": [*bbb_a["frameSha256s"], *bbb_b["frameSha256s"]],
         "requiredAttribution": BBB_ATTRIBUTION,
         "authorship": "Original descriptive caption wording authored by this preparation script; not represented as owner-authored or verbatim dialogue.",
-        "allowedProcessingPurposes": ["media.project.source-asset.attach", "media.project.render"],
+        "allowedProcessingPurposes": J18_PROCESSING_PURPOSES,
         "registration": "NOT_PERFORMED",
     }
     files.append({
@@ -277,7 +278,7 @@ def main() -> None:
         "bytes": captions.stat().st_size,
         "sha256": sha256(captions),
         "license": bbb_caption_license,
-        "allowedProcessingPurposes": ["media.project.source-asset.attach", "media.project.render"],
+        "allowedProcessingPurposes": J18_PROCESSING_PURPOSES,
         "registration": "NOT_PERFORMED",
     })
 
@@ -319,11 +320,12 @@ def main() -> None:
             "generator": {"path": str(generator_path.relative_to(REPO)), "sha256": sha256(generator_path)},
         },
         "catalogPurposeProposal": {
-            "newJ18EntriesOnly": ["media.project.source-asset.attach", "media.project.render"],
-            "existingJ07AndJ17CatalogEntriesUnchanged": True,
+            "existingJ07Scopes": ["audio.restore"],
+            "existingJ17Scopes": ["master.mix", "media.deliver.transcode"],
+            "newJ18EntriesOnly": J18_PROCESSING_PURPOSES,
             "note": "This proposal is not an authority record; source registration must use the existing verified-license workflow.",
         },
-        "acceptance": "PREPARED_INPUTS_ONLY; J18_RENDER_BLOCKED_ON_OWNER_AUTHORED_OV1_AND_CURRENT_OWNER_RUNTIME_POLICY",
+        "acceptance": "PREPARED_ONLY; J18_RENDER_BLOCKED_ON_OWNER_AUTHORED_OV1_NARRATION_AND_CURRENT_OWNER_RUNTIME_POLICY",
     }
     (output / "ATTRIBUTION.txt").write_text(
         "Big Buck Bunny, © copyright 2008, Blender Foundation / www.bigbuckbunny.org.\n"

@@ -2,6 +2,7 @@ package com.ghatana.media.integration;
 
 import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
 
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -50,10 +51,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
- * J-07/J-17 licensed source integration journey through the real Media launcher, durable PostgreSQL/S3 stores,
- * license registration endpoint, FFmpeg restoration and mastering lanes. The root-provisioned catalog is matched
- * against checked-in Kenney CC0 manifests and license texts, and each request is pinned to the uploaded immutable
- * version.
+ * Licensed-source integration journeys through the real Media launcher, durable PostgreSQL/S3 stores, and the
+ * authenticated license-registration endpoint. The root-provisioned catalog is matched against checked-in source
+ * manifests and license evidence, and every registration is pinned to an uploaded immutable version.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -65,6 +65,9 @@ class MediaDevLicensedAudioJourneyIT {
     private static final String REFERENCE_RUNS = "/dev/v1/reference-scenes/runs";
     private static final String RESTORATION_PURPOSE = "audio.restore";
     private static final String MASTER_PURPOSE = "master.mix";
+    private static final String TRANSCODE_PURPOSE = "media.deliver.transcode";
+    private static final String J18_RENDER_PURPOSE = MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE;
+    private static final String J18_ATTACH_PURPOSE = "media.project.source-asset.attach";
     private static final String REFERENCE_SET_PURPOSE = "reference-scene.set";
     private static final String REFERENCE_RUN_PURPOSE = "reference-scene.run";
     private static final String BBB_J10_ATTRIBUTION = "Big Buck Bunny frame 02401; © copyright 2008, Blender Foundation / www.bigbuckbunny.org. "
@@ -111,21 +114,29 @@ class MediaDevLicensedAudioJourneyIT {
 
     @Test
     void kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart() throws Exception {
-        runLicensedJourney(true, false, false);
+        runLicensedJourney(true, false, false, false);
     }
 
     @Test
     void kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart() throws Exception {
-        runLicensedJourney(false, true, false);
+        runLicensedJourney(false, true, false, false);
     }
 
     @Test
     void blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart() throws Exception {
-        runLicensedJourney(false, false, true);
+        runLicensedJourney(false, false, true, false);
     }
 
-    private void runLicensedJourney(boolean includeJ07, boolean includeJ17, boolean includeJ10) throws Exception {
-        if ((includeJ07 ? 1 : 0) + (includeJ17 ? 1 : 0) + (includeJ10 ? 1 : 0) != 1) {
+    @Test
+    void j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart() throws Exception {
+        // This verifies publisher-license registration and durable source-use pairs only. It does not attach or
+        // render a J18 project and does not supply the owner-authored ov-1 or a truthful narration source.
+        runLicensedJourney(false, false, false, true);
+    }
+
+    private void runLicensedJourney(boolean includeJ07, boolean includeJ17, boolean includeJ10, boolean includeJ18)
+            throws Exception {
+        if ((includeJ07 ? 1 : 0) + (includeJ17 ? 1 : 0) + (includeJ10 ? 1 : 0) + (includeJ18 ? 1 : 0) != 1) {
             throw new IllegalArgumentException("run exactly one licensed journey");
         }
         assumeTrue(hasLicensedTestInputs(),
@@ -134,7 +145,7 @@ class MediaDevLicensedAudioJourneyIT {
             assertThat(ffmpeg()).as("MEDIA_DEV_RENDER_FFMPEG / independent FFmpeg").isNotBlank();
         }
         String run = UUID.randomUUID().toString().replace("-", "");
-        String journey = includeJ07 ? "J-07" : includeJ17 ? "J-17" : "J-10";
+        String journey = includeJ07 ? "J-07" : includeJ17 ? "J-17" : includeJ10 ? "J-10" : "J-18";
         String tenant = "media-local";
         String bucket = "media-licensed-" + run.substring(0, 16);
         String schema = "media_dev_licensed_" + run;
@@ -183,16 +194,21 @@ class MediaDevLicensedAudioJourneyIT {
             List<LicensedInput> j07Inputs = includeJ07 ? j07Inputs(repo) : List.of();
             List<LicensedInput> j17Inputs = includeJ17 ? j17Inputs(repo) : List.of();
             List<LicensedInput> j10Inputs = includeJ10 ? j10Inputs(repo) : List.of();
+            List<LicensedInput> j18Inputs = includeJ18 ? j18Inputs(repo) : List.of();
             if (includeJ07) assertThat(j07Inputs).hasSize(2);
             if (includeJ17) assertThat(j17Inputs).hasSize(4);
             if (includeJ10) assertThat(j10Inputs).hasSize(1);
+            if (includeJ18) assertThat(j18Inputs).hasSize(5);
             List<LicensedInput> allInputs = new ArrayList<>(j07Inputs);
             allInputs.addAll(j17Inputs);
             allInputs.addAll(j10Inputs);
+            allInputs.addAll(j18Inputs);
             allInputs = bindCatalogEntries(catalogPath, allInputs);
             j07Inputs = allInputs.stream().filter(input -> input.purpose().equals(RESTORATION_PURPOSE)).toList();
             j17Inputs = allInputs.stream().filter(input -> input.purpose().equals(MASTER_PURPOSE)).toList();
             j10Inputs = allInputs.stream().filter(input -> input.purpose().equals(REFERENCE_RUN_PURPOSE)).toList();
+            j18Inputs = allInputs.stream().filter(input -> input.purpose().equals(J18_RENDER_PURPOSE)).toList();
+            if (includeJ18) assertJ07AndJ17CatalogScopes(catalogPath);
 
             createAuthSchema(authSchema);
             String authJdbcUrl = schemaJdbcUrl(authSchema);
@@ -258,6 +274,9 @@ class MediaDevLicensedAudioJourneyIT {
                     ? runJ17(run, port, tenant, principal, ownerToken, registrarToken, bucket, j17Inputs) : null;
             J10Result j10 = includeJ10
                     ? runJ10(run, port, tenant, principal, ownerToken, registrarToken, bucket, j10Inputs.getFirst()) : null;
+            List<Uploaded> j18Uploaded = includeJ18
+                    ? registerJ18Candidates(run, port, tenant, principal, ownerToken, registrarToken, bucket, j18Inputs)
+                    : List.of();
 
             // One real launcher restart exercises durable license attestations, request ledgers, output metadata,
             // and exact-byte reads from the persisted S3 artifact store.
@@ -271,6 +290,10 @@ class MediaDevLicensedAudioJourneyIT {
             if (includeJ07) verifyJ07AfterRestart(port, tenant, principal, ownerToken, bucket, j07, j07Inputs);
             if (includeJ17) verifyJ17AfterRestart(port, tenant, principal, ownerToken, bucket, j17, j17Inputs);
             if (includeJ10) verifyJ10AfterRestart(port, tenant, principal, ownerToken, bucket, j10, j10Inputs.getFirst());
+            if (includeJ18) {
+                registrarToken = clientCredentialsToken(registrarSecretFile, registrarClientId, registrarTokenUrl);
+                verifyJ18AfterRestart(port, tenant, principal, ownerToken, registrarToken, bucket, j18Uploaded);
+            }
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
@@ -293,6 +316,7 @@ class MediaDevLicensedAudioJourneyIT {
         assertThat(rights.path("attestations").get(0).path("contentSha256").asString()).isEqualTo(j07.sourceSha256());
         assertThat(rights.path("processingAdmissionByPurpose").path(RESTORATION_PURPOSE)
                 .path("verdict").asString()).isEqualTo("ADMITTED");
+        assertJ07SourceRights(rights);
 
         JsonNode revokedRights = rightsList(port, tenant, ownerToken, j07.revokedArtifactId(), j07.revokedVersionId());
         assertThat(revokedRights.path("attestations").get(0).path("status").asString()).isEqualTo("REVOKED");
@@ -310,7 +334,7 @@ class MediaDevLicensedAudioJourneyIT {
         assertThat(sha256(restored)).isEqualTo(j07.outputSha256());
         assertDerivedLicenseRights(port, tenant, ownerToken, j07.outputId(), j07.outputVersionId(),
                 j07.outputSha256(), List.of(new LicensedVersion("j07-degraded-source", j07.sourceArtifactId(),
-                        j07.sourceVersionId(), j07.sourceSha256())), RESTORATION_PURPOSE, "audio.restore");
+                        j07.sourceVersionId(), j07.sourceSha256())), Set.of(RESTORATION_PURPOSE), "audio.restore");
 
         LicensedInput source = inputs.stream().filter(input -> input.fileName().equals("degraded-source.wav"))
                 .findFirst().orElseThrow();
@@ -328,6 +352,7 @@ class MediaDevLicensedAudioJourneyIT {
             throws Exception {
         for (LicensedVersion source : j17.sources()) {
             JsonNode rights = rightsList(port, tenant, ownerToken, source.artifactId(), source.versionId());
+            assertJ17SourceRights(rights);
             assertThat(rights.path("attestations").get(0).path("origin").asString())
                     .as("J-17 source license survives restart: %s", source.catalogEntryId())
                     .isEqualTo("VERIFIED_LICENSE");
@@ -367,11 +392,11 @@ class MediaDevLicensedAudioJourneyIT {
         assertThat(sha256(wav)).isEqualTo(j17.wavSha256());
         assertThat(sha256(flac)).isEqualTo(j17.flacSha256());
         assertDerivedLicenseRights(port, tenant, ownerToken, j17.wavArtifactId(), j17.wavVersionId(),
-                j17.wavSha256(), j17.sources(), MASTER_PURPOSE, "master.mix");
+                j17.wavSha256(), j17.sources(), Set.of(MASTER_PURPOSE, TRANSCODE_PURPOSE), "master.mix");
         assertDerivedLicenseRights(port, tenant, ownerToken, j17.flacArtifactId(), j17.flacVersionId(),
-                j17.flacSha256(), j17.sources(), MASTER_PURPOSE, "master.mix");
+                j17.flacSha256(), j17.sources(), Set.of(MASTER_PURPOSE, TRANSCODE_PURPOSE), "master.mix");
         assertDerivedLicenseRights(port, tenant, ownerToken, j17.reportArtifactId(), j17.reportVersionId(),
-                j17.reportSha256(), j17.sources(), MASTER_PURPOSE, "master.mix");
+                j17.reportSha256(), j17.sources(), Set.of(MASTER_PURPOSE, TRANSCODE_PURPOSE), "master.mix");
 
         // Exercise the shared mastering rights adapter with a prior derived output as its exact input. This
         // proves it carries the existing DERIVED_LICENSE node forward; the authority revalidates its complete
@@ -447,13 +472,18 @@ class MediaDevLicensedAudioJourneyIT {
                 .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("requiredAttribution"));
         assertThat(provenance.path("allowedProcessingPurposes"))
                 .isEqualTo(parentAttestation.path("derivedLicenseProvenance").path("allowedProcessingPurposes"));
-        assertThat(outputRights.path("processingAdmissionByPurpose").path(MASTER_PURPOSE)
-                .path("verdict").asString()).isEqualTo("ADMITTED");
+        assertThat(stringValues(provenance.path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrder(MASTER_PURPOSE, TRANSCODE_PURPOSE);
+        JsonNode admissions = outputRights.path("processingAdmissionByPurpose");
+        assertThat(admissions.size()).isEqualTo(2);
+        assertThat(admissions.path(MASTER_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+        assertThat(admissions.path(TRANSCODE_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
     }
 
     private static void assertDerivedLicenseRights(int port, String tenant, String ownerToken,
             String outputArtifactId, String outputVersionId, String outputSha256,
-            List<LicensedVersion> contentInputs, String purpose, String operation) throws Exception {
+            List<LicensedVersion> contentInputs, Set<String> expectedAllowedPurposes, String operation)
+            throws Exception {
         JsonNode outputRights = rightsList(port, tenant, ownerToken, outputArtifactId, outputVersionId);
         assertThat(outputRights.path("attestations")).hasSize(1);
         JsonNode derived = outputRights.path("attestations").get(0);
@@ -467,8 +497,13 @@ class MediaDevLicensedAudioJourneyIT {
         assertThat(derived.path("scopes")).hasSize(1);
         assertThat(derived.path("scopes").get(0).asString()).isEqualTo("PROCESSING");
         assertThat(derived.path("licenseProvenance").isNull()).isTrue();
-        assertThat(outputRights.path("processingAdmissionByPurpose").path(purpose).path("verdict").asString())
-                .isEqualTo("ADMITTED");
+        JsonNode outputAdmissions = outputRights.path("processingAdmissionByPurpose");
+        assertThat(outputAdmissions.size()).isEqualTo(expectedAllowedPurposes.size());
+        for (String purpose : expectedAllowedPurposes) {
+            assertThat(outputAdmissions.path(purpose).path("verdict").asString())
+                    .as("derived output retains licensed purpose %s", purpose)
+                    .isEqualTo("ADMITTED");
+        }
 
         JsonNode provenance = derived.path("derivedLicenseProvenance");
         JsonNode parents = provenance.path("parents");
@@ -494,8 +529,8 @@ class MediaDevLicensedAudioJourneyIT {
         assertThat(actualParentIds).containsExactlyInAnyOrderElementsOf(expectedParentIds);
         assertThat(actualInputRefs).containsExactlyInAnyOrderElementsOf(expectedInputRefs);
         assertThat(provenance.path("transformOperation").asString()).isEqualTo(operation);
-        assertThat(provenance.path("allowedProcessingPurposes")).hasSize(1);
-        assertThat(provenance.path("allowedProcessingPurposes").get(0).asString()).isEqualTo(purpose);
+        assertThat(stringValues(provenance.path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrderElementsOf(expectedAllowedPurposes);
         assertThat(provenance.path("requiredAttribution").asString()).isEmpty();
         String parametersJson = provenance.path("parametersJson").asString();
         JsonNode parameters = JSON.readTree(parametersJson);
@@ -509,6 +544,35 @@ class MediaDevLicensedAudioJourneyIT {
                 .isEqualTo("sha256:" + provenance.path("provenanceSha256").asString());
     }
 
+    private static void assertJ07SourceRights(JsonNode rights) {
+        assertThat(rights.path("attestations")).hasSize(1);
+        assertThat(rights.path("attestations").get(0).path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(stringValues(rights.path("attestations").get(0)
+                .path("licenseProvenance").path("allowedProcessingPurposes")))
+                .containsExactly(RESTORATION_PURPOSE);
+        JsonNode admissions = rights.path("processingAdmissionByPurpose");
+        assertThat(admissions.size()).isEqualTo(1);
+        assertThat(admissions.path(RESTORATION_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+    }
+
+    private static void assertJ17SourceRights(JsonNode rights) {
+        assertThat(rights.path("attestations")).hasSize(1);
+        assertThat(rights.path("attestations").get(0).path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(stringValues(rights.path("attestations").get(0)
+                .path("licenseProvenance").path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrder(MASTER_PURPOSE, TRANSCODE_PURPOSE);
+        JsonNode admissions = rights.path("processingAdmissionByPurpose");
+        assertThat(admissions.size()).isEqualTo(2);
+        assertThat(admissions.path(MASTER_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+        assertThat(admissions.path(TRANSCODE_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+    }
+
+    private static List<String> stringValues(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        array.forEach(value -> values.add(value.asString()));
+        return values;
+    }
+
     private static J07Result runJ07(String run, int port, String tenant, String principal, String ownerToken,
                                     String registrarToken, String bucket, List<LicensedInput> inputs) throws Exception {
         LicensedInput cleanInput = inputs.stream().filter(input -> input.fileName().equals("clean-reference.wav"))
@@ -517,6 +581,8 @@ class MediaDevLicensedAudioJourneyIT {
                 .findFirst().orElseThrow();
         Uploaded clean = uploadAndRegister(port, tenant, principal, ownerToken, registrarToken, run, cleanInput);
         Uploaded degraded = uploadAndRegister(port, tenant, principal, ownerToken, registrarToken, run, degradedInput);
+        assertJ07SourceRights(rightsList(port, tenant, ownerToken, clean.artifactId(), clean.versionId()));
+        assertJ07SourceRights(rightsList(port, tenant, ownerToken, degraded.artifactId(), degraded.versionId()));
         assertThat(clean.sha256()).isEqualTo(cleanInput.preparedSha256());
         assertThat(degraded.sha256()).isEqualTo(degradedInput.preparedSha256());
         assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, degraded.artifactId())))
@@ -661,6 +727,7 @@ class MediaDevLicensedAudioJourneyIT {
         for (LicensedInput input : inputs) {
             Uploaded source = uploadAndRegister(port, tenant, principal, ownerToken, registrarToken, run, input);
             uploaded.put(input.catalogEntryId(), source);
+            assertJ17SourceRights(rightsList(port, tenant, ownerToken, source.artifactId(), source.versionId()));
             assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, source.artifactId())))
                     .as("exact Kenney source-derived J-17 stem bytes: " + input.fileName())
                     .isEqualTo(input.bytes());
@@ -1179,8 +1246,9 @@ class MediaDevLicensedAudioJourneyIT {
             String preparedSha = file.path("sha256").asString();
             assertThat(sha256(bytes)).as("prepared J-07 bytes %s", role).isEqualTo(preparedSha);
             String sourceOwner = sourceOwnerFromPublisher(upstream.path("publisher").asString());
-            inputs.add(new LicensedInput(catalogId, "", RESTORATION_PURPOSE, "music-jingles",
-                    relative.toString(), role, preparedSha, upstream.path("upstreamFileSha256").asString(),
+            inputs.add(new LicensedInput(catalogId, licenseCatalogVersion(catalogId), RESTORATION_PURPOSE,
+                    "music-jingles", relative.toString(), role, preparedSha,
+                    upstream.path("upstreamFileSha256").asString(),
                     upstream.path("upstreamFileSha256").asString(), upstream.path("archiveSha256").asString(),
                     sourceOwner, "Kenney", upstream.path("url").asString(),
                     license.path("id").asString(), license.path("version").asString(), evidenceRef,
@@ -1214,9 +1282,10 @@ class MediaDevLicensedAudioJourneyIT {
                     + license.path("licenseTextPath").asString();
             String evidenceSha = license.path("licenseTextSha256").asString();
             verifyDigest(repo.resolve(evidenceRef), evidenceSha);
-            String catalogId = "j17-kenney-" + pack + "-" + stem.path("role").asString();
+            String catalogId = "kenney-" + pack + "-j17-" + stem.path("role").asString();
             String sourceOwner = sourceOwnerFromPublisher(provenance.path("publisher").asString());
-            inputs.add(new LicensedInput(catalogId, "", MASTER_PURPOSE, pack, relative.toString(), fileName,
+            inputs.add(new LicensedInput(catalogId, licenseCatalogVersion(catalogId), MASTER_PURPOSE, pack,
+                    relative.toString(), fileName,
                     preparedSha, source.path("fileSha256").asString(), source.path("fileSha256").asString(),
                     source.path("archiveSha256").asString(), sourceOwner, "Kenney",
                     source.path("sourceUrl").asString(), license.path("id").asString(),
@@ -1224,6 +1293,193 @@ class MediaDevLicensedAudioJourneyIT {
                     evidenceSha, bytes));
         }
         return inputs;
+    }
+
+    private static List<LicensedInput> j18Inputs(Path repo) throws Exception {
+        Path directory = repo.resolve("examples/media-reference-pack/j18-licensed-v1/prepared");
+        JsonNode manifest = JSON.readTree(Files.readString(directory.resolve("manifest.json")));
+        assertThat(manifest.path("acceptance").asString()).startsWith("PREPARED_ONLY;");
+        assertThat(manifest.path("sourceRightsStatus").asString())
+                .isEqualTo("PUBLISHER_LICENSE_BASIS_VERIFIED; EXACT_MEDIA_REGISTRATION_NOT_PERFORMED");
+        assertThat(manifest.path("ownerAuthoredOverlay").path("status").asString()).isEqualTo("NOT_PROVIDED");
+        assertThat(manifest.path("humanVoiceOrRecording").asString()).isEqualTo("NONE");
+        Set<String> expected = Set.of(
+                "video-a.mp4", "video-b.mp4", "music-jingle.wav", "digital-tone.wav", "captions.vtt");
+        List<LicensedInput> inputs = new ArrayList<>();
+        for (JsonNode file : manifest.path("files")) {
+            String fileName = file.path("path").asString();
+            assertThat(expected).contains(fileName);
+            assertThat(file.path("registration").asString()).isEqualTo("NOT_PERFORMED");
+            Path prepared = directory.resolve(fileName);
+            byte[] bytes = Files.readAllBytes(prepared);
+            String preparedSha = sha256(bytes);
+            assertThat(preparedSha).as("exact prepared J-18 bytes %s", fileName)
+                    .isEqualTo(file.path("sha256").asString());
+
+            JsonNode license = file.path("license");
+            String upstreamAssetSha = license.has("sourceSha256")
+                    ? license.path("sourceSha256").asString()
+                    : license.has("sourceChecksumManifestSha256")
+                            ? license.path("sourceChecksumManifestSha256").asString()
+                            : license.path("upstreamAssetSha256").asString();
+            JsonNode upstreamFiles = license.has("frameSha256s") ? license.path("frameSha256s")
+                    : license.has("upstreamFrameSha256s") ? license.path("upstreamFrameSha256s") : null;
+            String upstreamFileSha = upstreamFiles != null
+                    ? upstreamFiles.get(0).asString() : license.path("sourceSha256").asString();
+            String evidenceSha = license.has("licenseEvidenceSha256")
+                    ? license.path("licenseEvidenceSha256").asString()
+                    : license.has("evidenceSha256") ? license.path("evidenceSha256").asString()
+                    : manifest.path("attributionFileSha256").asString();
+            String evidenceRef = license.has("licenseEvidencePath")
+                    ? "repo:" + license.path("licenseEvidencePath").asString()
+                    : license.has("evidence")
+                            ? license.path("creatorLicenseStatementUrl").asString() + ";repo:"
+                                    + license.path("evidence").asString()
+                            : "https://peach.blender.org/about/;repo:"
+                                    + "examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt";
+            String sourceUrl = license.has("sourceUrl") ? license.path("sourceUrl").asString()
+                    : license.has("sourceSequenceUrl") ? license.path("sourceSequenceUrl").asString()
+                    : license.path("sourceUrls").get(0).asString();
+            String attribution = license.has("attribution") ? license.path("attribution").asString()
+                    : license.path("requiredAttribution").asString();
+            inputs.add(new LicensedInput(file.path("proposedCatalogEntryId").asString(),
+                    licenseCatalogVersion(file.path("proposedCatalogEntryId").asString()), J18_RENDER_PURPOSE,
+                    "j18-licensed-v1", "examples/media-reference-pack/j18-licensed-v1/prepared/" + fileName,
+                    fileName, preparedSha, upstreamAssetSha, upstreamFileSha, "",
+                    license.path("sourceOwner").asString(), license.path("publisher").asString(), sourceUrl,
+                    license.path("licenseId").asString(), license.path("licenseVersion").asString(), evidenceRef,
+                    attribution, 0.0, evidenceSha, bytes));
+        }
+        assertThat(inputs).hasSize(expected.size());
+        assertThat(inputs.stream().map(LicensedInput::fileName).toList())
+                .containsExactlyInAnyOrderElementsOf(expected);
+        return List.copyOf(inputs);
+    }
+
+    private static List<Uploaded> registerJ18Candidates(String run, int port, String tenant, String principal,
+            String ownerToken, String registrarToken, String bucket, List<LicensedInput> inputs) throws Exception {
+        List<Uploaded> uploaded = new ArrayList<>();
+        for (LicensedInput input : inputs) {
+            Uploaded source = uploadAndRegister(port, tenant, principal, ownerToken, registrarToken, run, input,
+                    j18ContentType(input.fileName()));
+            assertThat(s3Bytes(LOCALSTACK, bucket,
+                    storedArtifact(POSTGRES, tenant, principal, source.artifactId()))).isEqualTo(input.bytes());
+            JsonNode rights = rightsList(port, tenant, ownerToken, source.artifactId(), source.versionId());
+            assertJ18LicensedRights(rights, input, source);
+            assertJ18LicensedSourceRecord(POSTGRES, tenant, principal, source, workspaceFor(tenant, principal),
+                    rights.path("attestations").get(0).path("attestationId").asString());
+            uploaded.add(source);
+        }
+        return List.copyOf(uploaded);
+    }
+
+    private static void verifyJ18AfterRestart(int port, String tenant, String principal, String ownerToken,
+            String registrarToken, String bucket, List<Uploaded> uploaded) throws Exception {
+        for (Uploaded source : uploaded) {
+            LicensedInput input = source.input();
+            JsonNode rights = rightsList(port, tenant, ownerToken, source.artifactId(), source.versionId());
+            assertJ18LicensedRights(rights, input, source);
+            String attestationId = rights.path("attestations").get(0).path("attestationId").asString();
+            assertJ18LicensedSourceRecord(POSTGRES, tenant, principal, source,
+                    workspaceFor(tenant, principal), attestationId);
+            assertThat(s3Bytes(LOCALSTACK, bucket,
+                    storedArtifact(POSTGRES, tenant, principal, source.artifactId()))).isEqualTo(input.bytes());
+            assertThat(exactContent(port, tenant, ownerToken, source.artifactId(), source.versionId(), source.sha256(),
+                    j18ContentType(input.fileName()))).isEqualTo(input.bytes());
+
+            JsonNode replay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                    registrationBody(input, source), 200);
+            assertVerifiedLicense(replay, input, source, principal, true);
+            assertThat(replay.path("attestationId").asString()).isEqualTo(attestationId);
+            assertThat(rightsList(port, tenant, ownerToken, source.artifactId(), source.versionId())
+                    .path("attestations")).hasSize(1);
+        }
+    }
+
+    private static void assertJ18LicensedRights(JsonNode rights, LicensedInput input, Uploaded uploaded) {
+        assertThat(rights.path("attestations")).hasSize(1);
+        JsonNode attestation = rights.path("attestations").get(0);
+        assertThat(attestation.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(attestation.path("artifactId").asString()).isEqualTo(uploaded.artifactId());
+        assertThat(attestation.path("artifactVersionId").asString()).isEqualTo(uploaded.versionId());
+        assertThat(attestation.path("contentSha256").asString()).isEqualTo(input.preparedSha256());
+        JsonNode provenance = attestation.path("licenseProvenance");
+        assertThat(stringValues(provenance.path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrder(J18_ATTACH_PURPOSE, J18_RENDER_PURPOSE);
+        assertThat(provenance.path("requiredAttribution").asString()).isEqualTo(input.requiredAttribution());
+        JsonNode admissions = rights.path("processingAdmissionByPurpose");
+        assertThat(admissions.size()).isEqualTo(2);
+        assertThat(admissions.path(J18_ATTACH_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+        assertThat(admissions.path(J18_RENDER_PURPOSE).path("verdict").asString()).isEqualTo("ADMITTED");
+    }
+
+    private static void assertJ18LicensedSourceRecord(PostgreSQLContainer<?> postgres, String tenant,
+            String principal, Uploaded source, String workspaceId, String expectedAttestationId) throws Exception {
+        String expectedPairs = "PAIR_V1:media.operation-slice.attach-source-asset=" + J18_ATTACH_PURPOSE
+                + ",media.operation.action.submit-render=" + J18_RENDER_PURPOSE;
+        try (Connection connection = DriverManager.getConnection(
+                     postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            connection.setSchema("public");
+            try (var query = connection.prepareStatement("""
+                    SELECT source_kind,source_owner_id,principal_id,source_version,source_sha256,
+                           license_attestation_id,allowed_operation_purpose_pairs_csv,provenance_ref,
+                           source_workspace_id,revocation_epoch,revoked_at
+                      FROM media_source_records
+                     WHERE tenant_id=? AND artifact_id=? AND source_version=?
+                    """)) {
+                query.setString(1, tenant);
+                query.setString(2, source.artifactId());
+                query.setString(3, source.versionId());
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).as("durable exact J18 licensed source-use row exists").isTrue();
+                    assertThat(row.getString("source_kind")).isEqualTo("LICENSED_NONHUMAN");
+                    assertThat(row.getString("source_owner_id")).isEqualTo(source.input().sourceOwner());
+                    assertThat(row.getString("principal_id")).isEqualTo(principal);
+                    assertThat(row.getString("source_version")).isEqualTo(source.versionId());
+                    assertThat(row.getString("source_sha256")).isEqualTo(source.sha256());
+                    String licenseAttestationId = row.getString("license_attestation_id");
+                    assertThat(licenseAttestationId).matches("att-license-[0-9a-f]{64}");
+                    assertThat(licenseAttestationId).isEqualTo(expectedAttestationId);
+                    assertThat(row.getString("allowed_operation_purpose_pairs_csv")).isEqualTo(expectedPairs);
+                    assertThat(row.getString("provenance_ref")).isEqualTo("verified-license:" + licenseAttestationId);
+                    assertThat(row.getString("source_workspace_id")).isEqualTo(workspaceId);
+                    assertThat(row.getLong("revocation_epoch")).isZero();
+                    assertThat(row.getObject("revoked_at")).isNull();
+                    assertThat(row.next()).as("one exact source version has one source-use row").isFalse();
+                }
+            }
+        }
+    }
+
+    private static String workspaceFor(String tenant, String principal) {
+        return MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+    }
+
+    private static String j18ContentType(String fileName) {
+        if (fileName.endsWith(".mp4")) return "video/mp4";
+        if (fileName.endsWith(".vtt")) return "text/vtt";
+        if (fileName.endsWith(".wav")) return "audio/wav";
+        throw new IllegalArgumentException("unsupported J18 candidate content type: " + fileName);
+    }
+
+    private static void assertJ07AndJ17CatalogScopes(Path catalogPath) throws Exception {
+        JsonNode catalog = JSON.readTree(Files.readAllBytes(catalogPath));
+        assertCatalogPurposeSet(catalog, "kenney-music-jingles-j07-clean-reference", Set.of(RESTORATION_PURPOSE));
+        assertCatalogPurposeSet(catalog, "kenney-music-jingles-j07-degraded-source", Set.of(RESTORATION_PURPOSE));
+        for (String id : List.of("kenney-impact-sounds-j17-kick", "kenney-digital-audio-j17-bass",
+                "kenney-digital-audio-j17-pad", "kenney-digital-audio-j17-texture")) {
+            assertCatalogPurposeSet(catalog, id, Set.of(MASTER_PURPOSE, TRANSCODE_PURPOSE));
+        }
+    }
+
+    private static void assertCatalogPurposeSet(JsonNode catalog, String id, Set<String> expected) {
+        List<JsonNode> matching = new ArrayList<>();
+        for (JsonNode entry : catalog.path("entries")) {
+            if (id.equals(entry.path("id").asString())) matching.add(entry);
+        }
+        assertThat(matching).as("one unchanged catalog entry for %s", id).hasSize(1);
+        assertThat(stringValues(matching.getFirst().path("allowedProcessingPurposes")))
+                .containsExactlyInAnyOrderElementsOf(expected);
     }
 
     private static List<LicensedInput> j10Inputs(Path repo) throws Exception {
@@ -1428,6 +1684,16 @@ class MediaDevLicensedAudioJourneyIT {
                     + variable);
         }
         return path;
+    }
+
+    private static String licenseCatalogVersion(String catalogEntryId) throws Exception {
+        JsonNode catalog = JSON.readTree(Files.readString(requiredPath(CATALOG_FILE_ENV)));
+        for (JsonNode entry : catalog.path("entries")) {
+            if (catalogEntryId.equals(entry.path("id").asString())) {
+                return entry.path("catalogVersion").asString();
+            }
+        }
+        throw new IllegalStateException("licensed integration input has no catalog entry: " + catalogEntryId);
     }
 
     private static void validateCatalogPath(Path catalog) throws Exception {

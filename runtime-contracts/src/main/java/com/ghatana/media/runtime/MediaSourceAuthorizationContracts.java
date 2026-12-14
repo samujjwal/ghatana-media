@@ -74,6 +74,7 @@ public final class MediaSourceAuthorizationContracts {
     /** Exact existing submit-render operation, scoped here to project source use for the DEV_ONLY renderer. */
     public static final String PROJECT_RENDER_OPERATION = "media.operation.action.submit-render";
     public static final String PROJECT_RENDER_PURPOSE = "media.project.render";
+    public static final String RECORDING_RENDER_PURPOSE = "media.recording.render";
     public static final String PROJECT_RENDER_PROVIDER = "media.dev.project-render";
     public static final String PROJECT_RENDER_PROVIDER_VERSION = "dev-v1";
 

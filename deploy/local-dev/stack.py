@@ -121,6 +121,7 @@ TEST_SELECTORS = {
     "j17-faults": "com.ghatana.media.integration.MediaDevMasterIT",
     "j07-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
     "j17-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
+    "j18-licensed-rights": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
     "j08-licensed": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
     "j10-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
     "j19-licensed": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
@@ -135,6 +136,7 @@ TEST_SELECTORS = {
     "dubbing-stale-alignment": "com.ghatana.media.production.dubbing.DubbingOrchestratorTest",
     "http-contract-parity": "com.ghatana.media.launcher.MediaHttpContractParityTest",
     "http-declared-route-parity": "com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest",
+    "verified-license-catalog": "com.ghatana.media.launcher.MediaDevVerifiedLicenseCatalogTest",
     "postgres-consent-authority": "com.ghatana.media.provider.aws.PostgresqlMediaConsentAuthorityTest",
     "postgres-source-authorization": "com.ghatana.media.provider.aws.PostgresqlMediaSourceAuthorizationAuthorityTest",
     "storyboard-http": "com.ghatana.media.launcher.MediaDevProjectTimelineHttpTest",
@@ -143,10 +145,13 @@ TEST_SELECTORS = {
     "storyboard-render": "com.ghatana.media.integration.MediaDevStoryboardFaultIT",
     "storyboard-render-binding": "com.ghatana.media.launcher.MediaDevProjectRenderHttpTest",
     "timeline-contracts": "com.ghatana.media.runtime.MediaProjectTimelineContractsTest",
+    "verified-license-provenance-bounds": "com.ghatana.media.runtime.MediaRightsConsentAuthorityTest",
 }
 TEST_SELECTOR_MODULES = {
     "http-contract-parity": "launcher",
     "http-declared-route-parity": "launcher",
+    "verified-license-catalog": "launcher",
+    "verified-license-provenance-bounds": "runtime-contracts",
     "postgres-consent-authority": "providers:aws-postgresql",
     "postgres-source-authorization": "providers:aws-postgresql",
     "storyboard-http": "launcher",
@@ -160,11 +165,12 @@ FULL_COMPOSITE_TEST_SELECTORS = {
     "dubbing-stale-alignment", "postgres-consent-authority", "postgres-source-authorization",
     "postgres-storyboard-authority", "storyboard-render",
     "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j10-licensed", "j17-licensed",
+    "j18-licensed-rights",
     "j17-faults",
     "j19-licensed", "j19-faults",
 }
 LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j10-licensed", "j17-licensed",
-                                  "j19-licensed", "j19-faults"}
+                                  "j18-licensed-rights", "j19-licensed", "j19-faults"}
 TEST_SELECTOR_METHODS = {
     "first-use": "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite",
     "first-use-soak": "pkceSessionRenewsForTwentyFourHoursAcrossMidpointLauncherRestart",
@@ -175,6 +181,7 @@ TEST_SELECTOR_METHODS = {
     "j08-licensed": "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
     "j10-licensed": "blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart",
     "j17-licensed": "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
+    "j18-licensed-rights": "j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart",
     "j17-faults": "realLauncherMastersOriginalStemsToTheTargetAndSurvivesTheFaultSuite",
     "j19-licensed": "licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",
     "j19-faults": "licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode",
