@@ -263,12 +263,40 @@ async function assertExpiredPkceTokenWasRenewedForMediaRead(
   const expiredAt = baseline.observedAt + baseline.expiresInSeconds * 1000;
   await delay(Math.max(0, expiredAt - Date.now() + 250));
 
-  const listResponsePromise = page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    return response.request().method() === "GET" && url.pathname === "/dev/v1/projects";
-  }, { timeout: 15_000 });
-  await page.getByRole("button", { name: "Refresh project list", exact: true }).click();
-  const listResponse = await listResponsePromise;
+  let listResponse;
+  try {
+    const listResponsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === "GET" && url.pathname === "/dev/v1/projects";
+    }, { timeout: 15_000 });
+    await page.getByRole("button", { name: "Refresh project list", exact: true }).click();
+    listResponse = await listResponsePromise;
+  } catch (error) {
+    const recentRequests = seen.apiRequests.slice(-10).map((request) => ({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      observedAt: request.observedAt,
+      authorizationPresent: request.authorizationPresent,
+      authorizationTokenDigest: request.authorizationTokenDigest,
+    }));
+    const diagnosticText = async (selector) => {
+      try { return await page.locator(selector).textContent(); } catch { return null; }
+    };
+    const refreshEnabled = await page.getByRole("button", { name: "Refresh project list", exact: true })
+      .isEnabled().catch(() => null);
+    const [status, projectListStatus] = await Promise.all([
+      diagnosticText("#status"),
+      diagnosticText("#project-list-status"),
+    ]);
+    const pageUrl = new URL(page.url());
+    throw new Error(`${label}: no authenticated project-list response after expiry; `
+      + `cause=${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}; `
+      + `page=${pageUrl.origin}${pageUrl.pathname}; refreshEnabled=${refreshEnabled}; `
+      + `status=${JSON.stringify(status)}; projectListStatus=${JSON.stringify(projectListStatus)}; `
+      + `tokenEvents=${JSON.stringify(seen.oidcTokenEvents.slice(-8))}; `
+      + `recentApiRequests=${JSON.stringify(recentRequests)}; `
+      + `pageDiagnostics=${JSON.stringify(pageDiagnostics(page).slice(-12))}`);
+  }
   assert.equal(listResponse.status(), 200, `${label}: authenticated project-list read after token expiry`);
   const request = seen.apiRequests.slice().reverse().find((entry) => {
     const url = new URL(entry.url);
