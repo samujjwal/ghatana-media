@@ -29,7 +29,10 @@ export function validateFeatureMap(map, register, delivery, crosswalk, pathExist
    if(!sourceSurfaces.has(s.id))errors.push("invented surface "+s.id);
    if(!pathExists(s.permanentDoc))errors.push("missing permanent surface README "+s.permanentDoc);
    if(s.source&&!pathExists(s.source))errors.push("missing source owner "+s.source);
-   for(const id of s.openTaskIds)if(!ownerTasks.has(id))errors.push("bad surface task "+s.id+":"+id);
+   for(const id of s.openTaskIds) {
+     if(!ownerTasks.has(id))errors.push("bad surface task "+s.id+":"+id);
+     else if(!open.has(id))errors.push("non-open task routed as open on surface "+s.id+":"+id);
+   }
  }
  for(const id of sourceSurfaces)if(!seenSurfaces.has(id))errors.push("unmapped source surface "+id);
  const jIds=new Set(register.journeys.map(x=>x.id)),seenJourneys=new Set();
@@ -45,12 +48,16 @@ export function validateFeatureMap(map, register, delivery, crosswalk, pathExist
  return errors;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+ const featureMap=read("docs/development/feature-complete-map.json");
+ const register=read("docs/development/remaining-work.json");
+ const delivery=read("docs/development/surface-delivery.json");
+ const crosswalk=read("docs/development/capability-implementation-crosswalk.v1.json");
  const errors=validateFeatureMap(
-   read("docs/development/feature-complete-map.json"),
-   read("docs/development/remaining-work.json"),
-   read("docs/development/surface-delivery.json"),
-   read("docs/development/capability-implementation-crosswalk.v1.json"),
+   featureMap,
+   register,
+   delivery,
+   crosswalk,
    p=>existsSync(resolve(base,p)));
  if(errors.length){console.error(errors.join("\n"));process.exitCode=1;}
- else console.log("MEDIA_FEATURE_MAP_OK: 56 surfaces; 30 journeys; 72 current open task routes; 469 requirement leaves");
+ else console.log(`MEDIA_FEATURE_MAP_OK: ${register.surfaces.length} surfaces; ${register.journeys.length} journeys; ${register.tasks.filter(t=>t.state==="OPEN").length} current open task routes; ${crosswalk.records.length} requirement leaves`);
 }

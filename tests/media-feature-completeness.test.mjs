@@ -24,3 +24,11 @@ test("reject duplicate surface identity, missing journey and old task recycling"
  p=structuredClone(args[0]);p.areas[0].taskIds.push(p.areas[0].taskIds[0]);
  assert.ok(validateFeatureMap(p,...args.slice(1)).some(s=>s.includes("not assigned exactly once")));
 });
+
+test("reject completed work routed as an open surface task",()=>{
+ const p=structuredClone(args[0]);
+ const completed=args[1].tasks.find(t=>t.state!=="OPEN");
+ assert.ok(completed,"register includes completed/deferred work");
+ p.surfaces[0].openTaskIds.push(completed.id);
+ assert.ok(validateFeatureMap(p,...args.slice(1)).some(s=>s.includes("non-open task routed as open on surface")));
+});
