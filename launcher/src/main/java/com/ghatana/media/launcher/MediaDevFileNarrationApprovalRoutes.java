@@ -28,7 +28,7 @@ final class MediaDevFileNarrationApprovalRoutes {
     private static final Pattern CREATE = Pattern.compile("^" + Pattern.quote(BASE) + "$");
     private static final Pattern ONE = Pattern.compile("^" + Pattern.quote(BASE) + "/([^/]+)$");
     private static final Pattern REVOKE = Pattern.compile("^" + Pattern.quote(BASE) + "/([^/]+)/revoke$");
-    private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}");
     private static final Set<String> CREATE_FIELDS = Set.of(
             "projectId", "revisionId", "timelineVersion", "clipId", "expiresAt");
     private final ObjectMapper mapper = JsonMapper.builder(JsonFactory.builder()

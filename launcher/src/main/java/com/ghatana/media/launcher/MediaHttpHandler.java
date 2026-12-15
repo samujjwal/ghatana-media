@@ -47,6 +47,8 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.FileNarrationSource;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RegisteredCreditSource;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
@@ -801,8 +803,74 @@ public final class MediaHttpHandler implements HttpHandler {
     MediaHttpHandler withDevRegionEdit(MediaDevRegionEditRuntime regionEdit) {
         this.devRegionEdit = regionEdit == null ? null : new MediaDevRegionEditRoutes(regionEdit, runtime,
                 (exchange, tenantId, principalId, requestId) ->
-                        simulationRegistrationContext(exchange, tenantId, principalId, requestId));
+                        simulationRegistrationContext(exchange, tenantId, principalId, requestId), this::commitRegionSelection);
         return this;
+    }
+
+    private Map<String, Object> commitRegionSelection(HttpExchange exchange, String tenant, String principal,
+            MediaDevRegionEditRuntime.ProjectSelection selection, String projectId, String timelineId,
+            String clipId, String previous, String applied) {
+        if (devProjectTimeline == null || !devProjectTimeline.editReceiptEnabled()) {
+            throw new MediaDevRegionEditRuntime.RegionEditRefusedException(503, "REGION_RECEIPT_UNAVAILABLE",
+                    "Project edit receipts are required for reversible region edits", Map.of());
+        }
+        Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenant, principal, projectId,
+                MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+        Revision prior = devProjectTimeline.revision(tenant, principal, projectId, previous);
+        TimelineSnapshot timeline = requireTimelineSnapshot(prior, timelineId);
+        Clip clip = timeline.graph().clips().stream().filter(c -> c.clipId().equals(clipId))
+                .findFirst().orElseThrow(MediaHttpHandler::regionConflict);
+        if (!clip.source().equals(new SourceVersion(selection.original().artifactId(), selection.original().versionId()))
+                || clip.registeredCreditSource() != null || clip.fileNarrationSource() != null
+                || timeline.graph().tracks().stream().noneMatch(track -> track.trackId().equals(clip.trackId())
+                        && track.kind() == TrackKind.VIDEO)) throw regionConflict();
+        // The registered derivative preserves the verified presentation timestamps, never the capture receipt.
+        Clip replacement = new Clip(clipId, clip.sceneId(), clip.trackId(),
+                new SourceVersion(selection.rendered().artifactId(), selection.rendered().versionId()),
+                clip.sourceIn(), clip.sourceOut(), clip.storyStart(), clip.storyDuration());
+        var edit = selection.edit();
+        String binding = MediaDevRequestLedger.fingerprint("media.dev.region.project.v1", projectId, previous,
+                timelineId, clipId, edit.lineageId(), edit.versionNumber(), edit.manifestArtifactId(),
+                edit.manifestArtifactVersionId(), edit.contentSha256());
+        String applyId = "region-apply-" + binding;
+        String head = devProjectTimeline.currentRevision(tenant, principal, projectId).revisionId();
+        Revision result;
+        try {
+            if (applied == null && head.equals(previous)) {
+                requireCurrentTimelineSources(exchange, tenant, principal, project, previous, prior, timeline,
+                        java.util.stream.Stream.of(clip, replacement));
+                requirePersistedProjectWorkspaceAuthority(exchange, tenant, principal, projectId,
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                result = devProjectTimeline.editTimeline(tenant, principal, projectId, timelineId, previous,
+                        List.of(new PutClip(replacement)), applyId, binding);
+            } else {
+                Revision receipt = devProjectTimeline.readEditReceipt(tenant, principal, projectId, timelineId,
+                        previous, List.of(new PutClip(replacement)), applyId, binding);
+                if (receipt == null || !previous.equals(receipt.parentRevisionId())
+                        || !receipt.revisionId().equals(applied == null ? head : applied)) throw regionConflict();
+                result = applied == null ? receipt : devProjectTimeline.restoreRevision(tenant, principal,
+                        projectId, applied, previous, "region-undo-" + binding, binding, target -> {
+                            target.timelines().forEach(snapshot -> requireCurrentTimelineSources(exchange, tenant,
+                                    principal, project, applied, target, snapshot, snapshot.graph().clips().stream()));
+                            requirePersistedProjectWorkspaceAuthority(exchange, tenant, principal, projectId,
+                                    MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                        });
+            }
+        } catch (RevisionConflictException | IdempotencyConflictException stale) {
+            throw regionConflict();
+        }
+        if (!devProjectTimeline.currentRevision(tenant, principal, projectId).revisionId().equals(result.revisionId())) {
+            throw regionConflict();
+        }
+        return Map.of("projectId", projectId, "timelineId", timelineId, "clipId", clipId,
+                "lineageId", edit.lineageId(), "version", edit.versionNumber(), "previousRevisionId", previous,
+                "applyRevisionId", applied == null ? result.revisionId() : applied,
+                "revisionId", result.revisionId(), "restored", applied != null);
+    }
+
+    private static MediaDevRegionEditRuntime.RegionEditRefusedException regionConflict() {
+        return new MediaDevRegionEditRuntime.RegionEditRefusedException(409, "REGION_PROJECT_CONFLICT",
+                "The project head, clip source or exact region apply receipt does not match", Map.of());
     }
 
     /** Installs the optional DEV_ONLY hosted-export routes (media.dev.delivery-export-destination-ack). */
@@ -4990,8 +5058,14 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private static Clip toClip(Object rawClip) {
         Map<String, Object> clip = stringMap(rawClip, "clip");
-        requireExactKeys(clip, Set.of("clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut",
-                "storyStart", "storyDuration"), "clip");
+        // A FILE selector is only a request to use an exact recording. It cannot issue approval.
+        // Registered credits still require the dedicated owner-checked attach operation.
+        boolean file = clip.containsKey("fileNarrationSource");
+        requireExactKeys(clip, file
+                ? Set.of("clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut",
+                        "storyStart", "storyDuration", "fileNarrationSource")
+                : Set.of("clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut",
+                        "storyStart", "storyDuration"), "clip");
         Map<String, Object> source = stringMap(clip.get("source"), "clip source");
         requireExactKeys(source, Set.of("artifactId", "artifactVersionId"), "clip source");
         return new Clip(requiredString(clip.get("clipId"), "clipId"),
@@ -5001,7 +5075,24 @@ public final class MediaHttpHandler implements HttpHandler {
                 toRationalTime(clip.get("sourceIn"), "sourceIn"),
                 toRationalTime(clip.get("sourceOut"), "sourceOut"),
                 toRationalTime(clip.get("storyStart"), "storyStart"),
-                toRationalTime(clip.get("storyDuration"), "storyDuration"));
+                toRationalTime(clip.get("storyDuration"), "storyDuration"), null, null,
+                file ? toFileNarrationSource(clip.get("fileNarrationSource")) : null);
+    }
+
+    private static FileNarrationSource toFileNarrationSource(Object raw) {
+        Map<String, Object> source = stringMap(raw, "fileNarrationSource");
+        requireExactKeys(source, Set.of("narrationId", "approvedScript", "locale", "purposeRef",
+                "contentSha256", "performanceApprovalRef", "voiceRightsRef", "timeMapRef"), "fileNarrationSource");
+        Map<String, Object> script = stringMap(source.get("approvedScript"), "approvedScript");
+        requireExactKeys(script, Set.of("artifactId", "versionId"), "approvedScript");
+        return new FileNarrationSource(requiredString(source.get("narrationId"), "narrationId"),
+                new MediaArtifactVersionReference(requiredString(script.get("artifactId"), "artifactId"),
+                        requiredString(script.get("versionId"), "versionId")),
+                requiredString(source.get("locale"), "locale"), requiredString(source.get("purposeRef"), "purposeRef"),
+                requiredString(source.get("contentSha256"), "contentSha256"),
+                requiredString(source.get("performanceApprovalRef"), "performanceApprovalRef"),
+                requiredString(source.get("voiceRightsRef"), "voiceRightsRef"),
+                requiredString(source.get("timeMapRef"), "timeMapRef"));
     }
 
     private static RationalTime toRationalTime(Object rawTime, String field) {
@@ -5207,9 +5298,11 @@ public final class MediaHttpHandler implements HttpHandler {
                 || !expectedHeadRevisionId.equals(expectedHeadRevisionId.strip())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
-        List<MediaArtifactVersionReference> sourceRefs = clips.map(clip -> new MediaArtifactVersionReference(
-                        clip.source().artifactId(), clip.source().artifactVersionId()))
-                .distinct().toList();
+        List<MediaArtifactVersionReference> sourceRefs = clips.flatMap(clip -> {
+            var source = new MediaArtifactVersionReference(clip.source().artifactId(), clip.source().artifactVersionId());
+            return clip.fileNarrationSource() == null ? java.util.stream.Stream.of(source)
+                    : java.util.stream.Stream.of(source, clip.fileNarrationSource().approvedScript());
+        }).distinct().toList();
         if (sourceRefs.isEmpty()) return;
         Map<MediaArtifactVersionReference, String> sourceWorkspaces = new LinkedHashMap<>();
         for (MediaArtifactVersionReference ref : sourceRefs) {
@@ -5267,7 +5360,8 @@ public final class MediaHttpHandler implements HttpHandler {
                                 track.order(), track.semanticRole())).toList(), snapshot.graph().clips().stream()
                         .map(clip -> new DevClipView(clip.clipId(), clip.sceneId(), clip.trackId(), clip.source(),
                                 devTimeView(clip.sourceIn()), devTimeView(clip.sourceOut()),
-                                devTimeView(clip.storyStart()), devTimeView(clip.storyDuration()))).toList()))).toList());
+                                devTimeView(clip.storyStart()), devTimeView(clip.storyDuration()),
+                                clip.fileNarrationSource(), clip.registeredCreditSource())).toList()))).toList());
     }
 
     private static DevRationalTimeView devTimeView(RationalTime time) {
@@ -5284,7 +5378,9 @@ public final class MediaHttpHandler implements HttpHandler {
                                 @JsonInclude(JsonInclude.Include.NON_NULL) TrackSemanticRole semanticRole) { }
     private record DevClipView(String clipId, String sceneId, String trackId, SourceVersion source,
                                DevRationalTimeView sourceIn, DevRationalTimeView sourceOut,
-                               DevRationalTimeView storyStart, DevRationalTimeView storyDuration) { }
+                               DevRationalTimeView storyStart, DevRationalTimeView storyDuration,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) FileNarrationSource fileNarrationSource,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) RegisteredCreditSource registeredCreditSource) { }
     private record DevRationalTimeView(String ticks, String rateNumerator, String rateDenominator, Clock clock) { }
 
     private record StreamSessionRegistrationView(StreamSessionView session, String connectionToken) { }

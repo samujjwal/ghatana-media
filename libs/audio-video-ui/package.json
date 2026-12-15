@@ -12,6 +12,7 @@
     "clean": "rm -rf dist",
     "test": "vitest run",
     "test:interactive-demo-player:browser": "node --test test/interactive-demo-player/browser.test.mjs",
+    "test:camera:browser": "node --test test/camera/browser.test.mjs",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },

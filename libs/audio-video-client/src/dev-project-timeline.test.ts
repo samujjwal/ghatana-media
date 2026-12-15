@@ -1228,3 +1228,81 @@ describe("Media DEV_ONLY project timeline client", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("FILE narration on immutable timeline revisions", () => {
+  const target = { projectId: project.projectId, revisionId: "revision-file", timelineVersion: "timeline-file",
+    clipId: clip.clipId, performanceApprovalRef: "approval+file" };
+  const file = { narrationId: "narration-1", approvedScript: { artifactId: "script-1", versionId: "script-v1" },
+    locale: "en-US", purposeRef: "purpose-1", contentSha256: "a".repeat(64), timeMapRef: "time-map-1",
+    voiceRightsRef: "consent-1", performanceApprovalRef: target.performanceApprovalRef };
+  const recording = { ...clip, trackId: "audio-main", fileNarrationSource: file };
+  const revision = { scope: "DEV_ONLY", revision: {
+    ...initialRevision, revisionId: target.revisionId, parentRevisionId: "revision-1",
+    timelines: [{ semanticVersionId: target.timelineVersion, graph: {
+      timelineId: "timeline-main", scenes: [{ sceneId: clip.sceneId, order: 0 }],
+      tracks: [{ trackId: recording.trackId, sceneId: clip.sceneId, kind: "AUDIO", order: 0 }], clips: [recording],
+    } }],
+  } };
+  const approved = { ...target, workspaceId: project.workspaceId, narrationId: file.narrationId,
+    scriptArtifactId: file.approvedScript.artifactId, scriptVersionId: file.approvedScript.versionId,
+    scriptSha256: "b".repeat(64), audioArtifactId: recording.source.artifactId,
+    audioVersionId: recording.source.artifactVersionId, audioSha256: file.contentSha256,
+    purposeRef: file.purposeRef, voiceRightsRef: file.voiceRightsRef, timeMapRef: file.timeMapRef, locale: file.locale,
+    approvedByPrincipalId: context.principalId, approvedAt: "2026-12-15T10:00:00Z", expiresAt: "2026-12-18T10:00:00Z",
+    approvalRecordStatus: "RECORDED", currentUseAdmitted: true, revocation: null,
+    scope: "DEV_ONLY", establishesLegalApproval: false };
+  const client = (fetcher: typeof fetch) => new MediaDevProjectTimelineClient({
+    baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher,
+  });
+  const base = "http://127.0.0.1:8093/dev/v1/recorder/file-narration-approvals";
+
+  it("carries selectors through a clip edit and refuses a changed voice-rights reference", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse(revision, 201));
+    const edit = { expectedHeadRevisionId: "revision-1", requestId: "edit-file",
+      edits: [{ type: "putClip" as const, clip: recording }] };
+    await expect(client(fetcher).editTimeline(project.projectId, "timeline-main", edit)).resolves.toEqual(revision);
+    const wrong = { ...recording, fileNarrationSource: { ...file, voiceRightsRef: "other" } };
+    await expect(client(fetcher).editTimeline(project.projectId, "timeline-main",
+      { ...edit, edits: [{ type: "putClip", clip: wrong }] })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    const forged = { ...file, approved: true };
+    await expect(client(fetcher).editTimeline(project.projectId, "timeline-main",
+      { ...edit, edits: [{ type: "putClip", clip: { ...recording, fileNarrationSource: forged } }] }))
+      .rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves an ambiguous issue by exact readback without repeating the write", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(revision))
+      .mockRejectedValueOnce(new Error("lost ACK")).mockResolvedValueOnce(jsonResponse(approved));
+    await expect(client(fetcher).approveFileNarration(target, approved.expiresAt)).resolves.toEqual(approved);
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ["http://127.0.0.1:8093/dev/v1/projects/project-1/revisions/revision-file", "GET"],
+      [base, "POST"], [base + "/approval%2Bfile", "GET"],
+    ]);
+    expect(JSON.parse(String(fetcher.mock.calls[1]![1]?.body))).toEqual({
+      projectId: target.projectId, revisionId: target.revisionId, timelineVersion: target.timelineVersion,
+      clipId: target.clipId, expiresAt: approved.expiresAt,
+    });
+  });
+
+  it("refuses an incorrect approval selector before mutation and rejects a false current-use report", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(revision))
+      .mockResolvedValueOnce(jsonResponse({ ...approved, approvalRecordStatus: "EXPIRED" }));
+    await expect(client(fetcher).approveFileNarration(
+      { ...target, performanceApprovalRef: "wrong" }, approved.expiresAt)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(client(fetcher).getFileNarrationApproval(target)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+  });
+
+  it("checks the exact revision before revocation and recovers the reason after a lost response", async () => {
+    const revoked = { ...approved, approvalRecordStatus: "REVOKED", currentUseAdmitted: false,
+      revocation: { revokedByPrincipalId: context.principalId, reason: "withdrawn", revokedAt: "2026-12-15T11:00:00Z" } };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(approved))
+      .mockRejectedValueOnce(new Error("lost ACK")).mockResolvedValueOnce(jsonResponse(revoked))
+      .mockResolvedValueOnce(jsonResponse(revoked));
+    await expect(client(fetcher).revokeFileNarrationApproval(target, "withdrawn")).resolves.toEqual(revoked);
+    await expect(client(fetcher).revokeFileNarrationApproval(target, "withdrawn")).resolves.toEqual(revoked);
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(fetcher.mock.calls[1]?.[0]).toEqual(base + "/approval%2Bfile/revoke");
+  });
+});

@@ -105,6 +105,8 @@ export interface BrowserCameraDevice {
   readonly sourceIdentity: string;
   readonly sourceVersionRef: string;
   readFrame(signal: AbortSignal): Promise<Uint8Array | null>;
+  /** Read bytes and their original presentation timestamp as one observation. */
+  readTimedFrame?(signal: AbortSignal): Promise<{ bytes: Uint8Array; presentationTicks: string } | null>;
   stop(): Promise<void> | void;
 }
 
@@ -252,8 +254,18 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
           }
           await assertHostPermission();
           let raw: Uint8Array | null;
+          let presentationTicks: string | undefined;
           try {
-            raw = await awaitHostOrAbort(boundDevice.readFrame(hostController.signal), hostController.signal);
+            if (boundDevice.readTimedFrame) {
+              const observed = await awaitHostOrAbort(boundDevice.readTimedFrame(hostController.signal), hostController.signal);
+              raw = observed?.bytes ?? null;
+              presentationTicks = observed?.presentationTicks;
+              if (observed && !SignedInt64DecimalSchema.safeParse(presentationTicks).success) {
+                throw fail("PTS_INVALID", "browser camera source timestamp is invalid");
+              }
+            } else {
+              raw = await awaitHostOrAbort(boundDevice.readFrame(hostController.signal), hostController.signal);
+            }
           } catch (error) {
             if (frameSignal.aborted) throw fail("SESSION_CLOSED", "browser camera read was cancelled");
             if (hostPermissionFailure) throw hostPermissionFailure;
@@ -285,7 +297,11 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
           if (stopped || hostController.signal.aborted || frameSignal.aborted) {
             throw fail("CONSENT_REVOKED", "browser camera permission changed during frame encoding");
           }
-          return encoded;
+          if (presentationTicks === undefined) return encoded;
+          if (encoded.presentationTicks !== undefined && encoded.presentationTicks !== presentationTicks) {
+            throw fail("PTS_INVALID", "browser codec changed the observed frame timestamp");
+          }
+          return { ...encoded, presentationTicks };
         },
         stopTracks,
       };

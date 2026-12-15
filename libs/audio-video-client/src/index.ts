@@ -117,6 +117,7 @@ export type {
   BrowserCameraCaptureAdapterOptions,
   BrowserCameraCaptureHost,
   BrowserCameraHostOptions,
+  BrowserCameraPresentationClock,
   BrowserCameraIndicatorDevice,
   BrowserCameraIndicatorObservation,
   BrowserCameraIndicatorReadbackPort,

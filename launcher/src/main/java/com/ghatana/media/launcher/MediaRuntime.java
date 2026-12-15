@@ -2606,7 +2606,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "the exact authenticated WAV source version is unavailable");
             }
             MediaProcessingProvider provider = processingProviders.stream()
-                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider)
+                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider local
+                            && local.matchesDeployment(profileDecision.configurationDigest(), profileDecision.targetSchemaDigest()))
                     .filter(value -> value.capabilities().contains(JobType.TRANSCODE))
                     .filter(value -> usableProcessingProvider(value, false))
                     .findFirst().orElse(null);
@@ -2907,7 +2908,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (source == null) throw new SecurityException("exact source version is not current");
             MediaProcessingProvider provider = processingProviders.stream()
                     .filter(value -> value.providerId().equals(attempt.providerId()))
-                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider)
+                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider local
+                            && local.matchesDeployment(profile.configurationDigest(), profile.targetSchemaDigest()))
                     .filter(value -> value.capabilities().contains(JobType.TRANSCODE))
                     .filter(MediaProcessingProvider::reconcilesExpiredAttempts)
                     .findFirst().orElse(null);
@@ -9570,7 +9572,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             int expectedReconnectCount,
             long expectedVersion,
             long expectedLastSequence,
-            Instant expectedLeaseExpiry) {
+            Instant expectedLeaseExpiry,
+            java.util.function.BooleanSupplier sourceCurrent) {
         ensureOpen();
         if (frame.payload().length > config.maximumChunkBytes()) {
             throw new IllegalArgumentException("Stream frame exceeds MEDIA_MAX_CHUNK_BYTES");
@@ -9579,13 +9582,24 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 streamKey(frame.tenantId(), frame.sessionId()), ignored -> new Object());
         synchronized (lock) {
             return acceptFrameLocked(frame, expectedReconnectCount, expectedVersion,
-                    expectedLastSequence, expectedLeaseExpiry);
+                    expectedLastSequence, expectedLeaseExpiry, sourceCurrent);
         }
     }
 
     /** Performs the provider call and cursor commit under the per-session stream fence. */
     private StreamAck acceptFrameLocked(StreamFrame frame, Integer expectedReconnectCount) {
-        return acceptFrameLocked(frame, expectedReconnectCount, null, null, null);
+        return acceptFrameLocked(frame, expectedReconnectCount, null, null, null, () -> true);
+    }
+
+    private void requireCurrentCaptureSource(StreamSession session, java.util.function.BooleanSupplier sourceCurrent) {
+        if (!sourceCurrent.getAsBoolean()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.POLICY_DENIED,
+                    "STREAM_SOURCE_RIGHTS", "Exact capture source is no longer authorized");
+        }
+        if (!session.leaseExpiresAt().isAfter(clock.instant())) {
+            throw new IllegalStateException("Media stream connection lease expired during source readback");
+        }
     }
 
     private static void validateStreamSourcePosition(StreamSession current, StreamFrame frame) {
@@ -9653,7 +9667,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Integer expectedReconnectCount,
             Long expectedVersion,
             Long expectedLastSequence,
-            Instant expectedLeaseExpiry) {
+            Instant expectedLeaseExpiry,
+            java.util.function.BooleanSupplier sourceCurrent) {
         String streamKey = streamKey(frame.tenantId(), frame.sessionId());
         if (closingStreams.contains(streamKey)) {
             throw new IllegalStateException("Media stream is closing");
@@ -9698,6 +9713,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (closingStreams.contains(streamKey) || control.cancellation().cancelled()) {
                 throw new IllegalStateException("Media stream is closing");
             }
+            requireCurrentCaptureSource(current, sourceCurrent);
             reserved = streamStore.beginFrame(current, frame.sequence(), attemptId, frame.modality());
             requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId, frame.modality());
             try {
@@ -9740,6 +9756,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // The provider may have completed after consent was revoked or expired. Re-read
                 // the configured authority at the finality boundary; if it no longer permits the
                 // stream, leave the durable reservation UNKNOWN rather than committing an ACK.
+                requireCurrentCaptureSource(reserved, sourceCurrent);
                 refreshConsent(reserved, control);
                 recorded = streamStore.recordFrame(
                         reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
@@ -10103,6 +10120,26 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         return new MediaRuntimeCanonicalVideoStreamFramePort(
                 this, tenantId, principalId, sessionId, connectionToken);
+    }
+
+    /** Capture video using the same token, lease, durable cursor and finality fences as audio. */
+    public com.ghatana.video.streaming.GrpcVideoSourceCapture.Result captureVideoSource(
+            String tenantId, String principalId, String sessionId, String connectionToken,
+            String trustedSourceVersion,
+            com.ghatana.video.streaming.GrpcVideoSourceCapture.AuthenticatedGrpcSource authenticatedSource) {
+        var port = videoStreamFramePort(tenantId, principalId, sessionId, connectionToken);
+        var binding = port.currentBinding(tenantId, sessionId, principalId)
+                .orElseThrow(() -> new IllegalStateException("Canonical video session unavailable"));
+        if (binding.sourceRef() == null || binding.clockDomainRef() == null) {
+            throw new IllegalStateException("Video session requires an exact source and clock domain");
+        }
+        if (binding.sourceVersion() != null && !binding.sourceVersion().equals(trustedSourceVersion)) {
+            throw new SecurityException("Video source version contradicts canonical checkpoint");
+        }
+        var request = new com.ghatana.video.streaming.GrpcVideoSourceCapture.Request(
+                tenantId, sessionId, principalId, binding.purposeRef(), trustedSourceVersion,
+                binding.sourceRef(), binding.sequenceStart(), binding.clockDomainRef());
+        return new com.ghatana.video.streaming.GrpcVideoSourceCapture(port, authenticatedSource).capture(request);
     }
 
     boolean supportsPerFrameModalityCheckpoint() {
@@ -10997,6 +11034,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         var profile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
                 execution.snapshot().inputs(), authenticated);
         if (!sameProfileApproval(profile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
+                || !(provider instanceof MediaDevFfmpegTranscodeProvider local)
+                || !local.matchesDeployment(profile.configurationDigest(), profile.targetSchemaDigest())
                 || !currentTranscodeProfileMatches(
                         profile, execution.snapshot(), execution.reservation())) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
@@ -11049,6 +11088,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         var currentProfile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
                 execution.snapshot().inputs(), authenticated);
         if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
+                || !(provider instanceof MediaDevFfmpegTranscodeProvider local)
+                || !local.matchesDeployment(currentProfile.configurationDigest(), currentProfile.targetSchemaDigest())
                 || !currentTranscodeProfileMatches(
                         currentProfile, execution.snapshot(), execution.reservation())) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,

@@ -132,7 +132,58 @@ export interface DevTimelineSourceVersion {
   readonly artifactVersionId: string;
 }
 
+/** Immutable selectors only. Voice consent and owner approval are resolved at use time. */
+export interface DevFileNarrationSource {
+  readonly narrationId: string;
+  readonly approvedScript: { readonly artifactId: string; readonly versionId: string };
+  readonly locale: string;
+  readonly purposeRef: string;
+  readonly contentSha256: string;
+  readonly performanceApprovalRef: string;
+  readonly voiceRightsRef: string;
+  readonly timeMapRef: string;
+}
+
+export interface DevFileNarrationApprovalTarget {
+  readonly projectId: string;
+  readonly revisionId: string;
+  readonly timelineVersion: string;
+  readonly clipId: string;
+  readonly performanceApprovalRef: string;
+}
+
+export interface DevFileNarrationApproval extends DevFileNarrationApprovalTarget {
+  readonly workspaceId: string;
+  readonly narrationId: string;
+  readonly scriptArtifactId: string;
+  readonly scriptVersionId: string;
+  readonly scriptSha256: string;
+  readonly audioArtifactId: string;
+  readonly audioVersionId: string;
+  readonly audioSha256: string;
+  readonly purposeRef: string;
+  readonly voiceRightsRef: string;
+  readonly timeMapRef: string;
+  readonly locale: string;
+  readonly approvedByPrincipalId: string;
+  readonly approvedAt: string;
+  readonly expiresAt: string;
+  readonly approvalRecordStatus: "REVOKED" | "EXPIRED" | "RECORDED";
+  readonly currentUseAdmitted: boolean;
+  readonly revocation: null | { readonly revokedByPrincipalId: string; readonly revokedAt: string; readonly reason: string };
+  readonly scope: "DEV_ONLY";
+  readonly establishesLegalApproval: false;
+}
+
 export interface DevTimelineClip {
+  readonly fileNarrationSource?: DevFileNarrationSource;
+  /** Readback only. The timeline edit route cannot register or attach a credit. */
+  readonly registeredCreditSource?: {
+    readonly authoredRevisionId: string;
+    readonly candidateSha256: string;
+    readonly registrationRequestId: string;
+    readonly registrationReceiptRef: string;
+  };
   readonly clipId: string;
   readonly sceneId: string;
   readonly trackId: string;
@@ -805,6 +856,78 @@ export class MediaDevProjectTimelineClient {
     return result as unknown as DevRevisionRead;
   }
 
+  /** Issue exactly once. Resolve a lost response by reading the immutable approval reference. */
+  async approveFileNarration(target: DevFileNarrationApprovalTarget, expiresAt: string,
+                             signal?: AbortSignal): Promise<DevFileNarrationApproval> {
+    const expected = approvalTarget(target);
+    // Use an exactly representable expiry, including across PostgreSQL timestamp readback.
+    if (!isInstant(expiresAt) || /\.\d{4,}Z$/u.test(expiresAt)) throw invalidEditFields();
+    const { projectId, revisionId, timelineVersion, clipId } = expected;
+    const { revision } = await this.getRevision(projectId, revisionId, signal);
+    const timelines = revision.timelines.filter(t => t.semanticVersionId === timelineVersion);
+    const clips = timelines.length === 1 ? timelines[0]!.graph.clips.filter(c => c.clipId === clipId) : [];
+    const clip = clips[0];
+    const file = clip?.fileNarrationSource;
+    if (clips.length !== 1 || !clip || !file || file.performanceApprovalRef !== expected.performanceApprovalRef) {
+      throw invalidResponse("The immutable revision does not identify the selected FILE narration approval.");
+    }
+    const observed = await this.mutateApproval(expected, APPROVAL_PATH,
+      { projectId, revisionId, timelineVersion, clipId, expiresAt }, signal);
+    if (observed.audioArtifactId !== clip.source.artifactId || observed.audioVersionId !== clip.source.artifactVersionId
+        || observed.scriptArtifactId !== file.approvedScript.artifactId || observed.scriptVersionId !== file.approvedScript.versionId
+        || observed.narrationId !== file.narrationId || observed.audioSha256 !== file.contentSha256
+        || observed.locale !== file.locale || observed.timeMapRef !== file.timeMapRef
+        || observed.purposeRef !== file.purposeRef || observed.voiceRightsRef !== file.voiceRightsRef) {
+      throw new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 0, "FILE approval does not match its source clip.");
+    }
+    return observed;
+  }
+
+  async getFileNarrationApproval(target: DevFileNarrationApprovalTarget,
+                                 signal?: AbortSignal): Promise<DevFileNarrationApproval> {
+    const expected = approvalTarget(target);
+    const path = APPROVAL_PATH + "/" + encodeURIComponent(expected.performanceApprovalRef);
+    return parseApproval(await this.request("GET", path, undefined, signal, false), expected);
+  }
+
+  async revokeFileNarrationApproval(target: DevFileNarrationApprovalTarget, reason: string,
+                                    signal?: AbortSignal): Promise<DevFileNarrationApproval> {
+    const expected = approvalTarget(target);
+    if (!isNonEmpty(reason) || reason.trim() !== reason || reason.length > 2000 || /[\x00-\x1f\x7f-\x9f]/u.test(reason)) {
+      throw invalidEditFields();
+    }
+    const current = await this.getFileNarrationApproval(expected, signal);
+    if (current.revocation) {
+      if (current.revocation.reason === reason) return current;
+      throw new MediaDevProjectTimelineError("APPROVAL_ALREADY_REVOKED", 409, "The existing revocation reason differs.");
+    }
+    return this.mutateApproval(expected, APPROVAL_PATH + "/" + encodeURIComponent(expected.performanceApprovalRef)
+      + "/revoke", { reason }, signal);
+  }
+
+  private async mutateApproval(expected: DevFileNarrationApprovalTarget, path: string,
+                               body: { reason: string } | { expiresAt: string; projectId: string; revisionId: string; timelineVersion: string; clipId: string }, signal?: AbortSignal) {
+    try {
+      const value = await this.request("POST", path, body, signal, true);
+      const observed = parseApproval(value, expected);
+      if ("reason" in body ? observed.revocation?.reason !== body.reason
+          : !sameExpiry(observed.expiresAt, body.expiresAt) || observed.revocation !== null) {
+        throw invalidResponse("FILE approval result does not match the requested decision.");
+      }
+      return observed;
+    } catch (error) {
+      if (!(error instanceof MediaDevProjectTimelineError)
+          || !["OUTCOME_UNKNOWN", "INVALID_RESPONSE"].includes(error.code)) throw error;
+      try {
+        const found = await this.getFileNarrationApproval(expected, signal);
+        if ("reason" in body ? found.revocation?.reason === body.reason
+            : sameExpiry(found.expiresAt, body.expiresAt) && found.revocation === null) return found;
+      } catch { /* A failed read cannot disprove an earlier append. */ }
+      throw new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", error.status,
+        "Read the exact FILE narration approval before retrying.", { performanceApprovalRef: expected.performanceApprovalRef });
+    }
+  }
+
   private async request(method: "GET" | "POST", path: string, body: unknown,
                         signal: AbortSignal | undefined, mutating: boolean, requestId?: string): Promise<unknown> {
     let token: string;
@@ -1309,10 +1432,77 @@ function parseTrack(value: unknown): DevTimelineTrack {
   };
 }
 
-function validateClip(clip: DevTimelineClip): void {
+const APPROVAL_PATH = "/dev/v1/recorder/file-narration-approvals";
+
+function approvalTarget(t: DevFileNarrationApprovalTarget): DevFileNarrationApprovalTarget {
+  const { projectId, revisionId, timelineVersion, clipId, performanceApprovalRef } = t;
+  validateOpaqueId(projectId, "projectId");
+  validateOpaqueId(revisionId, "revisionId");
+  validateOpaqueId(clipId, "clipId");
+  if (!isNonEmpty(timelineVersion) || timelineVersion.length > 384 || !isOpaqueArtifactVersionId(performanceApprovalRef)) {
+    throw invalidEditFields();
+  }
+  return { projectId, revisionId, timelineVersion, clipId, performanceApprovalRef };
+}
+
+function sameExpiry(actual: string, expected: string): boolean {
+  return !/\.\d{4,}Z$/u.test(actual) && Date.parse(actual) === Date.parse(expected);
+}
+
+function isInstant(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+function parseApproval(value: unknown, expected: DevFileNarrationApprovalTarget): DevFileNarrationApproval {
+  const a = record(value, "FILE narration approval");
+  const revoked = a.approvalRecordStatus === "REVOKED";
+  const revocation = revoked ? record(a.revocation, "FILE narration revocation") : null;
+  if (a.scope !== "DEV_ONLY" || a.establishesLegalApproval !== false
+      || Object.entries(expected).some(([key, expectedValue]) => a[key] !== expectedValue)
+      || ![a.workspaceId, a.narrationId, a.scriptArtifactId, a.audioArtifactId, a.approvedByPrincipalId,
+        a.purposeRef, a.voiceRightsRef, a.timeMapRef, a.locale].every(isNonEmpty)
+      || !isOpaqueArtifactVersionId(a.scriptVersionId) || !isOpaqueArtifactVersionId(a.audioVersionId)
+      || ![a.scriptSha256, a.audioSha256].every(v => typeof v === "string" && /^[a-f0-9]{64}$/u.test(v))
+      || !isInstant(a.approvedAt) || !isInstant(a.expiresAt) || Date.parse(a.expiresAt) <= Date.parse(a.approvedAt)
+      || !["RECORDED", "REVOKED", "EXPIRED"].includes(String(a.approvalRecordStatus))
+      || typeof a.currentUseAdmitted !== "boolean" || (a.currentUseAdmitted && a.approvalRecordStatus !== "RECORDED")
+      || (revocation ? !isInstant(revocation.revokedAt) || !isNonEmpty(revocation.reason)
+        || revocation.revokedByPrincipalId !== a.approvedByPrincipalId : a.revocation !== null)) {
+    throw invalidResponse("FILE narration approval readback does not match its immutable target.");
+  }
+  return a as unknown as DevFileNarrationApproval;
+}
+
+function validateClip(clip: DevTimelineClip, readback = false): void {
   if (!clip || typeof clip !== "object" || !exactKeys(clip, [
     "clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut", "storyStart", "storyDuration",
+    ...(clip.fileNarrationSource ? ["fileNarrationSource"] : []),
+    ...(readback && clip.registeredCreditSource ? ["registeredCreditSource"] : []),
   ])) throw invalidEditFields();
+  const file = clip.fileNarrationSource;
+  if (file) {
+    if (!exactKeys(file, ["narrationId", "approvedScript", "locale", "purposeRef", "contentSha256",
+        "performanceApprovalRef", "voiceRightsRef", "timeMapRef"])
+      || !file.approvedScript || !exactKeys(file.approvedScript, ["artifactId", "versionId"])
+      || !isOpaqueArtifactVersionId(file.approvedScript.versionId)
+      || !isOpaqueArtifactVersionId(file.performanceApprovalRef)
+      || ![file.purposeRef, file.voiceRightsRef, file.timeMapRef].every(v => isNonEmpty(v) && OPAQUE_ARTIFACT_VERSION_ID.test(v))
+      || !isNonEmpty(file.locale) || !/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/u.test(file.locale)
+      || !isNonEmpty(file.contentSha256) || !/^[a-f0-9]{64}$/u.test(file.contentSha256)) throw invalidEditFields();
+    validateOpaqueId(file.narrationId, "narrationId");
+    validateOpaqueId(file.approvedScript.artifactId, "scriptArtifactId");
+  }
+  const credit = clip.registeredCreditSource;
+  if (credit) {
+    if (file || !exactKeys(credit, ["authoredRevisionId", "candidateSha256", "registrationRequestId", "registrationReceiptRef"])
+        || !isNonEmpty(credit.candidateSha256) || !/^sha256:[a-f0-9]{64}$/u.test(credit.candidateSha256)
+        || !isNonEmpty(credit.registrationReceiptRef) || !OPAQUE_ARTIFACT_VERSION_ID.test(credit.registrationReceiptRef)) {
+      throw invalidEditFields();
+    }
+    validateOpaqueId(credit.authoredRevisionId, "authoredRevisionId");
+    validateRequestId(credit.registrationRequestId);
+  }
   validateOpaqueId(clip.clipId, "clipId");
   validateOpaqueId(clip.sceneId, "sceneId");
   validateOpaqueId(clip.trackId, "trackId");
@@ -1359,7 +1549,9 @@ function decimalInt64(value: string, field: string, positive: boolean): bigint {
 
 function parseClip(value: unknown): DevTimelineClip {
   const clip = record(value, "timeline clip");
-  if (!exactKeys(clip, ["clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut", "storyStart", "storyDuration"])) {
+  if (!exactKeys(clip, ["clipId", "sceneId", "trackId", "source", "sourceIn", "sourceOut", "storyStart", "storyDuration",
+      ...(clip.fileNarrationSource ? ["fileNarrationSource"] : []),
+      ...(clip.registeredCreditSource ? ["registeredCreditSource"] : [])])) {
     throw invalidResponse("Timeline clip response contains unexpected or missing fields.");
   }
   const source = record(clip.source, "timeline clip source");
@@ -1368,6 +1560,8 @@ function parseClip(value: unknown): DevTimelineClip {
     throw invalidResponse("Timeline clip source response is malformed.");
   }
   const parsed: DevTimelineClip = {
+    ...(clip.fileNarrationSource ? { fileNarrationSource: clip.fileNarrationSource as DevFileNarrationSource } : {}),
+    ...(clip.registeredCreditSource ? { registeredCreditSource: clip.registeredCreditSource as DevTimelineClip["registeredCreditSource"] } : {}),
     clipId: requiredResponseString(clip.clipId, "clipId"),
     sceneId: requiredResponseString(clip.sceneId, "sceneId"),
     trackId: requiredResponseString(clip.trackId, "trackId"),
@@ -1377,7 +1571,7 @@ function parseClip(value: unknown): DevTimelineClip {
     storyStart: parseRationalTime(clip.storyStart, "storyStart"),
     storyDuration: parseRationalTime(clip.storyDuration, "storyDuration"),
   };
-  try { validateClip(parsed); }
+  try { validateClip(parsed, true); }
   catch { throw invalidResponse("Timeline clip response violates its exact identity or clock contract."); }
   return parsed;
 }
@@ -1400,6 +1594,14 @@ function parseRationalTime(value: unknown, field: string): DevRationalTime {
 }
 
 function sameClip(left: DevTimelineClip, right: DevTimelineClip): boolean {
+  const a = left.fileNarrationSource;
+  const b = right.fileNarrationSource;
+  if (left.registeredCreditSource || right.registeredCreditSource || (a || b) && (!a || !b
+      || a.narrationId !== b.narrationId || a.approvedScript.artifactId !== b.approvedScript.artifactId
+      || a.approvedScript.versionId !== b.approvedScript.versionId || a.locale !== b.locale
+      || a.purposeRef !== b.purposeRef || a.contentSha256 !== b.contentSha256
+      || a.performanceApprovalRef !== b.performanceApprovalRef || a.voiceRightsRef !== b.voiceRightsRef
+      || a.timeMapRef !== b.timeMapRef)) return false;
   return left.clipId === right.clipId && left.sceneId === right.sceneId && left.trackId === right.trackId
     && left.source.artifactId === right.source.artifactId
     && left.source.artifactVersionId === right.source.artifactVersionId

@@ -457,6 +457,8 @@ handlers additionally require the artifact permissions noted, so access is never
 | GET | `/dev/v1/region-edits/lineages/{lineageId}` | `media:project:dev:read` | `media:artifact:read` | the version history, the head, `undoAvailable` (another principal or tenant: `404 LINEAGE_NOT_FOUND`) |
 | POST | `/dev/v1/region-edits/lineages/{lineageId}/edits` | `media:project:dev:write` | `media:artifact:{read,create}`; `PROCESSING` rights admission of the lineage's root video on every call | tracked region edit rendered as a NEW version (V042 compare-and-set) |
 | POST | `/dev/v1/region-edits/lineages/{lineageId}/undo` | `media:project:dev:write` | `media:artifact:{read,create}`; `PROCESSING` rights admission of the root video | appends a version that points at the exact artifact of the version being restored |
+| POST | `/dev/v1/region-edits/lineages/{lineageId}/project-apply` | `media:project:dev:write` | `media:artifact:read`, project workspace write, PROCESSING and exact source references | replace one VIDEO clip using a verified rendered version |
+| POST | `/dev/v1/region-edits/lineages/{lineageId}/project-undo` | `media:project:dev:write` | same plus exact owner apply receipt | restore the previous timeline set as a new revision |
 | GET | `/dev/v1/audio/status` | `media:project:dev:read` | — | `MEDIA_DEV_RENDER_FFMPEG` (absolute path); Whisper optional |
 | POST | `/dev/v1/audio/restorations` | `media:project:dev:write` | `media:artifact:{read,create}` | `MEDIA_DEV_RENDER_FFMPEG`; PROCESSING rights on the exact source; J-07 (`MediaDevAudioRestorationRuntime`) |
 | POST | `/dev/v1/audio/comparisons` | `media:project:dev:write` | `media:artifact:{read,create}` | measured source/restored(/reference) report; optional Whisper transcript diff |
@@ -923,9 +925,17 @@ HEAD_VERSION_UNAVAILABLE`, and the same requestId replays. The head log is appen
 authority, and a lineage whose events name an erased artifact is dropped in the erasure transaction. Measured luma only: no
 perceptual, rights, approval or production claim.
 
+The optional project bridge requires `MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED=true`. Send
+`{projectId, timelineId, clipId, previousRevisionId, version}` to `project-apply` with a rendered EDIT version.
+The clip must reference the exact parent artifact at the previous project head. The project owner binds its
+command to that occurrence, revision, immutable lineage row, manifest version and rendered digest. Repeat
+the same selectors after a lost response. For `project-undo`, add the returned `applyRevisionId`, which must
+still be the project head for a fresh restore. A different head fails with `409 REGION_PROJECT_CONFLICT`.
+Project actions leave the lineage unchanged.
+
 DEV_ONLY tracked region edit with exact version compare-and-set and undo (J-11, `media.dev.outcome-reversible-tracked-edit`;
 `MediaDevRegionEditRuntime`, `MediaDevRegionMask`, `MediaDevRegionPixels`, `MediaDevRegionEditRoutes`; composed only when
-`MEDIA_DEV_REGION_EDIT_ENABLED=true` with profile dev, the DEV identity, an absolute executable FFmpeg/FFprobe pair and the
+`MEDIA_DEV_REGION_EDIT_ENABLED=true` with profile dev, one development authentication mode (OIDC or DEV identity), an absolute executable FFmpeg/FFprobe pair and the
 shared request ledger; the history is PostgreSQL (V042 `media_dev_region_edit_versions`) when the canonical datasource is
 configured, else a process-local non-durable ledger that is logged). `POST .../edits` takes
 `{requestId, baseVersion, track{artifactId, artifactVersionId, trackId}, effect{type: BLUR(radius 1-32, default 8) |
