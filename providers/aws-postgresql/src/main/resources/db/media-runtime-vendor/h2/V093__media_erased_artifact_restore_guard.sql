@@ -1,0 +1,1 @@
+-- H2 is a schema lineage fixture only. The restore trigger requires PostgreSQL plpgsql.

@@ -178,6 +178,9 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     .orElseThrow();
             assertThat(storedOpen.storedState()).isEqualTo("OPEN");
             assertThat(storedOpen.version()).isEqualTo(reservedOpen.version());
+            var end = recovered.frameReceipt(tenant, eos.principalId(), eos.sessionId(), eos.version(), 0).orElseThrow();
+            assertThat(end.outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.EOS);
+            assertThat(end.attemptId()).isEqualTo("fixture-eos-attempt");
             assertThat(recovered.reserveProviderClose(eos)).isTrue();
             assertThat(recovered.reserveProviderClose(eos)).isFalse();
             assertThat(recovered.find(tenant, eos.sessionId())).contains(eos);
@@ -278,6 +281,35 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     .hasMessageContaining("sequence is not contiguous");
             assertThat(streams.find(connectedOrdinary.tenantId(), connectedOrdinary.sessionId()))
                     .contains(connectedOrdinary);
+        }
+    }
+
+    @Test
+    void conflictingReceiptRollsBackCheckpointAndPreservesReservation() throws Exception {
+        String bucket = "media-cas-" + UUID.randomUUID();
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore();
+             var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                     POSTGRES.getUsername(), POSTGRES.getPassword());
+             var inject = connection.prepareStatement("""
+                     INSERT INTO media_stream_frame_outcomes
+                       (tenant_id, session_id, frame_sequence, attempt_id, outcome, session_version,
+                        lease_expires_at, acknowledgement_revision)
+                     VALUES ('tenant-cas', ?, 0, 'conflict', 'UNKNOWN', 99, 123, 99)
+                     """)) {
+            Instant now = Instant.now();
+            String id = UUID.randomUUID().toString();
+            var opened = streams.create(new StreamSession("tenant-cas", id, "owner", StreamKind.AUDIO,
+                    "provider", StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(60),
+                    now, now, null, Map.of(), 1), TOKEN_HASH);
+            var pending = streams.beginFrame(streams.connect(opened, TOKEN_HASH, now.plusSeconds(60)), 0, "attempt");
+            inject.setString(1, id);
+            inject.executeUpdate();
+            assertThatThrownBy(() -> streams.recordFrame(pending, 0, 32, false))
+                    .isInstanceOf(IllegalStateException.class).hasCauseInstanceOf(java.sql.SQLException.class);
+            assertThat(streams.find("tenant-cas", id)).contains(pending);
+            assertThat(streams.frameReceipt("tenant-cas", "owner", id, pending.version(), 0)).isEmpty();
         }
     }
 
@@ -410,11 +442,32 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
 
             StreamSession videoUnknownPending = streams.beginFrame(
                     audioAck, 2, "video-unknown-2", StreamFrameModality.VIDEO);
+            String principal = connected.principalId();
+            assertThat(streams.frameReceipt(tenantId, principal, sessionId, videoUnknownPending.version(), 2)).isEmpty();
             StreamSession unknown = streams.markFrameOutcomeUnknown(videoUnknownPending);
             assertThat(unknown.inFlightFrameModality()).isEqualTo(StreamFrameModality.VIDEO);
 
             try (PostgresqlMediaStreamSessionStore restarted = new PostgresqlMediaStreamSessionStore()) {
                 assertThat(restarted.find(tenantId, sessionId)).contains(unknown);
+                long version = unknown.version();
+                var video = restarted.frameReceipt(tenantId, principal, sessionId, version, 0).orElseThrow();
+                assertThat(video.attemptId()).isEqualTo("video-frame-0");
+                assertThat(video.outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.ACK);
+                assertThat(video.presentationTime()).isEqualTo(videoAck.sourcePresentationTime());
+                assertThat(video.sessionVersion()).isEqualTo(videoAck.version());
+                assertThat(video.acknowledgementRevision()).isEqualTo(videoAck.acknowledgementRevision());
+                assertThat(video.leaseExpiresAt()).isEqualTo(videoAck.leaseExpiresAt());
+                var audio = restarted.frameReceipt(tenantId, principal, sessionId, version, 1).orElseThrow();
+                assertThat(audio.modality()).isEqualTo(StreamFrameModality.AUDIO);
+                assertThat(audio.sourceCursor()).isEqualTo(1L);
+                assertThat(audio.presentationTime()).isNull();
+                var failed = restarted.frameReceipt(tenantId, principal, sessionId, version, 2).orElseThrow();
+                assertThat(failed.outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.UNKNOWN);
+                assertThat(failed.sourceCursor()).isNull();
+                assertThat(failed.sourceVersion()).isNull();
+                assertThat(restarted.frameReceipt(tenantId, "foreign", sessionId, version, 0)).isEmpty();
+                assertThat(restarted.frameReceipt("foreign", principal, sessionId, version, 0)).isEmpty();
+                assertThat(restarted.frameReceipt(tenantId, principal, sessionId, version - 1, 0)).isEmpty();
                 assertThat(restarted.find(tenantId, sessionId).orElseThrow().inFlightFrameModality())
                         .isEqualTo(StreamFrameModality.VIDEO);
                 assertThat(restarted.find(tenantId, sessionId).orElseThrow().lastFrameModality())

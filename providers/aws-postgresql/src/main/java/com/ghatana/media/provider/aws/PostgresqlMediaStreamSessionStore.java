@@ -994,6 +994,78 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 throw new IllegalStateException(noRowsMessage);
             }
         }
+        if (expected.inFlightSequence() != null && expected.finality() == StreamFinality.NONE) {
+            if (updated.lastSequence() == expected.inFlightSequence()) {
+                appendOutcome(connection, expected, updated,
+                        updated.state() == StreamState.DRAINING ? FrameOutcome.EOS : FrameOutcome.ACK);
+            } else if (updated.finality() == StreamFinality.UNKNOWN) {
+                appendOutcome(connection, expected, updated, FrameOutcome.UNKNOWN);
+            }
+        }
+    }
+
+    enum FrameOutcome { ACK, EOS, UNKNOWN }
+
+    record FrameReceipt(long sequence, String attemptId, FrameOutcome outcome, long sessionVersion,
+                        Instant leaseExpiresAt, long acknowledgementRevision, StreamFrameModality modality,
+                        String sourceVersion, Long sourceCursor, SourcePresentationTime presentationTime) { }
+
+    // The session is the durable reservation. Write its terminal receipt before committing the same CAS.
+    private static void appendOutcome(Connection connection, StreamSession reserved, StreamSession updated,
+                                      FrameOutcome outcome) throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO media_stream_frame_outcomes
+                    (tenant_id, session_id, frame_sequence, attempt_id, outcome, session_version,
+                     lease_expires_at, acknowledgement_revision, frame_modality, source_version,
+                     source_cursor, source_pts_status, source_pts_ticks, source_pts_timebase_numerator,
+                     source_pts_timebase_denominator, source_pts_clock_id, source_pts_unknown_reason)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """)) {
+            insert.setString(1, reserved.tenantId());
+            insert.setString(2, reserved.sessionId());
+            insert.setLong(3, reserved.inFlightSequence());
+            insert.setString(4, reserved.inFlightAttemptId());
+            insert.setString(5, outcome.name());
+            insert.setLong(6, updated.version());
+            insert.setLong(7, reserved.leaseExpiresAt().toEpochMilli());
+            insert.setLong(8, updated.acknowledgementRevision());
+            insert.setString(9, enumName(reserved.inFlightFrameModality()));
+            // EOS and UNKNOWN must never inherit the previous frame's checkpoint.
+            insert.setString(10, outcome == FrameOutcome.ACK ? updated.sourceVersion() : null);
+            nullableLongValue(insert, 11, outcome == FrameOutcome.ACK ? updated.sourceCursor() : null);
+            bindSourcePresentationTime(insert, 12, outcome == FrameOutcome.ACK ? updated.sourcePresentationTime() : null);
+            if (insert.executeUpdate() != 1) throw new SQLException("Missing stream frame receipt");
+        }
+    }
+
+    /** Internal readback only. A local receipt cannot establish exhaustive source coverage or allow replay. */
+    Optional<FrameReceipt> frameReceipt(String tenantId, String principalId, String sessionId,
+                                        long sessionVersion, long sequence) {
+        ensureOpen();
+        requireScopedIdentity(tenantId, principalId, sessionId);
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT f.* FROM media_stream_frame_outcomes f
+                     JOIN media_stream_sessions s USING (tenant_id, session_id)
+                     WHERE s.tenant_id=? AND s.principal_id=? AND s.session_id=? AND s.version=?
+                       AND f.frame_sequence=? AND f.session_version <= s.version
+                     """)) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, sessionId);
+            query.setLong(4, sessionVersion);
+            query.setLong(5, sequence);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                return Optional.of(new FrameReceipt(sequence, row.getString("attempt_id"),
+                        FrameOutcome.valueOf(row.getString("outcome")), row.getLong("session_version"),
+                        Instant.ofEpochMilli(row.getLong("lease_expires_at")), row.getLong("acknowledgement_revision"),
+                        enumValue(row.getString("frame_modality")), row.getString("source_version"),
+                        nullable(row, "source_cursor"), readSourcePresentationTime(row)));
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media stream frame receipt", failure);
+        }
     }
 
     private StreamRow read(Connection connection, String tenantId, String sessionId, boolean lock)
