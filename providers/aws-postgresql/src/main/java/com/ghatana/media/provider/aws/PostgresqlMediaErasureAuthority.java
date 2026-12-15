@@ -376,6 +376,15 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                     throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
                             "exact local speech copy inventory is unavailable", Map.of());
                 }
+                List<String> speechKeys = row.operation(true).localWork().speechSpoolRefs().stream()
+                        .map(ref -> sha256Hex(row.tenantId() + "\u0000" + ref.principalId() + "\u0000" + ref.requestId()))
+                        .toList();
+                if (!speechKeys.isEmpty() && localItems.stream().noneMatch(item ->
+                        item.kind().equals("SPEECH_SPOOL_ABSENCE") && item.count() == speechKeys.size()
+                                && item.digests().equals(speechKeys))) {
+                    throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
+                            "speech spool readback does not cover the exact requests", Map.of());
+                }
                 List<String> attempts = row.operation(true).localWork().transcodeOperationIds();
                 if (!attempts.isEmpty() && localItems.stream().noneMatch(item ->
                         item.kind().equals("TRANSCODE_SPOOL_ENTRY") && item.count() == attempts.size()

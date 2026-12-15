@@ -134,6 +134,14 @@ final class MediaDevErasureRuntime implements AutoCloseable {
             });
         }
         if (tenantCacheInvalidator != null) erasers.add(tenantCacheEraser(tenantCacheInvalidator));
+        // A resumed erasure may have removed every file before a crash. Confirm each exact key
+        // after the other local handlers, independently of the number removed in this invocation.
+        erasers.add(new LocalCopyEraser() {
+            @Override public String kind() { return "SPEECH_SPOOL_ABSENCE"; }
+            @Override public List<String> erase(String tenantId, LocalWork work) {
+                return work.speechSpoolRefs().stream().map(ref -> spool.verifyAbsent(tenantId, ref)).toList();
+            }
+        });
         MediaDevErasureRuntime runtime = new MediaDevErasureRuntime(authority, erasers,
                 environment.get(ENV_CRASH_AT));
         runtime.resumeIncomplete();

@@ -117,11 +117,44 @@ final class MediaDevSpeechSpool {
                 }
                 if (Files.deleteIfExists(wav)) removed = ref.sha256();
             }
+            // A killed writer can leave either createTempFile output behind. Only the
+            // exact owner/request key plus the JDK numeric suffix is in this inventory.
+            for (Path pending : pendingCopies(key)) {
+                if (!Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalStateException("unexpected pending speech spool entry");
+                }
+                if (pending.getFileName().toString().endsWith(".wav.tmp")
+                        && !ref.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(pending)))) {
+                    throw new IllegalStateException("pending speech spool copy does not match the erased output");
+                }
+                Files.deleteIfExists(pending);
+            }
             Files.deleteIfExists(lineage);
             return Optional.ofNullable(removed);
         } catch (IOException failure) {
             throw new IllegalStateException("speech spool copy could not be erased", failure);
         }
+    }
+
+    private List<Path> pendingCopies(String key) {
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        var name = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(key)
+                + "[0-9]{1,20}\\.(wav|json)\\.tmp");
+        try (Stream<Path> entries = Files.list(directory)) {
+            return entries.filter(path -> name.matcher(path.getFileName().toString()).matches()).toList();
+        } catch (IOException failure) {
+            throw new IllegalStateException("cannot inspect pending speech spool entries", failure);
+        }
+    }
+
+    String verifyAbsent(String tenantId, SpeechSpoolRef ref) {
+        String key = ownerRequestKey(tenantId, ref.principalId(), ref.requestId());
+        if (!pendingCopies(key).isEmpty()
+                || !Files.notExists(directory.resolve(key + ".wav"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.notExists(directory.resolve(key + ".json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("speech spool absence is unconfirmed");
+        }
+        return key;
     }
 
     private void evict() {

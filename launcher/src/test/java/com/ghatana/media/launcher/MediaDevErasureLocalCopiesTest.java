@@ -36,7 +36,13 @@ class MediaDevErasureLocalCopiesTest {
         Files.delete(directory.resolve(ownerKey + ".json"));
         var copy = new SpeechSpoolRef("principal", "synthesis", digest);
 
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> spool.verifyAbsent("tenant-a", copy))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(spool.eraseExact("tenant-a", copy)).contains(digest);
+        assertThat(spool.verifyAbsent("tenant-a", copy)).isEqualTo(ownerKey);
+        Files.writeString(directory.resolve(ownerKey + ".json"), "{}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> spool.verifyAbsent("tenant-a", copy))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(spool.eraseExact("tenant-a", copy)).isEmpty();
         assertThat(directory.resolve(ownerKey + ".wav")).doesNotExist();
         assertThat(spool.find(foreignKey)).isPresent();
@@ -45,6 +51,28 @@ class MediaDevErasureLocalCopiesTest {
                 new SpeechSpoolRef("principal", "synthesis", "f".repeat(64))))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not match");
         assertThat(spool.find(foreignKey)).isPresent();
+    }
+
+    @Test
+    void interruptedSpeechWritesAreScopedAndUncertainCopiesBlockReadback() throws Exception {
+        var spool = new MediaDevSpeechSpool(directory);
+        byte[] bytes = {1, 2, 3};
+        var ref = new SpeechSpoolRef("owner", "request", MediaDevProjectRenderRuntime.sha256Hex(bytes));
+        String key = MediaDevSpeechSpool.ownerRequestKey("tenant", "owner", "request");
+        Path audio = Files.write(Files.createTempFile(directory, key, ".wav.tmp"), bytes);
+        Path metadata = Files.createTempFile(directory, key, ".json.tmp");
+        Path other = Files.createTempFile(directory, key + "other", ".wav.tmp");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> spool.verifyAbsent("tenant", ref))
+                .isInstanceOf(IllegalStateException.class);
+        spool.eraseExact("tenant", ref);
+        assertThat(audio).doesNotExist();
+        assertThat(metadata).doesNotExist();
+        assertThat(other).exists();
+        assertThat(spool.verifyAbsent("tenant", ref)).isEqualTo(key);
+        Path unknown = Files.createTempFile(directory, key, ".wav.tmp");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> spool.eraseExact("tenant", ref))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(unknown).exists();
     }
 
     @Test

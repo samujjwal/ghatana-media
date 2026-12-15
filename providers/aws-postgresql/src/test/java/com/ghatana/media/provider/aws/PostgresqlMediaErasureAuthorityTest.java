@@ -353,8 +353,17 @@ class PostgresqlMediaErasureAuthorityTest {
             assertThat(mapped.localWork().speechSpoolRefs()).containsExactly(
                     new SpeechSpoolRef(OWNER, mappedKey.requestId(), mappedAudio.sha256()));
             ErasureOperation mappedObjectsErased = authority.eraseObjects(mapped);
+            for (String kind : List.of("LOCAL_SPOOL_ENTRY", "SPEECH_SPOOL_ABSENCE")) {
+                assertThatThrownBy(() -> authority.complete(mappedObjectsErased, List.of(
+                        new ReceiptItem(kind, 1, List.of(mappedAudio.sha256())))))
+                        .isInstanceOfSatisfying(ErasureRefusedException.class,
+                                e -> assertThat(e.code()).isEqualTo("LOCAL_COPY_INVENTORY_UNRESOLVED"));
+            }
+            String key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((tenant + "\u0000" + OWNER + "\u0000" + mappedKey.requestId())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             assertThat(authority.complete(mappedObjectsErased, List.of(
-                    new ReceiptItem("LOCAL_SPOOL_ENTRY", 1, List.of(mappedAudio.sha256())))).phase())
+                    new ReceiptItem("SPEECH_SPOOL_ABSENCE", 1, List.of(key)))).phase())
                     .isEqualTo(Phase.COMPLETED);
         } finally {
             deleteBucket(bucket);
