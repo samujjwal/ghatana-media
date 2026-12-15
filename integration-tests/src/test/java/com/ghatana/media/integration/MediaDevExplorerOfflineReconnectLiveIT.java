@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * real launcher process (PostgreSQL + S3). The user edits online, goes offline with Playwright, keeps editing (drafts are
  * AES-GCM ciphertext in IndexedDB under a non-extractable key), reloads the page while offline from the app-shell cache,
  * and a second session changes the same timeline on the host. On reconnect the script proves: an expired token, a token
- * without the project write right and another principal's token are refused typed with the draft kept; a lost request and a
+ * without the project write right are refused and another principal sees neither project nor draft. A lost request and a
  * lost response never duplicate an effect; a stale draft shows both versions and keep-mine / take-theirs; a real host 409
  * from a raced CAS; and a corrupted draft fails closed with no host call. This test then re-reads the host independently:
  * the final scene set, the exact revision chain (no duplicate revisions), and that the discarded and corrupt edits never
@@ -74,6 +74,7 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             // A 30 s token must really expire at the host within the test, not 30 s later.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Timeline-only disposable stores.
             environment.put("MEDIA_DEV_JWT_CLOCK_SKEW_SECONDS", "0");
             environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
             String classpath = services + java.io.File.pathSeparator + childClasspath;
@@ -148,7 +149,7 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             System.out.printf("J23_HOST scenes=%s revisionsAfterBase=%d%n", scenes, length);
             // Another principal still cannot read the project (no access was granted by any replay).
             assertThat(send(port, tenant, issueDevToken(tenant, other), "GET", "/dev/v1/projects/" + projectId, null).statusCode())
-                    .isEqualTo(403);
+                    .isEqualTo(404);
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);

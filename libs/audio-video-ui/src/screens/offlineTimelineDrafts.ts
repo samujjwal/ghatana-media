@@ -238,8 +238,11 @@ export class OfflineTimelineDrafts {
             reconciliation = "IDEMPOTENCY_CONFLICT";
           } else if (receipt.outcome === "APPLIED" && typeof receipt.revisionId === "string"
             && receipt.revisionId !== "" && receipt.revisionId !== draft.baseRevisionId) {
-            appliedRevisionId = receipt.revisionId;
-            reconciliation = "APPLIED_CONFIRMED";
+            const successor = await this.readRevision(receipt.revisionId);
+            if (successor?.parentRevisionId === draft.baseRevisionId) {
+              appliedRevisionId = receipt.revisionId;
+              reconciliation = "APPLIED_CONFIRMED";
+            }
           }
         }
       } catch { /* Receipt unavailability adds no evidence to the head readback. */ }
@@ -256,7 +259,7 @@ export class OfflineTimelineDrafts {
     if (!getRevision) return undefined;
     try {
       const read = await getRevision.call(this.options.port, this.editScope.projectId, revisionId);
-      return read.revision.tenantId === this.editScope.tenantId
+      return read.scope === "DEV_ONLY" && read.revision.tenantId === this.editScope.tenantId
         && read.revision.projectId === this.editScope.projectId
         && read.revision.revisionId === revisionId ? read.revision : undefined;
     } catch { return undefined; }
@@ -350,9 +353,14 @@ export class OfflineTimelineDrafts {
         try {
           const applied = await port.editTimeline(scope.projectId, edit.payload.timelineId,
             { expectedHeadRevisionId: edit.expectedVersion, edits: edit.payload.edits, requestId: edit.payload.requestId });
-          this.observedHead = applied.revision.revisionId;
+          if (applied.scope !== "DEV_ONLY" || applied.revision.tenantId !== scope.tenantId
+            || applied.revision.projectId !== scope.projectId || applied.revision.parentRevisionId !== edit.expectedVersion
+            || !applied.revision.revisionId?.trim() || applied.revision.revisionId === edit.expectedVersion) {
+            return { ...base, outcome: "OUTCOME_UNKNOWN" };
+          }
           const replayed: unknown = applied.replayed;
           if (replayed !== undefined && typeof replayed !== "boolean") return { ...base, outcome: "OUTCOME_UNKNOWN" };
+          this.observedHead = applied.revision.revisionId;
           return { ...base, outcome: "APPLIED", receipt: applied.revision.revisionId,
             ...(typeof replayed === "boolean" ? { replayed } : {}) };
         } catch (error) {
@@ -427,7 +435,11 @@ export class OfflineTimelineDrafts {
   }
 
   private assertScope(read: DevProjectRead): void {
-    if (read.project.projectId !== this.editScope.projectId || read.project.tenantId !== this.editScope.tenantId) {
+    if (read.scope !== "DEV_ONLY" || read.project.projectId !== this.editScope.projectId
+      || read.project.tenantId !== this.editScope.tenantId || !read.project.headRevisionId?.trim()
+      || read.currentRevision.tenantId !== this.editScope.tenantId
+      || read.currentRevision.projectId !== this.editScope.projectId
+      || read.currentRevision.revisionId !== read.project.headRevisionId) {
       throw new MediaDevProjectTimelineError("INVALID_RESPONSE", 0, "Project read did not match the draft scope.");
     }
   }

@@ -23,7 +23,7 @@ function fixture(overrides: Partial<{ head: string }> = {}) {
     getProject: vi.fn(async () => read(head)),
     editTimeline: vi.fn(async (_p: string, _t: string, request: { expectedHeadRevisionId: string }) => {
       calls.edit.push(request);
-      return revisionRead("rev-2", request.expectedHeadRevisionId);
+      return revisionRead(request.expectedHeadRevisionId === "rev-2" ? "rev-3" : "rev-2", request.expectedHeadRevisionId);
     }),
   };
   let n = 0;
@@ -336,6 +336,10 @@ describe("offline timeline drafts", () => {
       baseRevisionId: "rev-1", edits: EDITS, state: "OUTCOME_UNKNOWN",
     }]);
 
+    expect((await reopened.review(draft.editId)).reconciliation).toBe("OUTCOME_UNKNOWN");
+    Object.assign(f.port, { getRevision: async () => revisionRead("rev-2", "foreign-parent") });
+    expect((await reopened.review(draft.editId)).reconciliation).toBe("OUTCOME_UNKNOWN");
+    Object.assign(f.port, { getRevision: async () => revisionRead("rev-2", "rev-1") });
     const review = await reopened.review(draft.editId);
 
     expect(receiptLookup).toHaveBeenCalledWith("project-a", "timeline-main", {
@@ -346,6 +350,19 @@ describe("offline timeline drafts", () => {
     await reopened.acknowledgeApplied(review);
     expect(await reopened.list()).toEqual([]);
     await reopened.close();
+  });
+
+  it.each([{ tenantId: "other" }, { projectId: "other" }, { parentRevisionId: "other" },
+    { revisionId: "rev-1" }, { revisionId: " " }])("preserves the encrypted draft after a mismatched successor %o", async (patch) => {
+    const f = fixture();
+    const response = revisionRead("rev-2", "rev-1") as DevRevisionRead;
+    f.port.editTimeline.mockResolvedValueOnce({ ...response, revision: { ...response.revision, ...patch } } as never);
+    const drafts = await open(new IDBFactory(), f.port, f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+    expect(await drafts.replay(await drafts.review(draft.editId))).toMatchObject({ kind: "OUTCOME_UNKNOWN" });
+    expect(await drafts.list()).toEqual([{ ...draft, state: "OUTCOME_UNKNOWN" }]);
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+    await drafts.close();
   });
 
   it("labels REPLAYED only when the owner supplies replayed true", async () => {

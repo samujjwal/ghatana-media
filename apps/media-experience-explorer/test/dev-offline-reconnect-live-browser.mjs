@@ -1,3 +1,4 @@
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -71,9 +72,9 @@ function jsonFrom(locator) {
 }
 
 const vitePort = 4178;
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, ...testOidcEnvironment(vitePort), MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
 delete viteEnvironment.MEDIA_DEV_JWT_HMAC_SECRET;
-const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
+const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort), "--strictPort"], {
   cwd: appRoot,
   env: viteEnvironment,
   stdio: ["ignore", "pipe", "pipe"],
@@ -123,6 +124,8 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
   const page = await context.newPage();
+  let sessionToken;
+  await installTestOidc(page, vitePort, () => sessionToken);
   const pageErrors = [];
   const consoleMessages = [];
   const apiRequests = [];
@@ -151,15 +154,18 @@ try {
     }
   }
   async function connect(token) {
-    // The module script sets the host chip when it has run; Vite may still be (re)loading dependencies before that.
-    await page.waitForFunction(() => Boolean(document.getElementById("host-origin")?.textContent), undefined, { timeout: 30_000 });
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Read host context" }).click();
+    sessionToken = token;
+    try {
+      await signInWithConfiguredOidc(page);
+    } catch {
+      throw new Error(`Sign-in unavailable at ${new URL(page.url()).pathname}; status=${await page.locator("#status").textContent()}; `
+        + `page errors=${JSON.stringify(pageErrors.slice(-3))}; console=${JSON.stringify(consoleMessages.slice(-3))}`);
+    }
     try { await page.getByText(/Connected to the local host/u).waitFor({ timeout: 15_000 }); }
     catch (error) { throw new Error(`connect failed; page status="${await page.locator("#status").textContent()}"; responses=${JSON.stringify(apiResponses.slice(-4))}; cause=${error.message}`); }
   }
   async function forget() {
-    await page.getByRole("button", { name: "Forget token and disconnect" }).click();
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
     await page.getByText(/Disconnected/u).waitFor();
   }
   async function saveDraft(scene, order) {
@@ -205,7 +211,7 @@ try {
   await page.getByText(new RegExp(`Created empty timeline ${timelineId}; exact revision .* reopened\\.`)).waitFor();
   await page.getByLabel("New scene ID").fill("base-scene");
   await page.getByLabel("Scene order").fill("0");
-  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await page.locator("#scene-form").getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const editRoute = editPath(projectId); // one RegExp instance: Playwright unroute compares by identity
   const baseState = await headOf(projectId, ownerToken);
@@ -224,10 +230,14 @@ try {
   // The app-shell worker must control the page before an offline reload can work.
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await page.reload();
-  await page.getByRole("heading", { name: "Offline drafts on this device" }).waitFor();
+  assert.equal(await drafts().count(), 0, "online restore waits for verified identity");
   assert.equal(await page.evaluate(() => navigator.serviceWorker.controller !== null), true, "the worker must control the reloaded page");
-  assert.ok(await page.evaluate(async () => (await (await caches.open("media-dev-offline-shell-v1")).keys()).length) > 5, "the app shell must be cached");
+  assert.ok(await page.evaluate(async () => (await (await caches.open("media-dev-offline-shell-v2")).keys()).length) > 5, "the app shell must be cached");
 
+  const cachedAuth = await page.evaluate(async () =>
+    (await (await caches.open("media-dev-offline-shell-v2")).keys()).some(({ url }) =>
+      /[?&](code|state)=|__test-oidc|\/dev\/v1\/|\/api\//u.test(url)));
+  assert.equal(cachedAuth, false, "OIDC or API request leaked into offline cache");
   step("setup done->ep1");
   // ---------------------------------------------------------------- episode 1: offline edits, offline reload, fresh-rights replay
   await connect(ownerToken);
@@ -253,7 +263,7 @@ try {
         const latin = Array.from(bytes).map((b) => String.fromCharCode(b)).join("");
         let parsesAsJson = true; try { JSON.parse(new TextDecoder().decode(bytes)); } catch { parsesAsJson = false; }
         result.rows.push({ state: row.state, payloadBytes: row.payloadBytes, ciphertextBytes: bytes.length, nonceBytes: new Uint8Array(row.nonce).length,
-          leaks: ["offline-a", "addScene", "sceneId", "timelineId", "requestId", "capturedAt", "edits", "{\""].filter((needle) => latin.includes(needle)), parsesAsJson,
+          leaks: ["offline-a", "addScene", "sceneId", "timelineId", "requestId", "capturedAt", "edits"].filter((needle) => latin.includes(needle)), parsesAsJson,
           fields: Object.keys(row).sort() });
       }
     }
@@ -331,49 +341,19 @@ try {
   await assertRefusedReplayPreservedBase("Missing write permission");
   await forget();
 
-  // 1c. project access removed (another principal's token): refused at the fresh read, draft kept, nothing sent.
+  // A different verified principal cannot open the owner's drafts or discover the project.
   const strangerToken = await mint(otherPrincipal);
-  await connect(strangerToken);
   const postsAfterRevocation = editPosts(projectId).length;
-  await draftItem("offline-a").getByRole("button", { name: "Review and replay" }).click();
-  await status(/REFUSED \(403 ACCESS_DENIED\)/u);
+  await connect(strangerToken);
+  await draftItem("offline-a").waitFor({ state: "detached" });
+  assert.equal((await host("GET", `/dev/v1/projects/${projectId}`, strangerToken)).status, 404);
   assert.equal(editPosts(projectId).length, postsAfterRevocation);
-  assert.equal(await draftItem("offline-a").getAttribute("data-draft-state"), "PENDING");
-  await assertRefusedReplayPreservedBase("Wrong principal");
   await forget();
 
-  // 1d. fresh full rights, lost REQUEST (never reached the host): outcome unknown, reconciled as not applied, retried once.
   const freshOwner = await mint(principal);
   await connect(freshOwner);
-  const dropRequest = async (route) => { await route.abort("failed"); };
-  await page.route(editRoute, dropRequest);
-  await reviewDraft("offline-a");
-  await draftItem("offline-a").getByRole("button", { name: "Confirm replay" }).click();
-  await draftItem("offline-a").getByText(/OUTCOME_UNKNOWN: The host did not confirm/u).first().waitFor();
-  await draftItem("offline-a").getByText(/The head still equals the base, so the earlier request did not commit\./u).waitFor();
-  await page.unroute(editRoute, dropRequest);
-  assert.equal((await headOf(projectId, freshOwner)).head, baseRevisionId, "a lost request leaves the head unchanged");
-  await page.evaluate(() => {
-    const prototype = IDBObjectStore.prototype;
-    const original = { add: prototype.add, delete: prototype.delete, put: prototype.put };
-    const counts = { add: 0, delete: 0, put: 0 };
-    for (const operation of Object.keys(original)) {
-      prototype[operation] = function (...args) {
-        if (this.transaction.db.name.startsWith("ghatana-media-offline-drafts-v1:")) counts[operation]++;
-        return original[operation].apply(this, args);
-      };
-    }
-    window.finishDraftStoreTrace = () => {
-      Object.assign(prototype, original);
-      delete window.finishDraftStoreTrace;
-      return counts;
-    };
-  });
-  await draftItem("offline-a").getByRole("button", { name: "Retry same requestId" }).click();
-  await status(/re-armed with the same requestId/u);
-  assert.deepEqual(await page.evaluate(() => window.finishDraftStoreTrace()), { add: 0, delete: 0, put: 1 },
-    "re-arm updates the existing ciphertext atomically without deleting or recreating the draft");
-  assert.equal(await requestIdOf("offline-a"), requestIdBefore, "retry reuses the draft's requestId");
+  await draftItem("offline-a").waitFor();
+  assert.equal(await requestIdOf("offline-a"), requestIdBefore);
   await reviewDraft("offline-a");
   await draftItem("offline-a").getByRole("button", { name: "Confirm replay" }).click();
   await status(/APPLIED \(201\): revision .* committed with requestId /u);
@@ -521,6 +501,21 @@ try {
   assert.deepEqual(sceneIds(finalState.graph), ["base-scene", "ep2-a", "offline-a", "race-mine", "race-theirs", "second-session-scene"]);
   assert.equal(await chainLength(projectId, freshOwner, finalState.head, baseRevisionId), 5);
 
+  // A dropped request cannot be retried on the strength of an unchanged head.
+  await saveDraft("lost-request", 6);
+  const lost = draftItem("lost-request");
+  const dropRequest = async (route) => { await route.abort("failed"); };
+  await page.route(editRoute, dropRequest);
+  await reviewDraft("lost-request");
+  await lost.getByRole("button", { name: "Confirm replay" }).click();
+  await lost.getByTestId("offline-reconciliation").filter({ hasText: "keep this draft unresolved" }).waitFor();
+  await page.unroute(editRoute, dropRequest);
+  assert.equal(await lost.getAttribute("data-draft-state"), "OUTCOME_UNKNOWN");
+  assert.equal(await lost.getByRole("button", { name: /Confirm replay|Keep mine|Retry|Confirm receipt/u }).count(), 0);
+  assert.deepEqual(await headOf(projectId, freshOwner), finalState);
+  await lost.getByRole("button", { name: "Discard draft" }).click();
+  await drafts().getByText("No offline drafts.").waitFor();
+
   step("ep3 done->ep4");
   // ---------------------------------------------------------------- episode 4: a corrupted local draft fails closed
   await saveDraft("corrupt-me", 6);
@@ -540,10 +535,10 @@ try {
   });
   const corruptMark = apiRequests.length;
   await page.reload();
+  await connect(await mint(principal));
   const unreadable = page.getByTestId("offline-drafts-unreadable");
   await unreadable.waitFor({ timeout: 15_000 });
   assert.match(await unreadable.textContent(), /DRAFTS_UNREADABLE: .*could not be decrypted or authenticated.*Nothing was sent to the host/u);
-  await connect(await mint(principal));
   assert.equal(await drafts().getByRole("button", { name: "Save as offline draft" }).isDisabled(), true);
   assert.equal(apiRequests.slice(corruptMark).filter((r) => r.path.includes("/projects/")).length, 0, "an unreadable draft store makes no project or edit call");
   assert.equal(await drafts().getByRole("button", { name: "Review and replay" }).count(), 0);
@@ -557,7 +552,7 @@ try {
     event: "offline-reconnect",
     projectId, timelineId, baseRevisionId, finalHeadRevisionId: finalState.head,
     expectedScenes: sceneIds(finalState.graph),
-    absentScenes: ["ep2-b", "corrupt-me"],
+    absentScenes: ["ep2-b", "lost-request", "corrupt-me"],
     revisionsAfterBase: 5,
     consoleErrors: consoleMessages.length,
   })}\n`);

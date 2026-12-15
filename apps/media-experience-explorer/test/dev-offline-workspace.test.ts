@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { OFFLINE_WORKSPACE_KEY, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
@@ -57,6 +58,38 @@ describe("offline workspace pointer", () => {
 
 describe("offline app-shell worker", () => {
   const worker = readFileSync(new URL("../public/dev-offline-sw.js", import.meta.url), "utf8");
+  it("bypasses PKCE and sensitive reads and caches only public shell responses", async () => {
+    const origin = "http://127.0.0.1:4178";
+    const stored: string[] = [];
+    let listener!: (event: unknown) => void;
+    let cacheControl = "public";
+    runInNewContext(worker, {
+      URL,
+      self: { location: { origin }, addEventListener(name: string, handler: typeof listener) {
+        if (name === "fetch") listener = handler;
+      } },
+      fetch: async () => new Response("shell", { headers: { "Cache-Control": cacheControl } }),
+      caches: { open: async () => ({ put: async (request: Request) => { stored.push(request.url); } }) },
+    });
+    const request = (path: string, destination: string, headers = new Headers()) => {
+      let response: Promise<Response> | undefined;
+      listener({ request: { method: "GET", url: origin + path, destination, headers,
+        mode: destination === "document" ? "navigate" : "same-origin" },
+        respondWith(value: Promise<Response>) { response = value; } });
+      return response;
+    };
+    expect(request("/dev-project-timeline.html?code=one&state=two", "document")).toBeUndefined();
+    expect(request("/issuer/.well-known/openid-configuration", "")).toBeUndefined();
+    expect(request("/issuer/authorize", "document")).toBeUndefined();
+    expect(request("/api/v1/sensitive", "script")).toBeUndefined();
+    expect(request("/module.js", "script", new Headers({ Authorization: "Bearer test" }))).toBeUndefined();
+    await request("/dev-project-timeline.html", "document");
+    await request("/module.js?v=abc", "script");
+    cacheControl = "private, no-store";
+    await request("/private.js", "script");
+    expect(stored).toEqual([origin + "/dev-project-timeline.html", origin + "/module.js?v=abc"]);
+  });
+
   it("never caches host routes and only serves cached copies when the network fails", () => {
     expect(worker).toMatch(/startsWith\("\/dev\/v1"\)/u);
     expect(worker).toMatch(/startsWith\("\/api\/"\)/u);

@@ -1,4 +1,6 @@
 import type {
+  DevProject,
+  DevProjectRevision,
   DevProjectListRecord,
   DevProjectRead,
   DevRevisionRead,
@@ -12,16 +14,30 @@ export function isCurrentHostContextClient(currentClient: object | null, context
   return currentClient !== null && currentClient === contextClient;
 }
 
+export function matchesProjectHead(project: DevProject, revision: DevProjectRevision): boolean {
+  return project.projectId === revision.projectId && project.tenantId === revision.tenantId
+    && Boolean(project.headRevisionId.trim()) && project.headRevisionId === revision.revisionId;
+}
+
 /** Stops an old caller's project read before a later request or UI update can use it. */
 export async function readProjectForCurrentClient(
   client: CurrentProjectReadbackClient,
   getCurrentClient: () => CurrentProjectReadbackClient | null,
   projectId: string,
+  expected?: Pick<DevProject, "tenantId" | "workspaceId">,
 ): Promise<{ readonly read: DevProjectRead; readonly exact: DevRevisionRead } | null> {
   const read = await client.getProject(projectId);
   if (!isCurrentHostContextClient(getCurrentClient(), client)) return null;
+  if (read.scope !== "DEV_ONLY" || read.project.projectId !== projectId
+    || (expected && (read.project.tenantId !== expected.tenantId || read.project.workspaceId !== expected.workspaceId))
+    || !matchesProjectHead(read.project, read.currentRevision)) {
+    throw new Error("Project head does not match the requested workspace and revision.");
+  }
   const exact = await client.getRevision(projectId, read.currentRevision.revisionId);
   if (!isCurrentHostContextClient(getCurrentClient(), client)) return null;
+  if (exact.scope !== "DEV_ONLY" || !matchesProjectHead(read.project, exact.revision)) {
+    throw new Error("Exact project revision does not match the observed head.");
+  }
   return { read, exact };
 }
 

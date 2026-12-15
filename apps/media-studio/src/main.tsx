@@ -7,7 +7,7 @@ import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevPr
 import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
-import { canInspectDevProjectById, canOpenObservedDevProject, isCurrentHostContextClient, readProjectForCurrentClient } from "./project-readback";
+import { canInspectDevProjectById, canOpenObservedDevProject, isCurrentHostContextClient, matchesProjectHead, readProjectForCurrentClient } from "./project-readback";
 import { CurrentHostContextGate } from "./current-host-context-gate";
 import { OidcLoginError, OidcSessionRenewal, beginLogin, browserDeps, completeLogin, discardOidcSession, isCallback, isOidcSessionExpired, readOidcConfig, type OidcSession } from "@audio-video/client/oidc-login";
 import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
@@ -309,7 +309,9 @@ function App(): React.ReactElement {
     setProjectMessage(requireObservedListRow ? "Loading the current project head…" : "Checking this exact project in the confirmed workspace…");
     try {
       const currentReadback = await readProjectForCurrentClient(
-        readbackClient, () => currentClientRef.current, projectId,
+        readbackClient, () => projectReadEpoch.current === requestEpoch && workspaceRequestEpoch.current === requestWorkspaceEpoch
+          ? currentClientRef.current : null, projectId,
+        { tenantId: readbackTenantId, workspaceId: context.selectedAuthorizedWorkspaceId },
       );
       if (!currentReadback || projectReadEpoch.current !== requestEpoch || workspaceRequestEpoch.current !== requestWorkspaceEpoch) return;
       const { read, exact } = currentReadback;
@@ -342,7 +344,8 @@ function App(): React.ReactElement {
   const onRevisionObserved = React.useCallback((project: DevProject, observed: DevProjectRevision) => {
     if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch || projectReadEpoch.current !== callbackProjectReadEpoch) return;
     if (project.tenantId !== context?.tenantId || project.workspaceId !== selectedWorkspaceId
-      || project.projectId !== selected?.project.projectId || project.headRevisionId !== observed.revisionId) return;
+      || project.projectId !== selected?.project.projectId || project.ownerPrincipalId !== selected.project.ownerPrincipalId
+      || !matchesProjectHead(project, observed)) return;
     setSelected((current) => current?.project.projectId === project.projectId
       ? { ...current, project, currentRevision: observed }
       : current);
@@ -350,7 +353,7 @@ function App(): React.ReactElement {
     setProjects((current) => current?.map((row) => row.projectId === project.projectId
       ? { ...row, headRevisionId: observed.revisionId }
       : row));
-  }, [callbackProjectReadEpoch, callbackWorkspaceEpoch, context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
+  }, [callbackProjectReadEpoch, callbackWorkspaceEpoch, context?.tenantId, selectedWorkspaceId, selected?.project.projectId, selected?.project.ownerPrincipalId]);
 
   const onProjectAccessDenied = React.useCallback((deniedProject: DevProject) => {
     if (workspaceRequestEpoch.current !== callbackWorkspaceEpoch || projectReadEpoch.current !== callbackProjectReadEpoch) return;

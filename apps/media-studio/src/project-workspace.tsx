@@ -7,6 +7,7 @@ import type {
 } from "@audio-video/client/dev-project-timeline";
 import type { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-client";
+import { matchesProjectHead } from "./project-readback";
 import { J18PreparationInspector } from "./j18-preparation-inspector";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
@@ -68,6 +69,7 @@ function sameRefreshAnnouncementBinding(left: RefreshAnnouncementBinding, right:
 export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToken, canonicalClient, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
+  const [unknownHead, setUnknownHead] = React.useState(false);
   const [accessDenied, setAccessDenied] = React.useState(false);
   // A parent refresh that advances the exact head must reset the timeline's revision-local view/history.
   const [timelineHeadRefreshVersion, setTimelineHeadRefreshVersion] = React.useState(0);
@@ -93,6 +95,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
     refreshGeneration.current += 1;
     setRefreshing(false);
     setAccessDenied(false);
+    setUnknownHead(false);
     const previousRefreshAnnouncement = preservedRefreshAnnouncement.current;
     if (previousRefreshAnnouncement && sameRefreshAnnouncementBinding(previousRefreshAnnouncement, currentRefreshAnnouncementBinding)) {
       preservedRefreshAnnouncement.current = null;
@@ -114,7 +117,9 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
     && projectReadbackBinding.principalId === principalId
     && projectReadbackBinding.projectId === project.projectId
     && projectReadbackBinding.workspaceId === project.workspaceId
-    && projectReadbackBinding.ownerPrincipalId === project.ownerPrincipalId;
+    && projectReadbackBinding.ownerPrincipalId === project.ownerPrincipalId
+    && (tenantId === null || project.tenantId === tenantId)
+    && matchesProjectHead(project, revision);
 
   const refreshProjectHead = async (): Promise<void> => {
     if (refreshing) return;
@@ -134,7 +139,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         || observed.project.tenantId !== project.tenantId
         || observed.project.workspaceId !== project.workspaceId
         || observed.project.ownerPrincipalId !== project.ownerPrincipalId
-        || observed.project.headRevisionId !== observed.currentRevision.revisionId) {
+        || !matchesProjectHead(observed.project, observed.currentRevision)) {
         throw new Error("The current project head did not match this workspace.");
       }
       const exact = await client.getRevision(project.projectId, observed.currentRevision.revisionId);
@@ -155,6 +160,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         workspaceId: observed.project.workspaceId, ownerPrincipalId: observed.project.ownerPrincipalId,
         headRevisionId: observed.project.headRevisionId, revisionId: exact.revision.revisionId,
       };
+      setUnknownHead(false);
       onRevisionObserved(observed.project, exact.revision);
       setRefreshMessage(`Current project head refreshed at revision ${exact.revision.revisionId}.`);
     } catch (error) {
@@ -164,6 +170,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         onAccessDenied(project);
         return;
       }
+      setUnknownHead(true);
       setRefreshMessage("The current project head is unknown. Refresh before making further changes.");
     } finally {
       if (isCurrent()) setRefreshing(false);
@@ -183,14 +190,16 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
             {refreshing ? "Refreshing project head…" : "Refresh project head"}
           </button>
         </header>
+        {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
+        {!unknownHead && <>
         <p>Current head: {project.headRevisionId}</p>
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
-        {refreshMessage && <p role="status" aria-live="polite">{refreshMessage}</p>}
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
+        </>}
       </>}
   </section>;
 }

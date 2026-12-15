@@ -218,7 +218,8 @@ async function accessTokenFor(session: OidcSession, generation: number): Promise
 // ---- offline drafts: last-opened-project pointer, head observation, offline reload restore ----
 let openProject: DevProject | null = null;
 let openTimelineIds: readonly string[] = [];
-const restoreClient = new ObservingClient({ baseUrl: origin, bearerToken: activeAccessToken }, observeHead);
+// An offline view must never borrow a later session's bearer or observe its head.
+const offlineClient = new ObservingClient({ baseUrl: origin, bearerToken: () => "" }, () => undefined);
 
 function createRecentJobsClient(activeClient: MediaDevProjectTimelineClient, activeContext: DevProjectContext): CanonicalJobListReadClient {
   return new MediaCanonicalClient({
@@ -229,8 +230,17 @@ function createRecentJobsClient(activeClient: MediaDevProjectTimelineClient, act
   });
 }
 
-function observeHead(revision: DevProjectRevision, currentRead: boolean): void {
+function scopedPointer(): OfflineWorkspacePointer | null {
+  if (!context && (navigator.onLine || isCallback(window.location.search))) return null;
   const pointer = readOfflineWorkspacePointer();
+  if (context && pointer && (context.principalId !== pointer.principalId
+    || context.tenantId !== pointer.project.tenantId
+    || context.selectedAuthorizedWorkspaceId !== pointer.project.workspaceId)) return null;
+  return pointer;
+}
+
+function observeHead(revision: DevProjectRevision, currentRead: boolean): void {
+  const pointer = scopedPointer();
   const project = openProject ?? pointer?.project ?? null;
   if (!project || !observesOfflineHead(project, revision, currentRead)) return;
   openProject = openProject ? { ...openProject, headRevisionId: revision.revisionId } : null;
@@ -246,10 +256,10 @@ function observeHead(revision: DevProjectRevision, currentRead: boolean): void {
 }
 
 function showRestorePanel(): void {
-  const pointer: OfflineWorkspacePointer | null = openProject ? null : readOfflineWorkspacePointer();
+  const pointer: OfflineWorkspacePointer | null = openProject ? null : scopedPointer();
   restorePanel.hidden = pointer === null;
   restoreRoot.dispatchEvent(new CustomEvent<WorkspaceDetail | null>("media-dev-offline-restore", {
-    detail: pointer ? { client: restoreClient, project: pointer.project, revision: restoredRevision(pointer),
+    detail: pointer ? { client: context && client ? client : offlineClient, project: pointer.project, revision: restoredRevision(pointer),
       outputs: null as unknown as DevProjectOutputsPort, principalId: pointer.principalId, jobsClient: null } : null,
   }));
 }
@@ -301,6 +311,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
       clearObservedProjectList("Verified identity or workspace changed. Starting a new project snapshot.");
     }
     context = verifiedContext;
+    showRestorePanel();
     renderContext(context);
     const hasPendingCreateRecovery = restoreProjectCreateRecovery(verifiedContext);
     setConnected(true);

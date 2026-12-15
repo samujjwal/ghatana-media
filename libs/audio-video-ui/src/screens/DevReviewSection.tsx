@@ -102,7 +102,22 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     if (response.status !== 200) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
     const view = parseReviewView(response.body);
     if (view.reviewCaseId !== caseId) throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review case identity mismatch.");
+    if (review?.reviewCaseId === caseId && (view.subjectKind !== review.subjectKind
+      || view.subjectReference !== review.subjectReference || view.caseRevision < review.caseRevision)) {
+      throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review subject changed or case revision regressed.");
+    }
+    if (view.currentness === "CURRENT" && view.subjectKind === "PROJECT_REVISION"
+      && projectId !== null && headKey !== null && view.subjectReference !== `project_revision:${projectId}@${headKey}`) {
+      throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review currentness conflicts with the observed project head.");
+    }
+    if (targetBindingKeyRef.current !== targetBindingKey) {
+      throw new DevOutputsHostError("OUTCOME_UNKNOWN", 200, "The exact review target changed during readback.");
+    }
     return view;
+  };
+  const markCurrentnessUnknown = (): void => {
+    setConfirmed(false);
+    setReview((current) => current && { ...current, currentness: "UNKNOWN", status: "UNKNOWN" });
   };
   const resetAttempts = (): void => {
     commentAttempt.current = null; decisionAttempt.current = null; assignAttempt.current = null; revokeAttempt.current = null;
@@ -183,6 +198,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     if (!review || busy) return;
     const requestedTargetBindingKey = targetBindingKey;
     setPending("refresh-review");
+    markCurrentnessUnknown();
     try {
       const view = await readCase(review.reviewCaseId);
       if (ignoreStaleTargetResult(requestedTargetBindingKey, "refreshing")) return;
@@ -202,6 +218,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     // The open/reopen action just read this case; only a later head change needs a re-read.
     if (watchedCase.current !== reviewCaseId) { watchedCase.current = reviewCaseId; return; }
     let cancelled = false;
+    markCurrentnessUnknown();
     readCase(reviewCaseId).then((view) => {
       if (cancelled) return;
       setReview(view);
@@ -257,7 +274,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     && projectId !== null
     && headKey !== null
     && review.subjectReference !== `project_revision:${projectId}@${headKey}`;
-  const decisionsOff = !gate?.allowed || stale || subjectIsNotCurrentHead;
+  const decisionsOff = !gate?.allowed || review?.currentness !== "CURRENT" || subjectIsNotCurrentHead;
 
   const submitDecision = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();

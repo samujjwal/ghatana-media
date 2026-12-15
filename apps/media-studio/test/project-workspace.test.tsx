@@ -323,6 +323,9 @@ describe("Media Studio selected project workspace", () => {
       .closest('[role="status"]')).not.toBeNull());
     expect(onRevisionObserved).not.toHaveBeenCalled();
     expect(client.getRevision).not.toHaveBeenCalled();
+    expect(within(workspace).queryByTestId("readback-revision-id")).toBeNull();
+    expect(within(workspace).queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
+    expect(within(workspace).getByRole("button", { name: "Refresh project head for First cut" })).toBeTruthy();
   });
 
   it.each([401, 403])("hides cached project data after HTTP %i during head refresh", async (status) => {

@@ -64,6 +64,22 @@ describe("Media Studio access projection", () => {
     }));
     expect(currentMarkup).toContain("Open Private Project");
   });
+  it.each([{ projectId: "other" }, { tenantId: "other" }, { revisionId: "older" }])(
+    "rejects a conflicting current revision before requesting exact bytes %o", async (conflict) => {
+      const client = {
+        getProject: vi.fn(async () => ({ ...projectRead, currentRevision: { ...projectRead.currentRevision, ...conflict } })),
+        getRevision: vi.fn(async () => exactRevision),
+      };
+      await expect(readProjectForCurrentClient(client, () => client, "project-a")).rejects.toThrow(/Project head/);
+      expect(client.getRevision).not.toHaveBeenCalled();
+    });
+  it("refuses an exact revision from a different tenant even with the same revision ID", async () => {
+    const client = {
+      getProject: vi.fn(async () => projectRead),
+      getRevision: vi.fn(async () => ({ ...exactRevision, revision: { ...exactRevision.revision, tenantId: "other" } })),
+    };
+    await expect(readProjectForCurrentClient(client, () => client, "project-a")).rejects.toThrow(/Exact project revision/);
+  });
   it("discards a deferred exact revision read after the host client changes", async () => {
     const revisionRequest = deferred<DevRevisionRead>();
     const revisionStarted = deferred<void>();

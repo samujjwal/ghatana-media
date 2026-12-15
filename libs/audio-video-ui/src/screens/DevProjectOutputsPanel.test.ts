@@ -584,6 +584,23 @@ describe("DevProjectOutputsPanel review", () => {
     expect(screen.getByRole("note", { name: "Review approval disclaimer" })).toBeTruthy();
   });
 
+  it.each([
+    exactReviewBody({ kind: "PROJECT_REVISION", projectId: "project-1", revisionId: "rev-6" }),
+    reviewBody({ caseRevision: 1 }),
+  ])("withdraws currentness if the same case changes subject or rolls back its revision", async (response) => {
+    const port = fakePort();
+    port.openReview.mockImplementation(() => ok(201, reviewBody({ caseRevision: 2 })));
+    mount(port);
+    click("Open review case");
+    await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u })).toBeTruthy());
+    port.getReview.mockImplementation(() => ok(200, response));
+    click("Re-read review case");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("INVALID_RESPONSE"));
+    expect(screen.getByText(/UNKNOWN · currentness could not be established/u)).toBeTruthy();
+    expect((screen.getByLabelText("Decision") as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.queryByText("project_revision:project-1@rev-6")).toBeNull();
+  });
+
   it("re-reads the case when the project head moves so STALE becomes visible", async () => {
     const port = fakePort();
     const view = render(React.createElement(DevProjectOutputsPanel, { outputs: port as unknown as DevProjectOutputsPort, project, revision, timelineId: "main", clipCount: 1, locked: false, newRequestId: nextId }));
@@ -594,6 +611,21 @@ describe("DevProjectOutputsPanel review", () => {
     const next = { ...revision, revisionId: "rev-6", parentRevisionId: "rev-5" };
     view.rerender(React.createElement(DevProjectOutputsPanel, { outputs: port as unknown as DevProjectOutputsPort, project: { ...project, headRevisionId: "rev-6" }, revision: next, timelineId: "main", clipCount: 1, locked: false, newRequestId: nextId }));
     await waitFor(() => expect(screen.getByText(/STALE · the reviewed version has changed/u)).toBeTruthy());
+  });
+
+  it("does not report CURRENT for an earlier subject after a project head advance", async () => {
+    const port = fakePort();
+    const props = { outputs: port as unknown as DevProjectOutputsPort, project, revision, timelineId: "main",
+      clipCount: 1, locked: false, newRequestId: nextId };
+    const view = render(React.createElement(DevProjectOutputsPanel, props));
+    click("Open review case");
+    await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u })).toBeTruthy());
+    port.getReview.mockImplementation(() => ok(200, reviewBody()));
+    view.rerender(React.createElement(DevProjectOutputsPanel, { ...props,
+      project: { ...project, headRevisionId: "rev-6" }, revision: { ...revision, revisionId: "rev-6" } }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("INVALID_RESPONSE"));
+    expect(screen.getByText(/UNKNOWN · currentness could not be established/u)).toBeTruthy();
+    expect((screen.getByLabelText("Decision") as HTMLSelectElement).disabled).toBe(true);
   });
 
   it("disables a project-revision decision immediately while currentness is being re-read after a head change", async () => {
