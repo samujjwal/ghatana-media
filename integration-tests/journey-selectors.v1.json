@@ -266,6 +266,16 @@
       "needsNode": true,
       "needsFfmpeg": true
     },
+    "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevInstalledGroundedAnswerIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": true
+    },
     "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevGroundedAnswerRestartIT.java",
       "tagIntegration": true,
@@ -677,9 +687,10 @@
       "taskId": "media.dev.outcome-grounded-cross-modal-result",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
-        "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT"
+        "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT",
+        "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT"
       ],
       "testMethods": [
         {
@@ -693,6 +704,10 @@
           "needsChromium": false,
           "needsNode": false,
           "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
+          "method": "licensedGroundedAnswerSurvivesInstalledLauncherRestart"
         }
       ],
       "cpuOnly": false,
@@ -835,13 +850,23 @@
       "taskId": "media.dev.outcome-reversible-tracked-edit",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 2,
       "classes": [
         "com.ghatana.media.integration.MediaDevAnimationIT",
         "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
         "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
         "com.ghatana.media.integration.MediaDevRegionEditIT",
         "com.ghatana.media.integration.MediaDevSimulationIT"
+      ],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
+          "method": "explorerEditsATrackedRegionUndoesItAndShowsStaleRestartAndRevocationInRealChromium"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevRegionEditIT",
+          "method": "realLauncherEditsATrackedRegionAsNewVersionsWithMeasuredPixelsCasUndoAndFaults"
+        }
       ],
       "cpuOnly": false,
       "needsLocalModel": true,

@@ -59,6 +59,10 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevAnimationIT {
+    // Generated assets in disposable stores only. This exercises the explorer client
+    // boundary without asserting real owner consent or provider qualification.
+    private static final List<String> EXPLORER = List.of("media:project:dev:create", "media:project:dev:read",
+            "media:project:dev:write", "media:artifact:create", "media:artifact:write", "media:artifact:read");
     private static final String RENDERS = "/dev/v1/animations/renders";
     private static final int W = 320;
     private static final int H = 180;
@@ -78,7 +82,7 @@ class MediaDevAnimationIT {
         assertThat(ffprobe()).as("MEDIA_DEV_RENDER_FFPROBE").isNotBlank();
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-anim-job-" + run;
-        String principal = "media-dev-anim-job-" + run;
+        String subject = "media-dev-anim-job-" + run;
         String bucket = "media-dev-anim-job-" + run.substring(0, 16);
         String schema = "media_dev_anim_job_" + run.substring(0, 28);
         int port;
@@ -87,13 +91,18 @@ class MediaDevAnimationIT {
         Path log = Files.createTempFile("media-dev-anim-job-process-", ".log");
         Process launcher = null;
         boolean passed = false;
-        try {
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services, run, tenant, subject,
+                java.util.Set.of("media.operation-slice.create-project.v1", "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1", "media.operation.job.submit.v1",
+                        "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"))) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            auth.configure(environment);
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
@@ -102,7 +111,8 @@ class MediaDevAnimationIT {
             environment.put("MEDIA_ANIMATION_OUTPUT_PROFILE_VERSION", "1");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            String token = issueDevToken(tenant, principal);
+            String token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
 
             Map<String, Object> scene = new LinkedHashMap<>();
             scene.put("width", W);
@@ -175,7 +185,8 @@ class MediaDevAnimationIT {
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
 
             Map<String, Object> clip = Map.of(
                     "clipId", "scene-source", "sceneId", "scene-main", "trackId", "video-main",
@@ -246,7 +257,8 @@ class MediaDevAnimationIT {
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
             JsonNode reopened = get(port, tenant, token, resultPath, 200);
             assertThat(reopened.path("job").path("jobId").asString()).isEqualTo(jobId);
             assertThat(reopened.path("job").path("status").asString()).isEqualTo("COMPLETED");
@@ -287,7 +299,7 @@ class MediaDevAnimationIT {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-anim-" + run;
         String otherTenant = "tenant-dev-anim-other-" + run;
-        String principal = "media-dev-anim-" + run;
+        String subject = "media-dev-anim-" + run;
         String bucket = "media-dev-anim-" + run.substring(0, 16);
         String schema = "media_dev_anim_" + run;
         int port;
@@ -297,7 +309,11 @@ class MediaDevAnimationIT {
         Path log = Files.createTempFile("media-dev-anim-process-", ".log");
         Process launcher = null;
         boolean passed = false;
-        try {
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services, run, tenant, subject,
+                java.util.Set.of("media.operation-slice.create-project.v1", "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1", "media.operation.job.submit.v1",
+                        "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"))) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -307,13 +323,15 @@ class MediaDevAnimationIT {
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, Path.of(ffmpeg()));
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             // This DEV_ONLY journey requires core execution readiness while full-product feed/policy readiness stays false.
+            auth.configure(environment);
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            String token = issueDevToken(tenant, principal);
+            String token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
 
             JsonNode status = get(port, tenant, token, "/dev/v1/animations/status", 200);
             assertThat(status.path("ready").asBoolean()).isTrue();
@@ -604,12 +622,18 @@ class MediaDevAnimationIT {
             assertThat(rows(tenant, principal, "video/mp4")).isEqualTo(rowsBefore);
 
             // ---- wrong tenant: the exact asset and the render are invisible; nothing is registered there ----
-            String otherToken = issueDevToken(otherTenant, principal);
+            var otherMember = auth.addMember(otherTenant, subject, java.util.Set.of(
+                    "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"));
+            String otherToken = auth.syntheticHumanExplorerToken(otherTenant, subject, EXPLORER, 600);
+            auth.selectWorkspaceContext(port, otherToken, otherTenant, otherMember.workspace());
             expect(port, otherTenant, otherToken, request("foreign-" + run, goldenWithA, 14), 404,
                     "SOURCE_VERSION_NOT_FOUND");
             assertThat(send(port, otherTenant, otherToken, "GET", RENDERS + "/" + renderId, null).statusCode()).isEqualTo(404);
             assertThat(rows(otherTenant, principal, "video/mp4")).isZero();
-            String otherPrincipalToken = issueDevToken(tenant, "someone-else-" + run);
+            var otherActor = auth.addMember(tenant, "someone-else-" + run, java.util.Set.of(
+                    "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"));
+            String otherPrincipalToken = auth.syntheticHumanExplorerToken(tenant, "someone-else-" + run, EXPLORER, 600);
+            auth.selectWorkspaceContext(port, otherPrincipalToken, tenant, otherActor.workspace());
             assertThat(send(port, tenant, otherPrincipalToken, "GET", RENDERS + "/" + renderId, null).statusCode()).isEqualTo(404);
 
             // ---- revoked rights: a NEW request and a REPLAY of the stored render are both refused ----
@@ -627,7 +651,7 @@ class MediaDevAnimationIT {
             // ---- explicit cancellation before registration; the same requestId can then complete exactly once ----
             String cancelRequestId = "cancel-animation-" + run;
             String cancelBody = request(cancelRequestId, goldenWithB, 14);
-            String cancelToken = issueDevToken(tenant, principal, "media:job:cancel");
+            String cancelToken = auth.syntheticHumanExplorerToken(java.util.stream.Stream.concat(EXPLORER.stream(), java.util.stream.Stream.of("media:job:cancel")).toList(), 600);
             assertThat(rows(tenant, principal, cancelRequestId)).isZero();
             wrapper.mode("hang");
             CompletableFuture<HttpResponse<String>> cancellable = sendAsync(port, tenant, token, cancelBody);
@@ -699,7 +723,8 @@ class MediaDevAnimationIT {
             wrapper.mode("ok");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
             JsonNode afterCrash = render(port, tenant, token, crashBody, 201);
             assertThat(afterCrash.path("replayed").asBoolean()).isFalse();
             assertThat(render(port, tenant, token, crashBody, 200).path("renderId").asString())

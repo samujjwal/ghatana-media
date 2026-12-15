@@ -55,17 +55,18 @@ test('J-02 selects only exact, active resumable-intake methods named in task evi
   assert.equal(selectors.get('J-02').some((selector) => selector.startsWith('com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT.')), false);
 });
 
-test('J-06 keeps the licensed DI-unavailable path and synthetic-attestation denial regression', () => {
+test('J-06 combines installed grounding with DI-unavailable and attestation denial regressions', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
   const grounded = 'com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT';
   assert.deepEqual(selectors.get('J-06'), [
     `${grounded}.missingDocumentIntelligenceFailsClosedAcrossLauncherRestart`,
     `${grounded}.syntheticDevIdentityCannotAttestSourceAndDenialSurvivesLauncherRestart`,
+    'com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT.licensedGroundedAnswerSurvivesInstalledLauncherRestart',
   ]);
   const j06 = manifest.journeys.find((journey) => journey.id === 'J-06');
   assert.equal(j06.taskState, 'OPEN');
-  assert.equal(j06.selectorCount, 2);
+  assert.equal(j06.selectorCount, 3);
   assert.equal(j06.needsLocalModel, true);
   assert.equal(j06.requiresVerifiedLicenseCatalog, true);
   assert.equal(j06.testMethods[1].needsLocalModel, false);
@@ -96,6 +97,15 @@ test('J-08 selects the licensed positive, browser, and fault methods', () => {
   assert.deepEqual(j08.testMethods.map(({ needsChromium, needsNode, needsFfmpeg }) =>
     [needsChromium ?? false, needsNode ?? false, needsFfmpeg ?? true]),
   [[true, true, true], [false, false, true], [false, false, true]]);
+});
+
+test('J-11 selects both region edit journeys without unrelated animation or J-19 jobs', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(selectors.get('J-11'), [
+    'com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT.explorerEditsATrackedRegionUndoesItAndShowsStaleRestartAndRevocationInRealChromium',
+    'com.ghatana.media.integration.MediaDevRegionEditIT.realLauncherEditsATrackedRegionAsNewVersionsWithMeasuredPixelsCasUndoAndFaults',
+  ]);
 });
 
 test('J-19 selects its exact licensed runtime methods without selecting J-08 methods', () => {
@@ -187,7 +197,7 @@ test('J-06 selector evidence may come from progress, but removing it from both f
   // This test exercises the progress fallback independently from whichever
   // source field currently carries the citation. Keep the fixture stable when
   // a coordinator compacts progress and preserves history in verificationEvidence.
-  task.progress = `${task.progress ?? ''}\n${simple}`;
+  task.progress = `${task.progress ?? ''}\n${j.classes.join(' ')}`;
   task.verificationEvidence = '';
   let { errors } = validateManifest(m, { remaining: source, repoRoot: REPO_ROOT });
   assert.deepEqual(errors.filter((error) => error.startsWith('J-06:')), []);
