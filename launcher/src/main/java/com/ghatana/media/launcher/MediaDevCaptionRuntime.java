@@ -273,7 +273,21 @@ public final class MediaDevCaptionRuntime {
                         + base.versionId()).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
+                context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+                context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
+                // Upload staging is asynchronous with respect to rights and artifact expiry.
+                // Commit only against the exact parent and grant recorded in this correction.
+                runtime.artifact(tenantId, principalId, base.artifactId())
+                        .filter(current -> current.versionId().equals(base.versionId())
+                                && current.sha256().equals(base.sha256()) && isCaptionVersion(current))
+                        .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+                String currentRights = requireRights(tenantId, map(lineage.get("source")));
+                if (!currentRights.equals(lineage.get("rightsDecision"))) throw denied("RIGHTS_DECISION_STALE");
+            });
+        } catch (CaptionRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException
+                 | MediaDevProjectRenderRuntime.SourceVersionUnavailableException refusal) {
+            throw refusal;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new CaptionRefusedException(409, "CAPTION_VERSION_CONFLICT",

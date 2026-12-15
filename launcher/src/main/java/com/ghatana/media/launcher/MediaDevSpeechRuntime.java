@@ -870,7 +870,7 @@ public final class MediaDevSpeechRuntime {
         SpeechOutput transcript = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
                 tenantId, principalId, source.classification(), "stt-transcript",
                 request.requestId(), transcriptBytes, "application/json", "json",
-                "transcript-" + safeName(source.artifactId()), transcriptLineage);
+                "transcript-" + safeName(source.artifactId()), transcriptLineage, source);
 
         List<WebVttWriter.Cue> cues = new ArrayList<>();
         for (LocalWhisperCppRunner.Segment segment : result.segments()) {
@@ -885,7 +885,7 @@ public final class MediaDevSpeechRuntime {
         SpeechOutput captions = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
                 tenantId, principalId, source.classification(), "stt-webvtt",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
-                "captions-" + safeName(source.artifactId()), captionLineage);
+                "captions-" + safeName(source.artifactId()), captionLineage, source);
         return new TranscriptionResult(transcript, captions, result.text(), cues.size());
     }
 
@@ -1031,7 +1031,7 @@ public final class MediaDevSpeechRuntime {
         }
         return register(context, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
                 tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
-                "audio/wav", "wav", "speech-" + request.voice(), entry.lineage());
+                "audio/wav", "wav", "speech-" + request.voice(), entry.lineage(), null);
     }
 
     /**
@@ -1086,16 +1086,21 @@ public final class MediaDevSpeechRuntime {
     // ---- shared ----
 
     static void requireCurrentSynthesis(SpeechRightsGate gate, String tenantId, String principalId, String evidence) {
+        requireCurrentSpeech(gate, tenantId, principalId, Operation.TEXT_TO_SPEECH, null, evidence);
+    }
+
+    static void requireCurrentSpeech(SpeechRightsGate gate, String tenantId, String principalId,
+                                     Operation operation, MediaArtifact source, String evidence) {
         SpeechRightsGate.Decision current;
         try {
-            current = gate.authorize(tenantId, principalId, Operation.TEXT_TO_SPEECH, null);
+            current = gate.authorize(tenantId, principalId, operation, source);
         } catch (RuntimeException unavailable) {
             current = null;
         }
         if (current == null) current = SpeechRightsGate.Decision.unavailable();
-        requireAllowed(current, Operation.TEXT_TO_SPEECH);
+        requireAllowed(current, operation);
         if (!current.evidenceRef().equals(evidence)) {
-            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "the synthesis authorization changed");
+            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "the speech authorization changed");
         }
     }
 
@@ -1173,7 +1178,7 @@ public final class MediaDevSpeechRuntime {
     private SpeechOutput register(MediaDevProjectRenderRuntime.RegistrationContext context, String operationScope,
                                   String tenantId, String principalId, String classification, String lane,
                                   String requestId, byte[] bytes, String contentType, String extension,
-                                  String namePrefix, Map<String, Object> lineage) {
+                                  String namePrefix, Map<String, Object> lineage, MediaArtifact source) {
         requireContext(context, tenantId, principalId, requestId);
         context.authorize(operationScope);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -1187,7 +1192,16 @@ public final class MediaDevSpeechRuntime {
         try {
             registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
                 context.authorize(operationScope);
-                if (MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE.equals(operationScope)) {
+                if (MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE.equals(operationScope)) {
+                    // Transcript and WebVTT are separate durable effects. A revocation between them
+                    // must prevent publication of the second artifact even after successful inference.
+                    MediaArtifact current = runtime.artifact(tenantId, principalId, source.artifactId())
+                            .filter(found -> found.versionId().equals(source.versionId())
+                                    && found.sha256().equals(source.sha256()))
+                            .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+                    requireCurrentSpeech(sttGate, tenantId, principalId, Operation.SPEECH_TO_TEXT,
+                            current, (String) lineage.get("rightsDecision"));
+                } else if (MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE.equals(operationScope)) {
                     requireCurrentSynthesis(ttsGate, tenantId, principalId, (String) lineage.get("rightsDecision"));
                     if (!tts.install().stillCurrent()) {
                         throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
@@ -1195,7 +1209,8 @@ public final class MediaDevSpeechRuntime {
                     }
                 }
             });
-        } catch (SpeechRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException refusal) {
+        } catch (SpeechRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException
+                 | MediaDevProjectRenderRuntime.SourceVersionUnavailableException refusal) {
             throw refusal;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {

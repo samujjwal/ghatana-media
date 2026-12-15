@@ -431,6 +431,15 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                         .setProcessingTimeMs(Math.toIntExact(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)))
                         .setVoiceUsed(options.voiceId() == null ? "" : options.voiceId())
                         .build();
+                // The provider may have been running when the voice was revoked.
+                // Check after PCM validation and copying, before any bytes leave the service.
+                try {
+                    requireAuthorizedVoiceSelection(request, TtsRequestAuthorization.Operation.SYNTHESIZE,
+                            callerIdentity);
+                } catch (TtsRequestAuthorization.AuthorizationException denied) {
+                    responseBoundary.complete(MediaWorkflowMetrics.Outcome.FAILURE);
+                    throw denied;
+                }
                 try {
                     trace.observer.onNext(response);
                     trace.observer.onCompleted();
@@ -839,10 +848,11 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                                 // A long-lived stream can outlive voice consent. Recheck at
                                 // the actual disclosure boundary, after backpressure has
                                 // cleared, so a revoked grant cannot leak another chunk.
+                                AudioChunk response = toGrpcChunk(chunkSnapshot, synthesisOptions, false);
                                 requireAuthorizedVoiceSelection(
                                         request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE,
                                         streamIdentity);
-                                tracedObserver.onNext(toGrpcChunk(chunkSnapshot, synthesisOptions, false));
+                                if (!isCancelled()) tracedObserver.onNext(response);
                             }
                         }
                     } catch (RuntimeException | Error streamFailure) {
@@ -956,11 +966,12 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                             // The provider's final marker may sit buffered while synthesis
                             // finishes or while downstream is backpressured. Revalidate
                             // immediately before exposing it as final.
+                            AudioChunk response = toGrpcChunk(pendingFinalChunk.get(), synthesisOptions, true);
                             requireAuthorizedVoiceSelection(
                                     request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE,
                                     streamIdentity);
-                            if (terminal.compareAndSet(false, true)) {
-                                tracedObserver.onNext(toGrpcChunk(pendingFinalChunk.get(), synthesisOptions, true));
+                            if (!sink.isCancelled() && terminal.compareAndSet(false, true)) {
+                                tracedObserver.onNext(response);
                                 completionDeliveryStarted.set(true);
                                 if (sink.isCancelled()) {
                                     recordResponse.accept(MediaWorkflowMetrics.Outcome.UNKNOWN);

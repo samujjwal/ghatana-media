@@ -196,14 +196,17 @@ class TtsUnaryBoundedDispatchTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         AtomicReference<SynthesizeResponse> response = new AtomicReference<>();
         try {
-            TTSServiceGrpc.newStub(channel).withDeadlineAfter(150, TimeUnit.MILLISECONDS)
+            // Leave room for cold in-process transport setup. The blocked provider still has to
+            // observe the client deadline before the server's independent two-second ceiling.
+            TTSServiceGrpc.newStub(channel).withDeadlineAfter(1, TimeUnit.SECONDS)
                     .synthesize(request(), new io.grpc.stub.StreamObserver<>() {
                         @Override public void onNext(SynthesizeResponse value) { response.set(value); }
                         @Override public void onError(Throwable error) { failure.set(error); terminal.countDown(); }
                         @Override public void onCompleted() { terminal.countDown(); }
                     });
 
-            assertThat(providerStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(providerStarted.await(2, TimeUnit.SECONDS))
+                    .as("provider dispatch before client deadline, terminal outcome: %s", failure.get()).isTrue();
             assertThat(terminal.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(Status.fromThrowable(failure.get()).getCode()).isEqualTo(Status.Code.DEADLINE_EXCEEDED);
             assertThat(providerContext.get()).isNotNull();

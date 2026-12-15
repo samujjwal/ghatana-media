@@ -233,6 +233,23 @@ class TtsVoiceConsentNegativeTest {
     }
 
     @Test
+    void revocationDuringUnarySynthesisWithholdsAlreadyProducedPcm() throws Exception {
+        AtomicReference<TtsRequestAuthorization.Decision> decision =
+                new AtomicReference<>(TtsRequestAuthorization.Decision.ADMITTED);
+        start(request -> decision.get(), "admitted-voice");
+        when(engine.synthesize(eq("hello"), any())).thenAnswer(invocation -> {
+            var audio = validPcmOutput();
+            decision.set(TtsRequestAuthorization.Decision.REVOKED);
+            return audio;
+        });
+        var blocking = stub(OWNER_SUBJECT);
+        assertError(() -> blocking.synthesize(synthesisRequest("hello", "admitted-voice")),
+                Status.Code.PERMISSION_DENIED, "TTS_VOICE_AUTH_REVOKED");
+        assertThat(observed).hasSize(3);
+        verify(engine).synthesize(eq("hello"), any());
+    }
+
+    @Test
     @DisplayName("revocation after an admitted synthesis prevents the next provider effect")
     void revocationAfterAdmittedSynthesisBlocksRetryBeforeProvider() throws Exception {
         AtomicReference<TtsRequestAuthorization.Decision> decision =
@@ -244,9 +261,8 @@ class TtsVoiceConsentNegativeTest {
 
         var first = blocking.synthesize(request);
         assertThat(first.getAudioData()).hasSize(128);
-        // A successful request is authorized at ingress and rechecked immediately
-        // before provider dispatch, so queued work cannot outlive its rights snapshot.
-        assertThat(observed).hasSize(2);
+        // Ingress, provider dispatch and the final disclosure are independently authorized.
+        assertThat(observed).hasSize(3);
 
         // The resolver models a live authority read: revocation becomes effective
         // between independent requests and cannot rely on a cached previous grant.
@@ -255,7 +271,7 @@ class TtsVoiceConsentNegativeTest {
                 Status.Code.PERMISSION_DENIED, "TTS_VOICE_AUTH_REVOKED");
 
         // The revoked retry is denied at ingress and never reaches the dispatch recheck.
-        assertThat(observed).hasSize(3);
+        assertThat(observed).hasSize(4);
         verify(engine).synthesize(eq("hello"), any());
     }
 

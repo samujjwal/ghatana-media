@@ -48,6 +48,8 @@ class MediaDevCaptionCorrectionHttpTest {
     private static final String MACHINE_VTT = "WEBVTT\n\n1\n00:00.000 --> 00:02.000\nAnd so my fellow Americans\n\n"
             + "2\n00:02.000 --> 00:04.500\nask not what your country can do for you\n\n";
 
+    private final MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+    private int revokeAtResolution = Integer.MAX_VALUE;
     private final AtomicReference<Verdict> verdict = new AtomicReference<>(Verdict.ADMITTED);
     private final AtomicReference<MediaArtifact> sourceAudio = new AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicInteger resolutions = new java.util.concurrent.atomic.AtomicInteger();
@@ -55,7 +57,7 @@ class MediaDevCaptionCorrectionHttpTest {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
-            resolutions.incrementAndGet();
+            if (resolutions.incrementAndGet() == revokeAtResolution) verdict.set(Verdict.REVOKED);
             MediaArtifact source = sourceAudio.get();
             assertThat(request.artifactId()).isEqualTo(source.artifactId());
             assertThat(request.artifactVersion()).isEqualTo(source.versionId());
@@ -156,6 +158,28 @@ class MediaDevCaptionCorrectionHttpTest {
     }
 
     @Test
+    void revocationWhileCorrectionIsStagedPreventsPublication() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-caption-commit-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        revokeAtResolution = 2;
+        HttpServer server = server(runtime);
+        try {
+            MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
+            HttpResponse<String> refused = correct(base(server), OWNER, "corr-commit", machine.artifactId(),
+                    machine.versionId(), cues(0, 2000, "edited", 2000, 4500, "caption"));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("RIGHTS_DECISION_REVOKED");
+            assertThat(resolutions).hasValue(2);
+            assertThat(new String(content(runtime, machine.artifactId()), StandardCharsets.UTF_8))
+                    .isEqualTo(MACHINE_VTT);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void refusedCorrectionsRegisterNothingAndNameTheTypedReason() throws Exception {
         Path root = Files.createTempDirectory("media-dev-caption-http-refused-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
@@ -246,7 +270,6 @@ class MediaDevCaptionCorrectionHttpTest {
     // ---- helpers ----
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
-        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         // Replace the default context with one that also serves the caption routes.
         server.removeContext("/");
@@ -277,11 +300,14 @@ class MediaDevCaptionCorrectionHttpTest {
         return upload(runtime, "captions.vtt", "text/vtt", vtt.getBytes(StandardCharsets.UTF_8), metadata);
     }
 
-    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+    private MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         Map<String, Object> metadata) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest,
+                new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                        TENANT, OWNER, java.time.Instant.now()),
+                "fixture-" + digest, projects.workspaceId(TENANT, OWNER));
         runtime.appendChunk(TENANT, OWNER, session.uploadId(), 0, bytes);
         return runtime.completeUpload(TENANT, OWNER, session.uploadId());
     }

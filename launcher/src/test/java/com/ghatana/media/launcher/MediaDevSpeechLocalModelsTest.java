@@ -232,6 +232,28 @@ class MediaDevSpeechLocalModelsTest {
     }
 
     @Test
+    void transcriptAndWebVttRequireTheSameLiveSourceGrantAtEachCommit() {
+        var source = new MediaArtifact(TENANT, PRINCIPAL, "artifact-x", "a.wav", "audio/wav", 4,
+                "a".repeat(64), "local://x", "INTERNAL", Instant.now(), Instant.now().plusSeconds(60), Map.of());
+        var operation = MediaDevSpeechRuntime.Operation.SPEECH_TO_TEXT;
+        var granted = new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "grant-1");
+        var revoked = new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                MediaDevSpeechRuntime.SpeechRightsGate.Outcome.DENIED, "RIGHTS_DECISION_REVOKED", "");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        MediaDevSpeechRuntime.SpeechRightsGate gate = (tenant, principal, op, artifact) -> {
+            assertThat(artifact).isSameAs(source);
+            assertThat(op).isEqualTo(operation);
+            return calls.incrementAndGet() == 1 ? granted : revoked;
+        };
+        MediaDevSpeechRuntime.requireCurrentSpeech(gate, TENANT, PRINCIPAL, operation, source, "grant-1");
+        var refusal = org.junit.jupiter.api.Assertions.assertThrows(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                () -> MediaDevSpeechRuntime.requireCurrentSpeech(gate, TENANT, PRINCIPAL, operation, source, "grant-1"));
+        assertThat(refusal.code()).isEqualTo("RIGHTS_DECISION_REVOKED");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
     void stockSpeechRefusesRevokedUnavailableOrReplacedEvidenceAtCommit() {
         var allowed = new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
                 MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "decision-1");
