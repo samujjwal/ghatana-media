@@ -1,6 +1,9 @@
 package com.ghatana.audio.video.vision.local;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -35,6 +38,9 @@ public final class LocalVisionSidecarClient {
 
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final ObjectMapper HEALTH_JSON = JsonMapper.builder(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     /** The sidecar cannot be reached or timed out; the effect may or may not have happened. */
     public static final class SidecarUnavailableException extends RuntimeException {
@@ -128,16 +134,21 @@ public final class LocalVisionSidecarClient {
             HttpResponse<byte[]> response = http.send(
                     HttpRequest.newBuilder(base.resolve("/v1/health")).timeout(timeout)
                             .header("Authorization", "Bearer " + token).GET().build(),
-                    HttpResponse.BodyHandlers.ofByteArray());
+                    HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
             long elapsed = (System.nanoTime() - started) / 1_000_000;
-            if (response.statusCode() != 200) return new Health(Health.State.REJECTED, elapsed, Map.of());
+            if (response.statusCode() != 200) {
+                return new Health(Health.State.REJECTED, elapsed, Map.of());
+            }
             Map<String, Object> body;
             try {
-                body = JSON.readValue(response.body(), new tools.jackson.core.type.TypeReference<Map<String, Object>>() { });
+                body = HEALTH_JSON.readValue(response.body(), new tools.jackson.core.type.TypeReference<Map<String, Object>>() { });
             } catch (RuntimeException malformed) {
                 body = Map.of();
             }
-            return new Health(Health.State.UP, elapsed, body == null ? Map.of() : body);
+            if (body == null || !"UP".equals(body.get("status"))) {
+                return new Health(Health.State.REJECTED, elapsed, Map.of());
+            }
+            return new Health(Health.State.UP, elapsed, body);
         } catch (java.net.http.HttpTimeoutException timedOut) {
             return new Health(Health.State.TIMED_OUT, (System.nanoTime() - started) / 1_000_000, Map.of());
         } catch (IOException | RuntimeException unreachable) {
@@ -149,18 +160,7 @@ public final class LocalVisionSidecarClient {
     }
 
     public boolean healthy() {
-        try {
-            HttpResponse<byte[]> response = http.send(
-                    HttpRequest.newBuilder(base.resolve("/v1/health")).timeout(Duration.ofSeconds(5))
-                            .header("Authorization", "Bearer " + token).GET().build(),
-                    HttpResponse.BodyHandlers.ofByteArray());
-            return response.statusCode() == 200;
-        } catch (IOException | RuntimeException e) {
-            return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+        return health(Duration.ofSeconds(5)).state() == Health.State.UP;
     }
 
     public AnalyzeResponse analyze(byte[] image, List<String> tasks, int maxNewTokens) {

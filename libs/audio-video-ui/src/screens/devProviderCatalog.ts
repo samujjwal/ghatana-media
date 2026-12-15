@@ -113,7 +113,7 @@ export function parseDevProviderCatalog(body: unknown): DevProviderCatalogView {
     seen.add(parsed.providerId);
     return parsed;
   });
-  const ttl = root.cacheTtlSeconds ?? 0;
+  const ttl = root.cacheTtlSeconds;
   if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 300) {
     throw new TypeError("invalid provider catalog cache TTL");
   }
@@ -172,6 +172,8 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   PROBE_SLOW: "The provider answered, but slower than the probe budget.",
   PROBE_TIMEOUT: "The probe exceeded its hard deadline.",
   PROBE_FAILED: "The probe itself failed.",
+  OBSERVATION_EXPIRED: "The observation expired before all probes finished.",
+  SIDECAR_HEALTH_MALFORMED: "The sidecar did not report the model load state.",
   RUNTIME_NOT_CONFIGURED: "The runtime executable is not configured.",
   RUNTIME_NOT_READY: "The verified runtime is not ready.",
   NO_PERSISTENT_WORKER_TO_PROBE: "There is no persistent worker, so nothing can be probed.",

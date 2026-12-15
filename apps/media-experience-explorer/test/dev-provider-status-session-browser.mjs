@@ -3,6 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 test("a context response from a disconnected session cannot replace a newer provider panel", { timeout: 30_000 }, async (t) => {
   const appRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -10,9 +11,13 @@ test("a context response from a disconnected session cannot replace a newer prov
   t.after(() => server.close());
   await server.listen();
   const { port } = server.httpServer.address();
+  Object.assign(server.config.env, testOidcEnvironment(port));
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  let token = "old-session";
+  await installTestOidc(page, port, () => token);
+  page.setDefaultTimeout(10_000);
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
@@ -53,7 +58,7 @@ test("a context response from a disconnected session cannot replace a newer prov
       await route.abort("failed").catch(() => undefined);
       return;
     }
-    await route.fulfill({ json: { schema: "media.dev.provider-catalog.v1", scope: "DEV_ONLY", checkedAt, providers: [{
+    await route.fulfill({ json: { schema: "media.dev.provider-catalog.v1", scope: "DEV_ONLY", checkedAt, cacheTtlSeconds: 30, providers: [{
       providerId: "ffmpeg", kind: "TRANSCODE", state: "DEGRADED", reason: "SIDECAR_HEALTH_TIMEOUT",
       lastCheckedAt: checkedAt, productionEligible: false,
     }] } });
@@ -61,25 +66,26 @@ test("a context response from a disconnected session cannot replace a newer prov
 
   try {
     await page.goto(`http://127.0.0.1:${port}/dev-provider-status.html`);
-    const token = page.getByLabel("Short-lived DEV_ONLY bearer token");
-    const connect = page.getByRole("button", { name: "Connect", exact: true });
     const status = page.locator("#connection-status");
-    await token.fill("old-session");
-    await connect.click();
+    await signInWithConfiguredOidc(page);
     await oldContextStarted.promise;
     await page.locator("#disconnect").click();
     await status.filter({ hasText: "Disconnected" }).waitFor();
     assert.deepEqual(catalogAuthorization, []);
 
-    await token.fill("new-session");
-    await connect.click();
+    // Finish the old request while its document is still alive, before the PKCE redirect.
+    releaseOldContext.resolve();
+    await page.locator("body[data-old-context-consumed=true]").waitFor();
+    assert.match(await status.textContent(), /^Disconnected/u);
+    assert.deepEqual(catalogAuthorization, []);
+
+    token = "new-session";
+    await signInWithConfiguredOidc(page);
     const readiness = page.getByRole("table", { name: "Local provider readiness" });
     await readiness.getByText("FFmpeg render and encode").waitFor();
     assert.deepEqual(catalogAuthorization, ["Bearer new-session"]);
     await page.getByLabel("Live refresh").uncheck();
 
-    releaseOldContext.resolve();
-    await page.locator("body[data-old-context-consumed=true]").waitFor();
     assert.equal(await readiness.getByText("FFmpeg render and encode").count(), 1);
     assert.match(await status.textContent(), /^Connected to local DEV_ONLY host/u);
     const refreshed = page.waitForResponse("**/dev/v1/providers/catalog");

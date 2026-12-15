@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DevProviderStatusPanel } from "./DevProviderStatusPanel";
 import {
   DevProviderCatalogHostError, describeDevProviderFailure, describeDevProviderReason, diffDevProviderStates,
@@ -10,6 +10,9 @@ import {
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+let observedAt: string;
+beforeEach(() => { observedAt = new Date().toISOString(); });
+
 const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   providerId: "whisper", kind: "SPEECH_TO_TEXT", state: "READY", reason: "VERIFIED_AND_PROBED",
   modelId: "openai/whisper-large-v3-turbo", revision: "5359861c739e955e79d9a303bcbc70fb988958b1",
@@ -17,10 +20,10 @@ const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   digests: { weightsSha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69" },
   verifiedLanguages: ["en"], voices: [],
   device: { kind: "UNREPORTED", reported: false, name: "" },
-  productionEligible: false, fallback: "NONE", lastCheckedAt: "2026-11-14T12:00:00Z", probeMillis: 12, ...over,
+  productionEligible: false, fallback: "NONE", lastCheckedAt: observedAt, probeMillis: 12, ...over,
 });
 const catalog = (providers: unknown[] = [row()]): unknown => ({
-  schema: "media.dev.provider-catalog.v1", scope: "DEV_ONLY", checkedAt: "2026-11-14T12:00:00Z", cacheTtlSeconds: 5,
+  schema: "media.dev.provider-catalog.v1", scope: "DEV_ONLY", checkedAt: observedAt, cacheTtlSeconds: 5,
   productionEligible: false, fallbackPolicy: "NONE: Media never substitutes a different model", providers,
 });
 const port = (get: DevProviderCatalogPort["get"]): DevProviderCatalogPort => ({ get });
@@ -137,6 +140,7 @@ describe("DevProviderStatusPanel", () => {
   it("marks manual observations stale at the host cache deadline, even without a failed refresh", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-14T12:00:02Z"));
+    observedAt = "2026-11-14T12:00:00Z";
     const get = vi.fn(() => Promise.resolve({ status: 200, body: catalog() }));
     render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
     await act(async () => { await Promise.resolve(); });
@@ -148,6 +152,8 @@ describe("DevProviderStatusPanel", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(panel.getAttribute("data-stale")).toBe("true");
     expect(screen.getByText(/last observation.*is stale/u)).toBeTruthy();
+    expect(screen.queryByText("READY")).toBeNull();
+    expect(screen.getByText("UNKNOWN")).toBeTruthy();
     expect(get).toHaveBeenCalledTimes(1);
 
     const checkedAt = new Date().toISOString();
@@ -156,6 +162,18 @@ describe("DevProviderStatusPanel", () => {
     } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh now" })); });
     expect(panel.getAttribute("data-stale")).toBe("false");
+  });
+
+  it("never treats an absent, uncacheable or future freshness observation as current", async () => {
+    expect(() => parseDevProviderCatalog({ ...(catalog() as object), cacheTtlSeconds: undefined })).toThrow(/TTL/u);
+    const uncacheable = { ...(catalog() as object), cacheTtlSeconds: 0 };
+    observedAt = new Date(Date.now() + 60_000).toISOString();
+    for (const body of [uncacheable, catalog()]) {
+      render(React.createElement(DevProviderStatusPanel, { catalog: port(async () => ({ status: 200, body })), live: false }));
+      await screen.findByText("UNKNOWN");
+      expect(screen.queryByText("READY")).toBeNull();
+      cleanup();
+    }
   });
 
   it("does not announce recovery from a READY row belonging to an older snapshot", async () => {

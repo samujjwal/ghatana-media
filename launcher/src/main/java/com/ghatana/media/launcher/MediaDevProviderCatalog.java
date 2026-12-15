@@ -12,6 +12,9 @@ import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.ghatana.tts.local.LocalKokoroSynthesizer;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
 import com.ghatana.tts.local.LocalKokoroWorker;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -72,7 +75,9 @@ final class MediaDevProviderCatalog {
     static final Duration SLOW_PROBE = Duration.ofMillis(2_000);
     private static final Duration SIDECAR_PROBE_BUDGET = Duration.ofSeconds(4);
     private static final Duration TOOL_PROBE_BUDGET = Duration.ofSeconds(5);
-    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern FFMPEG_VERSION = Pattern.compile("^(ffmpeg|ffprobe) version (\\S+)");
 
     enum State { READY, DEGRADED, UNAVAILABLE, NOT_ADMITTED, WITHDRAWN }
@@ -196,7 +201,8 @@ final class MediaDevProviderCatalog {
             Snapshot again = snapshot;
             if (again != null && !expired(again)) return again; // another caller refreshed while this one waited
             Instant checkedAt = clock.instant();
-            long deadline = System.nanoTime() + probeDeadline.toNanos();
+            long started = System.nanoTime();
+            long deadline = started + probeDeadline.toNanos();
             for (Probe probe : probes) futures.add(pool.submit(() -> probeOne(probe, checkedAt, deadline)));
             List<Entry> entries = new ArrayList<>();
             for (int i = 0; i < probes.size(); i++) {
@@ -217,7 +223,13 @@ final class MediaDevProviderCatalog {
                 }
                 entries.add(entry);
             }
-            Snapshot fresh = new Snapshot(checkedAt, System.nanoTime(), List.copyOf(entries));
+            // Cache age starts when checkedAt was captured, before any slow sibling probes.
+            if (!ttl.isZero() && System.nanoTime() - started >= ttl.toNanos()) {
+                entries.replaceAll(entry -> entry.observation().state() == State.READY
+                        ? new Entry(entry.provider(), entry.kind(), Observation.of(State.UNAVAILABLE, "OBSERVATION_EXPIRED"),
+                                checkedAt, entry.probeMillis()) : entry);
+            }
+            Snapshot fresh = new Snapshot(checkedAt, started, List.copyOf(entries));
             snapshot = fresh;
             refreshCount.incrementAndGet();
             for (Entry entry : entries) {
@@ -239,7 +251,7 @@ final class MediaDevProviderCatalog {
         }
         Observation observation;
         try {
-            observation = probe.observe();
+            observation = Objects.requireNonNull(probe.observe(), "observation");
         } catch (RuntimeException failure) {
             observation = Observation.of(State.UNAVAILABLE, "PROBE_FAILED");
         }
@@ -515,6 +527,10 @@ final class MediaDevProviderCatalog {
                 identity.voices = Set.of();
                 return identity.build(State.DEGRADED, "WORKER_HEALTH_MALFORMED", "");
             }
+            if (body == null) {
+                identity.voices = Set.of();
+                return identity.build(State.DEGRADED, "WORKER_HEALTH_MALFORMED", "");
+            }
             String status = String.valueOf(body.get("status"));
             if (!"UP".equals(status)) {
                 identity.voices = Set.of();
@@ -598,6 +614,9 @@ final class MediaDevProviderCatalog {
                 case TIMED_OUT -> identity.build(State.DEGRADED, "SIDECAR_HEALTH_TIMEOUT", "");
                 case UP -> {
                     Map<String, Object> body = health.body();
+                    if (!(body.get(qwen ? "qwenLoaded" : "floren2Loaded") instanceof Boolean loaded)) {
+                        yield identity.build(State.UNAVAILABLE, "SIDECAR_HEALTH_MALFORMED", "");
+                    }
                     Object info = body.get("deviceInfo");
                     if (info instanceof Map<?, ?> map) {
                         identity.device = device(String.valueOf(map.get("kind")),
@@ -605,7 +624,7 @@ final class MediaDevProviderCatalog {
                     } else {
                         identity.device = unreportedDevice("the sidecar did not report a device");
                     }
-                    identity.extras.put("modelLoaded", Boolean.TRUE.equals(body.get(qwen ? "qwenLoaded" : "floren2Loaded")));
+                    identity.extras.put("modelLoaded", loaded);
                     yield identity.build(health.elapsedMillis() > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                             health.elapsedMillis() > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
                 }

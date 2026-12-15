@@ -85,6 +85,28 @@ class MediaDevProviderCatalogTest {
     }
 
     @Test
+    void missingObservationAndExpiredReadyDoNotPublishOrCacheReadiness() {
+        AtomicInteger calls = new AtomicInteger();
+        Probe slow = new Probe() {
+            @Override public LocalProvider provider() { return LocalProvider.FLORENCE; }
+            @Override public String kind() { return "VISION"; }
+            @Override public Observation observe() {
+                try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return Observation.of(State.READY, "VERIFIED_AND_PROBED");
+            }
+        };
+        var catalog = catalog(List.of(fixed(LocalProvider.WHISPER, null, calls), slow),
+                Duration.ofMillis(20), 2, false, Duration.ofSeconds(2));
+        try {
+            var rows = byId(catalog.view());
+            assertThat(rows.get("whisper")).containsEntry("state", "UNAVAILABLE").containsEntry("reason", "PROBE_FAILED");
+            assertThat(rows.get("florence")).containsEntry("state", "UNAVAILABLE").containsEntry("reason", "OBSERVATION_EXPIRED");
+            catalog.view();
+            assertThat(calls).hasValue(2);
+        } finally { catalog.close(); }
+    }
+
+    @Test
     void concurrentCallersShareOneRefreshAndTheProbeConcurrencyIsCapped() throws Exception {
         AtomicInteger active = new AtomicInteger();
         AtomicInteger maxActive = new AtomicInteger();
@@ -438,6 +460,32 @@ class MediaDevProviderCatalogTest {
     }
 
     @Test
+    void oversizedVisionHealthIsCancelledBeforeTheResponseCompletes() throws Exception {
+        var finish = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/health", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write(new byte[2 * 1024 * 1024 + 1]);
+                exchange.getResponseBody().flush();
+                try { finish.await(8, TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            }
+        });
+        server.start();
+        try {
+            var client = new LocalVisionSidecarClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                    TOKEN, Duration.ofSeconds(10));
+            var observation = client.health(Duration.ofSeconds(4));
+            assertThat(observation.state()).isEqualTo(LocalVisionSidecarClient.Health.State.UNREACHABLE);
+            assertThat(observation.body()).isEmpty();
+        } finally {
+            finish.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void visionReadinessFollowsTheSidecarThroughOutageAndRecoveryWithTheDeviceItReports() throws Exception {
         Path florence = modelDir(tmp, "florence", LocalVisionEngine.FLORENCE_MODEL_ID, "VISION", "MIT");
         Path qwen = modelDir(tmp, "qwen", LocalVisionEngine.QWEN_MODEL_ID, "MULTIMODAL_QA", "Apache-2.0");
@@ -452,6 +500,16 @@ class MediaDevProviderCatalogTest {
             assertThat(ready.digests()).containsKey("fileSetSha256");
             assertThat(ready.extras()).containsEntry("modelLoaded", true);
 
+            String goodHealth = sidecar.body.get();
+            for (String invalid : List.of("null", "{}", "not JSON", "{\"status\":\"DOWN\",\"floren2Loaded\":true}",
+                    "{\"status\":\"DOWN\",\"status\":\"UP\",\"floren2Loaded\":true}", goodHealth + "{}")) {
+                sidecar.body.set(invalid);
+                assertThat(engine.sidecarHealthy()).isFalse();
+                assertThat(florenceProbe.observe().state()).isEqualTo(State.UNAVAILABLE);
+            }
+            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":\"true\"}");
+            assertThat(florenceProbe.observe().reason()).isEqualTo("SIDECAR_HEALTH_MALFORMED");
+            sidecar.body.set(goodHealth);
             sidecar.stop();
             Observation down = florenceProbe.observe();
             assertThat(down.state()).isEqualTo(State.UNAVAILABLE);

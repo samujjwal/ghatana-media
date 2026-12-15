@@ -16,6 +16,11 @@ export interface DevProviderStatusPanelProps {
 const asHost = (error: unknown): DevProviderCatalogHostError => error instanceof DevProviderCatalogHostError ? error
   : new DevProviderCatalogHostError("INVALID_RESPONSE", 200, error instanceof Error ? error.message : "Invalid response.");
 
+const staleAt = (view: DevProviderCatalogView, now: number): boolean => {
+  const checked = Date.parse(view.checkedAt);
+  return view.cacheTtlSeconds <= 0 || checked > now || checked + view.cacheTtlSeconds * 1000 <= now;
+};
+
 const label = (provider: DevProviderEntry): string => DEV_PROVIDER_LABELS[provider.providerId] ?? provider.providerId;
 
 /**
@@ -54,10 +59,14 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
       if (response.status !== 200) throw new DevProviderCatalogHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
       const next = parseDevProviderCatalog(response.body);
       if (!mounted.current) return;
-      const changes = diffDevProviderStates(previous.current, next);
+      if (previous.current && Date.parse(next.checkedAt) < Date.parse(previous.current.checkedAt)) {
+        throw new DevProviderCatalogHostError("INVALID_RESPONSE", 200, "Provider observation moved backwards.");
+      }
+      const changes = staleAt(next, Date.now()) ? [] : diffDevProviderStates(previous.current, next);
       previous.current = next;
       setView(next);
       setFailure(null);
+      setAnnounce("");
       if (changes.length > 0) {
         setAnnounce(changes.map((c) => `${DEV_PROVIDER_LABELS[c.providerId] ?? c.providerId} changed from ${c.from} to ${c.to}`).join(". ") + ".");
       }
@@ -89,10 +98,10 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
   }, [live, period, refresh]);
 
   React.useEffect(() => {
-    if (!view || view.cacheTtlSeconds <= 0) return undefined;
+    if (!view) return undefined;
     const now = Date.now();
-    const deadline = Math.min(Date.parse(view.checkedAt), now) + view.cacheTtlSeconds * 1000;
-    if (deadline <= now) {
+    const deadline = Date.parse(view.checkedAt) + view.cacheTtlSeconds * 1000;
+    if (staleAt(view, now)) {
       setExpiredView(view);
       return undefined;
     }
@@ -100,7 +109,7 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
     return () => clearTimeout(expiry);
   }, [view]);
 
-  const expired = view !== null && expiredView === view;
+  const expired = view !== null && (expiredView === view || staleAt(view, Date.now()));
   const stale = view !== null && (failure !== null || expired);
   const message = failure
     ? `${failure.code}: ${failure.text}${view ? " Showing the last observation, which is stale." : ""}`
@@ -120,10 +129,12 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
     {view && <table aria-label="Local provider readiness" id="provider-table">
       <caption className="ps-sr-only">Observed readiness of each local provider</caption>
       <thead><tr><th scope="col">Provider</th><th scope="col">State</th><th scope="col">Reason</th><th scope="col">Licence</th><th scope="col">Device</th><th scope="col">Checked</th></tr></thead>
-      <tbody>{view.providers.map((provider) => <tr key={provider.providerId} data-provider-id={provider.providerId} data-state={provider.state}>
+      <tbody>{view.providers.map((provider) => <tr key={provider.providerId} data-provider-id={provider.providerId} data-state={stale && provider.state === "READY" ? "UNKNOWN" : provider.state}>
         <th scope="row">{label(provider)}<br /><span className="ps-kind">{provider.kind.replaceAll("_", " ").toLowerCase()}</span></th>
-        <td><strong className="ps-state" data-state={provider.state} title={describeDevProviderState(provider.state)}>{provider.state.replace("_", " ")}</strong><span className="ps-sr-only"> {describeDevProviderState(provider.state)}</span></td>
-        <td><code>{provider.reason}</code>{provider.detail ? <> <code>{provider.detail}</code></> : null}<br />{describeDevProviderReason(provider.reason)}</td>
+        <td>{stale && provider.state === "READY"
+          ? <strong className="ps-state" data-state="UNKNOWN">UNKNOWN</strong>
+          : <><strong className="ps-state" data-state={provider.state} title={describeDevProviderState(provider.state)}>{provider.state.replace("_", " ")}</strong><span className="ps-sr-only"> {describeDevProviderState(provider.state)}</span></>}</td>
+        <td>{stale && provider.state === "READY" ? "Last observation: " : ""}<code>{provider.reason}</code>{provider.detail ? <> <code>{provider.detail}</code></> : null}<br />{describeDevProviderReason(provider.reason)}</td>
         <td>{provider.licenseSpdx ?? "unknown"}{provider.noticeRequired ? " · notice required" : ""}</td>
         <td>{provider.deviceReported ? `${provider.deviceKind}${provider.deviceName ? ` · ${provider.deviceName}` : ""}` : "not reported"}</td>
         <td><time dateTime={provider.lastCheckedAt}>{provider.lastCheckedAt}</time></td>
@@ -141,6 +152,6 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
         <dt>Licence notice</dt><dd>{provider.licenseNotice ?? "none"}</dd>
       </dl>
     </details>)}</div>}
-    <p className="ps-sr-only" role="status" aria-live="polite" data-testid="provider-announcement">{announce}</p>
+    <p className="ps-sr-only" role="status" aria-live="polite" data-testid="provider-announcement">{stale ? "" : announce}</p>
   </section>;
 }
