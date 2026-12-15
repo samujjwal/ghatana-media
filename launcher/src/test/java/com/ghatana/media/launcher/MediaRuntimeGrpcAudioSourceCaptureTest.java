@@ -114,6 +114,28 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
         }
     }
 
+    @Test
+    void sourceRevokedDuringProviderCallLeavesUnknownReservationAndPreventsReplay() throws Exception {
+        var provider = new LocalAudioProvider();
+        var source = new AuthorizedSource(false);
+        provider.onAccept = () -> source.revoked = true;
+        try (var runtime = runtime(Files.createTempDirectory("capture-revoke-"), provider)) {
+            var registration = openCanonical(runtime, provider);
+            String session = registration.session().sessionId();
+            runtime.connectStream("tenant-capture", session, registration.connectionToken());
+            var result = runtime.captureAudioSource("tenant-capture", "principal-capture", session,
+                    registration.connectionToken(), "artifact-audio@v9", source);
+            assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.OUTCOME_UNKNOWN);
+            var stored = runtime.stream("tenant-capture", "principal-capture", session).orElseThrow();
+            assertThat(stored.lastSequence()).isEqualTo(7);
+            assertThat(stored.sourceCursor()).isNull();
+            assertThatThrownBy(() -> runtime.captureAudioSource("tenant-capture", "principal-capture", session,
+                    registration.connectionToken(), "artifact-audio@v9", source))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(provider.calls()).isEqualTo(1);
+        }
+    }
+
     private static MediaRuntime runtime(java.nio.file.Path root, LocalAudioProvider provider) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
@@ -141,6 +163,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     private static final class AuthorizedSource implements GrpcAudioSourceCapture.AuthenticatedGrpcSource {
         private final boolean wrongClock;
+        private volatile boolean revoked;
         private final AtomicReference<GrpcAudioSourceCapture.Request> request = new AtomicReference<>();
         private final AtomicInteger readbacks = new AtomicInteger();
         private final AtomicInteger batches = new AtomicInteger();
@@ -158,6 +181,10 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
             readbacks.incrementAndGet();
             authorizedCursor = requestedSourceCursor < 0 ? 0 : requestedSourceCursor;
             authorizedSequence = requestedMediaSequence;
+            if (revoked) {
+                return new GrpcAudioSourceCapture.Readback(GrpcAudioSourceCapture.Authorization.REVOKED,
+                        null, authorizedCursor, authorizedSequence);
+            }
             return new GrpcAudioSourceCapture.Readback(
                     GrpcAudioSourceCapture.Authorization.AUTHORIZED,
                     request.sourceVersion(), authorizedCursor, requestedMediaSequence,
@@ -184,6 +211,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     private static final class LocalAudioProvider implements MediaStreamingProvider {
         private final AtomicInteger calls = new AtomicInteger();
+        private Runnable onAccept = () -> {};
 
         @Override public String providerId() { return "local-audio-capture-test"; }
         @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO); }
@@ -197,6 +225,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
         public CompletableFuture<StreamAck> accept(
                 StreamContext context, com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame frame) {
             calls.incrementAndGet();
+            onAccept.run();
             return CompletableFuture.completedFuture(
                     new StreamAck(frame.sequence(), frame.payload().length, false));
         }

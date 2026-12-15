@@ -14,7 +14,17 @@ import {
 } from "./camera-capture-adapter.js";
 import type { CaptureRequest } from "./capture-adapters.js";
 
+/** Host-retained authority for the exact browser media timeline and its origin. */
+export interface BrowserCameraPresentationClock {
+  readonly sourceClockRef: string;
+  readonly sourceStreamRef: string;
+  readonly sourceOriginRef: string;
+}
+
 export interface BrowserCameraHostOptions {
+  /** When configured, capture requires a current binding for the selected device revision.
+   * The host explicitly admits browser mediaTime in microseconds, independently of wall time. */
+  presentationClock?(request: CaptureRequest): BrowserCameraPresentationClock | undefined;
   /** Resolve host-owned source revisions; the browser itself does not expose device versions. */
   sourceVersionRef(deviceId: string): string | undefined;
   readonly maxFrameBytes?: number;
@@ -68,7 +78,46 @@ export interface BrowserCameraCaptureHost {
   readonly indicator: BrowserCameraIndicatorReadbackPort;
 }
 
-interface SizedBrowserCameraDevice extends BrowserCameraDevice { readonly width?: number; readonly height?: number }
+interface SizedBrowserCameraDevice extends BrowserCameraDevice {
+  readonly width?: number;
+  readonly height?: number;
+  readonly presentationClock?: BrowserCameraPresentationClock;
+}
+
+/** Snapshot pixels in the callback that reports the presented frame, before any asynchronous encoding. */
+function drawPresentedFrame(video: HTMLVideoElement, draw: () => void, signal: AbortSignal,
+  timeoutMillis: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let callback: number | undefined;
+    let settled = false;
+    const cleanup = () => {
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      if (callback !== undefined) {
+        try { video.cancelVideoFrameCallback(callback); } catch { /* callback is fenced by settled */ }
+      }
+    };
+    const cancel = () => { cleanup(); reject(new Error("camera presentation was cancelled or timed out")); };
+    const timer = setTimeout(cancel, timeoutMillis);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) return cancel();
+    try {
+      callback = video.requestVideoFrameCallback((_now, metadata) => {
+        if (settled) return;
+        cleanup();
+        try {
+          const ticks = Math.round(metadata.mediaTime * 1_000_000);
+          if (!Number.isSafeInteger(ticks) || metadata.mediaTime < 0) {
+            throw new Error("invalid browser media timestamp");
+          }
+          draw();
+          resolve(String(ticks));
+        } catch (error) { reject(error); }
+      });
+    } catch (error) { cleanup(); reject(error); }
+  });
+}
 
 type BrowserPermissionStatus = { state: PermissionState; addEventListener(type: "change", listener: () => void): void;
   removeEventListener(type: "change", listener: () => void): void };
@@ -206,6 +255,9 @@ export function createBrowserCameraMediaDevicePort(
         throw new Error("requested browser camera source is unavailable or has a different revision");
       }
       if (signal.aborted) throw new DOMException("aborted", "AbortError");
+      const suppliedClock = options.presentationClock?.(request);
+      if (options.presentationClock && !suppliedClock) throw new Error("camera presentation clock unavailable");
+      const presentationClock = suppliedClock && Object.freeze({ ...suppliedClock });
       const stream = await media.getUserMedia({ audio: false, video: { deviceId: { exact: deviceId } } });
       // getUserMedia cannot be cancelled reliably. If cancellation wins while
       // the browser prompt/device startup is pending, release the late stream
@@ -300,13 +352,23 @@ export function createBrowserCameraMediaDevicePort(
           throw new Error("requested browser camera became unavailable during startup");
         }
       } catch (error) { stopWithListenerCleanup(); throw error; }
-      const browserDevice: SizedBrowserCameraDevice = {
-        sourceIdentity: request.sourceIdentity,
-        sourceVersionRef: request.sourceVersionRef,
-        width: boundWidth,
-        height: boundHeight,
-        async readFrame(frameSignal) {
-          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+      const assertSource = () => {
+        const current = options.presentationClock?.(request);
+        if (generation !== selectionGeneration || track.getSettings().deviceId !== deviceId
+          || options.sourceVersionRef(deviceId) !== request.sourceVersionRef
+          || current?.sourceClockRef !== presentationClock?.sourceClockRef
+          || current?.sourceStreamRef !== presentationClock?.sourceStreamRef
+          || current?.sourceOriginRef !== presentationClock?.sourceOriginRef) {
+          throw new Error("camera source revision or clock changed");
+        }
+      };
+      const read = async (frameSignal: AbortSignal) => {
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        const draw = () => {
+          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") {
+            throw new Error("camera ended before presentation");
+          }
+          assertSource();
           const width = video.videoWidth; const height = video.videoHeight;
           if (!width || !height) throw new Error("camera frame dimensions are unavailable");
           if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)
@@ -317,40 +379,59 @@ export function createBrowserCameraMediaDevicePort(
             throw new Error("browser camera dimensions differ from the bound source profile");
           }
           canvas.width = width; canvas.height = height; context.drawImage(video, 0, 0, width, height);
-          const blob = await new Promise<Blob>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("camera frame encoding timed out")), timeoutMillis);
-            canvas.toBlob((result) => { clearTimeout(timer); result ? resolve(result) : reject(new Error("browser camera JPEG encoding failed")); }, "image/jpeg");
+        };
+        const presentationTicks = presentationClock
+          ? await drawPresentedFrame(video, draw, frameSignal, timeoutMillis)
+          : undefined;
+        if (!presentationClock) draw();
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("camera frame encoding timed out")), timeoutMillis);
+          canvas.toBlob((result) => { clearTimeout(timer); result ? resolve(result) : reject(new Error("browser camera JPEG encoding failed")); }, "image/jpeg");
+        });
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        if (blob.size === 0 || blob.size > maxFrameBytes) throw new Error("browser camera frame exceeded the configured byte bound");
+        // Blob conversion is host work too. Bound it independently so a
+        // stalled browser implementation cannot hold a live camera session
+        // after canvas encoding has already completed.
+        const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(new Error("camera frame byte conversion timed out"));
+          }, timeoutMillis);
+          Promise.resolve().then(() => blob.arrayBuffer()).then((result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+          }, () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error("camera frame byte conversion failed"));
           });
-          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
-          if (blob.size === 0 || blob.size > maxFrameBytes) throw new Error("browser camera frame exceeded the configured byte bound");
-          // Blob conversion is host work too. Bound it independently so a
-          // stalled browser implementation cannot hold a live camera session
-          // after canvas encoding has already completed.
-          const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-            let settled = false;
-            const timer = setTimeout(() => {
-              if (settled) return;
-              settled = true;
-              reject(new Error("camera frame byte conversion timed out"));
-            }, timeoutMillis);
-            Promise.resolve().then(() => blob.arrayBuffer()).then((result) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              resolve(result);
-            }, () => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              reject(new Error("camera frame byte conversion failed"));
-            });
-          });
-          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
-          if (buffer.byteLength === 0 || buffer.byteLength > maxFrameBytes) {
-            throw new Error("browser camera frame bytes exceeded the configured byte bound");
-          }
-          return new Uint8Array(buffer);
-        },
+        });
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        if (buffer.byteLength === 0 || buffer.byteLength > maxFrameBytes) {
+          throw new Error("browser camera frame bytes exceeded the configured byte bound");
+        }
+        assertSource();
+        return { bytes: new Uint8Array(buffer), presentationTicks };
+      };
+      const browserDevice: SizedBrowserCameraDevice = {
+        sourceIdentity: request.sourceIdentity,
+        sourceVersionRef: request.sourceVersionRef,
+        width: boundWidth,
+        height: boundHeight,
+        presentationClock,
+        async readFrame(frameSignal) { return (await read(frameSignal))?.bytes ?? null; },
+        ...(presentationClock ? { async readTimedFrame(frameSignal: AbortSignal) {
+          const frame = await read(frameSignal);
+          if (!frame) return null;
+          if (frame.presentationTicks === undefined) throw new Error("camera presentation missing");
+          return { bytes: frame.bytes, presentationTicks: frame.presentationTicks };
+        } } : {}),
         stop: stopWithListenerCleanup,
       };
       if (generation === selectionGeneration) {
@@ -374,7 +455,10 @@ export function createBrowserCameraMediaDevicePort(
         allowedSignals: ["VIDEO"], selectedSignals: ["VIDEO"], syncPolicyRef: "sync-policy/independent-video:v1",
         codecDisposition: "AVAILABLE", codecProfileRef: "codec-profile/browser-jpeg:v1", codecId: "jpeg",
         mimeType: "image/jpeg", width: sizedDevice.width, height: sizedDevice.height,
-        sourceClockRef: null, sourceStreamRef: null, sourceOriginRef: null, sourceTimeBase: null,
+        sourceClockRef: sizedDevice.presentationClock?.sourceClockRef ?? null,
+        sourceStreamRef: sizedDevice.presentationClock?.sourceStreamRef ?? null,
+        sourceOriginRef: sizedDevice.presentationClock?.sourceOriginRef ?? null,
+        sourceTimeBase: sizedDevice.presentationClock ? { numerator: "1", denominator: "1000000" } : null,
       };
       return { sourceMetadata: metadata, async encode(bytes, signal) {
         if (signal.aborted) throw new DOMException("aborted", "AbortError");

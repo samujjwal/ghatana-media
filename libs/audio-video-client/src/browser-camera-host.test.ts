@@ -9,6 +9,7 @@ const request: CaptureRequest = { kind: "CAMERA", sourceIdentity: "camera:device
 function setup(state: PermissionState = "granted", options: { available?: boolean; frame?: (done: (blob: Blob) => void) => void; deviceId?: string;
   maxFrameBytes?: number; maxPixels?: number; videoWidth?: number; videoHeight?: number; pendingOpen?: boolean; pendingPlay?: boolean;
   pendingArrayBuffer?: boolean;
+  mediaTime?: number; presentationOrigin?: () => string; revision?: () => string;
   pendingPermissionSubscription?: boolean; domSetupFailure?: boolean; pauseFailure?: boolean;
   listenerRemovalFailure?: boolean; trackStopFailure?: boolean; secondTrack?: boolean;
   consentUnsubscribeFailure?: boolean; sourceVersionThrowsOnSecond?: boolean; getTracksFailure?: boolean } = {}) {
@@ -38,6 +39,11 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
     return ownedTracks;
   } };
   const video = { muted: false, playsInline: false, videoWidth: width, videoHeight: height, srcObject: null as unknown,
+    requestVideoFrameCallback(callback: VideoFrameRequestCallback) {
+      queueMicrotask(() => callback(999, { mediaTime: options.mediaTime } as VideoFrameCallbackMetadata));
+      return 42;
+    },
+    cancelVideoFrameCallback() {},
     play: async () => { plays++; if (options.pendingPlay) await new Promise<void>((resolve) => { finishPlay = resolve; }); },
     pause: () => { if (options.pauseFailure) throw new Error("synthetic detached element failure"); } };
   let draws = 0;
@@ -77,8 +83,12 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
   const port = createBrowserCameraMediaDevicePort({ sourceVersionRef: (id) => {
     sourceVersionCalls++;
     if (options.sourceVersionThrowsOnSecond && sourceVersionCalls === 2) throw new Error("synthetic revision lookup failure");
-    return id === "device-A" ? "device-A@rev-4" : undefined;
+    return id === "device-A" ? options.revision?.() ?? "device-A@rev-4" : undefined;
   },
+    presentationClock: options.mediaTime === undefined ? undefined : () => ({
+      sourceClockRef: "presentation-clock@1", sourceStreamRef: "stream@1",
+      sourceOriginRef: options.presentationOrigin?.() ?? "origin@1",
+    }),
     maxFrameBytes: options.maxFrameBytes, maxPixels: options.maxPixels, browser: browser as never, frameTimeoutMillis: 100 });
   const now = 1_800_000_000_000;
   const consent: CameraConsentPort = {
@@ -372,6 +382,43 @@ describe("concrete browser camera host", () => {
     await expectCode(h.adapter.openSession(request), "PERMISSION_UNKNOWN");
 
     expect(h.counts()).toEqual({ opens: 0, stops: 0, reads: 0, draws: 0 });
+  });
+
+  it("reports callback media time separately from host time and rejects repeated presentation ticks", async () => {
+    const h = setup("granted", { mediaTime: 2.000023 });
+    const session = await h.adapter.openSession(request);
+    const frame = await session.nextFrame();
+    expect(frame.ptsNanos).toBe(1n);
+    expect(frame.sourcePresentationTime).toMatchObject({
+      disposition: "KNOWN", sourceClockRef: "presentation-clock@1", sourceStreamRef: "stream@1",
+      sourceOriginRef: "origin@1", presentationTicks: "2000023",
+      timeBase: { numerator: "1", denominator: "1000000" },
+    });
+    await expectCode(session.nextFrame(), "PTS_INVALID");
+    expect(h.counts().stops).toBe(1);
+  });
+
+  it("refuses invalid source media time before drawing", async () => {
+    const h = setup("granted", { mediaTime: Number.NaN });
+    const session = await h.adapter.openSession(request);
+    await expectCode(session.nextFrame(), "DEVICE_UNAVAILABLE");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, draws: 0, reads: 0 });
+  });
+
+  it.each(["origin", "revision"])("discards JPEG if the %s changed while encoding", async (field) => {
+    let changed = false;
+    const h = setup("granted", {
+      mediaTime: 0.25,
+      presentationOrigin: () => field === "origin" && changed ? "origin@2" : "origin@1",
+      revision: () => field === "revision" && changed ? "device-A@rev-5" : "device-A@rev-4",
+      frame(done) {
+        changed = true;
+        done(new Blob([new Uint8Array([1])], { type: "image/jpeg" }));
+      },
+    });
+    const session = await h.adapter.openSession(request);
+    await expectCode(session.nextFrame(), "DEVICE_UNAVAILABLE");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, draws: 1, reads: 1 });
   });
 
   it("requests only the exact source revision and returns bounded JPEG frame bytes", async () => {

@@ -82,6 +82,12 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
 
     @Override
     public OfferFeedback offerWithFeedback(Binding expected, AudioStreamSession.DecodedFrame frame) {
+        return offerWithFeedback(expected, frame, () -> true);
+    }
+
+    @Override
+    public OfferFeedback offerWithFeedback(Binding expected, AudioStreamSession.DecodedFrame frame,
+            java.util.function.BooleanSupplier sourceCurrent) {
         if (expected == null || frame == null) {
             return OfferFeedback.unavailable(
                     Result.notAdmitted("canonical stream binding and frame are required"));
@@ -104,12 +110,18 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
             return OfferFeedback.unavailable(Result.notAdmitted(
                     "canonical stream reconnect generation exceeds the supported range"));
         }
-        return dispatch(expected, frame.sequenceNumber(), payload, false,
+        return dispatch(expected, sourceCurrent, frame.sequenceNumber(), payload, false,
                 frame.sourceVersion(), frame.sourceCursor());
     }
 
     @Override
     public OfferFeedback endOfStreamWithFeedback(Binding expected) {
+        return endOfStreamWithFeedback(expected, () -> true);
+    }
+
+    @Override
+    public OfferFeedback endOfStreamWithFeedback(Binding expected,
+            java.util.function.BooleanSupplier sourceCurrent) {
         if (expected == null) {
             return OfferFeedback.unavailable(Result.notAdmitted("canonical stream binding is required"));
         }
@@ -123,11 +135,11 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
             return OfferFeedback.unavailable(Result.notAdmitted(
                     "canonical stream reconnect generation exceeds the supported range"));
         }
-        return dispatch(expected, expected.lastAcknowledgedSequence() + 1, new byte[0], true, null, null);
+        return dispatch(expected, sourceCurrent, expected.lastAcknowledgedSequence() + 1, new byte[0], true, null, null);
     }
 
     private OfferFeedback dispatch(
-            Binding expected, long sequence, byte[] payload, boolean endOfStream,
+            Binding expected, java.util.function.BooleanSupplier sourceCurrent, long sequence, byte[] payload, boolean endOfStream,
             String sourceVersion, Long sourceCursor) {
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
@@ -137,7 +149,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                                     expected.tenantId(), expected.principalId(), expected.streamId(),
                                     StreamFrameModality.AUDIO)),
                     Math.toIntExact(expected.sessionRevision()), expected.storeVersion(),
-                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt());
+                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt(), sourceCurrent);
             if (acknowledgement.acceptedSequence() != sequence) {
                 return OfferFeedback.unavailable(new Result(Disposition.OUTCOME_UNKNOWN, -1,
                         "canonical stream provider acknowledgement did not match the offered sequence"));

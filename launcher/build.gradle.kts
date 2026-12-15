@@ -1,8 +1,10 @@
+import com.google.protobuf.gradle.id
 import org.gradle.jvm.application.tasks.CreateStartScripts
 import java.util.zip.ZipFile
 
 plugins {
     id("java-application")
+    id("com.google.protobuf")
     jacoco
 }
 
@@ -100,7 +102,24 @@ tasks.named("installDist") {
     dependsOn(verifyVisionDistributionEntryPoint, verifySourceRightsDistributionEntryPoint)
 }
 
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.get()}" }
+    plugins {
+        id("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}" }
+    }
+    generateProtoTasks { all().configureEach { plugins { id("grpc") } } }
+}
+
 dependencies {
+    if (providers.gradleProperty("ghatana.media.agentToolsGrpc").orNull == "true") {
+        runtimeOnly(project(":services:media:adapters:agent-tools-media"))
+    }
+    implementation(libs.grpc.netty.shaded)
+    implementation(libs.grpc.protobuf)
+    implementation(libs.grpc.stub)
+    implementation(libs.protobuf.java)
+    compileOnly(libs.javax.annotation.api)
+    testImplementation(libs.grpc.inprocess)
     val dependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")
         .orElse("DEV_SOURCE_COMPOSITE").get()
     val artifactOnly = dependencyProfile == "DEV_ARTIFACT_ONLY"

@@ -1,0 +1,205 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.audio.streaming.GrpcAudioSourceCapture;
+import com.ghatana.media.capture.v1.BatchRequest;
+import com.ghatana.media.capture.v1.CaptureSourceGrpc;
+import com.ghatana.media.capture.v1.CapturedFrame;
+import com.ghatana.media.capture.v1.Decision;
+import com.ghatana.media.capture.v1.Position;
+import com.ghatana.media.capture.v1.Scope;
+import com.ghatana.video.streaming.GrpcVideoSourceCapture;
+import com.ghatana.video.streaming.VideoFrameTimebase;
+import io.grpc.Context;
+import io.grpc.Grpc;
+import io.grpc.ManagedChannel;
+import io.grpc.TlsChannelCredentials;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+/**
+ * Host-owned, mutually authenticated client for the private capture source. The deployment
+ * selects the endpoint and credentials. A Media connection token never crosses this boundary.
+ * Every capture resumes from the durable session, never from a transport-side read offset.
+ */
+public final class CaptureGrpcClient implements AutoCloseable {
+    private final ManagedChannel channel;
+    private final long timeoutMillis;
+
+    public static CaptureGrpcClient connect(String host, int port, Path trustRoots,
+            Path certificateChain, Path privateKey, Duration timeout) throws IOException {
+        long millis = checkedTimeout(timeout);
+        var credentials = TlsChannelCredentials.newBuilder()
+                .trustManager(trustRoots.toFile())
+                .keyManager(certificateChain.toFile(), privateKey.toFile()).build();
+        return new CaptureGrpcClient(Grpc.newChannelBuilderForAddress(host, port, credentials)
+                .disableRetry().maxInboundMessageSize(Math.toIntExact(GrpcVideoSourceCapture.MAX_BATCH_BYTES + 16384))
+                .build(), millis);
+    }
+
+    private static long checkedTimeout(Duration timeout) {
+        if (timeout.toMillis() < 1 || timeout.compareTo(Duration.ofSeconds(30)) > 0) {
+            throw new IllegalArgumentException("Capture RPC deadline must be 1ms to 30s");
+        }
+        return timeout.toMillis();
+    }
+
+    CaptureGrpcClient(ManagedChannel channel, long timeoutMillis) {
+        this.channel = Objects.requireNonNull(channel);
+        this.timeoutMillis = checkedTimeout(Duration.ofMillis(timeoutMillis));
+    }
+
+    @Override public void close() { channel.shutdownNow(); }
+
+    private CaptureSourceGrpc.CaptureSourceBlockingStub stub() {
+        return CaptureSourceGrpc.newBlockingStub(channel).withDeadlineAfter(timeoutMillis, TimeUnit.MILLISECONDS);
+    }
+
+    public GrpcAudioSourceCapture.Result captureAudio(MediaRuntime runtime, String tenant, String principal,
+            String session, String token, String sourceVersion) {
+        String workspace = runtime.streamWorkspaceId(tenant, principal, session).orElseThrow();
+        return runtime.captureAudioSource(tenant, principal, session, token, sourceVersion, audio(workspace));
+    }
+
+    public GrpcVideoSourceCapture.Result captureVideo(MediaRuntime runtime, String tenant, String principal,
+            String session, String token, String sourceVersion) {
+        String workspace = runtime.streamWorkspaceId(tenant, principal, session).orElseThrow();
+        return runtime.captureVideoSource(tenant, principal, session, token, sourceVersion, video(workspace));
+    }
+
+    GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace) {
+        return new GrpcAudioSourceCapture.AuthenticatedGrpcSource() {
+            private Scope scope(GrpcAudioSourceCapture.Request r) {
+                return Scope.newBuilder().setKind(Scope.Kind.AUDIO).setWorkspace(workspace)
+                        .setTenant(r.tenantId()).setPrincipal(r.principalId()).setSession(r.streamId())
+                        .setPurpose(r.purposeRef()).setSource(r.sourceRef()).setVersion(r.sourceVersion())
+                        .setSequenceStart(r.sequenceStart()).setClockEpoch(r.clockDomainRef()).build();
+            }
+
+            @Override public GrpcAudioSourceCapture.Readback readback(
+                    GrpcAudioSourceCapture.Request r, long cursor, long sequence) {
+                var decision = authorize(position(scope(r), cursor, sequence));
+                var status = GrpcAudioSourceCapture.Authorization.valueOf(decision.getStatus().name());
+                if (status != GrpcAudioSourceCapture.Authorization.AUTHORIZED) {
+                    return new GrpcAudioSourceCapture.Readback(status, null, Math.max(cursor, 0), sequence);
+                }
+                return new GrpcAudioSourceCapture.Readback(status, r.sourceVersion(),
+                        decision.getAuthorizedPosition().getCursor(), sequence,
+                        r.streamId(), r.sourceRef(), r.sequenceStart(), r.clockDomainRef());
+            }
+
+            @Override public GrpcAudioSourceCapture.Batch readBatch(GrpcAudioSourceCapture.Request r,
+                    GrpcAudioSourceCapture.Readback admitted, int maxFrames, long maxBytes) {
+                require(admitted.authorization() == GrpcAudioSourceCapture.Authorization.AUTHORIZED);
+                var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
+                var frames = new ArrayList<GrpcAudioSourceCapture.SourceFrame>();
+                boolean eos = read(start, maxFrames, maxBytes, f -> {
+                    require(!f.hasVideo());
+                    var p = f.getPosition();
+                    return new GrpcAudioSourceCapture.SourceFrame(r.sourceVersion(), p.getCursor(),
+                            Math.toIntExact(p.getSequence()), f.getTransportMillis(), f.getPayload().toByteArray(),
+                            r.streamId(), r.sourceRef(), r.sequenceStart(), r.clockDomainRef());
+                }, frames);
+                return new GrpcAudioSourceCapture.Batch(frames, eos);
+            }
+        };
+    }
+
+    GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace) {
+        return new GrpcVideoSourceCapture.AuthenticatedGrpcSource() {
+            private Scope scope(GrpcVideoSourceCapture.Request r) {
+                return Scope.newBuilder().setKind(Scope.Kind.VIDEO).setWorkspace(workspace)
+                        .setTenant(r.tenantId()).setPrincipal(r.principalId()).setSession(r.streamId())
+                        .setPurpose(r.purposeRef()).setSource(r.sourceRef()).setVersion(r.sourceVersion())
+                        .setSequenceStart(r.sequenceStart()).setClockEpoch(r.clockDomainRef()).build();
+            }
+
+            @Override public GrpcVideoSourceCapture.Readback readback(
+                    GrpcVideoSourceCapture.Request r, long cursor, long sequence) {
+                var decision = authorize(position(scope(r), cursor, sequence));
+                var status = GrpcVideoSourceCapture.Authorization.valueOf(decision.getStatus().name());
+                return status == GrpcVideoSourceCapture.Authorization.AUTHORIZED
+                        ? new GrpcVideoSourceCapture.Readback(status, r.sourceVersion(),
+                                decision.getAuthorizedPosition().getCursor(), sequence)
+                        : new GrpcVideoSourceCapture.Readback(status, null, Math.max(cursor, 0), sequence);
+            }
+
+            @Override public GrpcVideoSourceCapture.Batch readBatch(GrpcVideoSourceCapture.Request r,
+                    GrpcVideoSourceCapture.Readback admitted, int maxFrames, long maxBytes) {
+                require(admitted.authorization() == GrpcVideoSourceCapture.Authorization.AUTHORIZED);
+                var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
+                var frames = new ArrayList<GrpcVideoSourceCapture.SourceFrame>();
+                boolean eos = read(start, maxFrames, maxBytes, f -> {
+                    var p = f.getPosition();
+                    var v = f.getVideo();
+                    require(v.hasTicks() && v.hasKeyFrame());
+                    var pts = VideoFrameTimebase.SourceTimestamp.known(
+                            v.getTicks(), v.getNumerator(), v.getDenominator(), r.clockDomainRef());
+                    return new GrpcVideoSourceCapture.SourceFrame(r.sourceVersion(), p.getCursor(),
+                            Math.toIntExact(p.getSequence()), v.getKeyFrame(), f.getTransportMillis(),
+                            pts, f.getPayload().toByteArray());
+                }, frames);
+                return new GrpcVideoSourceCapture.Batch(frames, eos);
+            }
+        };
+    }
+
+    private static Position position(Scope scope, long cursor, long sequence) {
+        var p = Position.newBuilder().setScope(scope).setSequence(sequence);
+        if (cursor >= 0) p.setCursor(cursor);
+        return p.build();
+    }
+
+    private Decision authorize(Position requested) {
+        var decision = stub().withMaxInboundMessageSize(16384).readback(requested);
+        if (decision.getStatus() == Decision.Status.AUTHORIZED) {
+            var p = decision.getAuthorizedPosition();
+            require(p.hasCursor() && p.getCursor() >= 0 && p.getCursor() < Long.MAX_VALUE
+                    && requested.toBuilder().setCursor(p.getCursor()).build().equals(p)
+                    && (!requested.hasCursor() || requested.getCursor() == p.getCursor()));
+        } else {
+            require(!decision.hasAuthorizedPosition() && decision.getStatus() != Decision.Status.UNRECOGNIZED);
+        }
+        return decision;
+    }
+
+    private <T> boolean read(Position start, int maxFrames, long maxBytes,
+            Function<CapturedFrame, T> decode, ArrayList<T> frames) {
+        var request = BatchRequest.newBuilder().setStart(start)
+                .setMaxFrames(maxFrames).setMaxBytes(maxBytes).build();
+        // Closing the RPC context cancels even a malformed or over-budget producer immediately.
+        try (var context = Context.current().withCancellation()) {
+            Context previous = context.attach();
+            try {
+                var stream = stub().withMaxInboundMessageSize(Math.toIntExact(maxBytes + 16384)).readBatch(request);
+                long remaining = maxBytes;
+                while (stream.hasNext()) {
+                    var item = stream.next();
+                    if (item.hasCompletion()) {
+                        var done = item.getCompletion();
+                        require(done.hasEndOfStream() && done.getStart().equals(start) && !stream.hasNext());
+                        return done.getEndOfStream();
+                    }
+                    var frame = item.getFrame();
+                    var p = frame.getPosition();
+                    require(frames.size() < maxFrames && p.hasSequence() && p.hasCursor()
+                            && p.getScope().equals(start.getScope()) && frame.hasTransportMillis()
+                            && frame.getPayload().size() <= remaining);
+                    remaining -= frame.getPayload().size();
+                    frames.add(decode.apply(frame));
+                }
+                throw new IllegalStateException("Capture source omitted batch completion");
+            } finally {
+                context.detach(previous);
+            }
+        }
+    }
+
+    private static void require(boolean valid) {
+        if (!valid) throw new IllegalStateException("Invalid capture source response");
+    }
+}

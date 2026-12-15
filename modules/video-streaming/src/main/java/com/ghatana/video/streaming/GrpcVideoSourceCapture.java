@@ -191,7 +191,10 @@ public final class GrpcVideoSourceCapture {
         int accepted = 0;
         long lastCursor = -1;
         long expectedSourceCursor = admitted.sourceCursor();
-        VideoFrameTimebase.SourceTimestamp previousKnownPts = null;
+        VideoFrameTimebase.SourceTimestamp previousKnownPts = binding.sourcePresentationTime();
+        if (previousKnownPts != null && previousKnownPts.status() == VideoFrameTimebase.Status.UNKNOWN) {
+            previousKnownPts = null;
+        }
         for (SourceFrame frame : ordered) {
             long expectedMediaSequence = nextMedia + accepted;
             if (frame.mediaSequence() < expectedMediaSequence) {
@@ -227,7 +230,8 @@ public final class GrpcVideoSourceCapture {
                     frame.sourceVersion(), frame.sourceCursor(), frame.presentationPts());
             CanonicalVideoStreamFramePort.OfferFeedback offered;
             try {
-                offered = canonical.offerWithFeedback(refreshed.get(), decoded);
+                offered = canonical.offerWithFeedback(refreshed.get(), decoded,
+                        () -> current.equals(readback(request, frame.sourceCursor(), expectedMediaSequence)));
             } catch (RuntimeException unknown) {
                 return new Result(Disposition.OUTCOME_UNKNOWN, accepted, lastCursor, "canonical offer outcome unknown");
             }
@@ -283,7 +287,8 @@ public final class GrpcVideoSourceCapture {
                     "canonical video lease expired before EOS");
         }
         try {
-            CanonicalVideoStreamFramePort.OfferFeedback eos = canonical.endOfStreamWithFeedback(eosBinding.get());
+            CanonicalVideoStreamFramePort.OfferFeedback eos = canonical.endOfStreamWithFeedback(eosBinding.get(),
+                    () -> eosReadback.equals(readback(request, eosReadback.sourceCursor(), eosMediaSequence)));
             if (eos == null || eos.result() == null) {
                 return new Result(Disposition.OUTCOME_UNKNOWN, accepted, lastCursor, "canonical EOS outcome unknown");
             }

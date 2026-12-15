@@ -224,4 +224,16 @@ public interface CanonicalVideoStreamFramePort {
             }
         };
     }
+
+    /** Canonical runtimes recheck source authority within the reservation and finality fences. */
+    default OfferFeedback offerWithFeedback(Binding expected, VideoStreamSession.DecodedFrame frame,
+            java.util.function.BooleanSupplier sourceCurrent) {
+        return offerWithFeedback(expected, frame);
+    }
+
+    /** The source cursor for EOS is the next unread cursor, including an empty stream. */
+    default OfferFeedback endOfStreamWithFeedback(Binding expected,
+            java.util.function.BooleanSupplier sourceCurrent) {
+        return endOfStreamWithFeedback(expected);
+    }
 }

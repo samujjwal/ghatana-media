@@ -252,7 +252,8 @@ public final class GrpcAudioSourceCapture {
                     frame.sourceVersion(), frame.sourceCursor());
             CanonicalStreamFramePort.OfferFeedback offered;
             try {
-                offered = canonical.offerWithFeedback(refreshed.get(), decoded);
+                offered = canonical.offerWithFeedback(refreshed.get(), decoded,
+                        () -> current.equals(readback(request, frame.sourceCursor(), expectedMediaSequence)));
             } catch (RuntimeException unknown) {
                 return new Result(Disposition.OUTCOME_UNKNOWN, accepted, lastCursor, "canonical offer outcome unknown");
             }
@@ -305,7 +306,8 @@ public final class GrpcAudioSourceCapture {
                     "canonical stream lease expired before EOS");
         }
         try {
-            CanonicalStreamFramePort.OfferFeedback eos = canonical.endOfStreamWithFeedback(eosBinding.get());
+            CanonicalStreamFramePort.OfferFeedback eos = canonical.endOfStreamWithFeedback(eosBinding.get(),
+                    () -> eosReadback.equals(readback(request, eosReadback.sourceCursor(), eosMediaSequence)));
             if (eos == null || eos.result() == null) {
                 return new Result(Disposition.OUTCOME_UNKNOWN, accepted, lastCursor, "canonical EOS outcome unknown");
             }

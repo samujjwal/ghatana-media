@@ -1,0 +1,63 @@
+syntax = "proto3";
+package ghatana.media.capture.v1;
+option java_package = "com.ghatana.media.capture.v1";
+option java_multiple_files = true;
+
+// Private mTLS service. Both operations are read-only and idempotent. The provider
+// must verify workload, owner, workspace, rights, consent and clock on every call.
+// Reading never advances a cursor. Only the canonical Media ACK advances it.
+service CaptureSource {
+  rpc Readback(Position) returns (Decision);
+  // Zero or more frames followed by exactly one completion and successful trailers.
+  rpc ReadBatch(BatchRequest) returns (stream BatchItem);
+}
+message Scope {
+  string tenant = 1;
+  string workspace = 2;
+  string principal = 3;
+  string session = 4;
+  string purpose = 5;
+  string source = 6;
+  string version = 7;
+  optional int64 sequence_start = 8;
+  string clock_epoch = 9;
+  enum Kind { UNSPECIFIED = 0; AUDIO = 1; VIDEO = 2; }
+  Kind kind = 10;
+}
+message Position {
+  Scope scope = 1;
+  optional int64 cursor = 2; // absent only on initial lookup
+  optional int64 sequence = 3;
+}
+message Decision {
+  enum Status { UNKNOWN = 0; AUTHORIZED = 1; DENIED = 2; REVOKED = 3; }
+  Status status = 1;
+  Position authorized_position = 2; // present only on AUTHORIZED
+}
+message BatchRequest {
+  Position start = 1;
+  int32 max_frames = 2;
+  int64 max_bytes = 3;
+}
+message VideoTiming {
+  optional int64 ticks = 1;
+  int64 numerator = 2;
+  int64 denominator = 3;
+  optional bool key_frame = 4;
+}
+message CapturedFrame {
+  Position position = 1;
+  optional int64 transport_millis = 2;
+  bytes payload = 3;
+  VideoTiming video = 4;
+}
+message Completion {
+  Position start = 1;
+  optional bool end_of_stream = 2;
+}
+message BatchItem {
+  oneof item {
+    CapturedFrame frame = 1;
+    Completion completion = 2;
+  }
+}
