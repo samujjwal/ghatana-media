@@ -1256,6 +1256,9 @@ importers:
       '@audio-video/ui':
         specifier: workspace:*
         version: link:../../libs/audio-video-ui
+      '@ghatana/ai-voice-ui-react':
+        specifier: workspace:*
+        version: link:../../modules/intelligence/ai-voice/libs/ai-voice-ui-react
       '@ghatana/development-traceability':
         specifier: 0.1.0-SNAPSHOT
         version: link:../../../ghatana-tools/libs/product-development/development-traceability

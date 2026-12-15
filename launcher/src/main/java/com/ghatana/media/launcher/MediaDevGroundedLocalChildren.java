@@ -2,6 +2,16 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.vision.local.LocalVisionEngine;
 import com.ghatana.audio.video.vision.local.LocalVisionSidecarClient;
+import com.ghatana.audio.video.vision.scenetext.MediaRuntimeSceneTextSource;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService;
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.FrameRequest;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.Roi;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.Recognized;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.Rejected;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceFrameResolution;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceFrameResolved;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceFrameRefused;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.stt.local.LocalSpeechException;
 import com.ghatana.stt.local.LocalWhisperCppRunner;
@@ -46,8 +56,16 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
     private final Path ffprobe;
     private final LocalWhisperCppSttProvider stt;
     private final LocalVisionEngine vision;
+    private final SceneTextRecognitionService sceneTextRecognition;
+    private final MediaRuntimeSceneTextSource sceneTextSource;
 
     MediaDevGroundedLocalChildren(Path ffmpeg, Path ffprobe, LocalWhisperCppSttProvider stt, LocalVisionEngine vision) {
+        this(ffmpeg, ffprobe, stt, vision, null);
+    }
+
+    private MediaDevGroundedLocalChildren(Path ffmpeg, Path ffprobe, LocalWhisperCppSttProvider stt,
+                                          LocalVisionEngine vision,
+                                          DocumentIntelligenceSceneTextFactory.Binding documentIntelligence) {
         if (!ffmpeg.isAbsolute() || !ffprobe.isAbsolute()) {
             throw new IllegalArgumentException("ffmpeg and ffprobe paths must be absolute");
         }
@@ -55,15 +73,24 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         this.ffprobe = ffprobe;
         this.stt = stt;
         this.vision = vision;
+        this.sceneTextRecognition = documentIntelligence == null ? null : documentIntelligence.recognitionService();
+        this.sceneTextSource = documentIntelligence == null ? null : documentIntelligence.sourceResolver();
     }
 
     /** Null unless FFmpeg, FFprobe and the vision engine are all configured: nothing is resolved through PATH. */
     static MediaDevGroundedLocalChildren from(Map<String, String> environment, LocalVisionEngine vision,
                                               LocalWhisperCppSttProvider stt) {
+        return from(environment, vision, stt, java.util.Optional.empty());
+    }
+
+    static MediaDevGroundedLocalChildren from(Map<String, String> environment, LocalVisionEngine vision,
+                                              LocalWhisperCppSttProvider stt,
+                                              java.util.Optional<DocumentIntelligenceSceneTextFactory.Binding> documentIntelligence) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
         if (vision == null || ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) return null;
-        return new MediaDevGroundedLocalChildren(Path.of(ffmpeg), Path.of(ffprobe), stt, vision);
+        return new MediaDevGroundedLocalChildren(Path.of(ffmpeg), Path.of(ffprobe), stt, vision,
+                documentIntelligence.orElse(null));
     }
 
     // ---- probe ----
@@ -84,16 +111,131 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
 
     // ---- Document Intelligence child ----
 
-    /**
-     * No authenticated Document Intelligence v1 gateway is composed in this launcher yet. Keep the OCR boundary
-     * explicit and fail closed before local STT/Vision or the frame-based answerer can run.
-     */
     @Override
     public MediaDevGroundedAnswerRuntime.ChildResult documentIntelligence(
             MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock,
             MediaDevGroundedClock.Pin pin) {
+        if (sceneTextRecognition == null || sceneTextSource == null) {
+            return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "DOCUMENT_INTELLIGENCE_NOT_CONFIGURED");
+        }
+        try {
+            long[] ptsList = framePts(source, clock);
+            if (ptsList.length == 0) {
+                return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
+            }
+            List<Integer> chosen = sampledFrames(ptsList.length);
+            List<MediaDevGroundedEvidence.Item> items = new ArrayList<>();
+            Map<String, Object> model = Map.of("providerRef", "ghatana.paddleocr",
+                    "providerVersion", "0.1.0", "modelRef", "PP-OCRv5-en",
+                    "modelVersion", "PP-OCRv5-local-en", "workerCapabilityVersion", "document-intelligence-worker.v1");
+            int dropped = 0;
+            int frameIndex = 0;
+            for (int frameNumber : chosen) {
+                long ptsTicks = ptsList[frameNumber];
+                long ptsUs = MediaDevGroundedClock.ticksToMicros(ptsTicks,
+                        clock.video().timebaseNum(), clock.video().timebaseDen());
+                Roi roi = new Roi(0, 0, clock.video().width(), clock.video().height());
+                SceneTextRecognitionService.CropRequest frameRequest = new SceneTextRecognitionService.CropRequest(
+                        source.artifact().tenantId(), source.authenticatedPrincipal().principalId(),
+                        MediaDevGroundedAnswerRuntime.PROCESSING_PURPOSE, source.artifact().artifactId(),
+                        source.artifact().version().value(), Integer.toString(frameNumber), ptsUs,
+                        clock.video().width(), clock.video().height(), roi, "image/png",
+                        source.authenticatedPrincipal());
+                var frameOutcome = sceneTextSource.resolveSourceFrame(frameRequest);
+                if (frameOutcome instanceof SourceFrameRefused refused) {
+                    return failedSource(refused.status());
+                }
+                SourceFrameResolution sourceFrame = ((SourceFrameResolved) frameOutcome).metadata();
+                if (sourceFrame.frameNumber() != frameNumber || sourceFrame.ptsUs() != ptsUs
+                        || sourceFrame.frameWidth() != clock.video().width()
+                        || sourceFrame.frameHeight() != clock.video().height()
+                        || !sourceFrame.sourceVersion().equals(source.artifact().version().value())
+                        || !sourceFrame.frameSha256().matches("[a-f0-9]{64}")
+                        || !sourceFrame.cropSha256().matches("[a-f0-9]{64}")) {
+                    return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                            MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_BINDING_MISMATCH");
+                }
+                String operationId = source.requestId() + ".di." + frameNumber;
+                FrameRequest request = new FrameRequest(operationId, source.artifact().tenantId(),
+                        source.authenticatedPrincipal().principalId(), MediaDevGroundedAnswerRuntime.PROCESSING_PURPOSE,
+                        source.artifact().artifactId(), source.artifact().version().value(),
+                        Integer.toString(frameNumber), ptsUs, sourceFrame.frameWidth(), sourceFrame.frameHeight(),
+                        roi, "image/png", null, sourceFrame.frameSha256(), null, java.util.Optional.of("en"),
+                        source.authenticatedPrincipal());
+                SceneTextRecognitionService.Outcome outcome = sceneTextRecognition.recognize(request,
+                        com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceV1.Cancellation.none());
+                if (outcome instanceof Rejected rejected) return rejectedDocumentIntelligence(rejected);
+                Recognized recognized = (Recognized) outcome;
+                if (!recognized.sourceVersion().equals(source.artifact().version().value())
+                        || !recognized.sourceArtifactId().equals(source.artifact().artifactId())
+                        || !recognized.frameId().equals(Integer.toString(frameNumber))
+                        || recognized.ptsUs() != ptsUs
+                        || recognized.videoFrameBinding() == null
+                        || !recognized.videoFrameBinding().frameSha256().equals(sourceFrame.frameSha256())
+                        || !recognized.videoFrameBinding().cropSha256().equals(sourceFrame.cropSha256())) {
+                    return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                            MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_BINDING_MISMATCH");
+                }
+                MediaDevGroundedEvidence.Frame frame = new MediaDevGroundedEvidence.Frame(ptsTicks,
+                        clock.video().timebase(), sourceFrame.frameWidth(), sourceFrame.frameHeight(), frameNumber);
+                for (var observation : recognized.observations()) {
+                    if (items.size() >= MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS) {
+                        dropped++;
+                        continue;
+                    }
+                    var box = observation.frameBox();
+                    items.add(new MediaDevGroundedEvidence.Item("DI" + frameIndex + "." + items.size(),
+                            MediaDevGroundedEvidence.Kind.FRAME_TEXT, ptsUs, ptsUs, frame,
+                            new MediaDevGroundedEvidence.Box(box.x(), box.y(), box.width(), box.height()),
+                            observation.text(), "Document Intelligence/ghatana.paddleocr@0.1.0/PP-OCRv5-en"));
+                }
+                frameIndex++;
+            }
+            return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED, pin, items, model,
+                    items.isEmpty() ? "NO_SCENE_TEXT_DETECTED" : "", dropped, null);
+        } catch (MediaDevGroundedClock.ClockBindingException refused) {
+            throw refused;
+        } catch (IOException failure) {
+            return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
+        } catch (RuntimeException failure) {
+            return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "DOCUMENT_INTELLIGENCE_FAILED");
+        }
+    }
+
+    private static List<Integer> sampledFrames(int frameCount) {
+        int samples = Math.min(FRAME_SAMPLES, frameCount);
+        List<Integer> chosen = new ArrayList<>();
+        for (int i = 0; i < samples; i++) {
+            int index = samples == 1 ? 0 : (int) Math.round(i * (frameCount - 1) / (double) (samples - 1));
+            if (!chosen.contains(index)) chosen.add(index);
+        }
+        return chosen;
+    }
+
+    private static MediaDevGroundedAnswerRuntime.ChildResult failedSource(
+            com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceStatus status) {
         return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
-                MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "DOCUMENT_INTELLIGENCE_NOT_CONFIGURED");
+                status == com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceStatus.UNAVAILABLE
+                        ? MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE
+                        : MediaDevGroundedAnswerRuntime.ChildStatus.FAILED,
+                status == com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceStatus.UNAVAILABLE
+                        ? "SOURCE_AUTHORITY_UNAVAILABLE" : "SOURCE_AUTHORIZATION_DENIED");
+    }
+
+    private static MediaDevGroundedAnswerRuntime.ChildResult rejectedDocumentIntelligence(Rejected rejected) {
+        MediaDevGroundedAnswerRuntime.ChildStatus status = switch (rejected.code()) {
+            case UNKNOWN_OUTCOME -> MediaDevGroundedAnswerRuntime.ChildStatus.OUTCOME_UNKNOWN;
+            case DEADLINE_EXCEEDED -> MediaDevGroundedAnswerRuntime.ChildStatus.TIMED_OUT;
+            case DI_UNAVAILABLE, SOURCE_UNAVAILABLE -> MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE;
+            default -> MediaDevGroundedAnswerRuntime.ChildStatus.FAILED;
+        };
+        return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE", status,
+                "DOCUMENT_INTELLIGENCE_" + rejected.code().name());
     }
 
     // ---- speech child ----
@@ -344,6 +486,15 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         out.put("qwen", vision.qwenAdmission().state().name());
         out.put("sidecarHealthy", vision.sidecarHealthy());
         out.put("speechToText", stt != null && stt.runner() != null ? "AVAILABLE" : "UNAVAILABLE");
+        out.put("documentIntelligence", documentIntelligenceStatus());
         return out;
+    }
+
+    private Map<String, Object> documentIntelligenceStatus() {
+        boolean configured = sceneTextRecognition != null && sceneTextSource != null;
+        return configured
+                ? Map.of("kind", "DOCUMENT_INTELLIGENCE", "status", "CONFIGURED", "binding", "CONFIGURED",
+                        "health", "NOT_CHECKED")
+                : MediaDevGroundedAnswerRuntime.documentIntelligenceUnavailable();
     }
 }

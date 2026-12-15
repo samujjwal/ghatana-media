@@ -1,0 +1,8 @@
+Tears of Steel © 2012 Blender Foundation, licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+
+Source video: https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+Official English subtitles: https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt
+Source-holder license declaration: https://mango.blender.org/about/
+License: https://creativecommons.org/licenses/by/3.0/
+
+Changes: selected the dialogue excerpt at source time 00:00:21–00:00:45 and the complete original closing credit sequence at 00:09:58–00:11:51; joined those excerpts; burned in the matching official English subtitle cues over the dialogue excerpt; resized 1280×534 video to 960×400; encoded video as H.264 and the retained dialogue audio as AAC. The credit sequence ends on the film's CC BY 3.0 card; post-credit footage is excluded. Audio is retained only for the 24-second dialogue excerpt. Used only for local DEV technical verification. No claim of Ghatana ownership or performer commercial/production rights is made.

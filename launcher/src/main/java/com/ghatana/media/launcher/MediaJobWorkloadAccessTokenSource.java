@@ -56,6 +56,11 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
     static final String PRODUCT_LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV =
             "MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE";
     static final String PRODUCT_LICENSE_REGISTRAR_CLIENT_ID = "media-license-registrar";
+    static final String DOCUMENT_INTELLIGENCE_TOKEN_URL_ENV = "MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL";
+    static final String DOCUMENT_INTELLIGENCE_CLIENT_ID_ENV = "MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID";
+    static final String DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE_ENV =
+            "MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE";
+    static final String DOCUMENT_INTELLIGENCE_CLIENT_ID = "media-document-intelligence";
 
     private static final int MAX_SECRET_BYTES = 4_096;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
@@ -108,6 +113,14 @@ final class MediaJobWorkloadAccessTokenSource implements MediaJobWorkloadDelegat
         return fromEnvironment(environment, PRODUCT_LICENSE_REGISTRAR_TOKEN_URL_ENV,
                 PRODUCT_LICENSE_REGISTRAR_CLIENT_ID_ENV, PRODUCT_LICENSE_REGISTRAR_CLIENT_SECRET_FILE_ENV,
                 PRODUCT_LICENSE_REGISTRAR_CLIENT_ID);
+    }
+
+    /** Dedicated least-privilege caller for the Document Intelligence catalog/parse API. */
+    static Optional<MediaJobWorkloadAccessTokenSource> documentIntelligenceFromEnvironment(
+            Map<String, String> environment) {
+        return fromEnvironment(environment, DOCUMENT_INTELLIGENCE_TOKEN_URL_ENV,
+                DOCUMENT_INTELLIGENCE_CLIENT_ID_ENV, DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE_ENV,
+                DOCUMENT_INTELLIGENCE_CLIENT_ID);
     }
 
     private static Optional<MediaJobWorkloadAccessTokenSource> fromEnvironment(

@@ -22,7 +22,7 @@ type CapabilitiesState =
 type Attempt = { readonly requestId: string; readonly pending: Set<symbol>; unknown: boolean; known: boolean };
 type AttemptHistory = { currentFingerprint: string | null; readonly unresolvedByFingerprint: Map<string, Attempt> };
 type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string };
-type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string };
+type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string; readonly scope: "text" | "phrase" };
 type FormField = "voice" | "locale" | "text" | "rate";
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending" }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
@@ -53,6 +53,11 @@ function settleAttempt(
   }
 }
 
+/** Split only at visible sentence endings or explicit line breaks; these are previews, not timed alignments. */
+function speechPhrases(value: string): string[] {
+  return value.split(/(?<=[.!?…])\s+|\r?\n+/u).map((phrase) => phrase.trim()).filter(Boolean);
+}
+
 /**
  * DEV_ONLY voice synthesis. The voices, locales, limits, licence and attribution notice are read from the host and
  * never hard-coded; a stock-voice clip is synthesized from the typed text, verified against its registered SHA-256
@@ -65,6 +70,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [selectedVoice, setSelectedVoice] = React.useState("");
   const [selectedLocale, setSelectedLocale] = React.useState("");
   const [text, setText] = React.useState("");
+  const [selectedPhrase, setSelectedPhrase] = React.useState(0);
   const [rate, setRate] = React.useState("1");
   const [pending, setPending] = React.useState<"synthesize" | "read" | null>(null);
   const [outputId, setOutputId] = React.useState("");
@@ -103,6 +109,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       setSelectedVoice("");
       setSelectedLocale("");
       setText("");
+      setSelectedPhrase(0);
       setPending(null);
       setOutputId("");
       setFailure(null);
@@ -139,7 +146,17 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
 
   const capabilities = state.phase === "loaded" ? state.capabilities : null;
   const offeredVoices = capabilities ? voicesForLocale(capabilities, selectedLocale) : [];
-  const usable = !!capabilities && capabilities.ready && capabilities.voices.length > 0 && capabilities.verifiedLanguages.length > 0;
+  const phrases = speechPhrases(text);
+  const selectedPhraseText = phrases[selectedPhrase] ?? phrases[0] ?? "";
+  const usable = !!capabilities && capabilities.ready && capabilities.voices.length > 0
+    && capabilities.verifiedLanguages.length > 0 && !!capabilities.modelId && !!capabilities.revision
+    && !!capabilities.manifestSha256 && !!capabilities.licenseSpdx;
+  const capabilitiesStatusId = scopedId("voice-capabilities-status");
+  const unavailableDescription = usable ? undefined : capabilitiesStatusId;
+  const describedBy = (...ids: (string | undefined)[]): string | undefined => {
+    const present = ids.filter((id): id is string => !!id);
+    return present.length > 0 ? present.join(" ") : undefined;
+  };
   const chooseLocale = (locale: string): void => {
     setSelectedLocale(locale);
     clearFormErrors("locale", "voice");
@@ -159,21 +176,20 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     });
   };
 
-  const synthesize = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault();
+  const synthesizeText = async (inputText: string, scope: "text" | "phrase"): Promise<void> => {
     if (!capabilities || disabled || synthesisInFlight.current !== null) return;
     const errors: Partial<Record<FormField, string>> = {};
-    const trimmed = text.trim();
+    const trimmed = inputText.trim();
     if (!selectedVoice) errors.voice = "Choose a voice.";
     if (!selectedLocale) errors.locale = "Choose a locale.";
     if (!trimmed) errors.text = "Enter the text to speak.";
-    else if (text.length > capabilities.maxTextChars) errors.text = `The text is limited to ${capabilities.maxTextChars} characters.`;
+    else if (inputText.length > capabilities.maxTextChars) errors.text = `The text is limited to ${capabilities.maxTextChars} characters.`;
     const speakingRate = Number(rate);
     if (!rate.trim() || !Number.isFinite(speakingRate) || speakingRate < 0.5 || speakingRate > 2) errors.rate = "Speaking rate must be a number from 0.5 to 2.0.";
-    setFormErrors(errors);
+    if (scope === "text" || errors.voice || errors.locale || errors.rate) setFormErrors(errors);
     if (errors.voice) voiceField.current?.focus();
     else if (errors.locale) localeField.current?.focus();
-    else if (errors.text) textField.current?.focus();
+    else if (errors.text && scope === "text") textField.current?.focus();
     else if (errors.rate) rateField.current?.focus();
     if (Object.keys(errors).length > 0) return;
 
@@ -188,7 +204,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     let history: AttemptHistory | null = null;
     let attempt: Attempt | null = null;
     try {
-      const textFingerprint = await sha256Hex(new TextEncoder().encode(text));
+      const textFingerprint = await sha256Hex(new TextEncoder().encode(inputText));
       if (!ownsCurrentView(owner, generation)) return;
       fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, textFingerprint]);
       history = attemptsByVoice.current.get(owner) ?? null;
@@ -204,16 +220,16 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       currentAttempt.current = { owner, fingerprint, requestId };
       history.currentFingerprint = fingerprint;
       attempt = unresolved ?? { requestId, pending: new Set(), unknown: false, known: false };
-      const request = { requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate };
+      const request = { requestId, text: inputText, voice: selectedVoice, locale: selectedLocale, speakingRate };
       // Record the request as pending before dispatch so a host switch preserves its identity until outcome is known.
       attempt.pending.add(operation);
       history.unresolvedByFingerprint.set(fingerprint, attempt);
       dispatched = true;
       const response = await owner.synthesize(request);
-      const view = await verifyVoiceSynthesisResponse(response, request);
+      const view = await verifyVoiceSynthesisResponse(response, request, capabilities);
       settleAttempt(history, fingerprint, attempt, operation, "known");
       if (!ownsCurrentView(owner, generation)) return;
-      setShown({ view, via: view.replayed ? "replayed" : "created", requestId });
+      setShown({ view, via: view.replayed ? "replayed" : "created", requestId, scope });
     } catch (error) {
       const invalidConfiguration = dispatched && error instanceof DevVoiceHostError
         && error.code === "INVALID_CONFIGURATION" && error.status === 0;
@@ -237,6 +253,11 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     }
   };
 
+  const synthesize = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    await synthesizeText(text, "text");
+  };
+
   const reopen = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
     if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
@@ -246,7 +267,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     try {
       const id = outputId.trim();
       const view = parseVoiceSynthesisView(await owner.readOutput!(id), id);
-      if (ownsCurrentView(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id });
+      if (ownsCurrentView(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id, scope: "text" });
     } catch (error) {
       if (ownsCurrentView(owner, generation)) setFailure({
         code: error instanceof DevVoiceHostError ? error.code : "INVALID_RESPONSE",
@@ -281,7 +302,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     <h2 id={scopedId("voice-synthesis-title")}>Voice synthesis</h2>
     <p className="voice-scope">DEV_ONLY local text-to-speech with stock voices. No voice cloning; no quality, approval or delivery claim.</p>
 
-    <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-capabilities-status>
+    <p id={capabilitiesStatusId} role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-capabilities-status>
       {state.phase === "loading" && "Reading the admitted voices and locales from the host…"}
       {state.phase === "failed" && `${state.failure.code}: ${state.failure.text}`}
       {capabilities && usable && `Model ${capabilities.modelId ?? "unknown"} is verified on this host with ${capabilities.voices.length} admitted voice${capabilities.voices.length === 1 ? "" : "s"}.`}
@@ -295,17 +316,28 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         Model <strong>{capabilities.modelId ?? "unknown"}</strong>{capabilities.revision ? <> (revision <code>{capabilities.revision}</code>)</> : null},
         licence <strong>{capabilities.licenseSpdx ?? "unknown"}</strong>.
       </p>
+      {capabilities.manifestSha256 && <p data-engine-manifest-sha256={capabilities.manifestSha256}>
+        Installed model manifest SHA-256: <code className="voice-hash">{capabilities.manifestSha256}</code>.
+      </p>}
       {capabilities.attributionNotice
         ? <p data-attribution-notice>{capabilities.attributionNotice}{capabilities.noticeRequired ? " The notice must accompany redistribution." : ""}</p>
         : <p>The host returned no attribution notice.</p>}
+      <p>This identifies the installed stock model. Its license is not a consent record for a person's voice.</p>
       <p>Synthesized speech: disclose it as synthetic when you share it. Voice cloning is {capabilities.voiceCloning === "NOT_SUPPORTED" ? "not supported" : `reported as ${capabilities.voiceCloning ?? "unknown"}`} by this model.</p>
     </aside>}
+
+    <aside aria-labelledby={scopedId("voice-authority-title")} className="voice-licence" data-voice-authority>
+      <h3 id={scopedId("voice-authority-title")}>Voice source and consent</h3>
+      <p>This host has not supplied a person-voice source, exact source version, intended purpose, or current consent/revocation observation. Person-specific training, cloning, and voice-stem processing are unavailable in this workflow.</p>
+      <p>The hosted operation below uses only a host-listed stock voice. A model licence does not establish a person's consent.</p>
+    </aside>
 
     <form onSubmit={(event) => void synthesize(event)} aria-describedby={scopedId("voice-synthesis-help")} noValidate>
       <p id={scopedId("voice-synthesis-help")}>Only voices and locales the installed model verifies are offered.</p>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-select")}>Voice</label>
         <select id={scopedId("voice-select")} ref={voiceField} value={selectedVoice} disabled={disabled}
+          aria-describedby={unavailableDescription}
           aria-invalid={formErrors.voice ? true : undefined} aria-errormessage={formErrors.voice ? errorId("voice") : undefined}
           onChange={(event) => { setSelectedVoice(event.currentTarget.value); clearFormErrors("voice"); }}>
           {offeredVoices.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -314,6 +346,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <div className="voice-field">
         <label htmlFor={scopedId("voice-locale")}>Locale</label>
         <select id={scopedId("voice-locale")} ref={localeField} value={selectedLocale} disabled={disabled}
+          aria-describedby={unavailableDescription}
           aria-invalid={formErrors.locale ? true : undefined} aria-errormessage={formErrors.locale ? errorId("locale") : undefined}
           onChange={(event) => chooseLocale(event.currentTarget.value)}>
           {capabilities?.verifiedLanguages.map((tag) => <option key={tag} value={tag}>{languageLabel(tag)}</option>)}
@@ -322,21 +355,42 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <div className="voice-field">
         <label htmlFor={scopedId("voice-text")}>Text to speak</label>
         <textarea id={scopedId("voice-text")} ref={textField} rows={4} value={text} disabled={disabled}
-          maxLength={capabilities?.maxTextChars} aria-describedby={scopedId("voice-text-count")}
+          maxLength={capabilities?.maxTextChars} aria-describedby={describedBy(scopedId("voice-text-count"), unavailableDescription)}
           aria-invalid={formErrors.text ? true : undefined} aria-errormessage={formErrors.text ? errorId("text") : undefined}
-          onChange={(event) => { setText(event.currentTarget.value); clearFormErrors("text"); }} />
+          onChange={(event) => { setText(event.currentTarget.value); setSelectedPhrase(0); clearFormErrors("text"); }} />
         <p id={scopedId("voice-text-count")} className="voice-count">{text.length} of {capabilities?.maxTextChars ?? "…"} characters</p>
       </div>
+      <fieldset aria-describedby={describedBy(scopedId("voice-phrase-help"), unavailableDescription)}>
+        <legend>Phrase preview</legend>
+        <p id={scopedId("voice-phrase-help")}>Choose one sentence or line from the text. The selected phrase is sent as its own real stock-voice synthesis request; this does not add timing or source authorization.</p>
+        <div className="voice-field">
+          <label htmlFor={scopedId("voice-phrase-select")}>Phrase to preview</label>
+          <select id={scopedId("voice-phrase-select")} value={phrases.length ? Math.min(selectedPhrase, phrases.length - 1) : ""}
+            disabled={disabled || phrases.length === 0}
+            aria-describedby={describedBy(scopedId("voice-phrase-help"), unavailableDescription)}
+            onChange={(event) => setSelectedPhrase(Number(event.currentTarget.value))}>
+            {phrases.map((phrase, index) => <option key={`${index}-${phrase}`} value={index}>
+              {`Phrase ${index + 1}: ${phrase.length > 90 ? `${phrase.slice(0, 87)}…` : phrase}`}
+            </option>)}
+          </select>
+        </div>
+        <button type="button" onClick={() => void synthesizeText(selectedPhraseText, "phrase")}
+          disabled={disabled || phrases.length === 0}
+          aria-describedby={describedBy(scopedId("voice-phrase-help"), unavailableDescription)}>
+          Preview selected phrase
+        </button>
+      </fieldset>
       <div className="voice-field">
         <label htmlFor={scopedId("voice-rate")}>Speaking rate (0.5 to 2.0)</label>
         <input id={scopedId("voice-rate")} ref={rateField} type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
+          aria-describedby={unavailableDescription}
           aria-invalid={formErrors.rate ? true : undefined} aria-errormessage={formErrors.rate ? errorId("rate") : undefined}
           onChange={(event) => { setRate(event.currentTarget.value); clearFormErrors("rate"); }} />
       </div>
       {Object.keys(formErrors).length > 0 && <ul role="alert" className="voice-errors">
         {(Object.entries(formErrors) as [FormField, string][]).map(([field, message]) => <li key={field} id={errorId(field)}>{message}</li>)}
       </ul>}
-      <p><button type="submit" disabled={disabled} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button></p>
+      <p><button type="submit" disabled={disabled} aria-describedby={unavailableDescription} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button></p>
     </form>
 
     {voice.readOutput && <form aria-label="Reopen a saved synthesis" onSubmit={(event) => void reopen(event)}>
@@ -347,7 +401,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     </form>}
 
     <p role="status" aria-live="polite" aria-atomic="true" data-synthesis-status>
-      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown ? "Synthesis registered." : "Nothing synthesized yet."}
+      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown?.scope === "phrase" ? "Phrase preview registered." : shown ? "Synthesis registered." : "Nothing synthesized yet."}
     </p>
 
     {failure && <div role="alert" className="voice-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}>
@@ -356,10 +410,13 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     </div>}
 
     {shown && <section aria-labelledby={scopedId("voice-result-title")} className="voice-result" data-synthesis-result>
-      <h3 id={scopedId("voice-result-title")} ref={resultHeading} tabIndex={-1}>Synthesized clip</h3>
+      <h3 id={scopedId("voice-result-title")} ref={resultHeading} tabIndex={-1}>{shown.scope === "phrase" ? "Synthesized phrase preview" : "Synthesized clip"}</h3>
       <dl>
         <dt>Voice</dt><dd data-result-voice>{shown.view.voice}</dd>
         <dt>Locale</dt><dd>{shown.view.locale ?? "not reported"}</dd>
+        <dt>Model</dt><dd>{shown.view.model.modelId} (revision <code>{shown.view.model.revision}</code>)</dd>
+        <dt>Model manifest</dt><dd><code className="voice-hash">{shown.view.model.manifestSha256}</code></dd>
+        <dt>Model weights</dt><dd><code className="voice-hash">{shown.view.model.weightsSha256}</code></dd>
         <dt>Duration</dt><dd data-result-duration>{(shown.view.durationMillis / 1000).toFixed(2)} s</dd>
         <dt>Sample rate</dt><dd>{shown.view.sampleRate} Hz, mono</dd>
         <dt>Artifact</dt><dd><code>{shown.view.artifact.artifactId}</code></dd>
@@ -375,7 +432,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       </p>
       <p id={scopedId("voice-timeline-status")} role="status" aria-live="polite" aria-atomic="true" data-timeline-status={placement.phase}>
         {!voice.addToTimeline && "This host exposes no project timeline to this page."}
-        {voice.addToTimeline && placement.phase === "idle" && "Places this exact version as an audio clip on a project timeline."}
+        {voice.addToTimeline && placement.phase === "idle" && "Requests placement of this exact version as an audio clip. The host checks current exact-version source-use authority and may refuse; this page does not treat stock-model licensing as that authority."}
         {placement.phase === "pending" && "Writing the audio clip to the timeline…"}
         {placement.phase === "placed" && `Added clip ${placement.placement.clipId} to audio track ${placement.placement.trackId} of project ${placement.placement.projectId} (revision ${placement.placement.revisionId}).`}
         {placement.phase === "failed" && placement.text}

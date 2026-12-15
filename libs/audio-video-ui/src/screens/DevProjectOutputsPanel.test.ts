@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import type { DevProject, DevProjectRevision, DevStoryboardPlanAcknowledged, DevStoryboardSceneGraphObservation, DevTimelineSnapshot, SaveDevStoryboardPlanRequest } from "@audio-video/client/dev-project-timeline";
 import { DevProjectOutputsPanel } from "./DevProjectOutputsPanel";
 import { DevReviewSection } from "./DevReviewSection";
-import { DevOutputsHostError, parseExportView, parseRenderView, type DevHostResponse, type DevProjectOutputsPort } from "./devProjectOutputs";
+import { DevOutputsHostError, parseExportView, parseRenderView, type DevHostResponse, type DevProjectOutputsPort, type DevReviewSubject, type DevStoryboardRenderPlan } from "./devProjectOutputs";
 import { DevContentError, sha256Hex } from "./devArtifactContent";
 import { DevProjectTimelineWorkspaceScreen, type DevProjectTimelineWorkspacePort } from "./DevProjectTimelineWorkspaceScreen";
 
@@ -20,12 +20,12 @@ const RENDER_VERSION = "av1_project_render_registered";
 const REPLACED_RENDER_VERSION = "av1_project_render_replaced";
 const SRC_VERSION = "av1_project_source_registered";
 
-function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; revisionId?: string; timelineId?: string; sha?: string } = {}): unknown {
+function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; renderId?: string; artifactVersionId?: string; revisionId?: string; timelineId?: string; sha?: string } = {}): unknown {
   const format = over.format ?? "gif";
   const sha = over.sha ?? SHA;
   return {
-    renderId: "art-render-1", replayed: over.replayed ?? false, scope: "DEV_ONLY",
-    artifact: { artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
+    renderId: over.renderId ?? "art-render-1", replayed: over.replayed ?? false, scope: "DEV_ONLY",
+    artifact: { artifactId: over.renderId ?? "art-render-1", artifactVersionId: over.artifactVersionId ?? RENDER_VERSION, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
     lineage: {
       projectId: "project-1", revisionId: over.revisionId ?? "rev-5", timelineId: over.timelineId ?? "main", timelineSemanticVersionId: "tv-9",
       engine: format === "gif" ? "gif-engine" : "mp4-engine", format, frameCount: 20,
@@ -46,6 +46,12 @@ const reviewBody = (over: Record<string, unknown> = {}): unknown => ({
   authority: "DEV_ONLY synthetic owner of the exact subject; not an issued human reviewer authority",
   note: "DEV_ONLY synthetic-owner statement; not an issued human reviewer authority", ...over,
 });
+const exactReviewBody = (subject: DevReviewSubject): unknown => reviewBody({ subject: {
+  ...subject,
+  reference: subject.kind === "ARTIFACT_VERSION"
+    ? `artifact_version:${subject.artifactId}@${subject.artifactVersionId}`
+    : `project_revision:${subject.projectId}@${subject.revisionId}`,
+} });
 const decisionRecord = (requestId: string, reason: string, caseRevision = 1): Record<string, unknown> => ({
   appendRecordId: `rec-${caseRevision}`, requestId, caseRevision, kind: "DECISION",
   decision: "ACCEPT", reason, currentness: "CURRENT", recordedAs: "DEV_ASSIGNED_REVIEWER_ACCEPT",
@@ -161,6 +167,57 @@ describe("DevProjectOutputsPanel render", () => {
     await waitFor(() => expect(status("render-status")).toContain("Reopened render art-render-1"));
     expect(port.getRender).toHaveBeenCalledWith("project-1", "art-render-1");
     expect(screen.getByRole("heading", { name: /Registered render · reopened/u })).toBeTruthy();
+  });
+
+  it("renders an acknowledged exact ScenePlan only after explicit clip mapping and validates returned plan lineage", async () => {
+    const storyboardPlan: DevStoryboardRenderPlan = {
+      scenePlanId: "plan-main", semanticVersion: "v1", projectRevisionId: "rev-5",
+      timelineId: "main", timelineSemanticVersionId: "tv-9", hasTransitions: false,
+      scenes: [{ sceneId: "scene-1", shots: [{ shotId: "shot-1", exactSources: [{ artifactId: "src-1", artifactVersionId: SRC_VERSION }] }] }],
+    };
+    const timelineSnapshot: DevTimelineSnapshot = {
+      semanticVersionId: "tv-9", graph: { timelineId: "main", scenes: [], tracks: [], clips: [{
+        clipId: "clip-1", sceneId: "scene-1", trackId: "video-1",
+        source: { artifactId: "src-1", artifactVersionId: SRC_VERSION },
+        sourceIn: { ticks: "0", rateNumerator: "24", rateDenominator: "1", clock: "SOURCE_PRESENTATION" },
+        sourceOut: { ticks: "24", rateNumerator: "24", rateDenominator: "1", clock: "SOURCE_PRESENTATION" },
+        storyStart: { ticks: "0", rateNumerator: "24", rateDenominator: "1", clock: "STORY" },
+        storyDuration: { ticks: "24", rateNumerator: "24", rateDenominator: "1", clock: "STORY" },
+      }] },
+    };
+    const binding = { scenePlanId: "plan-main", semanticVersion: "v1", gapPolicy: "BLACK" as const,
+      shotBindings: [{ sceneId: "scene-1", shotId: "shot-1", clipId: "clip-1", layerOrder: 0 }] };
+    const ordinary = renderBody() as { lineage: Record<string, unknown> };
+    const boundBody = { ...ordinary, lineage: { ...ordinary.lineage, storyboardPlanId: binding.scenePlanId,
+      storyboardPlanSemanticVersion: binding.semanticVersion, storyboardGapPolicy: binding.gapPolicy,
+      storyboardShots: [{ ...binding.shotBindings[0], authoredSceneOrder: 0, authoredShotOrder: 0 }] } };
+    const port = fakePort({ requestRender: vi.fn(() => ok(201, boundBody)) });
+    mount(port, { storyboardPlan, timelineSnapshot });
+
+    const renderButton = screen.getByRole("button", { name: "Render saved storyboard" }) as HTMLButtonElement;
+    expect(renderButton.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u), { target: { value: "clip-1" } });
+    fireEvent.click(screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u));
+    expect(renderButton.disabled).toBe(false);
+    fireEvent.click(renderButton);
+
+    await waitFor(() => expect(status("render-status")).toContain("Created (HTTP 201)"));
+    expect(port.requestRender).toHaveBeenCalledWith("project-1", expect.objectContaining({
+      requestId: expect.any(String), revisionId: "rev-5", timelineId: "main", format: "gif",
+      storyboardRenderBinding: binding,
+    }));
+    expect(screen.getAllByText(/plan-main@v1/u).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("list", { name: "Storyboard shot to clip lineage" }).textContent).toContain("clip-1");
+
+    const mismatched = { ...boundBody, lineage: { ...boundBody.lineage, storyboardPlanId: "plan-substituted" } };
+    const badPort = fakePort({ requestRender: vi.fn(() => ok(201, mismatched)) });
+    cleanup();
+    mount(badPort, { storyboardPlan, timelineSnapshot });
+    fireEvent.change(screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u), { target: { value: "clip-1" } });
+    fireEvent.click(screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u));
+    fireEvent.click(screen.getByRole("button", { name: "Render saved storyboard" }));
+    await waitFor(() => expect(status("render-status")).toContain("INVALID_RESPONSE"));
+    expect(screen.queryByRole("article", { name: /Registered render/u })).toBeNull();
   });
 
   it("refuses a render response bound to a different requested timeline", async () => {
@@ -305,13 +362,88 @@ describe("DevProjectOutputsPanel review", () => {
   });
 
   it("opens a case on the render artifact version after a render", async () => {
-    const port = fakePort({ openReview: vi.fn(() => ok(201, reviewBody({ subject: { kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, reference: "artifact_version:x" } }))) });
+    const port = fakePort({ openReview: vi.fn((subject: DevReviewSubject) => ok(201, exactReviewBody(subject))) });
     mount(port);
     click("Render exact revision");
     await waitFor(() => expect(status("render-status")).toContain("Created"));
     fireEvent.click(screen.getByRole("radio", { name: /Render artifact version/u }));
     click("Open review case");
     await waitFor(() => expect(port.openReview).toHaveBeenCalledWith({ kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION }));
+    expect(screen.getByRole("article", { name: /Review case/u }).textContent).toContain(`artifact_version:art-render-1@${RENDER_VERSION}`);
+  });
+
+  it("ignores a failed review-open result after the host advances the selected exact target", async () => {
+    let rejectOpen!: (reason?: unknown) => void;
+    const pendingOpen = new Promise<DevHostResponse>((_resolve, reject) => { rejectOpen = reject; });
+    const port = fakePort({ openReview: vi.fn(() => pendingOpen) });
+    const revisionChoice = {
+      id: "revision" as const,
+      subject: { kind: "PROJECT_REVISION" as const, projectId: "project-1", revisionId: "rev-5" },
+      wantedReference: "project_revision:project-1@rev-5", label: "Project revision rev-5",
+    };
+    const renderChoice = {
+      id: "render" as const,
+      subject: { kind: "ARTIFACT_VERSION" as const, artifactId: "render-1", artifactVersionId: RENDER_VERSION },
+      wantedReference: `artifact_version:render-1@${RENDER_VERSION}`, label: `Render artifact version ${RENDER_VERSION}`,
+    };
+    const props: React.ComponentProps<typeof DevReviewSection> = {
+      outputs: port as unknown as DevProjectOutputsPort, locked: false, newRequestId: nextId,
+      projectId: "project-1", headKey: "rev-5", subjectChoices: [revisionChoice, renderChoice],
+    };
+    const view = render(React.createElement(DevReviewSection, props));
+    fireEvent.click(screen.getByRole("radio", { name: /Render artifact version/u }));
+    click("Open review case");
+    await waitFor(() => expect(port.openReview).toHaveBeenCalledWith(renderChoice.subject));
+
+    view.rerender(React.createElement(DevReviewSection, { ...props, subjectChoices: [revisionChoice, {
+      ...renderChoice, subject: { ...renderChoice.subject, artifactId: "render-2", artifactVersionId: REPLACED_RENDER_VERSION },
+      wantedReference: `artifact_version:render-2@${REPLACED_RENDER_VERSION}`,
+      label: `Render artifact version ${REPLACED_RENDER_VERSION}`,
+    }] }));
+    await act(async () => {
+      rejectOpen(new DevOutputsHostError("OUTCOME_UNKNOWN", 503, "Old target request could not be confirmed."));
+      await Promise.resolve();
+    });
+
+    await screen.findByText(/selected exact review target changed while opening/u);
+    expect(screen.queryByRole("article", { name: /Review case/u })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(status("review-status")).not.toContain("OUTCOME_UNKNOWN");
+  });
+
+  it("invalidates the displayed review and rejects a known case when the selected render version changes", async () => {
+    const port = fakePort({
+      openReview: vi.fn((subject: DevReviewSubject) => ok(201, exactReviewBody(subject))),
+      getRender: vi.fn((_projectId: string, renderId: string) => ok(200, renderBody({
+        renderId, artifactVersionId: renderId === "render-2" ? REPLACED_RENDER_VERSION : RENDER_VERSION,
+      }))) as never,
+    });
+    mount(port);
+    click("Render exact revision");
+    await waitFor(() => expect(status("render-status")).toContain("Created (HTTP 201)"));
+    fireEvent.click(screen.getByRole("radio", { name: /Render artifact version/u }));
+    click("Open review case");
+    await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u }).textContent)
+      .toContain(`artifact_version:art-render-1@${RENDER_VERSION}`));
+
+    fireEvent.change(screen.getByLabelText("Known render ID"), { target: { value: "render-2" } });
+    click("Reopen known render");
+    await waitFor(() => expect(status("render-status")).toContain(REPLACED_RENDER_VERSION));
+    await waitFor(() => expect(screen.queryByRole("article", { name: /Review case/u })).toBeNull());
+    expect(status("review-status")).toContain("selected exact review target changed");
+
+    port.getReview.mockImplementation(() => ok(200, exactReviewBody({
+      kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION,
+    })));
+    fireEvent.change(screen.getByLabelText("Known review case ID"), { target: { value: "devreview.1" } });
+    click("Reopen known review case");
+    await waitFor(() => expect(status("review-status")).toContain("INVALID_RESPONSE"));
+    expect(screen.queryByRole("article", { name: /Review case/u })).toBeNull();
+
+    click("Open review case");
+    await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u }).textContent)
+      .toContain(`artifact_version:render-2@${REPLACED_RENDER_VERSION}`));
+    expect(port.openReview).toHaveBeenLastCalledWith({ kind: "ARTIFACT_VERSION", artifactId: "render-2", artifactVersionId: REPLACED_RENDER_VERSION });
   });
 
   it("accepts sanitized comment text after exact append readback", async () => {
@@ -769,6 +901,84 @@ describe("workspace integration", () => {
     render(React.createElement(DevProjectTimelineWorkspaceScreen, { client, project, revision: graphRevision }));
     expect(screen.getByRole("heading", { name: "Render engine unavailable" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Render exact revision" })).toBeNull();
+  });
+
+  it("passes only the acknowledged exact storyboard edition into the existing bound render operation", async () => {
+    let requestNumber = 0;
+    const saved = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest): Promise<DevStoryboardPlanAcknowledged> => ({
+      operationRef: "media.operation.action.save-storyboard-revision", actionRef: "media.action.save-storyboard-revision",
+      outcome: "ACKNOWLEDGED", requestId: request.requestId, targetRefs: [request.scenePlanRef],
+      ownerReceipt: { operationRef: "media.operation.action.save-storyboard-revision", actionRef: "media.action.save-storyboard-revision",
+        requestId: request.requestId, targetDigest: `sha256:${"a".repeat(64)}`, acceptedAt: "2026-12-15T00:00:00Z",
+        receiptDigest: `sha256:${"b".repeat(64)}`, storeReceiptRef: "storyboard-receipt" },
+      persistedEdition: { scenePlanRef: request.scenePlanRef, projectRevisionRef: request.authoredDraft.projectRevisionRef,
+        storyTimebase: request.authoredDraft.storyTimebase, brief: request.authoredDraft.brief, scenes: request.authoredDraft.scenes,
+        transitionSpecs: request.authoredDraft.transitionSpecs, state: "PERSISTED_DRAFT" },
+      boundRefs: { projectRevisionRef: request.authoredDraft.projectRevisionRef, timelineRef: request.timelineRef,
+        orderedSceneRefs: request.sceneRefs }, observedAt: "2026-12-15T00:00:01Z",
+    }));
+    const sceneGraphRead: DevStoryboardSceneGraphObservation = {
+      resolution: "RESOLVED_EXACT", observedAt: "2026-12-15T00:00:02Z", sceneGraphs: [],
+      sourceRightsDisposition: "UNKNOWN", reviewDisposition: "UNKNOWN", contentBytesReturned: false, renderAdmission: "NOT_ADMITTED",
+    };
+    const workspaceClient = { saveStoryboardPlan: saved, resolveStoryboardSceneGraphs: vi.fn(async () => sceneGraphRead) };
+    const binding = { scenePlanId: "plan-main", semanticVersion: "v1", gapPolicy: "BLACK" as const,
+      shotBindings: [{ sceneId: "scene-1", shotId: "shot-1", clipId: "clip-1", layerOrder: 0 }] };
+    const rawRender = renderBody() as { lineage: Record<string, unknown> };
+    const renderPort = fakePort({ requestRender: vi.fn(() => ok(201, { ...rawRender, lineage: {
+      ...rawRender.lineage, storyboardPlanId: binding.scenePlanId,
+      storyboardPlanSemanticVersion: binding.semanticVersion, storyboardGapPolicy: binding.gapPolicy,
+      storyboardShots: [{ ...binding.shotBindings[0], authoredSceneOrder: 0, authoredShotOrder: 0 }],
+    } })) });
+    render(React.createElement(DevProjectTimelineWorkspaceScreen, {
+      client: workspaceClient as unknown as DevProjectTimelineWorkspacePort, project, revision: graphRevision,
+      outputs: renderPort as unknown as DevProjectOutputsPort, newRequestId: () => `workspace-${++requestNumber}`,
+    }));
+
+    fireEvent.change(screen.getByLabelText("ScenePlan ID"), { target: { value: "plan-main" } });
+    fireEvent.change(screen.getByLabelText("New semantic version"), { target: { value: "v1" } });
+    fireEvent.change(screen.getByLabelText("Clock ID"), { target: { value: "story-main" } });
+    fireEvent.change(screen.getByLabelText("Stream ID"), { target: { value: "stream-main" } });
+    fireEvent.change(screen.getByLabelText("Clock origin reference"), { target: { value: "origin-owner" } });
+    fireEvent.change(screen.getByLabelText("Origin ticks"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Seconds per tick numerator"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Seconds per tick denominator"), { target: { value: "24" } });
+    fireEvent.change(screen.getByLabelText("Brief ID"), { target: { value: "brief-1" } });
+    fireEvent.change(screen.getByLabelText("Brief semantic version"), { target: { value: "v1" } });
+    fireEvent.change(screen.getByLabelText("Purpose"), { target: { value: "storyboard" } });
+    fireEvent.change(screen.getByLabelText("Narrative"), { target: { value: "A short owner story." } });
+    const briefSources = within(screen.getByRole("group", { name: "Brief exact source versions" }));
+    fireEvent.change(briefSources.getByLabelText("Artifact ID 1"), { target: { value: "src-1" } });
+    fireEvent.change(briefSources.getByLabelText("Exact artifact version ID 1"), { target: { value: SRC_VERSION } });
+    fireEvent.change(screen.getByLabelText("Exact SceneGraph ID"), { target: { value: "scene-graph-1" } });
+    fireEvent.change(screen.getByLabelText("Exact SceneGraph semantic version"), { target: { value: "v1" } });
+    fireEvent.change(screen.getByLabelText("Scene ID"), { target: { value: "scene-1" } });
+    fireEvent.change(screen.getByLabelText("Scene intent"), { target: { value: "Open" } });
+    fireEvent.change(screen.getByLabelText("Scene STORY start tick"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Scene STORY end tick"), { target: { value: "24" } });
+    const sceneSources = within(screen.getByRole("group", { name: "Scene 1 exact source versions" }));
+    fireEvent.change(sceneSources.getByLabelText("Artifact ID 1"), { target: { value: "src-1" } });
+    fireEvent.change(sceneSources.getByLabelText("Exact artifact version ID 1"), { target: { value: SRC_VERSION } });
+    fireEvent.change(screen.getByLabelText("Shot ID"), { target: { value: "shot-1" } });
+    fireEvent.change(screen.getByLabelText("Shot intent"), { target: { value: "Establish" } });
+    fireEvent.change(screen.getByLabelText("Shot STORY start tick"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Shot STORY end tick"), { target: { value: "24" } });
+    const shotSources = within(screen.getByRole("group", { name: "Shot 1 exact source versions" }));
+    fireEvent.change(shotSources.getByLabelText("Artifact ID 1"), { target: { value: "src-1" } });
+    fireEvent.change(shotSources.getByLabelText("Exact artifact version ID 1"), { target: { value: SRC_VERSION } });
+    fireEvent.click(screen.getByLabelText(/I confirm this exact ScenePlan target/u));
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+
+    const renderSavedStoryboard = await screen.findByRole("button", { name: "Render saved storyboard" });
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u), { target: { value: "clip-1" } });
+    fireEvent.click(screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u));
+    fireEvent.click(renderSavedStoryboard);
+    await waitFor(() => expect(status("render-status")).toContain("Created (HTTP 201)"));
+    expect(renderPort.requestRender).toHaveBeenCalledWith("project-1", expect.objectContaining({
+      revisionId: "rev-5", timelineId: "main", storyboardRenderBinding: binding,
+    }));
+    expect(screen.getByText(/Rights and review remain separate/u)).toBeTruthy();
   });
 });
 

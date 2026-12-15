@@ -84,7 +84,22 @@ LICENSE_REGISTRAR_ROLE = "media:source-rights:dev:license-register"
 LICENSE_REGISTRAR_PURPOSE = "media-license-source-registrar"
 PRODUCT_LICENSE_REGISTRAR_CLIENT = "media-license-registrar"
 PRODUCT_LICENSE_REGISTRAR_ROLE = "media:source-rights:license-register"
+PRODUCT_LICENSE_REVOKE_ROLE = "media:source-rights:license-revoke"
+PRODUCT_LICENSE_REGISTRAR_ROLES = {
+    PRODUCT_LICENSE_REGISTRAR_ROLE,
+    PRODUCT_LICENSE_REVOKE_ROLE,
+}
 PRODUCT_LICENSE_REGISTRAR_PURPOSE = "media-license-registrar"
+DOCUMENT_INTELLIGENCE_CLIENT = "media-document-intelligence"
+DOCUMENT_INTELLIGENCE_AUDIENCE = "ghatana-document-intelligence"
+DOCUMENT_INTELLIGENCE_PURPOSE = "document-intelligence-parse"
+DOCUMENT_INTELLIGENCE_CATALOG_ROLE = "media:document-intelligence:catalog:read"
+DOCUMENT_INTELLIGENCE_PARSE_ROLE = "media:document-intelligence:parse"
+DOCUMENT_INTELLIGENCE_ROLES = {
+    DOCUMENT_INTELLIGENCE_CATALOG_ROLE,
+    DOCUMENT_INTELLIGENCE_PARSE_ROLE,
+}
+DOCUMENT_INTELLIGENCE_MODEL_CACHE = pathlib.Path.home() / ".local/share/ghatana-media-di-models"
 LICENSE_INGESTER_CLIENT = "media-licensed-source-ingester"
 LICENSE_INGESTER_PURPOSE = "workspace-membership"
 LICENSE_INGESTER_ROLES = [
@@ -120,6 +135,8 @@ TEST_SELECTORS = {
     "first-use-soak-setup": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "j07": "com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT",
     "j07-faults": "com.ghatana.media.integration.MediaDevAudioRestorationFaultIT",
+    "j08-faults": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+    "j08-browser": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
     "j17": "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
     "j17-faults": "com.ghatana.media.integration.MediaDevMasterIT",
     "j07-licensed": "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
@@ -138,6 +155,7 @@ TEST_SELECTORS = {
     "timeline-restart": "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT",
     "verified-license-ingestion": "com.ghatana.media.integration.MediaProductVerifiedLicenseIngestionIT",
     "j18-canonical": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+    "j18-preparation-readback": "com.ghatana.media.integration.MediaStudioJ18PreparationIT",
     "dubbing-stale-alignment": "com.ghatana.media.production.dubbing.DubbingOrchestratorTest",
     "http-contract-parity": "com.ghatana.media.launcher.MediaHttpContractParityTest",
     "http-declared-route-parity": "com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest",
@@ -152,6 +170,10 @@ TEST_SELECTORS = {
     "storyboard-render-binding": "com.ghatana.media.launcher.MediaDevProjectRenderHttpTest",
     "timeline-contracts": "com.ghatana.media.runtime.MediaProjectTimelineContractsTest",
     "verified-license-provenance-bounds": "com.ghatana.media.runtime.MediaRightsConsentAuthorityTest",
+    "vision-di-ocr-only": "com.ghatana.audio.video.vision.grpc.ProductionVisionGrpcServiceOcrOnlyTest",
+    "vision-di-runtime-factory": "com.ghatana.audio.video.vision.grpc.VisionGrpcServerRuntimePortFactoryTest",
+    "vision-di-grpc-contract": "com.ghatana.audio.video.vision.grpc.VisionGrpcServiceInProcessIntegrationTest",
+    "vision-di-launcher-grounded": "com.ghatana.media.launcher.MediaDevGroundedAnswerTest",
 }
 TEST_SELECTOR_MODULES = {
     "http-contract-parity": "launcher",
@@ -167,17 +189,28 @@ TEST_SELECTOR_MODULES = {
     "storyboard-render": "integration-tests",
     "storyboard-render-binding": "launcher",
     "timeline-contracts": "runtime-contracts",
+    "vision-di-ocr-only": "modules:vision:vision-service",
+    "vision-di-runtime-factory": "modules:vision:vision-service",
+    "vision-di-grpc-contract": "modules:vision:vision-service",
+    "vision-di-launcher-grounded": "launcher",
+}
+VISION_DI_CLIENT_TEST_SELECTORS = {"vision-di-launcher-grounded"}
+VISION_DI_FOCUSED_SELECTORS = {
+    "vision-di-ocr-only", "vision-di-runtime-factory", "vision-di-grpc-contract",
+    "vision-di-launcher-grounded",
 }
 FULL_COMPOSITE_TEST_SELECTORS = {
     "dubbing-stale-alignment", "postgres-consent-authority", "postgres-source-authorization",
     "postgres-storyboard-authority", "storyboard-render",
-    "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j10-licensed", "j17-licensed",
+    "storyboard-planner", "j07-licensed", "j07-faults", "j08-licensed", "j08-browser", "j10-licensed", "j17-licensed",
+    "j08-faults",
     "j18-licensed-rights",
     "j17-faults",
     "j19-licensed", "j19-faults",
 }
-LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j10-licensed", "j17-licensed",
+LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j08-browser", "j08-faults", "j10-licensed", "j17-licensed",
                                   "j18-licensed-rights", "j19-licensed", "j19-faults"}
+PRODUCT_LICENSE_TEST_SELECTORS = {"j07-licensed", "j17-licensed", "j19-licensed", "j19-faults"}
 TEST_SELECTOR_METHODS = {
     "first-use": "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite",
     "first-use-soak": "pkceSessionRenewsForTwentyFourHoursAcrossMidpointLauncherRestart",
@@ -185,6 +218,8 @@ TEST_SELECTOR_METHODS = {
     "first-use-soak-setup": "oneHourPkceTokenCanCreateAProjectBeforeExpiry",
     "j07-licensed": "kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
     "j07-faults": "faultsLeaveExactlyTheRightRegistrationsAndNeverRunTheEngineWhenRefused",
+    "j08-faults": "licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg",
+    "j08-browser": "licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation",
     "j08-licensed": "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
     "j10-licensed": "blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart",
     "j17-licensed": "kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
@@ -197,16 +232,22 @@ TEST_SELECTOR_METHODS = {
     "verified-license-ingestion":
         "exactLicensedUploadAutomaticallyRegistersPostgresqlRightsAndReplaysAfterRestart",
     "j18-canonical": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart",
+    "j18-preparation-readback": "licensedUploadRegistersExactProcessingRightsButTimelineAttachFailsClosedWithoutPolicy",
     "dubbing-stale-alignment": "alignmentResultBoundToPriorSourceVersionCannotExposeDubbedAudio",
     "storyboard-render-binding": "testOnlyProjectRenderAuthorityExecutesStoryboardPlanAndDenialHasNoEffects",
     "storyboard-render": "persistedScenePlanRendersFromPostgresAfterLauncherRestart",
     "postgres-source-authorization": "licensedSourceRegistrationCanonicalizesSubMillisecondExpiryAndReadsBackExactStoredBinding",
+    "vision-di-launcher-grounded": "missingDocumentIntelligenceIsTypedUnavailableEvenWhenPartialIsAllowed",
 }
 TEST_SELECTOR_TIMEOUT_SECONDS = {
     "first-use-soak": 26 * 60 * 60,
     "timeline-restart": 30 * 60,
 }
 SOAK_TEST_SELECTORS = {"first-use-soak", "first-use-soak-smoke", "first-use-soak-setup"}
+JOURNEY_SELECTOR_PATTERN = re.compile(r"J-(?:0[1-9]|[12][0-9]|30)\Z")
+JOURNEY_TEST_FILTER_PATTERN = re.compile(
+    r"(com\.ghatana\.media\.integration\.[A-Za-z_$][A-Za-z0-9_$]*)"
+    r"(?:\.([A-Za-z_$][A-Za-z0-9_$]*))?\Z")
 
 OWNER_SCOPES = [
     "media.operation-slice.list-projects.v1",
@@ -219,8 +260,15 @@ OWNER_SCOPES = [
     "media.operation.project-timeline.read.v1",
     "media.operation.project-timeline.write.v1",
     "media.operation.artifact.derive.v1",
+    "media.operation.multimodal-analysis.v1",
 ]
-LEGACY_OWNER_SCOPES = [scope for scope in OWNER_SCOPES if scope != "media.operation.job.submit.v1"]
+PRE_MULTIMODAL_OWNER_SCOPES = [
+    scope for scope in OWNER_SCOPES if scope != "media.operation.multimodal-analysis.v1"
+]
+LEGACY_OWNER_SCOPES = [
+    scope for scope in OWNER_SCOPES
+    if scope not in {"media.operation.job.submit.v1", "media.operation.multimodal-analysis.v1"}
+]
 
 OWNER_REALM_ROLES = [
     "media:project:dev:create",
@@ -746,6 +794,55 @@ def _product_license_registrar_client(secret: str) -> dict:
     }
 
 
+def _document_intelligence_mappers() -> list[dict]:
+    return [
+        _mapper("media-document-intelligence-tenant-id", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenant_id", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-document-intelligence-tenantId", "oidc-usermodel-attribute-mapper", {
+            "user.attribute": "tenant_id", "claim.name": "tenantId", "jsonType.label": "String",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-document-intelligence-audience", "oidc-audience-mapper", {
+            "included.custom.audience": DOCUMENT_INTELLIGENCE_AUDIENCE,
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-document-intelligence-realm-roles", "oidc-usermodel-realm-role-mapper", {
+            "claim.name": "realm_access.roles", "jsonType.label": "String", "multivalued": True,
+            "user.attribute": "foo", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-document-intelligence-purpose", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "purpose", "claim.value": DOCUMENT_INTELLIGENCE_PURPOSE,
+            "jsonType.label": "String", "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+        _mapper("media-document-intelligence-not-before", "oidc-hardcoded-claim-mapper", {
+            "claim.name": "nbf", "claim.value": "1700000000", "jsonType.label": "long",
+            "id.token.claim": False, "access.token.claim": True,
+            "introspection.token.claim": True, "userinfo.token.claim": False}),
+    ]
+
+
+def _document_intelligence_client(secret: str) -> dict:
+    return {
+        "clientId": DOCUMENT_INTELLIGENCE_CLIENT,
+        "name": "Media Document Intelligence caller",
+        "description": "Narrow service identity for the frozen Document Intelligence parse and catalog API",
+        "enabled": True,
+        "protocol": "openid-connect",
+        "publicClient": False,
+        "clientAuthenticatorType": "client-secret",
+        "secret": secret,
+        "defaultClientScopes": ["service_account"],
+        "standardFlowEnabled": False,
+        "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": True,
+        "authorizationServicesEnabled": False,
+        "protocolMappers": _document_intelligence_mappers(),
+    }
+
+
 def _require_local_pkce_client(client: dict) -> None:
     attributes = client.get("attributes") or {}
     redirect_uris = client.get("redirectUris") or []
@@ -778,7 +875,8 @@ def _keycloak_client_field_matches(client: dict, key: str, expected: object) -> 
 
 def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscriber_secret: str,
                     license_registrar_secret: str, license_ingester_secret: str,
-                    product_license_registrar_secret: str) -> None:
+                    product_license_registrar_secret: str,
+                    document_intelligence_secret: str) -> None:
     base = MEDIA_ROOT / "deploy/keycloak/realm/ghatana-media-realm.json"
     realm = json.loads(base.read_text(encoding="utf-8"))
     roles = realm.setdefault("roles", {}).setdefault("realm", [])
@@ -791,6 +889,15 @@ def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscribe
     if not any(role.get("name") == PRODUCT_LICENSE_REGISTRAR_ROLE for role in roles):
         roles.append({"name": PRODUCT_LICENSE_REGISTRAR_ROLE,
                       "description": "Catalog-scoped product upload PROCESSING authorization workload"})
+    if not any(role.get("name") == PRODUCT_LICENSE_REVOKE_ROLE for role in roles):
+        roles.append({"name": PRODUCT_LICENSE_REVOKE_ROLE,
+                      "description": "Exact catalog-backed product license revocation workload"})
+    if not any(role.get("name") == DOCUMENT_INTELLIGENCE_CATALOG_ROLE for role in roles):
+        roles.append({"name": DOCUMENT_INTELLIGENCE_CATALOG_ROLE,
+                      "description": "Read the admitted Document Intelligence provider catalog"})
+    if not any(role.get("name") == DOCUMENT_INTELLIGENCE_PARSE_ROLE for role in roles):
+        roles.append({"name": DOCUMENT_INTELLIGENCE_PARSE_ROLE,
+                      "description": "Call the admitted Document Intelligence parse and cancel operations"})
     for role_name in LICENSE_INGESTER_ROLES:
         if not any(role.get("name") == role_name for role in roles):
             roles.append({"name": role_name,
@@ -838,6 +945,9 @@ def _generate_realm(state: pathlib.Path, worker_secret: str, lifecycle_subscribe
     if any(c.get("clientId") == PRODUCT_LICENSE_REGISTRAR_CLIENT for c in clients):
         raise StackError("base realm unexpectedly contains the product verified-license registrar client")
     clients.append(_product_license_registrar_client(product_license_registrar_secret))
+    if any(c.get("clientId") == DOCUMENT_INTELLIGENCE_CLIENT for c in clients):
+        raise StackError("base realm unexpectedly contains the Document Intelligence client")
+    clients.append(_document_intelligence_client(document_intelligence_secret))
     import_dir = state / "realm-import"
     import_dir.mkdir(mode=0o700)
     _write_private(import_dir / "ghatana-media-realm.json",
@@ -961,6 +1071,36 @@ def _new_env(state: pathlib.Path, target: dict, shared_root: pathlib.Path, secre
         "WORKLOAD_OIDC_CLOCK_SKEW_SECONDS": "30",
         "WORKLOAD_OIDC_SUBJECT": "pending-local-keycloak-service-account",
         "MEDIA_JOB_WORKLOAD_TOKEN_URL": "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+        "MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID": DOCUMENT_INTELLIGENCE_CLIENT,
+        "MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID": "media-local",
+        "MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT": "pending-local-keycloak-service-account",
+        "MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL":
+            "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token",
+        "MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE":
+            "/run/secrets/media-document-intelligence-client-secret",
+        "MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": str(DOCUMENT_INTELLIGENCE_MODEL_CACHE.is_dir()).lower(),
+        "MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT": (
+            "https://shared-https:9444" if DOCUMENT_INTELLIGENCE_MODEL_CACHE.is_dir() else ""),
+        "MEDIA_DOCUMENT_INTELLIGENCE_TRUST_ZONE": "media-controlled-local",
+        "MEDIA_DOCUMENT_INTELLIGENCE_PROFILE": "increment4a-en-v1",
+        "MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_BOUNDARY": "LOCAL",
+        "MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_REGION": "local",
+        "MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_REF": "ghatana.paddleocr",
+        "MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_VERSION": "0.1.0",
+        "MEDIA_DOCUMENT_INTELLIGENCE_MODEL_REF": "PP-OCRv5-en",
+        "MEDIA_DOCUMENT_INTELLIGENCE_MODEL_VERSION": "PP-OCRv5-local-en",
+        "MEDIA_DOCUMENT_INTELLIGENCE_WORKER_CAPABILITY_VERSION": "document-intelligence-worker.v1",
+        "MEDIA_DOCUMENT_INTELLIGENCE_MODEL_CACHE_ROOT": str(DOCUMENT_INTELLIGENCE_MODEL_CACHE),
+        "DOCUMENT_INTELLIGENCE_OIDC_ISSUER": ISSUER,
+        "DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI":
+            "http://keycloak:8080/realms/ghatana-media/protocol/openid-connect/certs",
+        "DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE": DOCUMENT_INTELLIGENCE_AUDIENCE,
+        "DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID": DOCUMENT_INTELLIGENCE_CLIENT,
+        "DOCUMENT_INTELLIGENCE_OIDC_SUBJECT": "pending-local-keycloak-service-account",
+        "DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID": "media-local",
+        "DOCUMENT_INTELLIGENCE_OIDC_PURPOSE": DOCUMENT_INTELLIGENCE_PURPOSE,
+        "DOCUMENT_INTELLIGENCE_OIDC_MAX_LIFETIME_SECONDS": "300",
+        "DOCUMENT_INTELLIGENCE_OIDC_CLOCK_SKEW_SECONDS": "30",
         "MEDIA_SHARED_HTTPS_URL": "https://shared-https:8443",
         "MEDIA_HTTP_PORT": "8090",
         "S3_COMPATIBLE_IMAGE": "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329",
@@ -1022,6 +1162,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             "license_registrar_client": secrets.token_hex(32),
             "license_ingester_client": secrets.token_hex(32),
             "product_license_registrar_client": secrets.token_hex(32),
+        "document_intelligence_client": secrets.token_hex(32),
             "shared_jwt": secrets.token_hex(32),
             "platform_jwt": secrets.token_hex(32),
             "shared_admin": secrets.token_hex(32),
@@ -1036,6 +1177,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             "media-license-source-registrar-client-secret": generated["license_registrar_client"],
             "media-licensed-source-ingester-client-secret": generated["license_ingester_client"],
             "media-product-license-registrar-client-secret": generated["product_license_registrar_client"],
+            "media-document-intelligence-client-secret": generated["document_intelligence_client"],
             "keycloak-admin-password": generated["keycloak_admin"],
             "media-runtime-db-password": generated["media_runtime"],
             "media-timeline-db-password": generated["media_timeline"],
@@ -1046,7 +1188,8 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
         _generate_certificates(state)
         _generate_realm(state, generated["worker_client"], generated["lifecycle_subscriber_client"],
                         generated["license_registrar_client"], generated["license_ingester_client"],
-                        generated["product_license_registrar_client"])
+                        generated["product_license_registrar_client"],
+                        generated["document_intelligence_client"])
         env = _new_env(state, target, shared_root, generated)
         _save_env(state, env, exclusive=True)
     finally:
@@ -1411,12 +1554,40 @@ def _product_license_registrar_claims_valid(claims: dict, subject: str, now: int
         and claims.get("purpose") == PRODUCT_LICENSE_REGISTRAR_PURPOSE and claims.get("typ") == "Bearer"
         and claims.get("tenant_id") == "media-local" and claims.get("tenantId") == "media-local"
         and isinstance(roles, list) and all(isinstance(role, str) for role in roles)
-        and {role for role in roles if role.startswith("media:")} == {PRODUCT_LICENSE_REGISTRAR_ROLE}
+        and {role for role in roles if role.startswith("media:")} == PRODUCT_LICENSE_REGISTRAR_ROLES
         and isinstance(claims.get("jti"), str) and bool(claims.get("jti"))
         and isinstance(claims.get("iat"), int) and isinstance(claims.get("nbf"), int)
         and isinstance(claims.get("exp"), int) and claims["nbf"] <= now < claims["exp"]
         and claims["iat"] <= now + 30 and claims["iat"] >= now - 330
         and claims["exp"] > claims["iat"] and claims["exp"] - claims["iat"] <= 300
+    )
+
+
+def _document_intelligence_claims_valid(claims: dict, subject: str, now: int) -> bool:
+    audience = claims.get("aud")
+    exact_audience = audience == DOCUMENT_INTELLIGENCE_AUDIENCE or (
+        isinstance(audience, list) and audience == [DOCUMENT_INTELLIGENCE_AUDIENCE])
+    realm_access = claims.get("realm_access")
+    roles = realm_access.get("roles") if isinstance(realm_access, dict) else None
+    if not isinstance(roles, list) or any(not isinstance(role, str) for role in roles):
+        return False
+    di_roles = {role for role in roles if role.startswith("media:")}
+    issued_at = claims.get("iat")
+    not_before = claims.get("nbf")
+    expires_at = claims.get("exp")
+    if not all(isinstance(value, int) and not isinstance(value, bool)
+               for value in (issued_at, not_before, expires_at)):
+        return False
+    return (
+        claims.get("iss") == ISSUER and claims.get("azp") == DOCUMENT_INTELLIGENCE_CLIENT
+        and claims.get("sub") == subject and exact_audience
+        and claims.get("purpose") == DOCUMENT_INTELLIGENCE_PURPOSE and claims.get("typ") == "Bearer"
+        and claims.get("tenant_id") == "media-local" and claims.get("tenantId") == "media-local"
+        and isinstance(claims.get("jti"), str) and bool(claims.get("jti"))
+        and di_roles == DOCUMENT_INTELLIGENCE_ROLES
+        and not_before <= now + 30 and now < expires_at
+        and issued_at <= now + 30 and issued_at >= now - 330
+        and expires_at > issued_at and expires_at - issued_at <= 300
     )
 
 
@@ -1486,6 +1657,28 @@ def _assert_license_ingester_token(state: pathlib.Path, subject: str) -> None:
         raise StackError("Keycloak licensed-source ingester token projection does not match its pinned contract")
 
 
+def _assert_document_intelligence_token(state: pathlib.Path, subject: str) -> None:
+    secret = _read_private(state / "secrets/media-document-intelligence-client-secret",
+                           max_bytes=4_096).decode().strip()
+    fields = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": DOCUMENT_INTELLIGENCE_CLIENT,
+        "client_secret": secret,
+    }).encode()
+    request = urllib.request.Request(
+        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            token = json.loads(response.read()).get("access_token")
+    except (OSError, TimeoutError, ValueError, urllib.error.HTTPError) as exc:
+        raise StackError("local Document Intelligence client_credentials token could not be issued") from exc
+    if not isinstance(token, str):
+        raise StackError("local Document Intelligence access token is unavailable")
+    claims = _decode_jwt_claims(token)
+    if not _document_intelligence_claims_valid(claims, subject, int(time.time())):
+        raise StackError("Keycloak Document Intelligence token projection does not match its pinned contract")
+
+
 def _ensure_local_realm_role(admin_token: str, role_name: str, description: str) -> dict:
     role_path = f"/admin/realms/{REALM}/roles/{urllib.parse.quote(role_name, safe='')}"
     status, role = _api_json("GET", role_path, admin_token)
@@ -1498,6 +1691,147 @@ def _ensure_local_realm_role(admin_token: str, role_name: str, description: str)
     if status != 200 or not isinstance(role, dict) or role.get("name") != role_name:
         raise StackError("local licensed-source permission role is unavailable")
     return role
+
+
+def _ensure_document_intelligence_identity(state: pathlib.Path, env: dict[str, str]) -> str:
+    target = _load_json(state / "target.json")
+    if target.get("tenant") != "media-local":
+        raise StackError("a media-local target is required for Document Intelligence identity provisioning")
+    admin_token = _keycloak_admin_token(env)
+    _, clients = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients?clientId={DOCUMENT_INTELLIGENCE_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) > 1:
+        raise StackError("local Document Intelligence client identity is ambiguous")
+    secret_path = state / "secrets/media-document-intelligence-client-secret"
+    if not secret_path.exists():
+        if clients:
+            raise StackError("Document Intelligence client exists without its pinned private credential file")
+        _write_private(secret_path, secrets.token_hex(32), 0o400, exclusive=True)
+    secret = _read_private(secret_path, max_bytes=4_096).decode().strip()
+    if not secret or any(ord(char) < 0x20 for char in secret):
+        raise StackError("local Document Intelligence credential file is invalid")
+
+    if not clients:
+        status, _ = _api_json(
+            "POST", f"/admin/realms/{REALM}/clients", admin_token,
+            _document_intelligence_client(secret))
+        if status not in (201, 204):
+            raise StackError("local Document Intelligence client could not be created")
+        _, clients = _api_json(
+            "GET", f"/admin/realms/{REALM}/clients?clientId={DOCUMENT_INTELLIGENCE_CLIENT}", admin_token)
+    if not isinstance(clients, list) or len(clients) != 1 or not isinstance(clients[0].get("id"), str):
+        raise StackError("local Document Intelligence client was not installed exactly once")
+    client = clients[0]
+    client_id = client["id"]
+    expected_client = _document_intelligence_client(secret)
+    for key in ("clientId", "enabled", "protocol", "publicClient", "clientAuthenticatorType",
+                "defaultClientScopes", "standardFlowEnabled", "implicitFlowEnabled",
+                "directAccessGrantsEnabled", "serviceAccountsEnabled", "authorizationServicesEnabled"):
+        if not _keycloak_client_field_matches(client, key, expected_client[key]):
+            raise StackError("local Document Intelligence client differs from its pinned contract")
+    status, mappers = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/protocol-mappers/models", admin_token)
+    expected_mappers = {mapper["name"]: mapper for mapper in _document_intelligence_mappers()}
+    if status != 200 or not isinstance(mappers, list) or len(mappers) != len(expected_mappers):
+        raise StackError("local Document Intelligence protocol mappers do not match the pinned contract")
+    for mapper in mappers:
+        expected = expected_mappers.get(mapper.get("name"))
+        if expected is None or mapper.get("protocolMapper") != expected.get("protocolMapper") \
+                or mapper.get("config") != expected.get("config"):
+            raise StackError("local Document Intelligence protocol mapper differs from the pinned contract")
+
+    status, account = _api_json(
+        "GET", f"/admin/realms/{REALM}/clients/{client_id}/service-account-user", admin_token)
+    if status != 200 or not isinstance(account, dict) or not isinstance(account.get("id"), str):
+        raise StackError("local Document Intelligence service-account identity is unavailable")
+    subject = account["id"]
+    pinned_subject = target.get("documentIntelligenceSubject")
+    if pinned_subject is not None and pinned_subject != subject:
+        raise StackError("local Document Intelligence subject changed; target trust is not replaced")
+    attributes = account.get("attributes") or {}
+    if attributes.get("tenant_id") not in (None, ["media-local"]):
+        raise StackError("local Document Intelligence tenant binding differs from the target")
+    if attributes.get("tenant_id") != ["media-local"]:
+        account["attributes"] = {**attributes, "tenant_id": ["media-local"]}
+        status, _ = _api_json("PUT", f"/admin/realms/{REALM}/users/{subject}", admin_token, account)
+        if status not in (200, 204):
+            raise StackError("local Document Intelligence tenant binding could not be installed")
+
+    expected_roles = {}
+    for role_name, description in (
+        (DOCUMENT_INTELLIGENCE_CATALOG_ROLE, "Read the admitted Document Intelligence provider catalog"),
+        (DOCUMENT_INTELLIGENCE_PARSE_ROLE, "Call the admitted Document Intelligence parse and cancel operations"),
+    ):
+        role = _ensure_local_realm_role(admin_token, role_name, description)
+        if not isinstance(role.get("id"), str):
+            raise StackError("local Document Intelligence permission role is unavailable")
+        expected_roles[role_name] = role
+    status, assigned_roles = _api_json(
+        "GET", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token)
+    if status != 200 or not isinstance(assigned_roles, list):
+        raise StackError("local Document Intelligence role readback is unavailable")
+    assigned_media_roles = {
+        role.get("name") for role in assigned_roles
+        if isinstance(role, dict) and isinstance(role.get("name"), str)
+        and role["name"].startswith("media:")
+    }
+    if not assigned_media_roles.issubset(DOCUMENT_INTELLIGENCE_ROLES):
+        raise StackError("local Document Intelligence service account has an unapproved DI permission")
+    missing_roles = [role for name, role in expected_roles.items() if name not in assigned_media_roles]
+    if missing_roles:
+        status, _ = _api_json(
+            "POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token, missing_roles)
+        if status not in (200, 204):
+            raise StackError("local Document Intelligence permissions could not be installed")
+    status, assigned_roles = _api_json(
+        "GET", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token)
+    if status != 200 or not isinstance(assigned_roles, list):
+        raise StackError("local Document Intelligence permission readback is unavailable")
+    assigned_media_roles = {
+        role.get("name") for role in assigned_roles
+        if isinstance(role, dict) and isinstance(role.get("name"), str)
+        and role["name"].startswith("media:")
+    }
+    if assigned_media_roles != DOCUMENT_INTELLIGENCE_ROLES:
+        raise StackError("local Document Intelligence permission readback differs from the pinned contract")
+
+    _assert_document_intelligence_token(state, subject)
+    target["documentIntelligenceSubject"] = subject
+    _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    env["DOCUMENT_INTELLIGENCE_OIDC_SUBJECT"] = subject
+    env["DOCUMENT_INTELLIGENCE_OIDC_ISSUER"] = ISSUER
+    env["DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI"] = (
+        "http://keycloak:8080/realms/ghatana-media/protocol/openid-connect/certs")
+    env["DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE"] = DOCUMENT_INTELLIGENCE_AUDIENCE
+    env["DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID"] = DOCUMENT_INTELLIGENCE_CLIENT
+    env["DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID"] = "media-local"
+    env["DOCUMENT_INTELLIGENCE_OIDC_PURPOSE"] = DOCUMENT_INTELLIGENCE_PURPOSE
+    env["DOCUMENT_INTELLIGENCE_OIDC_MAX_LIFETIME_SECONDS"] = "300"
+    env["DOCUMENT_INTELLIGENCE_OIDC_CLOCK_SKEW_SECONDS"] = "30"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID"] = DOCUMENT_INTELLIGENCE_CLIENT
+    env["MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID"] = "media-local"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT"] = subject
+    env["MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE"] = (
+        "/run/secrets/media-document-intelligence-client-secret")
+    env["MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL"] = (
+        "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token")
+    model_cache_root = DOCUMENT_INTELLIGENCE_MODEL_CACHE
+    di_enabled = model_cache_root.is_dir()
+    env["MEDIA_DOCUMENT_INTELLIGENCE_MODEL_CACHE_ROOT"] = str(model_cache_root)
+    env["MEDIA_DOCUMENT_INTELLIGENCE_ENABLED"] = str(di_enabled).lower()
+    env["MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT"] = (
+        "https://shared-https:9444" if di_enabled else "")
+    env["MEDIA_DOCUMENT_INTELLIGENCE_TRUST_ZONE"] = "media-controlled-local"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_PROFILE"] = "increment4a-en-v1"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_BOUNDARY"] = "LOCAL"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_REGION"] = "local"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_REF"] = "ghatana.paddleocr"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_VERSION"] = "0.1.0"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_MODEL_REF"] = "PP-OCRv5-en"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_MODEL_VERSION"] = "PP-OCRv5-local-en"
+    env["MEDIA_DOCUMENT_INTELLIGENCE_WORKER_CAPABILITY_VERSION"] = "document-intelligence-worker.v1"
+    _save_env(state, env)
+    return subject
 
 
 def _ensure_license_registrar_identity(state: pathlib.Path, env: dict[str, str]) -> str:
@@ -1644,18 +1978,28 @@ def _ensure_product_license_registrar_identity(state: pathlib.Path, env: dict[st
         status, _ = _api_json("PUT", f"/admin/realms/{REALM}/users/{subject}", admin_token, account)
         if status not in (200, 204):
             raise StackError("local product registrar tenant binding could not be installed")
-    role = _ensure_local_realm_role(
-        admin_token, PRODUCT_LICENSE_REGISTRAR_ROLE,
-        "Catalog-scoped product upload PROCESSING authorization workload")
-    if not isinstance(role.get("id"), str):
-        raise StackError("local product registrar permission role is unavailable")
+    registrar_roles = (
+        (PRODUCT_LICENSE_REGISTRAR_ROLE,
+         "Catalog-scoped product upload PROCESSING authorization workload"),
+        (PRODUCT_LICENSE_REVOKE_ROLE,
+         "Exact catalog-backed product license revocation workload"),
+    )
+    role_records = []
+    for role_name, description in registrar_roles:
+        role = _ensure_local_realm_role(admin_token, role_name, description)
+        if not isinstance(role.get("id"), str):
+            raise StackError("local product registrar permission role is unavailable")
+        role_records.append(role)
     status, assigned_roles = _api_json(
         "GET", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token)
     if status != 200 or not isinstance(assigned_roles, list):
         raise StackError("local product registrar role readback is unavailable")
-    if not any(isinstance(item, dict) and item.get("id") == role["id"] for item in assigned_roles):
+    missing_roles = [role for role in role_records
+                     if not any(isinstance(item, dict) and item.get("id") == role["id"]
+                                for item in assigned_roles)]
+    if missing_roles:
         status, _ = _api_json(
-            "POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token, [role])
+            "POST", f"/admin/realms/{REALM}/users/{subject}/role-mappings/realm", admin_token, missing_roles)
         if status not in (200, 204):
             raise StackError("local product registrar permission could not be installed")
     _assert_product_license_registrar_token(state, subject)
@@ -1830,10 +2174,39 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
     owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
     owner_dir = state / "owners"
     update_path = owner_dir / f"{owner_stem}-membership-request-r2.json"
+    multimodal_update_path = owner_dir / f"{owner_stem}-membership-request-r3.json"
     original_path = owner_dir / f"{owner_stem}-membership-request.json"
+    if multimodal_update_path.exists():
+        original = _load_json(original_path)
+        request = _load_json(multimodal_update_path)
+        prior = _load_json(update_path)
+        principal = original.get("principalId")
+        if not isinstance(principal, str):
+            raise StackError("saved owner membership request is not bound to the local owner workspace")
+        _validate_owner_membership_request(prior, "media-local", principal,
+                                           expected_revision="1", scopes=PRE_MULTIMODAL_OWNER_SCOPES)
+        _validate_owner_membership_request(request, "media-local", principal,
+                                           expected_revision="2", scopes=OWNER_SCOPES)
+        for field in ("tenantId", "workspaceId", "principalId", "expiresAt"):
+            if request.get(field) != original.get(field) or prior.get(field) != original.get(field):
+                raise StackError("saved owner scope update differs from the original membership binding")
+        if request.get("requestId") == prior.get("requestId"):
+            raise StackError("saved owner multimodal scope update reuses the prior membership request ID")
+        return request
     if update_path.exists():
         original = _load_json(original_path)
-        request = _owner_scope_update_request(state, username, original)
+        request = _load_json(update_path)
+        principal = original.get("principalId")
+        if not isinstance(principal, str):
+            raise StackError("saved owner membership request is not bound to the local owner workspace")
+        scopes = request.get("scopes")
+        if scopes not in (PRE_MULTIMODAL_OWNER_SCOPES, OWNER_SCOPES):
+            raise StackError("saved owner membership request is not bound to the local owner workspace")
+        _validate_owner_membership_request(request, "media-local", principal,
+                                           expected_revision="1", scopes=scopes)
+        for field in ("tenantId", "workspaceId", "principalId", "expiresAt"):
+            if request.get(field) != original.get(field):
+                raise StackError("saved owner scope update differs from the original membership binding")
         return request
     request_path = original_path
     request = _load_json(request_path)
@@ -1842,15 +2215,11 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
     if not isinstance(principal, str) or not principal.startswith(issuer_principal_prefix) \
             or not principal[len(issuer_principal_prefix):]:
         raise StackError("saved owner membership request is not bound to the local owner workspace")
-    if request_path == update_path:
-        _validate_owner_membership_request(request, "media-local", principal,
-                                           expected_revision="1", scopes=OWNER_SCOPES)
-    else:
-        scopes = request.get("scopes")
-        if scopes not in (LEGACY_OWNER_SCOPES, OWNER_SCOPES):
-            raise StackError("saved owner membership request is not bound to the local owner workspace")
-        _validate_owner_membership_request(request, "media-local", principal,
-                                           expected_revision="0", scopes=scopes)
+    scopes = request.get("scopes")
+    if scopes not in (LEGACY_OWNER_SCOPES, PRE_MULTIMODAL_OWNER_SCOPES, OWNER_SCOPES):
+        raise StackError("saved owner membership request is not bound to the local owner workspace")
+    _validate_owner_membership_request(request, "media-local", principal,
+                                       expected_revision="0", scopes=scopes)
     return request
 
 
@@ -1882,26 +2251,52 @@ def _validate_owner_membership_request(
 
 def _owner_scope_update_request(state: pathlib.Path, username: str, original: dict) -> dict:
     owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
-    update_path = state / "owners" / f"{owner_stem}-membership-request-r2.json"
+    prior_update_path = state / "owners" / f"{owner_stem}-membership-request-r2.json"
+    next_update_path = state / "owners" / f"{owner_stem}-membership-request-r3.json"
     principal = original.get("principalId")
     if not isinstance(principal, str):
         raise StackError("saved owner membership request is not bound to the local owner workspace")
+    original_scopes = original.get("scopes")
+    if original_scopes not in (LEGACY_OWNER_SCOPES, PRE_MULTIMODAL_OWNER_SCOPES):
+        raise StackError("saved owner membership request is not bound to the local owner workspace")
     _validate_owner_membership_request(original, "media-local", principal,
-                                       expected_revision="0", scopes=LEGACY_OWNER_SCOPES)
+                                       expected_revision="0", scopes=original_scopes)
+    if prior_update_path.exists():
+        prior = _load_json(prior_update_path)
+        prior_scopes = prior.get("scopes")
+        if prior_scopes not in (PRE_MULTIMODAL_OWNER_SCOPES, OWNER_SCOPES):
+            raise StackError("saved owner scope update has an unexpected scope set")
+        prior_revision = "1"
+        _validate_owner_membership_request(prior, "media-local", principal,
+                                           expected_revision=prior_revision, scopes=prior_scopes)
+        for field in ("tenantId", "workspaceId", "principalId", "expiresAt"):
+            if prior.get(field) != original.get(field):
+                raise StackError("saved owner scope update differs from the original membership binding")
+        if prior_scopes == OWNER_SCOPES:
+            if next_update_path.exists():
+                raise StackError("saved owner multimodal scope update has an unexpected extra revision")
+            return prior
+        expected_revision = "2"
+        update_path = next_update_path
+        binding = prior
+    else:
+        expected_revision = "1"
+        update_path = prior_update_path
+        binding = original
     if update_path.exists():
         update = _load_json(update_path)
         _validate_owner_membership_request(update, "media-local", principal,
-                                           expected_revision="1", scopes=OWNER_SCOPES)
+                                           expected_revision=expected_revision, scopes=OWNER_SCOPES)
         for field in ("tenantId", "workspaceId", "principalId", "expiresAt"):
-            if update.get(field) != original.get(field):
-                raise StackError("saved owner scope update differs from the original membership binding")
-        if update.get("requestId") == original.get("requestId"):
-            raise StackError("saved owner scope update reuses the original membership request ID")
+            if update.get(field) != binding.get(field):
+                raise StackError("saved owner scope update differs from the prior membership binding")
+        if update.get("requestId") == binding.get("requestId"):
+            raise StackError("saved owner scope update reuses the prior membership request ID")
         return update
     update = {
-        **original,
+        **(prior if prior_update_path.exists() else original),
         "requestId": str(uuid.uuid4()),
-        "expectedRevision": "1",
+        "expectedRevision": expected_revision,
         "scopes": OWNER_SCOPES,
     }
     _write_private(update_path, json.dumps(update, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
@@ -2663,6 +3058,7 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _install_tls_target(state, shared_root, env)
     _ensure_license_registrar_identity(state, env)
     _ensure_product_license_registrar_identity(state, env)
+    _ensure_document_intelligence_identity(state, env)
     ingester_subject = _ensure_license_ingester_identity(state, env)
     if "MEDIA_RIGHTS_DEV_ENABLED" not in env:
         env["MEDIA_RIGHTS_DEV_ENABLED"] = "true"
@@ -2671,7 +3067,15 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     compose = _compose_args(state, shared_root,
                             owner_policy_snapshot=owner_policy_snapshot is not None,
                             source_rights_allowlist=source_rights_allowlist is not None)
-    _run(compose + ["up", "-d", "auth-gateway", "shared-https", "media"],
+    if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
+        # The launcher install is bind-mounted into the runtime container. Build the
+        # explicitly enabled, source-free DI client profile before Compose can reuse it.
+        run_gradle("install", shared_root, state=state)
+    services = ["auth-gateway", "shared-https", "media"]
+    if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
+        _compose(state, shared_root, ["build", "document-intelligence"], timeout=2400)
+        services.append("document-intelligence")
+    _run(compose + ["up", "-d", *services],
          cwd=MEDIA_ROOT, timeout=1200, env=_compose_process_environment())
     _wait_http("https://127.0.0.1:18443/health", timeout=180,
                ca_path=state / "certs/shared-https.crt")
@@ -2799,18 +3203,18 @@ def owner_target(
         original = _load_json(owner_request_file)
         request = _owner_scope_update_request(state, username, original)
         _validate_owner_membership_request(request, tenant, principal,
-                                           expected_revision="1", scopes=OWNER_SCOPES)
+                                           expected_revision=request["expectedRevision"], scopes=OWNER_SCOPES)
     elif owner_request_file.exists():
         original = _load_json(owner_request_file)
         original_scopes = original.get("scopes")
-        if original_scopes == LEGACY_OWNER_SCOPES and update_shared_scopes:
+        if original_scopes in (LEGACY_OWNER_SCOPES, PRE_MULTIMODAL_OWNER_SCOPES) and update_shared_scopes:
             request = _owner_scope_update_request(state, username, original)
             _validate_owner_membership_request(request, tenant, principal,
-                                               expected_revision="1", scopes=OWNER_SCOPES)
-        elif original_scopes == LEGACY_OWNER_SCOPES:
+                                               expected_revision=request["expectedRevision"], scopes=OWNER_SCOPES)
+        elif original_scopes in (LEGACY_OWNER_SCOPES, PRE_MULTIMODAL_OWNER_SCOPES):
             request = original
-            _validate_owner_membership_request(request, tenant, principal,
-                                               expected_revision="0", scopes=LEGACY_OWNER_SCOPES)
+            _validate_owner_membership_request(request, tenant, principal, expected_revision="0",
+                                               scopes=original_scopes)
         else:
             request = original
             _validate_owner_membership_request(request, tenant, principal,
@@ -2937,7 +3341,11 @@ def _selector_gradle_command(selector: str, *, offline: bool = True) -> list[str
     if selector in FULL_COMPOSITE_TEST_SELECTORS:
         profile = ["-Pghatana.media.compositeScope=FULL"]
     else:
-        focused_module = "launcher" if selector in TEST_SELECTOR_MODULES else "runtime-integration"
+        if selector in VISION_DI_FOCUSED_SELECTORS:
+            focused_module = "vision" if selector.startswith("vision-di-") \
+                    and selector != "vision-di-launcher-grounded" else "launcher"
+        else:
+            focused_module = "launcher" if selector in TEST_SELECTOR_MODULES else "runtime-integration"
         profile = ["-Pghatana.media.compositeScope=FOCUSED",
                    f"-Pghatana.media.focusedModules={focused_module}"]
     offline_args = ["--offline"] if offline else []
@@ -2954,6 +3362,133 @@ def _selector_report_path(selector: str) -> pathlib.Path:
     # Gradle writes one XML report per test class, even when --tests selects one method.
     module = MEDIA_ROOT.joinpath(*_selector_module(selector).split(":"))
     return module / "build/test-results" / _selector_gradle_task(selector) / f"TEST-{TEST_SELECTORS[selector]}.xml"
+
+
+def _journey_test_selectors(selection: str) -> tuple[tuple[tuple[str, str | None], ...], bool]:
+    """Resolve filters and runtime needs through the source validator, never caller-supplied metadata."""
+    if not JOURNEY_SELECTOR_PATTERN.fullmatch(selection):
+        raise StackError("journey selector must be J-01 through J-30")
+    script = MEDIA_ROOT / "scripts/check-journey-selectors.mjs"
+    try:
+        result = subprocess.run(
+            ["node", str(script), "--print", selection, "--json"],
+            cwd=MEDIA_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StackError("journey selector manifest validation could not run") from exc
+    if result.returncode != 0:
+        raise StackError("journey selector manifest validation failed")
+    try:
+        plan = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise StackError("journey selector manifest returned malformed metadata") from exc
+    requirements = plan.get("requirements") if isinstance(plan, dict) else None
+    names = {"needsLocalModel", "needsChromium", "needsNode", "needsFfmpeg", "requiresVerifiedLicenseCatalog"}
+    if (not isinstance(plan, dict) or plan.get("journeyId") != selection
+            or set(plan) != {"journeyId", "testSelectors", "requirements"}
+            or not isinstance(requirements, dict) or set(requirements) != names
+            or any(type(value) is not bool for value in requirements.values())
+            or not isinstance(plan.get("testSelectors"), list)):
+        raise StackError("journey selector manifest returned malformed metadata")
+    selected: list[tuple[str, str | None]] = []
+    seen: set[tuple[str, str | None]] = set()
+    for value in plan["testSelectors"]:
+        if not isinstance(value, str):
+            raise StackError("journey selector manifest returned malformed test filters")
+        match = JOURNEY_TEST_FILTER_PATTERN.fullmatch(value)
+        if match is None:
+            raise StackError("journey selector manifest returned an out-of-scope test filter")
+        entry = (match.group(1), match.group(2))
+        if entry in seen:
+            raise StackError("journey selector manifest returned a duplicate test filter")
+        seen.add(entry)
+        selected.append(entry)
+    if not selected:
+        raise StackError("journey selector manifest returned no test filters")
+    return tuple(selected), requirements["requiresVerifiedLicenseCatalog"]
+
+
+def _journey_selector_gradle_command(
+        selectors: tuple[tuple[str, str | None], ...], *, offline: bool = True) -> list[str]:
+    if not selectors:
+        raise StackError("journey selector manifest returned no test filters")
+    command = [
+        "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+        "-Pghatana.media.compositeScope=FULL", ":services:media:integration-tests:test",
+    ]
+    for test_class, method in selectors:
+        command.extend(("--tests", test_class if method is None else f"{test_class}.{method}"))
+    if offline:
+        command.append("--offline")
+    return command
+
+
+def _journey_report_path(test_class: str) -> pathlib.Path:
+    if not re.fullmatch(JOURNEY_TEST_FILTER_PATTERN, test_class):
+        raise StackError("journey test class is outside the integration-test package")
+    return MEDIA_ROOT / "integration-tests/build/test-results/test" / f"TEST-{test_class}.xml"
+
+
+def _validate_journey_junit_result(
+        xml_bytes: bytes, selection: str, test_class: str,
+        class_selectors: tuple[str, ...] | None) -> tuple[int, int, int, int]:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise StackError("journey JUnit result is unreadable") from exc
+    if root.tag not in ("testsuite", "testsuites"):
+        raise StackError("journey JUnit result has an unexpected XML root")
+    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+    if not suites or any(suite.find("testsuite") is not None for suite in suites):
+        raise StackError("journey JUnit result has an invalid suite structure")
+    cases = [case for suite in suites for case in suite.findall("testcase")]
+    if not cases:
+        raise StackError(f"journey {selection} produced no test cases for {test_class}")
+    names: set[str] = set()
+    for case in cases:
+        if case.attrib.get("classname") != test_class:
+            raise StackError("journey JUnit result contains an unrelated test class")
+        method_name = case.attrib.get("name", "").removesuffix("()")
+        if class_selectors is not None and method_name not in class_selectors:
+            raise StackError("journey JUnit result contains an unselected test method")
+        names.add(method_name)
+    if class_selectors is not None and not set(class_selectors).issubset(names):
+        raise StackError("journey JUnit result omitted a selected test method")
+
+    failures = sum(len(case.findall("failure")) for case in cases)
+    errors = sum(len(case.findall("error")) for case in cases)
+    skipped = sum(len(case.findall("skipped")) for case in cases)
+    counts = (len(cases), skipped, failures, errors)
+    for suite in suites:
+        direct_cases = suite.findall("testcase")
+        try:
+            declared = tuple(int(suite.attrib.get(name, "0"))
+                             for name in ("tests", "skipped", "failures", "errors"))
+        except ValueError as exc:
+            raise StackError("journey JUnit suite summary is invalid") from exc
+        actual = (len(direct_cases),
+                  sum(len(case.findall("skipped")) for case in direct_cases),
+                  sum(len(case.findall("failure")) for case in direct_cases),
+                  sum(len(case.findall("error")) for case in direct_cases))
+        if declared != actual:
+            raise StackError("journey JUnit suite summary does not match its test cases")
+    if root.tag == "testsuites" and any(name in root.attrib for name in ("tests", "skipped", "failures", "errors")):
+        try:
+            declared = tuple(int(root.attrib.get(name, "0"))
+                             for name in ("tests", "skipped", "failures", "errors"))
+        except ValueError as exc:
+            raise StackError("journey JUnit root summary is invalid") from exc
+        if declared != counts:
+            raise StackError("journey JUnit root summary does not match its test cases")
+    if skipped or failures or errors:
+        raise StackError(
+            f"journey JUnit result is not clean (tests={len(cases)}, skipped={skipped}, "
+            f"failures={failures}, errors={errors})")
+    return counts
 
 
 def _report_signature(path: pathlib.Path) -> tuple[int, int, int, int] | None:
@@ -3041,6 +3576,24 @@ def _capture_junit_result(path: pathlib.Path, selector: str) -> tuple[tuple[int,
     return signature, counts
 
 
+def _capture_journey_junit_result(
+        path: pathlib.Path, selection: str, test_class: str,
+        class_selectors: tuple[str, ...] | None) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    try:
+        with path.open("rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            xml_bytes = stream.read()
+            after_read = os.fstat(stream.fileno())
+    except OSError as exc:
+        raise StackError(f"journey {selection} produced no readable JUnit result for {test_class}") from exc
+    signature = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
+    final_signature = (after_read.st_dev, after_read.st_ino, after_read.st_size, after_read.st_mtime_ns)
+    if signature != final_signature:
+        raise StackError("journey JUnit result changed while it was being captured")
+    counts = _validate_journey_junit_result(xml_bytes, selection, test_class, class_selectors)
+    return signature, counts
+
+
 def _validate_junit_freshness(
     before: tuple[int, int, int, int] | None,
     after: tuple[int, int, int, int],
@@ -3112,7 +3665,8 @@ def _gradle_environment() -> dict[str, str]:
     return env
 
 
-def _licensed_source_test_environment(state: pathlib.Path, env: dict[str, str]) -> None:
+def _licensed_source_test_environment(
+        state: pathlib.Path, env: dict[str, str], *, include_product_license_registrar: bool = False) -> None:
     private_env = _env_values(state)
     registrar_subject = _ensure_license_registrar_identity(state, private_env)
     ingester_subject = _ensure_license_ingester_identity(state, private_env)
@@ -3145,6 +3699,19 @@ def _licensed_source_test_environment(state: pathlib.Path, env: dict[str, str]) 
         "MEDIA_OIDC_PERMISSION_CLAIMS": "realm_access.roles",
         "MEDIA_OIDC_CLOCK_SKEW_SECONDS": "30",
     })
+    if include_product_license_registrar:
+        product_registrar_subject = _ensure_product_license_registrar_identity(state, private_env)
+        product_registrar_secret_file = state / "secrets/media-product-license-registrar-client-secret"
+        _read_private(product_registrar_secret_file, max_bytes=4_096)
+        env.update({
+            "MEDIA_LICENSE_REGISTRAR_SUBJECT": product_registrar_subject,
+            "MEDIA_LICENSE_REGISTRAR_CLIENT_ID": PRODUCT_LICENSE_REGISTRAR_CLIENT,
+            "MEDIA_LICENSE_REGISTRAR_TOKEN_URL": token_url,
+            "MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE": str(product_registrar_secret_file.resolve(strict=True)),
+            "MEDIA_LICENSE_SOURCE_CATALOG_FILE":
+                str(MEDIA_ROOT / "config/development/verified-source-license-catalog.json"),
+            "MEDIA_LICENSE_EVIDENCE_ROOT": str(MEDIA_ROOT.resolve()),
+        })
 
 
 def _execute_gradle(command, cwd, env, *, capture=False, timeout=7200):
@@ -3204,7 +3771,81 @@ GRADLE_OPERATIONS = {
 }
 
 
-def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = True) -> None:
+def _stage_document_intelligence_client_repository(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
+    """Build and validate the source-free client install set under this target's private state."""
+    artifacts = state / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(artifacts, 0o700)
+    repository = artifacts / "media-install-set"
+    if repository.is_symlink():
+        raise StackError("Document Intelligence install-set repository may not be a symbolic link")
+    node = shutil.which("node", path=env.get("PATH"))
+    if not node:
+        raise StackError("Node.js is required to stage the source-free Document Intelligence client")
+
+    staging_root = pathlib.Path(tempfile.mkdtemp(prefix=".media-install-set-", dir=artifacts))
+    staged_repository = staging_root / "repository"
+    try:
+        _run([node, "scripts/package-media-install-set.mjs", "--out", str(staged_repository)],
+             cwd=MEDIA_ROOT, env=env, timeout=5400, capture=False)
+        _run([node, "scripts/verify-media-install-set.mjs", str(staged_repository)],
+             cwd=MEDIA_ROOT, env=env, timeout=120, capture=False)
+        manifest_path = staged_repository / "media-install-manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise StackError("staged Document Intelligence install-set manifest is not a regular file")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as failure:
+            raise StackError("staged Document Intelligence install-set manifest is invalid") from failure
+        if not isinstance(manifest, dict):
+            raise StackError("staged Document Intelligence install-set manifest is invalid")
+        client_source = manifest.get("source", {}).get("externalComponents", {}).get(
+            "documentIntelligenceJavaClient", {})
+        client_coordinate = next((artifact for artifact in manifest.get("mavenArtifacts", [])
+                                  if artifact.get("groupId") == "dev.ghatana.documentintelligence"
+                                  and artifact.get("artifactId") == "document-intelligence-java-client"), None)
+        if (client_source.get("repository") != "samujjwal/ghatana"
+                or client_source.get("path") != "services/document-intelligence/clients/java"
+                or not client_source.get("sourceTreeFingerprint")
+                or client_coordinate is None
+                or client_coordinate.get("version") != "0.1.0-SNAPSHOT"):
+            raise StackError("staged Document Intelligence client provenance or coordinate is invalid")
+
+        backup = artifacts / ".media-install-set-previous"
+        if backup.is_symlink():
+            raise StackError("previous Document Intelligence install set may not be a symbolic link")
+        if backup.exists():
+            shutil.rmtree(backup)
+        if repository.exists():
+            os.replace(repository, backup)
+        try:
+            os.replace(staged_repository, repository)
+        except OSError:
+            if backup.exists() and not repository.exists():
+                os.replace(backup, repository)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
+        return repository.resolve(strict=True)
+    except StackError:
+        raise
+    except OSError as failure:
+        raise StackError("could not stage the verified Document Intelligence client repository") from failure
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _document_intelligence_enabled(state: pathlib.Path) -> bool:
+    configured = _env_values(state).get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED")
+    if configured is None:
+        return DOCUMENT_INTELLIGENCE_MODEL_CACHE.is_dir()
+    if configured not in {"true", "false"}:
+        raise StackError("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED must be true or false")
+    return configured == "true"
+
+
+def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = True,
+               state: pathlib.Path | None = None) -> None:
     module, task = GRADLE_OPERATIONS[operation]
     env = _gradle_environment()
     if shared_root.resolve() != (MEDIA_ROOT.parent / "ghatana-shared").resolve():
@@ -3214,18 +3855,41 @@ def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = Tru
         if operation == "install":
             _execute_gradle(["./gradlew", ":shared-services:auth-gateway:installDist", *offline_args],
                             shared_root, env)
-        _execute_gradle(["./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+        command = ["./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
                          "-Pghatana.media.compositeScope=FOCUSED",
-                         f"-Pghatana.media.focusedModules={module}", task, *offline_args], MEDIA_ROOT, env)
+                         f"-Pghatana.media.focusedModules={module}"]
+        if state is not None and operation in {"build", "install"} \
+                and _document_intelligence_enabled(state):
+            repository = _stage_document_intelligence_client_repository(state, env)
+            command.extend([
+                "-Pghatana.media.documentIntelligenceClient=true",
+                f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}",
+            ])
+        command.extend([task, *offline_args])
+        _execute_gradle(command, MEDIA_ROOT, env)
 
 
 def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None = None) -> None:
+    if selector not in TEST_SELECTORS:
+        if JOURNEY_SELECTOR_PATTERN.fullmatch(selector):
+            run_journey_test(selector, offline=offline, state=state or default_state_dir())
+            return
+        raise StackError("test selector is not in the local runner allowlist")
     gradle = _selector_gradle_command(selector, offline=offline)
     env = _gradle_environment()
+    if selector in VISION_DI_CLIENT_TEST_SELECTORS:
+        if state is None:
+            raise StackError("Document Intelligence selectors require the selected persistent local target state")
+        repository = _stage_document_intelligence_client_repository(state, env)
+        gradle.extend([
+            "-Pghatana.media.documentIntelligenceClient=true",
+            f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}",
+        ])
     if selector in LICENSED_SOURCE_TEST_SELECTORS:
         if state is None:
             raise StackError("verified-license selectors require the selected persistent local target state")
-        _licensed_source_test_environment(state, env)
+        _licensed_source_test_environment(
+            state, env, include_product_license_registrar=selector in PRODUCT_LICENSE_TEST_SELECTORS)
     report = _selector_report_path(selector)
     with _gradle_lock():
         previous_report = _report_signature(report)
@@ -3234,7 +3898,12 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             gradle, MEDIA_ROOT, env, capture=True,
             timeout=TEST_SELECTOR_TIMEOUT_SECONDS.get(selector, 7200))
         if result.returncode != 0:
-            raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
+            diagnostic = (result.stdout + result.stderr).decode(errors="replace").strip()
+            if len(diagnostic) > 12_000:
+                diagnostic = diagnostic[-12_000:]
+            suffix = f"\n{diagnostic}" if diagnostic else ""
+            raise StackError(
+                f"focused Gradle selector {selector} failed with exit {result.returncode}{suffix}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         reused = re.search(
             rf":services:media:{_selector_module(selector)}:{_selector_gradle_task(selector)} "
@@ -3244,6 +3913,48 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
     tests, skipped, failures, errors = counts
     outcome = "reused compatible Gradle result" if reused else "executed"
     print(f"Selector {selector}: {outcome}; JUnit tests={tests}, skipped=0, failures=0, errors=0.")
+
+
+def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Path) -> None:
+    """Run one manifest-validated journey under the same managed host lock and JUnit admission as fixed selectors."""
+    selectors, requires_verified_license_catalog = _journey_test_selectors(selection)
+    class_methods: dict[str, set[str] | None] = {}
+    for test_class, method in selectors:
+        if method is None:
+            class_methods[test_class] = None
+        elif test_class in class_methods:
+            existing = class_methods[test_class]
+            if existing is not None:
+                existing.add(method)
+        else:
+            class_methods[test_class] = {method}
+
+    gradle = _journey_selector_gradle_command(selectors, offline=offline)
+    env = _gradle_environment()
+    if requires_verified_license_catalog:
+        _licensed_source_test_environment(
+            state, env, include_product_license_registrar=selection in {"J-06", "J-07", "J-17", "J-19"})
+    reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
+    with _gradle_lock():
+        previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
+        started_ns = time.time_ns()
+        result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
+        if result.returncode != 0:
+            raise StackError(f"focused Gradle journey {selection} failed with exit {result.returncode}")
+        task_output = (result.stdout + result.stderr).decode(errors="replace")
+        reused = re.search(
+            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+        total_tests = 0
+        for test_class, methods in class_methods.items():
+            class_selectors = None if methods is None else tuple(sorted(methods))
+            signature, counts = _capture_journey_junit_result(
+                reports[test_class], selection, test_class, class_selectors)
+            _validate_junit_freshness(
+                previous_reports[test_class], signature, started_ns, reused=reused)
+            total_tests += counts[0]
+    outcome = "reused compatible Gradle result" if reused else "executed"
+    print(f"Journey {selection}: {outcome}; selectors={len(selectors)}, JUnit tests={total_tests}, "
+          "skipped=0, failures=0, errors=0.")
 
 
 def down_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
@@ -3294,10 +4005,10 @@ def parser() -> argparse.ArgumentParser:
     subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     subscriber.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     subscriber.add_argument("--owner-username", required=True)
-    test = sub.add_parser("test", help="run one allowlisted integration selector (offline by default)")
+    test = sub.add_parser("test", help="run one allowlisted integration or manifest-backed journey selector")
     test.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     test.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
-    test.add_argument("selector", choices=sorted(TEST_SELECTORS))
+    test.add_argument("selector", help="fixed selector name or exact journey ID J-01 through J-30")
     test.add_argument("--online", action="store_true",
                       help="allow Gradle to resolve declared dependencies from configured repositories")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
@@ -3319,7 +4030,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "test":
             run_test(args.selector, offline=not args.online, state=state)
         elif args.command == "gradle":
-            run_gradle(args.operation, shared_root, offline=not args.online)
+            run_gradle(args.operation, shared_root, offline=not args.online, state=state)
         elif args.command == "up":
             up_target(state, shared_root)
         elif args.command == "owner":

@@ -50,10 +50,15 @@ public final class MediaAgentToolHost {
     private static final class InvocationContext {
         private final AuthenticatedPrincipal authenticated;
         private final MediaJobSubmissionContext submission;
+        private final ToolExecutionEnvelope envelope;
+        private final ToolContract contract;
 
-        private InvocationContext(AuthenticatedPrincipal authenticated, MediaJobSubmissionContext submission) {
+        private InvocationContext(AuthenticatedPrincipal authenticated, MediaJobSubmissionContext submission,
+                ToolExecutionEnvelope envelope, ToolContract contract) {
             this.authenticated = authenticated;
             this.submission = submission;
+            this.envelope = envelope;
+            this.contract = contract;
         }
     }
 
@@ -116,7 +121,8 @@ public final class MediaAgentToolHost {
         if (!activeInvocations.add(invocationId)) {
             return failure(envelope, "MEDIA_TOOL_INVOCATION_IN_PROGRESS");
         }
-        InvocationContext invocationContext = new InvocationContext(authenticated, submissionContext);
+        InvocationContext invocationContext = new InvocationContext(authenticated, submissionContext,
+                envelope, contract);
         if (contexts.putIfAbsent(invocationId, invocationContext) != null) {
             activeInvocations.remove(invocationId);
             return failure(envelope, "MEDIA_TOOL_INVOCATION_CONTEXT_UNAVAILABLE");
@@ -147,6 +153,12 @@ public final class MediaAgentToolHost {
         }
         InvocationContext context = contexts.get(envelope.invocationId());
         if (context == null) return failure(envelope, "MEDIA_AUTHENTICATED_CONTEXT_REQUIRED");
+        // Tools policy and approval apply to the envelope/contract supplied to execute(). Bind the
+        // registered handler invocation to those exact immutable values so a rewritten request
+        // cannot reuse the approved invocation ID with different media, text, actor, or schema.
+        if (!context.envelope.equals(envelope) || !context.contract.equals(contract)) {
+            return failure(envelope, "MEDIA_TOOL_INVOCATION_BINDING_MISMATCH");
+        }
         if (!context.authenticated.tenantId().equals(envelope.tenantId())) {
             return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
         }

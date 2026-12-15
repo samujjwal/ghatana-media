@@ -701,7 +701,6 @@
       "sourcePath": "adapters/agent-tools-media",
       "disposition": "SUPPORT_ONLY",
       "openTaskIds": [
-        "media.dev.public-events",
         "media.dev.authorized-agent-delegation"
       ],
       "areas": [
@@ -761,8 +760,7 @@
       "disposition": "SUPPORT_ONLY",
       "openTaskIds": [
         "media.dev.service-observability",
-        "media.dev.load-and-quality-profiles",
-        "media.dev.quality-comparison-and-optimization"
+        "media.dev.load-and-quality-profiles"
       ],
       "areas": [
         "headless-media",
@@ -779,25 +777,15 @@
       "openTaskIds": [
         "media.dev.load-and-quality-profiles",
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -828,16 +816,11 @@
       "sourcePath": "launcher",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.rights-aware-cache",
         "media.dev.stream-session-authority",
         "media.dev.service-observability",
-        "media.dev.http-operation-parity",
         "media.dev.authorized-agent-delegation",
-        "media.dev.web-host",
         "media.dev.stt-streaming-and-caption",
         "media.dev.multimodal-child-orchestration",
-        "media.dev.delivery-export-destination-ack",
         "media.dev.production-studio-host"
       ],
       "areas": [
@@ -861,14 +844,10 @@
       "sourcePath": "libs/audio-video-client",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.web-host",
         "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
-        "media.dev.recorder-mux-and-final-artifact",
-        "media.dev.offline-reconnect",
-        "media.dev.interactive-demo-player"
+        "media.dev.recorder-mux-and-final-artifact"
       ],
       "areas": [
         "headless-media",
@@ -906,37 +885,18 @@
       "sourcePath": "libs/audio-video-ui",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
         "media.dev.tracked-region-reversible-edits",
-        "media.dev.multitrack-composition-render",
-        "media.dev.quality-comparison-and-optimization",
-        "media.dev.versioned-review-and-approval",
-        "media.dev.offline-reconnect",
-        "media.dev.spatial-and-interactive-export",
-        "media.dev.interactive-demo-player",
         "media.dev.production-studio-host",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -968,10 +928,7 @@
       "type": "physical",
       "sourcePath": "libs/common",
       "disposition": "SUBSUMED",
-      "openTaskIds": [
-        "media.dev.grpc-operation-parity",
-        "media.dev.shared-engine-consolidation"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal",
         "speech-voice"
@@ -984,7 +941,6 @@
       "sourcePath": "libs/java/common",
       "disposition": "SUBSUMED",
       "openTaskIds": [
-        "media.dev.shared-engine-consolidation",
         "media.dev.stt-model-and-quality",
         "media.dev.tts-model-and-rights",
         "media.dev.vision-model-and-geometry"
@@ -1003,10 +959,7 @@
       "type": "physical",
       "sourcePath": "libs/media-experience-simulation",
       "disposition": "SUPPORT_ONLY",
-      "openTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media",
         "creative-preview"
@@ -1038,9 +991,7 @@
       "type": "physical",
       "sourcePath": "modules/infrastructure/cache",
       "disposition": "SUPPORT_ONLY",
-      "openTaskIds": [
-        "media.dev.rights-aware-cache"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1051,10 +1002,7 @@
       "type": "physical",
       "sourcePath": "modules/infrastructure/messaging",
       "disposition": "SUPPORT_ONLY",
-      "openTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.public-events"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1090,25 +1038,15 @@
       "disposition": "SUPPORT_ONLY",
       "openTaskIds": [
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -1152,7 +1090,6 @@
       "sourcePath": "modules/intelligence/multimodal-service",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.multimodal-child-orchestration",
         "media.dev.multimodal-grounding-and-quality"
       ],
@@ -1166,10 +1103,7 @@
       "type": "physical",
       "sourcePath": "modules/intelligence/speech/libs/speech-audio-rust",
       "disposition": "SUPPORT_ONLY",
-      "openTaskIds": [
-        "media.dev.audio-repair-and-comparison",
-        "media.dev.foley-stems-mix-master"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],
@@ -1183,7 +1117,6 @@
       "sourcePath": "modules/speech/stt-service",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.stt-model-and-quality",
         "media.dev.stt-streaming-and-caption",
         "media.dev.dubbing-and-translation"
@@ -1200,7 +1133,6 @@
       "sourcePath": "modules/speech/tts-service",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.tts-model-and-rights",
         "media.dev.tts-streaming-and-finality",
         "media.dev.dubbing-and-translation"
@@ -1232,10 +1164,8 @@
       "sourcePath": "modules/vision/vision-service",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.vision-model-and-geometry",
         "media.dev.vision-document-intelligence",
-        "media.dev.video-restoration-and-comparison",
         "media.dev.tracked-region-reversible-edits"
       ],
       "areas": [
@@ -1250,10 +1180,8 @@
       "sourcePath": "providers/aws-postgresql",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.transactional-event-outbox",
         "media.dev.stt-streaming-and-caption",
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.delivery-export-destination-ack"
+        "media.dev.tts-streaming-and-finality"
       ],
       "areas": [
         "headless-media",
@@ -1273,11 +1201,7 @@
       "sourcePath": "runtime-contracts",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.public-events",
-        "media.dev.authorized-agent-delegation",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
-        "media.dev.versioned-review-and-approval"
+        "media.dev.authorized-agent-delegation"
       ],
       "areas": [
         "headless-media",
@@ -1325,9 +1249,7 @@
       "type": "composition",
       "sourcePath": null,
       "disposition": "SEMANTIC_COMPOSITION",
-      "openTaskIds": [
-        "media.dev.transactional-event-outbox"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1368,10 +1290,7 @@
       "type": "composition",
       "sourcePath": null,
       "disposition": "SEMANTIC_COMPOSITION",
-      "openTaskIds": [
-        "media.dev.project-timeline-engine",
-        "media.dev.delivery-export-destination-ack"
-      ],
+      "openTaskIds": [],
       "areas": [
         "workspace-project",
         "delivery-agents"
@@ -1383,10 +1302,7 @@
       "type": "composition",
       "sourcePath": null,
       "disposition": "SEMANTIC_COMPOSITION",
-      "openTaskIds": [
-        "media.dev.http-operation-parity",
-        "media.dev.grpc-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media",
         "vision-multimodal"
@@ -1401,7 +1317,6 @@
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.production-studio-host"
       ],
       "areas": [
@@ -1415,9 +1330,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
-      "openTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],
@@ -1428,9 +1341,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
-      "openTaskIds": [
-        "media.dev.http-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1441,9 +1352,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
-      "openTaskIds": [
-        "media.dev.grpc-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal"
       ],
@@ -1455,8 +1364,7 @@
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
       "openTaskIds": [
-        "media.dev.stt-streaming-and-caption",
-        "media.dev.grpc-operation-parity"
+        "media.dev.stt-streaming-and-caption"
       ],
       "areas": [
         "speech-voice",
@@ -1470,8 +1378,7 @@
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
       "openTaskIds": [
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.grpc-operation-parity"
+        "media.dev.tts-streaming-and-finality"
       ],
       "areas": [
         "speech-voice",
@@ -1485,8 +1392,7 @@
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
       "openTaskIds": [
-        "media.dev.vision-model-and-geometry",
-        "media.dev.grpc-operation-parity"
+        "media.dev.vision-model-and-geometry"
       ],
       "areas": [
         "vision-multimodal"
@@ -1499,8 +1405,7 @@
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
       "openTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.grpc-operation-parity"
+        "media.dev.multimodal-child-orchestration"
       ],
       "areas": [
         "vision-multimodal"
@@ -1524,9 +1429,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
-      "openTaskIds": [
-        "media.dev.structured-cli"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1550,9 +1453,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "CONTRACT_ONLY",
-      "openTaskIds": [
-        "media.dev.public-events"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1590,7 +1491,6 @@
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui"
       ],
       "areas": [
@@ -1673,9 +1573,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
-      "openTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],

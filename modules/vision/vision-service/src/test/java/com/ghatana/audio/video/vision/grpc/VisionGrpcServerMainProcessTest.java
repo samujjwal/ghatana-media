@@ -24,6 +24,9 @@ class VisionGrpcServerMainProcessTest {
                 "META-INF/services/com.ghatana.media.runtime.MediaRuntimePortFactory");
         Files.createDirectories(serviceFile.getParent());
         Files.writeString(serviceFile, StandaloneProcessTestRuntimePortFactory.class.getName() + "\n");
+        Path diFactoryFile = serviceDirectory.resolve(
+                "META-INF/services/com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory");
+        Files.writeString(diFactoryFile, StandaloneProcessTestSceneTextFactory.class.getName() + "\n");
         Path closeMarker = tempDirectory.resolve("runtime-port-closed");
         Path composedMarker = tempDirectory.resolve("runtime-port-composed");
 
@@ -40,14 +43,7 @@ class VisionGrpcServerMainProcessTest {
                 Map.entry("VISION_CAPABILITY_PROFILE", "OCR_ONLY"),
                 Map.entry("VISION_GRPC_PORT", Integer.toString(port)),
                 Map.entry("AV_HEALTH_PORT", Integer.toString(healthPort)),
-                Map.entry("DI_ENDPOINT", "http://127.0.0.1:9"),
-                Map.entry("DI_ALLOWED_HOSTS", "127.0.0.1"),
-                Map.entry("DI_PROVIDER_REF", "test-only-unadmitted-provider"),
-                Map.entry("DI_PROVIDER_VERSION", "1"),
-                Map.entry("DI_MODEL_REF", "test-only-unadmitted-model"),
-                Map.entry("DI_MODEL_VERSION", "1"),
-                Map.entry("DI_ACCEPTED_MEDIA_TYPES", "image/png"),
-                Map.entry("DI_ACCEPTED_LANGUAGES", "en"),
+                Map.entry("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT", "https://shared-https:9444"),
                 Map.entry("VISION_TEST_PORT_CLOSE_MARKER", closeMarker.toString()),
                 Map.entry("VISION_TEST_PORT_COMPOSED_MARKER", composedMarker.toString()),
                 Map.entry("AV_JWT_SECRET", "vision-main-process-test-secret")));

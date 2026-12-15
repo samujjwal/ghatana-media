@@ -15,6 +15,7 @@ security:
 tags:
   - name: Operations
   - name: Consents
+  - name: SourceRights
   - name: Uploads
   - name: Artifacts
   - name: Jobs
@@ -1581,6 +1582,53 @@ paths:
           requiredPermissions: [media:caption-version:read],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: true }
+  /api/v1/rights/verified-license-registrations/{attestationId}/revoke:
+    post:
+      tags: [SourceRights]
+      operationId: revokeProductVerifiedLicenseRegistration
+      security:
+        - bearerAuth: []
+      summary: Revoke one exact product-registered public-license authorization
+      description: >-
+        Restricted to the OIDC product license registrar with the dedicated license-revoke permission. Tenant is
+        derived from verified identity claims. The request must identify the current catalog entry and exact artifact
+        version; the runtime verifies its prepared-byte digest and persisted publisher provenance before revoking the
+        durable PROCESSING attestation. An identical retry by the same registrar with the same reason returns the
+        persisted revocation. Revoke takes effect in subsequent rights resolution.
+      parameters:
+        - $ref: "#/components/parameters/AttestationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerifiedLicenseRevocationRequest" }
+      responses:
+        "200":
+          description: Exact durable revocation receipt read back from the Media rights authority.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedLicenseRevocationReceipt" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: POST /api/v1/rights/verified-license-registrations/{attestationId}/revoke
+      x-ghatana-operationId: revokeProductVerifiedLicenseRegistration
+      x-ghatana-security:
+        {
+          sensitivity: RESTRICTED,
+          requiredAccess: OPERATOR,
+          requiresAuth: true,
+          requiresTenant: true,
+          requiredPermissions: [media:source-rights:license-revoke],
+        }
+      x-ghatana-governance: { requiresPolicy: false, requiresAudit: true }
+      x-ghatana-idempotency:
+        required: true
+        scope: verified tenant, authenticated product registrar, exact attestation, and reason
+        replay: same registrar and reason returns exact durable revocation; conflicting intent is refused
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -1643,6 +1691,11 @@ components:
         required: true,
         schema: { type: string, minLength: 1, maxLength: 255 },
       }
+    AttestationId:
+      name: attestationId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
     CaptionSourceArtifactId:
       {
         name: sourceArtifactId,
@@ -1690,6 +1743,30 @@ components:
         type: string
         const: "private, no-store"
   schemas:
+    VerifiedLicenseRevocationRequest:
+      type: object
+      additionalProperties: false
+      required: [catalogEntryId, artifactId, artifactVersionId, reason]
+      properties:
+        catalogEntryId: { type: string, minLength: 1, maxLength: 128 }
+        artifactId: { type: string, minLength: 1, maxLength: 128 }
+        artifactVersionId: { type: string, minLength: 1, maxLength: 128 }
+        reason: { type: string, minLength: 1, maxLength: 2000 }
+    VerifiedLicenseRevocationReceipt:
+      type: object
+      additionalProperties: false
+      required: [attestationId, artifactId, artifactVersionId, contentSha256, origin, status, revokedByPrincipalId, revokedAt, reason, replayed]
+      properties:
+        attestationId: { type: string, minLength: 1, maxLength: 255 }
+        artifactId: { type: string, minLength: 1, maxLength: 255 }
+        artifactVersionId: { type: string, minLength: 1, maxLength: 255 }
+        contentSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        origin: { const: VERIFIED_LICENSE }
+        status: { const: REVOKED }
+        revokedByPrincipalId: { type: string, minLength: 1, maxLength: 255 }
+        revokedAt: { type: string, format: date-time }
+        reason: { type: string, minLength: 1, maxLength: 2000 }
+        replayed: { type: boolean }
     MediaPublicLifecycleEvent:
       type: object
       additionalProperties: false

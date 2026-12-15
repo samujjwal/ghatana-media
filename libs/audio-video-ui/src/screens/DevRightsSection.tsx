@@ -1,13 +1,13 @@
 import React from "react";
-import { DevOutputsHostError, type DevProjectOutputsPort, type Outcome } from "./devProjectOutputs";
+import { DevOutputsHostError, type Outcome } from "./devProjectOutputs";
 import {
   DEV_RIGHTS_CONFIRMED_SCOPES, DEV_RIGHTS_SCOPES, DEV_RIGHTS_STATEMENT_KINDS, confirmGate, describeRightsFailure,
   parseRightsAttestation, parseRightsVersionView, revokeGate,
-  type DevRightsAttestation, type DevRightsScope, type DevRightsStatementKind, type DevRightsVersionView,
+  type DevRightsAttestation, type DevRightsPort, type DevRightsScope, type DevRightsStatementKind, type DevRightsVersionView,
 } from "./devRights";
 
 export interface DevRightsSectionProps {
-  readonly outputs: DevProjectOutputsPort;
+  readonly outputs: Partial<DevRightsPort> & { readonly principalId?: string };
   readonly locked: boolean;
   /** The exact artifact version the uploader states rights for. Null renders only the second-person confirmation lane. */
   readonly artifact: { readonly artifactId: string; readonly artifactVersionId: string } | null;

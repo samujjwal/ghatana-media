@@ -27,8 +27,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
  *       current fence; its later writes cannot commit. Terminal attempt truth is preserved.</li>
  *   <li>{@code CANCEL_REQUESTED} (attempt): a non-terminal attempt on a job with a recorded
  *       cancellation request that has not reached provider/authority confirmation.</li>
- *   <li>{@code CANCEL_CONFIRMED} (attempt): any attempt whose cancellation reached authoritative
- *       confirmation; confirmation evidence outranks the durable failure bucket.</li>
+ *   <li>{@code CANCEL_CONFIRMED} (attempt): a non-terminal attempt whose cancellation reached
+ *       authoritative confirmation. A recorded terminal attempt outcome remains authoritative.</li>
  *   <li>{@code DISPATCHED} (attempt): dispatch intent durably recorded and a provider operation /
  *       receipt identity exists, meaning the request may have crossed the trust boundary.</li>
  *   <li>{@code CLAIMED} (attempt): a lease is held but no durable attempt record exists yet —
@@ -132,12 +132,12 @@ public final class MediaLifecycleProjection {
     public static LogicalAttemptStatus projectAttempt(JobAttempt attempt, AttemptFacts facts) {
         java.util.Objects.requireNonNull(attempt, "attempt");
         AttemptFacts evidence = facts == null ? AttemptFacts.none() : facts;
-        if (evidence.cancellationConfirmed()) {
-            return LogicalAttemptStatus.CANCEL_CONFIRMED;
-        }
         boolean terminal = attempt.status() == JobAttemptStatus.COMPLETED
                 || attempt.status() == JobAttemptStatus.FAILED
                 || attempt.status() == JobAttemptStatus.OUTCOME_UNKNOWN;
+        if (evidence.cancellationConfirmed() && !terminal) {
+            return LogicalAttemptStatus.CANCEL_CONFIRMED;
+        }
         if (!terminal && attempt.fencingToken() < evidence.currentFenceToken()) {
             return LogicalAttemptStatus.SUPERSEDED;
         }

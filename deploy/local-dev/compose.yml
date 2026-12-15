@@ -102,6 +102,56 @@ services:
       timeout: 3s
       retries: 12
 
+  # Optional local OCR worker. No host port is published; Media reaches it only
+  # through the private TLS listener on shared-https:9444.
+  document-intelligence:
+    profiles: ["document-intelligence"]
+    image: ${COMPOSE_PROJECT_NAME}-document-intelligence:local
+    build:
+      context: ${MEDIA_ROOT}/../ghatana/services/document-intelligence
+      dockerfile: Dockerfile
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    expose:
+      - "8765"
+    environment:
+      DOCUMENT_INTELLIGENCE_HOST: 0.0.0.0
+      DOCUMENT_INTELLIGENCE_PORT: "8765"
+      DOCUMENT_INTELLIGENCE_OFFLINE: "true"
+      DOCUMENT_INTELLIGENCE_ALLOW_REMOTE: "false"
+      DOCUMENT_INTELLIGENCE_PROFILE_PATH: /opt/document-intelligence/profiles/increment4a.yaml
+      DOCUMENT_INTELLIGENCE_PROFILE_ID: increment4a
+      DOCUMENT_INTELLIGENCE_MODEL_CACHE: /run/document-intelligence-models
+      DOCUMENT_INTELLIGENCE_TEMP_ROOT: /tmp/document-intelligence
+      PADDLE_PDX_CACHE_HOME: /tmp/document-intelligence/paddlex
+      DOCUMENT_INTELLIGENCE_OIDC_ISSUER: ${DOCUMENT_INTELLIGENCE_OIDC_ISSUER:-}
+      DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI: ${DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI:-}
+      DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE: ${DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE:-}
+      DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID: ${DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID:-}
+      DOCUMENT_INTELLIGENCE_OIDC_SUBJECT: ${DOCUMENT_INTELLIGENCE_OIDC_SUBJECT:-}
+      DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID: ${DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID:-}
+      DOCUMENT_INTELLIGENCE_OIDC_PURPOSE: ${DOCUMENT_INTELLIGENCE_OIDC_PURPOSE:-}
+      DOCUMENT_INTELLIGENCE_OIDC_MAX_LIFETIME_SECONDS: ${DOCUMENT_INTELLIGENCE_OIDC_MAX_LIFETIME_SECONDS:-300}
+      DOCUMENT_INTELLIGENCE_OIDC_CLOCK_SKEW_SECONDS: ${DOCUMENT_INTELLIGENCE_OIDC_CLOCK_SKEW_SECONDS:-30}
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+    volumes:
+      - type: bind
+        source: ${MEDIA_DOCUMENT_INTELLIGENCE_MODEL_CACHE_ROOT:-/tmp}
+        target: /run/document-intelligence-models
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp/document-intelligence:uid=${LOCAL_UID},gid=${LOCAL_GID},mode=0700,size=512m
+    depends_on:
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/readyz', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
+
   keycloak-realm-init:
     image: busybox:1.37.0
     user: "0:0"
@@ -221,6 +271,21 @@ services:
       MEDIA_JOB_WORKLOAD_TOKEN_URL: ${MEDIA_JOB_WORKLOAD_TOKEN_URL:?workload token URL is required}
       MEDIA_JOB_WORKLOAD_CLIENT_ID: media-job-worker
       MEDIA_JOB_WORKLOAD_CLIENT_SECRET_FILE: /run/secrets/media-job-worker-client-secret
+      MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID: media-document-intelligence
+      MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID: ${MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT: ${MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL: ${MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL:-https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token}
+      MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_SECRET_FILE: /run/secrets/media-document-intelligence-client-secret
+      MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT: ${MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_TRUST_ZONE: ${MEDIA_DOCUMENT_INTELLIGENCE_TRUST_ZONE:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_PROFILE: ${MEDIA_DOCUMENT_INTELLIGENCE_PROFILE:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_BOUNDARY: ${MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_BOUNDARY:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_REGION: ${MEDIA_DOCUMENT_INTELLIGENCE_PROCESSING_REGION:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_REF: ${MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_REF:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_VERSION: ${MEDIA_DOCUMENT_INTELLIGENCE_PROVIDER_VERSION:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_MODEL_REF: ${MEDIA_DOCUMENT_INTELLIGENCE_MODEL_REF:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_MODEL_VERSION: ${MEDIA_DOCUMENT_INTELLIGENCE_MODEL_VERSION:-}
+      MEDIA_DOCUMENT_INTELLIGENCE_WORKER_CAPABILITY_VERSION: ${MEDIA_DOCUMENT_INTELLIGENCE_WORKER_CAPABILITY_VERSION:-}
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED:-false}
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID:-}
       MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL: ${MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_TOKEN_URL:-https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token}
@@ -247,6 +312,7 @@ services:
     volumes:
       - ${MEDIA_ROOT}/launcher/build/install/launcher:/opt/media:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-job-worker-client-secret:/run/secrets/media-job-worker-client-secret:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-document-intelligence-client-secret:/run/secrets/media-document-intelligence-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-lifecycle-subscriber-client-secret:/run/secrets/media-lifecycle-subscriber-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-license-source-registrar-client-secret:/run/secrets/media-license-source-registrar-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-product-license-registrar-client-secret:/run/secrets/media-product-license-registrar-client-secret:ro
@@ -325,6 +391,18 @@ services:
       - type: bind
         source: ${MEDIA_ROOT}/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/provenance.json
         target: /run/media/license-evidence/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/provenance.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/RIGHTS-BASIS.txt
+        target: /run/media/license-evidence/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/RIGHTS-BASIS.txt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/provenance.json
+        target: /run/media/license-evidence/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/provenance.json
         read_only: true
         bind:
           create_host_path: false

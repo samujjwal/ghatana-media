@@ -51,7 +51,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                         && !runtime.supportsPerFrameModalityCheckpoint()
                 || !connected(session.state())
                 || session.leaseExpiresAt() == null
-                || !session.leaseExpiresAt().isAfter(Instant.now())
+                || !session.leaseExpiresAt().isAfter(runtime.currentTime())
                 || session.reconnectCount() < 1
                 || session.finality() == StreamFinality.UNKNOWN
                 || session.inFlightSequence() != null) {
@@ -68,6 +68,11 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                 session.reconnectCount(), session.version(), session.lastSequence(), session.leaseExpiresAt(),
                 session.sourceVersion(), session.sourceCursor(), session.sourceRef(),
                 session.sequenceStart(), session.clockDomainRef()));
+    }
+
+    @Override
+    public boolean isLeaseCurrent(Binding binding) {
+        return binding != null && binding.leaseExpiresAt().isAfter(runtime.currentTime());
     }
 
     @Override
@@ -127,7 +132,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
-                            sequence, payload, endOfStream, Instant.now(), sourceVersion, sourceCursor,
+                            sequence, payload, endOfStream, runtime.currentTime(), sourceVersion, sourceCursor,
                             null, runtime.frameModalityForSession(
                                     expected.tenantId(), expected.principalId(), expected.streamId(),
                                     StreamFrameModality.AUDIO)),
@@ -206,7 +211,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                         "canonical stream has an unresolved provider outcome");
             }
             if (session != null && (session.leaseExpiresAt() == null
-                    || !session.leaseExpiresAt().isAfter(Instant.now()))) {
+                    || !session.leaseExpiresAt().isAfter(runtime.currentTime()))) {
                 return new Result(Disposition.LEASE_EXPIRED, -1, "canonical stream lease expired");
             }
             return Result.notAdmitted("canonical stream is not connected or its binding is unavailable");

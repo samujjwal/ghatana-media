@@ -3,6 +3,7 @@ package com.ghatana.audio.video.vision.grpc;
 import com.ghatana.audio.video.common.AudioVideoGrpcServerBase;
 import com.ghatana.audio.video.common.observability.MediaProcessingMetrics;
 import com.ghatana.audio.video.vision.model.VisionModelProfile;
+import com.ghatana.audio.video.vision.scenetext.MediaRuntimeSceneTextSource;
 import com.ghatana.audio.video.vision.video.VideoFrameExtractor;
 import com.ghatana.audio.video.vision.yolo.YoloV8Adapter;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
@@ -89,6 +90,7 @@ public class VisionGrpcServerRuntimePortFactoryTest {
         Path serviceFile = temp.resolve("META-INF/services/" + MediaRuntimePortFactory.class.getName());
         Files.createDirectories(serviceFile.getParent());
         Files.writeString(serviceFile, RegisteredTestFactory.class.getName() + "\n");
+        writeSceneTextFactoryService(temp, StandaloneProcessTestSceneTextFactory.class);
         var environment = new java.util.HashMap<>(ocrEnvironment());
         int portNumber = freePort();
         environment.put("VISION_GRPC_PORT", Integer.toString(portNumber));
@@ -148,11 +150,11 @@ public class VisionGrpcServerRuntimePortFactoryTest {
         RegisteredTestFactory.runtimePort = port;
         writeFactoryService(temp, RegisteredTestFactory.class);
         var environment = new java.util.HashMap<>(ocrEnvironment());
-        environment.remove("DI_ENDPOINT");
+        environment.remove("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT");
         try (URLClassLoader loader = new URLClassLoader(new URL[] {temp.toUri().toURL()}, getClass().getClassLoader())) {
             assertThatThrownBy(() -> VisionGrpcServer.createStandaloneServer(environment, loader))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("DI_ENDPOINT");
+                    .hasMessageContaining("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT");
         } finally {
             RegisteredTestFactory.runtimePort = null;
         }
@@ -252,6 +254,7 @@ public class VisionGrpcServerRuntimePortFactoryTest {
         var sceneText = mock(ProductionVisionGrpcService.SceneTextBinding.class);
         when(sceneText.service()).thenReturn(mock(
                 com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.class));
+        when(sceneText.sourceResolver()).thenReturn(mock(MediaRuntimeSceneTextSource.class));
         when(sceneText.workers()).thenReturn(mock(java.util.concurrent.ExecutorService.class));
         org.mockito.Mockito.doThrow(new IllegalStateException("scene text close failed"))
                 .when(sceneText).close();
@@ -269,14 +272,7 @@ public class VisionGrpcServerRuntimePortFactoryTest {
         return Map.of(
                 "VISION_ENVIRONMENT", "local",
                 "VISION_CAPABILITY_PROFILE", "OCR_ONLY",
-                "DI_ENDPOINT", "http://127.0.0.1:9000",
-                "DI_ALLOWED_HOSTS", "127.0.0.1",
-                "DI_PROVIDER_REF", "fixture-provider",
-                "DI_PROVIDER_VERSION", "1",
-                "DI_MODEL_REF", "fixture-model",
-                "DI_MODEL_VERSION", "1",
-                "DI_ACCEPTED_MEDIA_TYPES", "image/png",
-                "DI_ACCEPTED_LANGUAGES", "en");
+                "MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT", "https://shared-https:9444");
     }
 
     private static MediaRuntimePortFactory factory(String id, MediaProcessingRuntimePort port) {
@@ -289,6 +285,16 @@ public class VisionGrpcServerRuntimePortFactoryTest {
     private static Path writeFactoryService(Path root, Class<? extends MediaRuntimePortFactory> factory)
             throws Exception {
         Path serviceFile = root.resolve("META-INF/services/" + MediaRuntimePortFactory.class.getName());
+        Files.createDirectories(serviceFile.getParent());
+        Files.writeString(serviceFile, factory.getName() + "\n");
+        return serviceFile;
+    }
+
+    private static Path writeSceneTextFactoryService(Path root,
+            Class<? extends com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory> factory)
+            throws Exception {
+        Path serviceFile = root.resolve("META-INF/services/"
+                + com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory.class.getName());
         Files.createDirectories(serviceFile.getParent());
         Files.writeString(serviceFile, factory.getName() + "\n");
         return serviceFile;

@@ -145,6 +145,10 @@ class TrackingCoreTest {
         GreedyIouTracker tracker = new GreedyIouTracker(0.3, 0);
         tracker.update(0, 100, List.of(det("car", 10, 10, 20, 20)));
 
+        assertThatThrownBy(() -> tracker.update(-1, 200, List.of()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-negative");
+        assertThatThrownBy(() -> tracker.update(0, 200, List.of()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("increasing source frame index");
         assertThatThrownBy(() -> tracker.update(1, 200, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("detections are required");
         assertThatThrownBy(() -> tracker.update(1, 200, java.util.Arrays.asList((Detection) null)))
@@ -158,6 +162,19 @@ class TrackingCoreTest {
         assertThat(tracker.tracks()).hasSize(1);
         assertThat(tracker.tracks().getFirst().observations())
                 .extracting(GreedyIouTracker.Observation::pts).containsExactly(100L, 200L);
+        assertThat(tracker.tracks().getFirst().observations())
+                .extracting(GreedyIouTracker.Observation::frameIndex).containsExactly(0, 1);
+    }
+
+    @Test
+    void trackerAllowsSkippedSourceFramesWhenSamplingVideo() {
+        GreedyIouTracker tracker = new GreedyIouTracker(0.3, 0);
+        tracker.update(0, 100, List.of(det("car", 10, 10, 20, 20)));
+        tracker.update(3, 200, List.of(det("car", 10, 10, 20, 20)));
+
+        assertThat(tracker.tracks()).hasSize(1);
+        assertThat(tracker.tracks().getFirst().observations())
+                .extracting(GreedyIouTracker.Observation::frameIndex).containsExactly(0, 3);
     }
 
     @Test

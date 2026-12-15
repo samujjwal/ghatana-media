@@ -39,6 +39,56 @@ function config(fetchImpl: typeof fetch, baseUrl = "http://127.0.0.1:8080") {
 }
 
 describe("MediaDevOnlyProjectRenderClient", () => {
+  it("submits an exact persisted ScenePlan binding and validates its returned shot-to-clip lineage", async () => {
+    const storyboardRenderBinding = {
+      scenePlanId: "plan-main", semanticVersion: "v1+owner", gapPolicy: "BLACK" as const,
+      shotBindings: [{ sceneId: "scene-1", shotId: "shot-1", clipId: "clip-1", layerOrder: 0 }],
+    };
+    const response = { ...renderResponse, lineage: {
+      ...renderResponse.lineage, storyboardPlanId: "plan-main", storyboardPlanSemanticVersion: "v1+owner",
+      storyboardGapPolicy: "BLACK",
+      storyboardShots: [{ ...storyboardRenderBinding.shotBindings[0], authoredSceneOrder: 0, authoredShotOrder: 0 }],
+    } };
+    let posted: unknown;
+    const client = new MediaDevOnlyProjectRenderClient(config(async (_input, init) => {
+      posted = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify(response), { status: 201, headers: { "Content-Type": "application/json" } });
+    }));
+    const rendered = await client.renderProject("project-1", {
+      requestId: "request-1", revisionId: "revision-7", timelineId: "timeline-main",
+      width: 32, height: 24, framesPerSecond: 10, format: "gif", storyboardRenderBinding,
+    });
+    expect(posted).toMatchObject({ storyboardRenderBinding });
+    expect(rendered.lineage).toMatchObject({ storyboardPlanId: "plan-main", storyboardPlanSemanticVersion: "v1+owner",
+      storyboardGapPolicy: "BLACK", storyboardShots: storyboardRenderBinding.shotBindings });
+
+    const substituted = { ...response, lineage: { ...response.lineage, storyboardPlanId: "plan-other" } };
+    const mismatchingClient = new MediaDevOnlyProjectRenderClient(config(async () => new Response(
+      JSON.stringify(substituted), { status: 201, headers: { "Content-Type": "application/json" } })));
+    await expect(mismatchingClient.renderProject("project-1", {
+      requestId: "request-1", revisionId: "revision-7", timelineId: "timeline-main",
+      width: 32, height: 24, framesPerSecond: 10, format: "gif", storyboardRenderBinding,
+    })).rejects.toBeInstanceOf(MediaDevOnlyRenderResponseError);
+  });
+
+  it("rejects duplicate storyboard clip bindings before dispatch", async () => {
+    let calls = 0;
+    const client = new MediaDevOnlyProjectRenderClient(config(async () => {
+      calls++;
+      return new Response(JSON.stringify(renderResponse), { status: 201, headers: { "Content-Type": "application/json" } });
+    }));
+    expect(() => client.renderProject("project-1", {
+      requestId: "request-1", revisionId: "revision-7", timelineId: "timeline-main",
+      width: 32, height: 24, framesPerSecond: 10, format: "gif",
+      storyboardRenderBinding: { scenePlanId: "plan-main", semanticVersion: "v1", gapPolicy: "BLACK",
+        shotBindings: [
+          { sceneId: "scene-1", shotId: "shot-1", clipId: "clip-1", layerOrder: 0 },
+          { sceneId: "scene-2", shotId: "shot-2", clipId: "clip-1", layerOrder: 1 },
+        ] },
+    })).toThrow(/shot bindings must be unique/u);
+    expect(calls).toBe(0);
+  });
+
   it("keeps opaque project and source versions and reads bytes with version identity plus digest ETag", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = new MediaDevOnlyProjectRenderClient(config(async (input, init) => {

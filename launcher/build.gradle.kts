@@ -10,6 +10,22 @@ group = "com.ghatana.services"
 version = rootProject.version.toString()
 description = "Media Service standalone artifact, job, stream, and processing runtime"
 
+// Document Intelligence is an optional source-free runtime artifact. The normal Media build must remain independent
+// from DI; only the explicitly selected OCR consumer profile adds its published client and adapter sources.
+val mediaDiClientEnabled = when (providers.gradleProperty("ghatana.media.documentIntelligenceClient").orNull) {
+    null, "false" -> false
+    "true" -> true
+    else -> throw GradleException("ghatana.media.documentIntelligenceClient must be true or false")
+}
+val mediaDiClientVersion = providers.gradleProperty("ghatana.media.documentIntelligenceClientVersion")
+    .orElse("0.1.0-SNAPSHOT").get()
+if (mediaDiClientEnabled) {
+    sourceSets.main {
+        java.srcDir("src/document-intelligence/java")
+        resources.srcDir("src/document-intelligence/resources")
+    }
+}
+
 application {
     mainClass.set("com.ghatana.media.launcher.MediaLauncher")
 }
@@ -134,6 +150,9 @@ dependencies {
     implementation(libs.jackson.databind)
     implementation(libs.slf4j.api)
     implementation(libs.micrometer.registry.prometheus)
+    if (mediaDiClientEnabled) {
+        implementation("dev.ghatana.documentintelligence:document-intelligence-java-client:$mediaDiClientVersion")
+    }
     if (artifactOnly) {
         implementation("com.ghatana:launcher-support:${providers.gradleProperty("ghatana.media.dev.launcherSupport.version").get()}")
     } else if (dependencyProfile == "DEV_SOURCE_COMPOSITE") {

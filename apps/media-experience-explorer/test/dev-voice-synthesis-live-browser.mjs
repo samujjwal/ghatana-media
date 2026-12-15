@@ -124,7 +124,7 @@ viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chu
 
 const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const TEXTS = [
-  "The quick brown fox jumps over the lazy dog.",
+  "The quick brown fox jumps over the lazy dog. A second sentence is previewed separately.",
   "Voice synthesis through the keyboard only.",
 ];
 
@@ -194,29 +194,35 @@ try {
   assert.ok((await licence.textContent()).includes(capabilities.licenseSpdx), "licence is shown");
   assert.equal((await page.locator("[data-attribution-notice]").textContent()).startsWith(capabilities.attribution.notice), true, "the attribution notice is the host's notice");
   assert.ok((await licence.textContent()).includes("not supported"), "voice cloning status is shown");
+  const voiceAuthority = page.locator("[data-voice-authority]");
+  assert.ok((await voiceAuthority.textContent()).includes("current consent/revocation observation"), "missing person-source consent stays visible");
+  assert.ok((await voiceAuthority.textContent()).includes("voice-stem processing are unavailable"), "unsupported stem processing stays unavailable");
 
   // 2. Accessible names, live regions, focus indicator.
-  for (const label of ["Voice", "Locale", "Text to speak", /^Speaking rate/u]) {
+  for (const label of ["Voice", "Locale", "Text to speak", "Phrase to preview", /^Speaking rate/u]) {
     await page.getByLabel(label).first().waitFor({ timeout: 5_000 });
   }
   assert.ok(await page.locator("[aria-live='polite']").count() >= 3, "live regions announce status");
 
-  // 3. Synthesize with the mouse: voice am_michael, locale en.
+  // 3. Preview one selected sentence with the mouse through the real stock-voice synthesis operation.
   await page.getByLabel("Voice", { exact: true }).selectOption("am_michael");
   await page.getByLabel("Text to speak").fill(TEXTS[0]);
+  const phraseSelect = page.getByLabel("Phrase to preview", { exact: true });
+  assert.equal(await phraseSelect.locator("option").count(), 2, "sentence boundaries produce two independently previewable phrases");
+  await phraseSelect.selectOption("1");
   const synthPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses" && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Synthesize", exact: true }).click();
+  await page.getByRole("button", { name: "Preview selected phrase", exact: true }).click();
   const firstResponse = await synthPost;
   assert.equal(firstResponse.status(), 201);
   const first = await firstResponse.json();
   const result = page.locator("[data-synthesis-result]");
   await result.waitFor({ timeout: 120_000 });
   assert.equal(await result.locator("[data-result-voice]").textContent(), "am_michael");
-  const resultHeading = page.getByRole("heading", { name: "Synthesized clip", exact: true });
+  const resultHeading = page.getByRole("heading", { name: "Synthesized phrase preview", exact: true });
   await resultHeading.waitFor({ timeout: 5_000 });
   await page.waitForFunction(() => {
     const active = document.activeElement;
-    return active?.tagName === "H3" && active.textContent?.trim() === "Synthesized clip";
+    return active?.tagName === "H3" && active.textContent?.trim() === "Synthesized phrase preview";
   }, null, { timeout: 5_000 });
   const reported = first.lineage.audio.durationMillis;
   assert.ok(reported > 1000, `a sentence is longer than a second, got ${reported}`);
@@ -258,7 +264,7 @@ try {
   // 5. The readiness-only fixture has no exact-version source-use authority: attachment must fail closed.
   const projectId = await assertTimelineAttachDenied(page, baseUrl, token);
 
-  // 6. Second synthesis by KEYBOARD ONLY: Tab order Voice, Locale, Text, Rate, Synthesize.
+  // 6. Synthesize the full text by KEYBOARD ONLY, navigating the phrase controls as well.
   await page.getByLabel("Voice", { exact: true }).focus();
   await page.keyboard.press("ArrowUp");
   assert.equal(await page.getByLabel("Voice", { exact: true }).inputValue(), "af_heart");
@@ -269,6 +275,11 @@ try {
   const textInput = page.getByLabel("Text to speak", { exact: true });
   assert.equal(await textInput.evaluate((element) => element === document.activeElement), true);
   await textInput.fill(TEXTS[1]);
+  await page.keyboard.press("Tab");
+  const phraseInput = page.getByLabel("Phrase to preview", { exact: true });
+  assert.equal(await phraseInput.evaluate((element) => element === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Preview selected phrase");
   await page.keyboard.press("Tab");
   const rateInput = page.getByLabel(/^Speaking rate/u);
   assert.equal(await rateInput.evaluate((element) => element === document.activeElement), true);
@@ -316,7 +327,40 @@ try {
   // 7. Responsive: a phone viewport has no horizontal scroll and keeps comfortable touch targets.
   await page.setViewportSize({ width: 375, height: 812 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  assert.ok(overflow <= 1, `no horizontal scroll at 375px, overflow ${overflow}`);
+  const phraseLayout = await page.locator(".voice-synthesis fieldset").evaluate((fieldset) => {
+    const rect = fieldset.getBoundingClientRect();
+    const select = fieldset.querySelector("select");
+    const selectRect = select?.getBoundingClientRect();
+    return {
+      fieldsetRight: rect.right, fieldsetWidth: rect.width,
+      selectRight: selectRect?.right ?? null, selectWidth: selectRect?.width ?? null,
+      fieldsetMinWidth: getComputedStyle(fieldset).minWidth,
+      selectMinWidth: select ? getComputedStyle(select).minWidth : null,
+    };
+  });
+  const overflowElements = await page.evaluate(() => [...document.body.querySelectorAll("*")]
+    .map((element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        tag: element.tagName.toLowerCase(), id: element.id, className: typeof element.className === "string" ? element.className : "",
+        left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width),
+        scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
+        minWidth: style.minWidth, text: element.textContent?.trim().slice(0, 100),
+      };
+    })
+    .filter((element) => element.right > window.innerWidth + 1 || element.left < -1)
+    .slice(0, 30));
+  const hashLayout = await page.locator(".voice-hash").evaluateAll((nodes) => nodes.map((node) => {
+    const rect = node.getBoundingClientRect();
+    return { text: node.textContent, overflowWrap: getComputedStyle(node).overflowWrap, right: rect.right };
+  }));
+  assert.ok(hashLayout.length >= 3, "the installed and synthesized model hashes remain visible");
+  assert.ok(hashLayout.every((entry) => entry.overflowWrap === "anywhere" && entry.right <= 376),
+    `model hashes wrap within the phone viewport: ${JSON.stringify(hashLayout)}`);
+  assert.ok(phraseLayout.fieldsetRight <= 376 && phraseLayout.selectRight !== null && phraseLayout.selectRight <= 376,
+    `phrase controls fit within the phone viewport: ${JSON.stringify(phraseLayout)}`);
+  assert.ok(overflow <= 1, `no horizontal scroll at 375px, overflow ${overflow}; elements=${JSON.stringify(overflowElements)}`);
   const smallTargets = await page.evaluate(() => [...document.querySelectorAll("button, select, input, textarea")]
     .filter((element) => { const box = element.getBoundingClientRect(); return box.height > 0 && box.height < 40; })
     .map((element) => element.id || element.textContent?.trim()));
@@ -330,6 +374,7 @@ try {
   const synthBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/speech/syntheses").map((entry) => JSON.parse(entry.body));
   assert.equal(synthBodies.length, 2);
   assert.ok(synthBodies.every((body) => body.locale === "en" && typeof body.requestId === "string" && body.voiceReference === undefined));
+  assert.equal(synthBodies[0].text, "A second sentence is previewed separately.", "the phrase request contains only the selected sentence");
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));

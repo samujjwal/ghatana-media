@@ -56,7 +56,7 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
                         && !runtime.supportsPerFrameModalityCheckpoint()
                 || !connected(session.state())
                 || session.leaseExpiresAt() == null
-                || !session.leaseExpiresAt().isAfter(Instant.now())
+                || !session.leaseExpiresAt().isAfter(runtime.currentTime())
                 || session.reconnectCount() < 1
                 || session.finality() == StreamFinality.UNKNOWN
                 || session.inFlightSequence() != null
@@ -74,6 +74,11 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
                 session.reconnectCount(), session.version(), session.lastSequence(), session.leaseExpiresAt(),
                 session.sourceVersion(), session.sourceCursor(), toVideoTimestamp(session.sourcePresentationTime()),
                 session.sourceRef(), session.sequenceStart(), session.clockDomainRef()));
+    }
+
+    @Override
+    public boolean isLeaseCurrent(Binding binding) {
+        return binding != null && binding.leaseExpiresAt().isAfter(runtime.currentTime());
     }
 
     @Override
@@ -156,7 +161,7 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
-                            sequence, payload, endOfStream, Instant.now(), sourceVersion, sourceCursor,
+                            sequence, payload, endOfStream, runtime.currentTime(), sourceVersion, sourceCursor,
                             toRuntimeSourcePresentationTime(presentationPts), runtime.frameModalityForSession(
                                     expected.tenantId(), expected.principalId(), expected.streamId(),
                                     StreamFrameModality.VIDEO)),
@@ -260,7 +265,7 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
                         "canonical video stream has an unresolved frame outcome");
             }
             if (session != null && (session.leaseExpiresAt() == null
-                    || !session.leaseExpiresAt().isAfter(Instant.now()))) {
+                    || !session.leaseExpiresAt().isAfter(runtime.currentTime()))) {
                 return new Result(Disposition.LEASE_EXPIRED, -1, "canonical video stream lease expired");
             }
             return Result.notAdmitted("canonical video stream is not connected or its binding is unavailable");

@@ -27,7 +27,7 @@ class MediaRouteManifestTest {
         @Test
         @DisplayName("manifest has expected number of routes")
         void manifestHasExpectedRouteCount() {
-            assertThat(MediaRouteManifest.routeCount()).isEqualTo(38);
+            assertThat(MediaRouteManifest.routeCount()).isEqualTo(39);
         }
 
         @Test
@@ -60,7 +60,7 @@ class MediaRouteManifestTest {
             var manifest = MediaRouteManifest.toManifest();
             assertThat(manifest.get("service")).isEqualTo("media");
             assertThat(manifest.get("version")).isEqualTo("1.3.0");
-            assertThat(manifest.get("totalRoutes")).isEqualTo(38);
+            assertThat(manifest.get("totalRoutes")).isEqualTo(39);
             assertThat(manifest.get("routes")).isInstanceOf(java.util.List.class);
         }
 
@@ -76,7 +76,8 @@ class MediaRouteManifestTest {
                         .replace("{jobId}", "job-a")
                         .replace("{sessionId}", "session-a")
                         .replace("{sequence}", "0")
-                        .replace("{captionVersionId}", "capv-a");
+                        .replace("{captionVersionId}", "capv-a")
+                        .replace("{attestationId}", "att-license-a");
                 String permission = MediaRouteManifest.requiredPermission(route.method(), concretePath);
                 if (route.publicAccess()) {
                     assertThat(permission).as(route.method() + " " + route.path()).isNull();
@@ -88,6 +89,9 @@ class MediaRouteManifestTest {
                             .matches("^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*){1,3}$");
                 }
             });
+            assertThat(MediaRouteManifest.requiredPermission("POST",
+                    "/api/v1/rights/verified-license-registrations/att-license-a/revoke"))
+                    .isEqualTo("media:source-rights:license-revoke");
         }
     }
 

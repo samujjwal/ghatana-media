@@ -26,6 +26,9 @@ import java.nio.file.Path;
  */
 public class MediaTestHarness implements AutoCloseable {
 
+    private static final String TEST_CENSUS_SCHEMA_VERSION = "1.0.0";
+    private static final String TEST_CENSUS_MODULE = "services:media:integration-tests";
+
     /**
      * Execution boundary for the repository's reusable integration-test fixtures.
      * A tier describes what a selected test can prove; it is not a qualification
@@ -105,7 +108,21 @@ public class MediaTestHarness implements AutoCloseable {
      */
     public static List<TestProfile> testProfiles(Path repositoryRoot) throws IOException {
         Path catalog = repositoryRoot.resolve("docs/implementation/media-integration-test-census.v1.json");
-        JsonNode profiles = new ObjectMapper().readTree(catalog.toFile()).path("profiles");
+        JsonNode root = new ObjectMapper().readTree(catalog.toFile());
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("test census root must be an object: " + catalog);
+        }
+        String schemaVersion = requiredText(root, "schemaVersion", catalog);
+        if (!TEST_CENSUS_SCHEMA_VERSION.equals(schemaVersion)) {
+            throw new IllegalArgumentException(
+                    "unsupported test census schema version " + schemaVersion + ": " + catalog);
+        }
+        String module = requiredText(root, "module", catalog);
+        if (!TEST_CENSUS_MODULE.equals(module)) {
+            throw new IllegalArgumentException("test census module must be " + TEST_CENSUS_MODULE + ", found "
+                    + module + ": " + catalog);
+        }
+        JsonNode profiles = root.path("profiles");
         if (!profiles.isArray() || profiles.isEmpty()) {
             throw new IllegalArgumentException("test census profiles must be a non-empty array: " + catalog);
         }

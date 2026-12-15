@@ -86,6 +86,11 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       .filter((value) => typeof value === 'string' && value.trim().length > 0)
       .join('\n');
     const list = Array.isArray(j.classes) ? j.classes : [];
+    const methodSelectors = Array.isArray(j.testMethods) ? j.testMethods : [];
+    if (j.requiresVerifiedLicenseCatalog !== undefined
+      && typeof j.requiresVerifiedLicenseCatalog !== 'boolean') {
+      err(`${id}: requiresVerifiedLicenseCatalog must be boolean when present`);
+    }
     if (new Set(list).size !== list.length) err(`${id}: duplicate class entries`);
 
     for (const fqcn of list) {
@@ -115,8 +120,46 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       }
     }
 
-    // Flags on the journey must be the recomputation from its classes.
-    const expectOr = (key) => list.some((c) => classes[c]?.[key]);
+    if (j.testMethods !== undefined && !Array.isArray(j.testMethods)) {
+      err(`${id}: testMethods must be an array when present`);
+    }
+    for (const selector of methodSelectors) {
+      if (!selector || typeof selector.class !== 'string' || typeof selector.method !== 'string') {
+        err(`${id}: testMethods entries require class and method strings`);
+        continue;
+      }
+      if (!list.includes(selector.class)) {
+        err(`${id}: method selector class ${selector.class} is not in classes[]`);
+        continue;
+      }
+      const info = classes[selector.class];
+      if (!info) continue;
+      const simple = selector.class.slice(selector.class.lastIndexOf('.') + 1);
+      const src = readFileSync(join(repoRoot, info.file), 'utf8');
+      if (!hasRunnableTestMethod(src, simple, selector.method)) {
+        err(`${id}: method selector ${selector.class}.${selector.method} is not an active JUnit test`);
+      }
+    }
+
+    const validMethodSelectors = methodSelectors.filter((selector) =>
+      selector && typeof selector.class === 'string' && typeof selector.method === 'string');
+    const exactSelectors = validMethodSelectors.length > 0
+      ? validMethodSelectors.map(({ class: fqcn, method }) => `${fqcn}.${method}`)
+      : list;
+
+    // A class can contain methods with different runtime requirements. When a
+    // journey selects exact methods, method-level flags override class defaults;
+    // class selectors continue to use the class-level requirements.
+    const selectedRequirement = (selector, key) => {
+      const methodValue = selector?.[key];
+      if (methodValue !== undefined && typeof methodValue !== 'boolean') {
+        err(`${id}: ${key} method requirement must be boolean`);
+      }
+      return methodValue ?? classes[selector.class]?.[key] ?? false;
+    };
+    const expectOr = (key) => validMethodSelectors.length > 0
+      ? validMethodSelectors.some((selector) => selectedRequirement(selector, key))
+      : list.some((c) => classes[c]?.[key]);
     if (list.length > 0) {
       for (const [jKey, cKey] of [
         ['needsLocalModel', 'needsLocalModel'],
@@ -124,19 +167,21 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
         ['needsNode', 'needsNode'],
         ['needsFfmpeg', 'needsFfmpeg'],
       ]) {
-        if (j[jKey] !== expectOr(cKey)) err(`${id}: ${jKey} is ${j[jKey]}, classes say ${expectOr(cKey)}`);
+        if (j[jKey] !== expectOr(cKey)) err(`${id}: ${jKey} is ${j[jKey]}, selected methods say ${expectOr(cKey)}`);
       }
       if (j.cpuOnly !== !j.needsLocalModel) err(`${id}: cpuOnly must equal !needsLocalModel`);
     }
     if (j.runnable !== list.length > 0) err(`${id}: runnable must be ${list.length > 0}`);
-    if (j.selectorCount !== list.length) err(`${id}: selectorCount ${j.selectorCount} != ${list.length}`);
+    if (j.selectorCount !== exactSelectors.length) {
+      err(`${id}: selectorCount ${j.selectorCount} != ${exactSelectors.length}`);
+    }
     if (list.length === 0 && j.evidenceEmpty !== true && !evidence.trim()) {
       err(`${id}: empty classes but evidenceEmpty is not true`);
     }
     for (const n of j.evidenceNamesNotInIntegrationTree ?? []) {
       if (list.some((c) => c.endsWith(`.${n}`))) err(`${id}: ${n} is both listed and outside the tree`);
     }
-    selectors.set(id, list);
+    selectors.set(id, exactSelectors);
   }
 
   for (const fqcn of Object.keys(classes)) {
@@ -182,7 +227,7 @@ function hasDisabledAnnotation(annotationChain) {
   return /@Disabled\b/u.test(withoutStrings);
 }
 
-function hasRunnableTestMethod(source, simpleName) {
+function hasRunnableTestMethod(source, simpleName, expectedMethod = null) {
   const withoutCommentsOrStrings = source.replace(
     /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu,
     (match) => match.replace(/[^\r\n]/gu, ' '),
@@ -215,8 +260,9 @@ function hasRunnableTestMethod(source, simpleName) {
     // JUnit methods in this tree use void or a concrete/generic return type.
     // Limit the check to the annotation block so helper calls in the method
     // body cannot make a selector appear runnable.
-    const declaration = /\b(?:void|[A-Za-z_$][\w$.[\]<>?,]*)\s+[A-Za-z_$][\w$]*\s*\(/u.exec(candidate);
+    const declaration = /\b(?:void|[A-Za-z_$][\w$.[\]<>?,]*)\s+([A-Za-z_$][\w$]*)\s*\(/u.exec(candidate);
     if (!declaration) continue;
+    if (expectedMethod !== null && declaration[1] !== expectedMethod) continue;
 
     const previousMethodEnd = body.lastIndexOf('}', match.index);
     const annotationsAndDeclaration = body.slice(previousMethodEnd + 1, match.index + declaration.index + declaration[0].length);
@@ -225,7 +271,7 @@ function hasRunnableTestMethod(source, simpleName) {
   return false;
 }
 
-/** Gradle --tests arguments, one selector per class. */
+/** Gradle --tests arguments for each class or exact method selector. */
 export function testArgs(fqcns) {
   return fqcns.flatMap((c) => ['--tests', c]);
 }
@@ -255,7 +301,7 @@ export function formatSelection(selectors, selection, { command = false } = {}) 
     return {
       exitCode: 3,
       stdout: '',
-      stderr: `${key} has no integration classes named in its evidence; nothing to run`,
+      stderr: `${key} has no integration test selectors named in its evidence; nothing to run`,
     };
   }
   return {
@@ -265,10 +311,33 @@ export function formatSelection(selectors, selection, { command = false } = {}) 
   };
 }
 
+/** Formats the validated execution metadata consumed by the managed local runner. */
+export function formatJourneyMetadata(journey, testSelectors) {
+  if (!journey || !Array.isArray(testSelectors) || testSelectors.length === 0) {
+    return { exitCode: 3, stdout: '', stderr: 'journey has no validated test selectors' };
+  }
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({
+      journeyId: journey.id,
+      testSelectors,
+      requirements: {
+        needsLocalModel: journey.needsLocalModel,
+        needsChromium: journey.needsChromium,
+        needsNode: journey.needsNode,
+        needsFfmpeg: journey.needsFfmpeg,
+        requiresVerifiedLicenseCatalog: journey.requiresVerifiedLicenseCatalog === true,
+      },
+    }),
+    stderr: '',
+  };
+}
+
 function main(argv) {
   const printIdx = argv.indexOf('--print');
   const print = printIdx >= 0 ? argv[printIdx + 1] : undefined;
   const command = argv.includes('--command');
+  const jsonOutput = argv.includes('--json');
   const manifestPath = DEFAULT_MANIFEST;
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const remaining = JSON.parse(readFileSync(DEFAULT_REMAINING, 'utf8'));
@@ -281,6 +350,20 @@ function main(argv) {
   }
 
   if (print) {
+    if (jsonOutput) {
+      const id = print.toUpperCase();
+      if (!JOURNEY_IDS.includes(id)) {
+        console.error(`unknown journey ${print}; JSON output requires J-01..J-30`);
+        process.exit(2);
+      }
+      const result = formatJourneyMetadata(journeys.get(id), selectors.get(id));
+      if (result.exitCode !== 0) {
+        console.error(result.stderr);
+        process.exit(result.exitCode);
+      }
+      console.log(result.stdout);
+      return;
+    }
     const result = formatSelection(selectors, print, { command });
     if (result.exitCode !== 0) {
       console.error(result.stderr);
@@ -291,7 +374,7 @@ function main(argv) {
   }
 
   const runnable = JOURNEY_IDS.filter((id) => journeys.get(id).runnable).length;
-  console.log(`OK ${JOURNEY_IDS.length} journeys, ${runnable} runnable, ${selectors.get('all').length} distinct classes, ${selectors.get('cpu-only').length} cpu-only classes`);
+  console.log(`OK ${JOURNEY_IDS.length} journeys, ${runnable} runnable, ${selectors.get('all').length} distinct test selectors, ${selectors.get('cpu-only').length} cpu-only selectors`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

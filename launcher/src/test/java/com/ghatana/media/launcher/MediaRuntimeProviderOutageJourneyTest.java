@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
@@ -33,9 +34,49 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** J-27 local fault journey: unresolved provider finality is never presented as success or auto-fallback. */
 class MediaRuntimeProviderOutageJourneyTest {
+    @Test
+    void unavailablePinnedProviderDoesNotCreateJobOrDispatchFallback() throws Exception {
+        var root = Files.createTempDirectory("media-j27-provider-unavailable-");
+        var unavailable = new UnavailableProvider();
+        var fallback = new CountingProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(3), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(unavailable, fallback),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            byte[] source = "j27-pinned-provider-unavailable".getBytes(StandardCharsets.UTF_8);
+            var upload = runtime.beginUpload(new UploadRequest("tenant-j27", "principal-j27", "clip.bin",
+                    "application/octet-stream", source.length, sha256(source), "CONFIDENTIAL",
+                    Duration.ofHours(1), Map.of()), "j27-unavailable-upload");
+            runtime.appendChunk("tenant-j27", "principal-j27", upload.uploadId(), 0, source);
+            var artifact = runtime.completeUpload("tenant-j27", "principal-j27", upload.uploadId());
+
+            var request = new ProcessingJobRequest("j27-pinned-request", "tenant-j27", "principal-j27",
+                    "j27-pinned-correlation", artifact.artifactId(), artifact.version().value(), JobType.VISION,
+                    unavailable.providerId(), Map.of());
+            assertThatThrownBy(() -> runtime.submit(request,
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-j27", "principal-j27", Instant.now())))
+                    .isInstanceOfSatisfying(MediaCapabilityNotAdmittedException.class, failure ->
+                            assertThat(failure.reason())
+                                    .isEqualTo(MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE));
+
+            assertThat(runtime.jobs("tenant-j27", "principal-j27", 10)).isEmpty();
+            assertThat(unavailable.dispatches()).isZero();
+            assertThat(fallback.dispatches()).isZero();
+        } finally {
+            runtime.close();
+        }
+    }
+
     @Test
     void typedUnknownFinalityRemainsUnknownAndDoesNotDispatchFallback() throws Exception {
         var root = Files.createTempDirectory("media-j27-provider-unknown-");
@@ -161,6 +202,24 @@ class MediaRuntimeProviderOutageJourneyTest {
         }
         int dispatches() { return dispatches.get(); }
         CountDownLatch dispatched() { return dispatched; }
+    }
+
+    private static final class UnavailableProvider implements MediaProcessingProvider {
+        private final AtomicInteger dispatches = new AtomicInteger();
+
+        @Override public String providerId() { return "j27-unavailable-provider"; }
+        @Override public Set<JobType> capabilities() { return Set.of(JobType.VISION); }
+        @Override public boolean ready() { return false; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+        @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
+            dispatches.incrementAndGet();
+            return CompletableFuture.failedFuture(
+                    new AssertionError("an unavailable provider must not receive work"));
+        }
+        int dispatches() { return dispatches.get(); }
     }
 
     private static final class CountingProvider implements MediaProcessingProvider {

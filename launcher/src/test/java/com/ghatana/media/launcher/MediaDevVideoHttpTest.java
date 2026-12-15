@@ -39,7 +39,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * J-08 DEV_ONLY video enhancement and independent measured comparison over the real HTTP host, filter and artifact
  * store with REAL FFmpeg/ffprobe, an FFmpeg-generated clean reference and a known-Gaussian-noise, blurred, blocky
- * degraded copy. The durable PostgreSQL/S3 and restart paths are covered by {@code MediaDevVideoEnhancementIT}.
+ * degraded copy. The licensed PostgreSQL/S3 recovery path is covered by
+ * {@code MediaDevQualityOptimizationIT.licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg}.
  */
 class MediaDevVideoHttpTest {
     private static final String OWNER = "test-principal-owner";

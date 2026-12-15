@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -43,6 +44,8 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -55,12 +58,14 @@ import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -241,7 +246,8 @@ class MediaDevProjectTimelineRestartIT {
             provisionTimelineSourceRights(environment, tenant, principal, workspaceId, artifactId,
                     sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, run);
             writeTimelineSourceUsePolicy(services.resolve("j23-source-use-policy.json"), environment, run,
-                    tenant, principal, workspaceId, projectId, timelineRevisionId, timelineSemanticVersionId,
+                    tenant, principal, workspaceId, projectId, timelineRevisionId, "timeline-main",
+                    timelineSemanticVersionId,
                     artifactId, sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, "attach");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
@@ -310,7 +316,8 @@ class MediaDevProjectTimelineRestartIT {
             stopLauncher(launcher);
             launcher = null;
             writeTimelineSourceUsePolicy(services.resolve("j23-source-use-policy.json"), environment, run,
-                    tenant, principal, workspaceId, projectId, authoredId, authoredSemanticVersionId,
+                    tenant, principal, workspaceId, projectId, authoredId, "timeline-main",
+                    authoredSemanticVersionId,
                     artifactId, sourceArtifact.versionId(), sourceArtifact.sha256(), sourceProvenanceRef, "restore");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
@@ -692,8 +699,8 @@ class MediaDevProjectTimelineRestartIT {
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of(attachPair.operation()), Set.of(attachPair.purpose()), Set.of(attachPair),
                 Set.of("local"), Set.of(ProviderDataRetention.NONE),
-                "test-fixture:j23-synthetic-source-clock:" + run, provenanceRef,
-                Instant.now().plus(Duration.ofHours(2)), "test-fixture:j23-source-rights:" + run, workspaceId);
+                "test-fixture:synthetic-nonhuman-source:" + run, provenanceRef,
+                Instant.now().plus(Duration.ofHours(2)), "test-fixture:synthetic-source-rights:" + run, workspaceId);
         try (AutoCloseable installed = TestAwsStateInstall.install(environment);
              PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
             var registered = rights.register(request, authenticatedFixtureOwner);
@@ -711,25 +718,28 @@ class MediaDevProjectTimelineRestartIT {
 
     private static void writeTimelineSourceUsePolicy(
             Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
-            String workspaceId, String projectId, String revisionId, String timelineSemanticVersionId,
+            String workspaceId, String projectId, String revisionId, String timelineId,
+            String timelineSemanticVersionId,
             String artifactId, String sourceVersionId, String sourceSha256, String provenanceRef, String phase)
             throws Exception {
         environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
         Map<String, Object> sourceConditions = timelineSourceUseConditions(principal, workspaceId, projectId,
+                timelineId,
                 revisionId, timelineSemanticVersionId, artifactId, sourceVersionId, sourceSha256, provenanceRef,
                 "MEDIA_SOURCE_ARTIFACT", artifactId);
         Map<String, Object> projectConditions = timelineSourceUseConditions(principal, workspaceId, projectId,
+                timelineId,
                 revisionId, timelineSemanticVersionId, artifactId, sourceVersionId, sourceSha256, provenanceRef,
                 "MEDIA_PROJECT", projectId);
         List<Map<String, Object>> rules = List.of(
-                timelineSourceUseRule("j23-source-read-" + run + "-" + phase, tenant,
+                timelineSourceUseRule("dev-test-source-read-" + run + "-" + phase, tenant,
                         "MEDIA_SOURCE_ARTIFACT", artifactId, "READ", sourceConditions),
-                timelineSourceUseRule("j23-project-write-" + run + "-" + phase, tenant,
+                timelineSourceUseRule("dev-test-project-write-" + run + "-" + phase, tenant,
                         "MEDIA_PROJECT", projectId, "WRITE_REVERSIBLE", projectConditions));
         byte[] bytes = JSON.writeValueAsBytes(Map.of(
                 "schemaVersion", "media.policy-snapshot.v1",
-                "source", "test-fixture:j23-synthetic-source-use",
-                "version", "j23-source-use-" + run + "-" + phase,
+                "source", "test-fixture:exact-synthetic-source-use",
+                "version", "dev-test-source-use-" + run + "-" + phase,
                 "rules", rules));
         Files.write(snapshotPath, bytes);
         environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
@@ -737,7 +747,7 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     private static Map<String, Object> timelineSourceUseConditions(
-            String principal, String workspaceId, String projectId, String revisionId,
+            String principal, String workspaceId, String projectId, String timelineId, String revisionId,
             String timelineSemanticVersionId, String artifactId, String sourceVersionId,
             String sourceSha256, String provenanceRef, String targetType, String targetId) {
         Map<String, Object> conditions = new LinkedHashMap<>();
@@ -752,7 +762,7 @@ class MediaDevProjectTimelineRestartIT {
         conditions.put("projectId", projectId);
         conditions.put("expectedHeadRevisionId", revisionId);
         conditions.put("projectRevisionId", revisionId);
-        conditions.put("timelineId", "timeline-main");
+        conditions.put("timelineId", timelineId);
         conditions.put("timelineSemanticVersionId", timelineSemanticVersionId);
         conditions.put("sourceVersion", sourceVersionId);
         conditions.put("sourceSha256", sourceSha256);
@@ -769,7 +779,7 @@ class MediaDevProjectTimelineRestartIT {
     private static Map<String, Object> timelineSourceUseRule(
             String id, String tenant, String targetType, String targetId, String actionClass,
             Map<String, Object> conditions) {
-        return Map.of("id", id, "name", "J23 exact synthetic source-use " + targetType,
+        return Map.of("id", id, "name", "Development test exact synthetic source-use " + targetType,
                 "priority", 1, "applicableActionClasses", List.of(actionClass),
                 "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(tenant),
                 "decision", "ALLOW", "conditions", conditions, "enabled", true);
@@ -815,6 +825,9 @@ class MediaDevProjectTimelineRestartIT {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-browser-" + run;
         String subject = "media-dev-owner-" + run;
+        List<String> oidcPermissions = List.of("media:project:dev:read", "media:project:dev:write",
+                "media:project:dev:create", "media:artifact:create", "media:artifact:read",
+                "media:artifact:write");
         String principal = null;
         String bucket = "media-dev-browser-" + run;
         String schema = "media_dev_" + run;
@@ -838,7 +851,8 @@ class MediaDevProjectTimelineRestartIT {
             Map<String, String> environment = environment(bucket, port, schema, run);
             RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-timeline-" + run)
                     .algorithm(JWSAlgorithm.RS256).generate();
-            idp = oidcJwksServer(signingKey);
+            idp = oidcBrowserProviderServer(signingKey, tenant, subject, "media-studio-j01",
+                    "http://127.0.0.1:4178", oidcPermissions);
             String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
             String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
             principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
@@ -850,6 +864,7 @@ class MediaDevProjectTimelineRestartIT {
             environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
             environment.put("MEDIA_OIDC_REQUIRED", "true");
+            environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             createSchema(authSchema);
             String authJdbcUrl = schemaJdbcUrl(authSchema);
             MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -871,11 +886,9 @@ class MediaDevProjectTimelineRestartIT {
                     "ghatana-media", "workspace-membership");
             environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
             environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
-            String token = issueOidcToken(signingKey, issuer, tenant, subject,
-                    List.of("media:project:dev:read", "media:project:dev:write", "media:project:dev:create",
-                            "media:artifact:create", "media:artifact:read", "media:artifact:write"));
+            String token = issueOidcToken(signingKey, issuer, tenant, subject, oidcPermissions);
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             selectWorkspaceContext(port, tenant, token, workspaceId);
 
             byte[] clipArtifactBytes = deterministicClipArtifactBytes();
@@ -896,7 +909,6 @@ class MediaDevProjectTimelineRestartIT {
             ProcessBuilder browserBuilder = new ProcessBuilder("node", liveBrowserScript.toString());
             browserBuilder.directory(repoRoot.toFile());
             browserBuilder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
-            browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_TOKEN", token);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_TENANT", tenant);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_PRINCIPAL", principal);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_ID", clipArtifactId);
@@ -907,11 +919,42 @@ class MediaDevProjectTimelineRestartIT {
             browserBuilder.environment().put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             browserBuilder.environment().put("MEDIA_DEV_VITE_VERSION", viteVersion);
             browserBuilder.environment().put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+            browserBuilder.environment().put("VITE_MEDIA_OIDC_ISSUER", issuer);
+            browserBuilder.environment().put("VITE_MEDIA_OIDC_CLIENT_ID", "media-studio-j01");
             browser = browserBuilder.start();
             try (BufferedReader browserOutput = new BufferedReader(
                     new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                     BufferedWriter browserInput = new BufferedWriter(
                             new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                JsonNode sourceAuthorization = readBrowserEvent(
+                        browser, browserOutput, "sourceAuthorizationNeeded", log);
+                String authorizationProjectId = sourceAuthorization.path("projectId").asString();
+                String authorizationTimelineId = sourceAuthorization.path("timelineId").asString();
+                String authorizationHeadRevisionId = sourceAuthorization.path("expectedHeadRevisionId").asString();
+                String authorizationTimelineVersionId = sourceAuthorization.path("timelineSemanticVersionId").asString();
+                assertThat(authorizationProjectId).isNotBlank();
+                assertThat(authorizationTimelineId).startsWith("browser-");
+                assertThat(authorizationHeadRevisionId).isNotBlank();
+                assertThat(authorizationTimelineVersionId).isNotBlank();
+                assertThat(sourceAuthorization.path("artifactId").asString()).isEqualTo(clipArtifactId);
+                assertThat(sourceAuthorization.path("artifactVersionId").asString())
+                        .isEqualTo(clipArtifactVersionId);
+                assertThat(sourceAuthorization.path("artifactSha256").asString()).isEqualTo(clipArtifactSha256);
+
+                stopLauncher(launcher);
+                launcher = null;
+                String sourceProvenanceRef = "test-fixture:j01-synthetic-nonhuman-source:" + run;
+                provisionTimelineSourceRights(environment, tenant, principal, workspaceId, clipArtifactId,
+                        clipArtifactVersionId, clipArtifactSha256, sourceProvenanceRef, run);
+                writeTimelineSourceUsePolicy(services.resolve("j01-source-use-policy.json"), environment, run,
+                        tenant, principal, workspaceId, authorizationProjectId, authorizationHeadRevisionId,
+                        authorizationTimelineId, authorizationTimelineVersionId, clipArtifactId,
+                        clipArtifactVersionId, clipArtifactSha256, sourceProvenanceRef, "attach");
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port, log);
+                browserInput.write("source-authorized\n");
+                browserInput.flush();
+
                 JsonNode created = readBrowserEvent(browser, browserOutput, "created", log);
                 String projectId = created.path("projectId").asString();
                 String initialRevisionId = created.path("initialRevisionId").asString();
@@ -928,8 +971,9 @@ class MediaDevProjectTimelineRestartIT {
                 String sceneId = created.path("sceneId").asString();
                 String trackId = created.path("trackId").asString();
                 assertThat(projectId).isNotBlank();
+                assertThat(projectId).isEqualTo(authorizationProjectId);
                 assertThat(initialRevisionId).isNotBlank();
-                assertThat(timelineId).startsWith("browser-");
+                assertThat(timelineId).isEqualTo(authorizationTimelineId);
                 assertThat(timelineRevisionId).isNotBlank();
                 assertThat(sceneRevisionId).isNotBlank();
                 assertThat(trackRevisionId).isNotBlank();
@@ -947,7 +991,7 @@ class MediaDevProjectTimelineRestartIT {
                 stopLauncher(launcher);
                 launcher = null;
                 launcher = startLauncher(classpath, environment, log);
-                awaitReady(launcher, port);
+                awaitReady(launcher, port, log);
                 browserInput.write("host-restarted\n");
                 browserInput.flush();
 
@@ -1138,7 +1182,7 @@ class MediaDevProjectTimelineRestartIT {
                 stopLauncher(launcher);
                 launcher = null;
                 launcher = startLauncher(classpath, environment, log);
-                awaitReady(launcher, port);
+                awaitReady(launcher, port, log);
                 browserInput.write("host-restarted\n");
                 browserInput.flush();
 
@@ -1421,6 +1465,7 @@ class MediaDevProjectTimelineRestartIT {
             environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
             environment.put("MEDIA_OIDC_REQUIRED", "true");
+            environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
 
             createSchema(authSchema);
             String authJdbcUrl = schemaJdbcUrl(authSchema);
@@ -1443,9 +1488,9 @@ class MediaDevProjectTimelineRestartIT {
             environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
             token = issueOidcToken(signingKey, issuer, tenant, subject,
                     List.of("media:project:dev:read", "media:artifact:create", "media:artifact:read",
-                            "media:artifact:write"));
+                            "media:artifact:write"), 300, "media-dev-artifact-recovery-browser-test");
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             selectWorkspaceContext(port, tenant, token, workspaceId);
 
             Path repoRoot = findMediaRepoRoot();
@@ -1465,6 +1510,7 @@ class MediaDevProjectTimelineRestartIT {
             browserBuilder.environment().put("MEDIA_DEV_RECOVERY_BROWSER_TOKEN", token);
             browserBuilder.environment().put("MEDIA_DEV_RECOVERY_BROWSER_TENANT", tenant);
             browserBuilder.environment().put("MEDIA_DEV_RECOVERY_BROWSER_PRINCIPAL", principal);
+            browserBuilder.environment().put("MEDIA_DEV_RECOVERY_BROWSER_OIDC_ISSUER", issuer);
             browserBuilder.environment().put("MEDIA_DEV_RECOVERY_PROXY_PORT", Integer.toString(port));
             browserBuilder.environment().put("MEDIA_DEV_RECOVERY_VITE_PORT", Integer.toString(browserPort));
             browserBuilder.environment().put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
@@ -1577,9 +1623,9 @@ class MediaDevProjectTimelineRestartIT {
         } catch (java.util.concurrent.TimeoutException timeout) {
             stopProcessTree(browser);
             String processState = browser.isAlive() ? "still-running" : "exit=" + browser.exitValue();
-            String diagnostics = Files.exists(log) ? Files.readString(log) : "<no browser log>";
+            String diagnostics = sanitizedBrowserLog(log);
             throw new AssertionError("Timed out waiting for browser event " + expectedEvent
-                    + "; process=" + processState + "; log=" + diagnostics, timeout);
+                    + "; process=" + processState + "; sanitized diagnostics=" + diagnostics, timeout);
         }
         if (line == null) {
             boolean processWasAliveAtEof = browser.isAlive();
@@ -1589,16 +1635,30 @@ class MediaDevProjectTimelineRestartIT {
             }
             String processState = browser.isAlive() ? "still-running-after-cleanup"
                     : "exited-early(exit=" + browser.exitValue() + ")";
-            String diagnostics = Files.exists(log) ? Files.readString(log) : "<no browser log>";
+            String diagnostics = sanitizedBrowserLog(log);
             throw new AssertionError("Browser stdout closed before event " + expectedEvent
                     + "; process-at-EOF=" + (processWasAliveAtEof ? "alive" : "already-exited")
-                    + "; process-after-cleanup=" + processState + "; log=" + diagnostics);
+                    + "; process-after-cleanup=" + processState + "; sanitized diagnostics=" + diagnostics);
         }
-        String processState = browser.isAlive() ? "still-running" : "exit=" + browser.exitValue();
-        String diagnostics = Files.exists(log) ? Files.readString(log) : "<no browser log>";
         JsonNode event = JSON.readTree(line);
         assertThat(event.path("event").asString()).isEqualTo(expectedEvent);
         return event;
+    }
+
+    private static String sanitizedBrowserLog(Path log) {
+        if (!Files.isRegularFile(log)) return "<browser log unavailable>";
+        try {
+            List<String> lines = Files.readAllLines(log);
+            List<String> diagnostics = lines.stream()
+                    .filter(line -> line.matches(".*(?i)(ERROR|FATAL|Exception|Caused by:|AssertionError|Timeout|locator\\.|waiting for|failed|ERR_|dev-project-timeline-live-browser).*"))
+                    .map(MediaDevProjectTimelineRestartIT::redactStartupDiagnostic)
+                    .toList();
+            return diagnostics.stream().skip(Math.max(0, diagnostics.size() - 12L))
+                    .reduce((left, right) -> left + System.lineSeparator() + right)
+                    .orElse("no browser error diagnostics");
+        } catch (IOException ignored) {
+            return "<browser log could not be read>";
+        }
     }
 
     private static JsonNode readRecoveryBrowserEvent(
@@ -1629,6 +1689,11 @@ class MediaDevProjectTimelineRestartIT {
         try {
             String contents = Files.exists(log) ? Files.readString(log) : "<no browser log>";
             if (token != null && !token.isBlank()) contents = contents.replace(token, "[redacted-token]");
+            contents = contents.lines()
+                    .map(line -> line.startsWith("Picked up JAVA_TOOL_OPTIONS:")
+                            ? "[redacted JVM options]"
+                            : line.replaceAll("(?i)(trustStorePassword=)[^\\s]+", "$1[redacted]"))
+                    .collect(java.util.stream.Collectors.joining(System.lineSeparator()));
             if (token != null && !token.isBlank() && contents.contains(token)) {
                 return "<log omitted because token redaction could not be verified>";
             }
@@ -1919,6 +1984,143 @@ class MediaDevProjectTimelineRestartIT {
         });
         server.start();
         return server;
+    }
+
+    private record PendingBrowserAuthorization(String challenge, String redirectUri, String clientId) { }
+
+    private static HttpServer oidcBrowserProviderServer(
+            RSAKey key, String tenant, String subject, String clientId, String allowedOrigin,
+            List<String> permissions) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String issuer = "http://127.0.0.1:" + server.getAddress().getPort() + "/issuer";
+        String expectedRedirectUri = allowedOrigin + "/dev-project-timeline.html";
+        byte[] jwks = new JWKSet(List.of(key.toPublicJWK())).toString().getBytes(StandardCharsets.UTF_8);
+        Map<String, PendingBrowserAuthorization> codes = new ConcurrentHashMap<>();
+
+        server.createContext("/issuer/.well-known/openid-configuration", exchange -> {
+            setOidcCorsHeaders(exchange, allowedOrigin);
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendOidcStatus(exchange, 405);
+                return;
+            }
+            sendOidcJson(exchange, 200, Map.of(
+                    "issuer", issuer,
+                    "authorization_endpoint", issuer + "/authorize",
+                    "token_endpoint", issuer + "/token",
+                    "jwks_uri", "http://127.0.0.1:" + server.getAddress().getPort() + "/jwks",
+                    "response_types_supported", List.of("code"),
+                    "subject_types_supported", List.of("public"),
+                    "id_token_signing_alg_values_supported", List.of("RS256")));
+        });
+        server.createContext("/issuer/authorize", exchange -> {
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendOidcStatus(exchange, 405);
+                return;
+            }
+            Map<String, String> request = decodeOidcForm(exchange.getRequestURI().getRawQuery());
+            String redirectUri = request.getOrDefault("redirect_uri", "");
+            String state = request.getOrDefault("state", "");
+            String challenge = request.getOrDefault("code_challenge", "");
+            if (!"code".equals(request.get("response_type"))
+                    || !clientId.equals(request.get("client_id"))
+                    || !expectedRedirectUri.equals(redirectUri)
+                    || !"S256".equals(request.get("code_challenge_method"))
+                    || !challenge.matches("[A-Za-z0-9_-]{43}") || state.isBlank()) {
+                sendOidcStatus(exchange, 400);
+                return;
+            }
+            String code = UUID.randomUUID().toString();
+            codes.put(code, new PendingBrowserAuthorization(challenge, redirectUri, clientId));
+            String callback = redirectUri + "?code=" + URLEncoder.encode(code, StandardCharsets.UTF_8)
+                    + "&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Location", callback);
+            sendOidcStatus(exchange, 302);
+        });
+        server.createContext("/issuer/token", exchange -> {
+            setOidcCorsHeaders(exchange, allowedOrigin);
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                sendOidcStatus(exchange, 204);
+                return;
+            }
+            if (!"POST".equals(exchange.getRequestMethod())) {
+                sendOidcStatus(exchange, 405);
+                return;
+            }
+            Map<String, String> request = decodeOidcForm(new String(
+                    exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String code = request.getOrDefault("code", "");
+            PendingBrowserAuthorization pending = codes.remove(code);
+            String verifier = request.getOrDefault("code_verifier", "");
+            String challenge;
+            try {
+                challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                        MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+            } catch (Exception digestFailure) {
+                sendOidcStatus(exchange, 500);
+                return;
+            }
+            boolean pkceMatches = MessageDigest.isEqual(
+                    challenge.getBytes(StandardCharsets.US_ASCII),
+                    (pending == null ? "" : pending.challenge()).getBytes(StandardCharsets.US_ASCII));
+            if (!"authorization_code".equals(request.get("grant_type"))
+                    || !clientId.equals(request.get("client_id"))
+                    || pending == null || !pending.redirectUri().equals(request.get("redirect_uri"))
+                    || !pending.clientId().equals(request.get("client_id"))
+                    || !pkceMatches) {
+                sendOidcJson(exchange, 400, Map.of("error", "invalid_grant"));
+                return;
+            }
+            try {
+                sendOidcJson(exchange, 200, Map.of(
+                        "access_token", issueOidcToken(key, issuer, tenant, subject, permissions),
+                        "token_type", "Bearer",
+                        "expires_in", 300));
+            } catch (Exception tokenFailure) {
+                sendOidcStatus(exchange, 500);
+            }
+        });
+        server.createContext("/jwks", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.sendResponseHeaders(200, jwks.length);
+            try (OutputStream output = exchange.getResponseBody()) { output.write(jwks); }
+        });
+        server.start();
+        return server;
+    }
+
+    private static void setOidcCorsHeaders(HttpExchange exchange, String allowedOrigin) {
+        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", allowedOrigin);
+        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("Vary", "Origin");
+    }
+
+    private static Map<String, String> decodeOidcForm(String encoded) {
+        if (encoded == null || encoded.isEmpty()) return Map.of();
+        Map<String, String> values = new HashMap<>();
+        for (String part : encoded.split("&")) {
+            String[] pair = part.split("=", 2);
+            String name = URLDecoder.decode(pair[0], StandardCharsets.UTF_8);
+            String value = pair.length == 1 ? "" : URLDecoder.decode(pair[1], StandardCharsets.UTF_8);
+            values.put(name, value);
+        }
+        return values;
+    }
+
+    private static void sendOidcJson(HttpExchange exchange, int status, Map<String, ?> body) throws IOException {
+        byte[] bytes = JSON.writeValueAsBytes(body);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream output = exchange.getResponseBody()) { output.write(bytes); }
+    }
+
+    private static void sendOidcStatus(HttpExchange exchange, int status) throws IOException {
+        exchange.sendResponseHeaders(status, -1);
+        exchange.close();
     }
 
     static int freePort() throws IOException {

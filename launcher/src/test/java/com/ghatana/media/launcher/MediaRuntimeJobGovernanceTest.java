@@ -689,7 +689,8 @@ class MediaRuntimeJobGovernanceTest {
             assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
             assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(terminal.result())
-                    .containsEntry("providerOutcome", "UNKNOWN");
+                    .containsEntry("providerOutcome", "UNKNOWN")
+                    .doesNotContainKey("cancellationOutcome");
             assertThat(providerCalls).hasValue(1);
         } finally {
             runtime.close();

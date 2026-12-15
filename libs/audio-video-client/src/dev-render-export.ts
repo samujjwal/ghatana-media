@@ -24,6 +24,7 @@ import type {
 import { MediaDevArtifactMetadataClient } from "./dev-artifact-metadata.js";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const SEMANTIC_VERSION = /^[A-Za-z0-9][A-Za-z0-9.+:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const J18_MULTITRACK_PROFILE_REF = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
@@ -37,7 +38,48 @@ function isOpaqueArtifactVersionId(value: string): boolean {
   return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 }
 
+function validateStoryboardRenderBinding(value: DevStoryboardRenderBinding): DevStoryboardRenderBinding {
+  if (!value || !OPAQUE_ID.test(value.scenePlanId) || !SEMANTIC_VERSION.test(value.semanticVersion)
+    || value.gapPolicy !== "BLACK" || !Array.isArray(value.shotBindings)
+    || value.shotBindings.length < 1 || value.shotBindings.length > 4096) {
+    throw new TypeError("Canonical Media DEV_ONLY storyboard render binding is invalid.");
+  }
+  const seenShots = new Set<string>();
+  const seenClips = new Set<string>();
+  const seenLayers = new Set<number>();
+  const shotBindings = value.shotBindings.map((row) => {
+    if (!row || !OPAQUE_ID.test(row.sceneId) || !OPAQUE_ID.test(row.shotId) || !OPAQUE_ID.test(row.clipId)
+      || !Number.isSafeInteger(row.layerOrder) || row.layerOrder < 0) {
+      throw new TypeError("Canonical Media DEV_ONLY storyboard shot binding is invalid.");
+    }
+    const shotKey = `${row.sceneId}\u0000${row.shotId}`;
+    if (seenShots.has(shotKey) || seenClips.has(row.clipId) || seenLayers.has(row.layerOrder)) {
+      throw new TypeError("Canonical Media DEV_ONLY storyboard shot bindings must be unique.");
+    }
+    seenShots.add(shotKey); seenClips.add(row.clipId); seenLayers.add(row.layerOrder);
+    return { sceneId: row.sceneId, shotId: row.shotId, clipId: row.clipId, layerOrder: row.layerOrder };
+  });
+  return { scenePlanId: value.scenePlanId, semanticVersion: value.semanticVersion,
+    gapPolicy: "BLACK", shotBindings };
+}
+
 export type DevRenderFormat = "gif" | "mp4";
+
+/** Exact one-to-one mapping from each persisted storyboard shot to a clip in its bound timeline. */
+export interface DevStoryboardShotClipBinding {
+  readonly sceneId: string;
+  readonly shotId: string;
+  readonly clipId: string;
+  readonly layerOrder: number;
+}
+
+/** Optional exact persisted ScenePlan binding supported by the DEV_ONLY GIF renderer. */
+export interface DevStoryboardRenderBinding {
+  readonly scenePlanId: string;
+  readonly semanticVersion: string;
+  readonly gapPolicy: "BLACK";
+  readonly shotBindings: readonly DevStoryboardShotClipBinding[];
+}
 
 export interface DevRenderRequest {
   readonly requestId: string;
@@ -47,6 +89,7 @@ export interface DevRenderRequest {
   readonly height: number;
   readonly framesPerSecond: number;
   readonly format?: DevRenderFormat;
+  readonly storyboardRenderBinding?: DevStoryboardRenderBinding;
 }
 
 export interface DevRenderResult {
@@ -92,6 +135,10 @@ export interface DevProjectRenderLineage extends Readonly<Record<string, unknown
   readonly sourceCount: number;
   readonly sources: readonly DevRenderSourceVersion[];
   readonly encoding?: DevProjectRenderEncoding;
+  readonly storyboardPlanId?: string;
+  readonly storyboardPlanSemanticVersion?: string;
+  readonly storyboardGapPolicy?: "BLACK";
+  readonly storyboardShots?: readonly DevStoryboardShotClipBinding[];
 }
 
 /** Verified MP4 stream metadata retained for hosts that display a render preview. */
@@ -199,6 +246,29 @@ function renderSources(input: unknown): readonly DevRenderSourceVersion[] {
   });
 }
 
+function parseStoryboardShotBindings(input: unknown): readonly DevStoryboardShotClipBinding[] {
+  if (!Array.isArray(input) || input.length < 1 || input.length > 4096) {
+    throw new TypeError("Canonical Media DEV_ONLY storyboard lineage shots are invalid.");
+  }
+  const seenShots = new Set<string>();
+  const seenClips = new Set<string>();
+  const seenLayers = new Set<number>();
+  return input.map((raw) => {
+    const value = record(raw, "storyboard lineage shot");
+    const sceneId = text(value.sceneId, "storyboard lineage scene id", 128);
+    const shotId = text(value.shotId, "storyboard lineage shot id", 128);
+    const clipId = text(value.clipId, "storyboard lineage clip id", 128);
+    const layerOrder = positiveInt(value.layerOrder, "storyboard lineage layer order");
+    const shotKey = `${sceneId}\u0000${shotId}`;
+    if (!OPAQUE_ID.test(sceneId) || !OPAQUE_ID.test(shotId) || !OPAQUE_ID.test(clipId)
+      || seenShots.has(shotKey) || seenClips.has(clipId) || seenLayers.has(layerOrder)) {
+      throw new TypeError("Canonical Media DEV_ONLY storyboard lineage binding is inconsistent.");
+    }
+    seenShots.add(shotKey); seenClips.add(clipId); seenLayers.add(layerOrder);
+    return { sceneId, shotId, clipId, layerOrder };
+  });
+}
+
 function parseRender(input: unknown, projectId: string, expected: Partial<DevRenderRequest>,
   expectedRenderId?: string): DevRenderResult {
   const value = record(input, "render result");
@@ -247,6 +317,28 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
     || (expected.format !== undefined && format !== expected.format)) {
     throw new TypeError("Canonical Media DEV_ONLY render lineage does not match the requested render.");
   }
+  const storyboardFields = ["storyboardPlanId", "storyboardPlanSemanticVersion", "storyboardGapPolicy", "storyboardShots"];
+  const hasStoryboardLineage = storyboardFields.some((key) => Object.hasOwn(lineage, key));
+  let storyboardPlanId: string | undefined;
+  let storyboardPlanSemanticVersion: string | undefined;
+  let storyboardGapPolicy: "BLACK" | undefined;
+  let storyboardShots: readonly DevStoryboardShotClipBinding[] | undefined;
+  if (hasStoryboardLineage || expected.storyboardRenderBinding !== undefined) {
+    storyboardPlanId = text(lineage.storyboardPlanId, "storyboard plan id", 128);
+    storyboardPlanSemanticVersion = text(lineage.storyboardPlanSemanticVersion, "storyboard plan semantic version", 128);
+    storyboardGapPolicy = lineage.storyboardGapPolicy === "BLACK" ? "BLACK" : undefined;
+    storyboardShots = parseStoryboardShotBindings(lineage.storyboardShots);
+    if (!OPAQUE_ID.test(storyboardPlanId) || !SEMANTIC_VERSION.test(storyboardPlanSemanticVersion) || !storyboardGapPolicy) {
+      throw new TypeError("Canonical Media DEV_ONLY storyboard plan lineage is invalid.");
+    }
+    const requested = expected.storyboardRenderBinding;
+    if (requested && (storyboardPlanId !== requested.scenePlanId
+      || storyboardPlanSemanticVersion !== requested.semanticVersion
+      || storyboardGapPolicy !== requested.gapPolicy
+      || JSON.stringify(storyboardShots) !== JSON.stringify(requested.shotBindings))) {
+      throw new TypeError("Canonical Media DEV_ONLY render lineage does not match the requested storyboard edition and clip binding.");
+    }
+  }
   if (format === "mp4") {
     const rawEncoding = record(lineage.encoding, "render encoding");
     const manifestSha256 = text(rawEncoding.manifestSha256, "render encoding manifest sha256", 64);
@@ -278,6 +370,7 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
     requestId,
     engine,
     ...(encoding ? { encoding } : {}),
+    ...(storyboardPlanId ? { storyboardPlanId, storyboardPlanSemanticVersion, storyboardGapPolicy, storyboardShots } : {}),
   };
   return {
     scope: "DEV_ONLY",
@@ -399,10 +492,14 @@ export class MediaDevOnlyRenderExportClient {
     if (!OPAQUE_ID.test(projectId) || !OPAQUE_ID.test(request.requestId)) {
       throw new Error("projectId and render requestId must be bounded opaque identities.");
     }
+    const storyboardRenderBinding = request.storyboardRenderBinding === undefined
+      ? undefined : validateStoryboardRenderBinding(request.storyboardRenderBinding);
     const body = { requestId: request.requestId, revisionId: request.revisionId, timelineId: request.timelineId,
       width: request.width, height: request.height, framesPerSecond: request.framesPerSecond,
-      ...(request.format === undefined ? {} : { format: request.format }) };
-    const expected = { ...request, format: request.format ?? "gif" };
+      ...(request.format === undefined ? {} : { format: request.format }),
+      ...(storyboardRenderBinding === undefined ? {} : { storyboardRenderBinding }) };
+    const expected = { ...request, format: request.format ?? "gif",
+      ...(storyboardRenderBinding === undefined ? {} : { storyboardRenderBinding }) };
     return this.mutate(`/dev/v1/projects/${encodeURIComponent(projectId)}/renders`, body, request.requestId,
       (input, status) => parseRenderWithStatus(input, status, projectId, expected), signal);
   }

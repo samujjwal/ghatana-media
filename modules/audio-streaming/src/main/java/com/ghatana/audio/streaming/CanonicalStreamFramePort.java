@@ -180,6 +180,9 @@ public interface CanonicalStreamFramePort {
     /** Reads the current trusted binding; an absent purpose/source binding must remain absent. */
     Optional<Binding> currentBinding(String tenantId, String streamId, String principalId);
 
+    /** Checks a fresh binding against the canonical session owner's clock; ports without that clock fail closed. */
+    default boolean isLeaseCurrent(Binding binding) { return false; }
+
     /**
      * Offers one contiguous frame using the supplied expected binding as a compare-and-set fence.
      * Implementations must revalidate identity and lease in the canonical store when accepting.

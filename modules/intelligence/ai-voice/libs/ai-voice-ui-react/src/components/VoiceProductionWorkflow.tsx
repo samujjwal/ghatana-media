@@ -18,6 +18,7 @@ import {
   type MediaTaskStepId,
 } from "@audio-video/ui";
 import type { MediaComponentValueTypes } from "@audio-video/ui";
+import { DevRightsSection, type DevRightsPort } from "@audio-video/ui/screens";
 import { Button } from "@ghatana/design-system";
 import React, { useId, useMemo } from "react";
 import { useSemanticColors } from "./useSemanticColors";
@@ -67,6 +68,9 @@ export interface VoiceProductionWorkflowProps {
   readonly currentStep: MediaTaskStepId;
   readonly completedSteps?: readonly MediaTaskStepId[];
   readonly source?: VoiceSourceSummary;
+  /** Host-backed DEV_ONLY declaration/confirmation/revocation lane for this exact source version. */
+  readonly sourceRightsPort?: Partial<DevRightsPort> & { readonly principalId?: string };
+  readonly sourceRightsLocked?: boolean;
   readonly selectedModel?: VoiceModelSummary;
   readonly consent: VoiceConsentState;
   /** Current host observation only; `active` does not admit an effect or prove exact source scope. */
@@ -193,6 +197,11 @@ function hostConsentMessage(validity: VoiceConsentValidity): string {
   }
 }
 
+function combineBlockReasons(...reasons: readonly (string | undefined)[]): string | undefined {
+  const present = [...new Set(reasons.filter((reason): reason is string => Boolean(reason?.trim())))];
+  return present.length > 0 ? present.join(" ") : undefined;
+}
+
 function hasExactArtifactVersionRef(
   reference: MediaComponentValueTypes.MediaComponentValueTypes.ExactArtifactVersionRef | undefined,
 ): reference is MediaComponentValueTypes.MediaComponentValueTypes.ExactArtifactVersionRef {
@@ -209,6 +218,8 @@ export function VoiceProductionWorkflow({
   currentStep,
   completedSteps = [],
   source,
+  sourceRightsPort,
+  sourceRightsLocked = false,
   selectedModel,
   consent,
   hostConsentValidity = "unknown",
@@ -228,6 +239,8 @@ export function VoiceProductionWorkflow({
   const colors = useSemanticColors();
   const fileInputId = useId();
   const consentReferenceId = useId();
+  const sourceRightsTitleId = useId();
+  const sourceRightsIdPrefix = useId().replaceAll(":", "");
   const completed = useMemo(() => new Set(completedSteps), [completedSteps]);
   const sourceSelected = Boolean(source?.artifactId?.trim() || source?.fileName.trim());
   // This view has no trusted workspace/tenant/source verification input. A
@@ -254,6 +267,7 @@ export function VoiceProductionWorkflow({
     consent.rightsAttested && Boolean(consent.consentReference?.trim());
   const hostConsentCurrent = hostConsentValidity === "active";
   const hostConsentObservationMessage = hostConsentMessage(hostConsentValidity);
+  const hostConsentBlockedReason = hostConsentCurrent ? undefined : hostConsentObservationMessage;
   const currentCapabilityAnnouncement = capabilityAnnouncement(
     currentStep,
     capabilities[currentStep],
@@ -311,13 +325,15 @@ export function VoiceProductionWorkflow({
               label: processed ? "Process again" : "Start processing",
               onAction: onProcess,
               disabled: !sourceAuthorityAdmitted || !hostConsentCurrent || Boolean(unavailableReason(capabilities.process)),
-              disabledReason:
-                (!sourceAuthorityAdmitted
+              disabledReason: combineBlockReasons(
+                !sourceAuthorityAdmitted
                   ? sourceSelected
                     ? sourceBlockedReason
                     : "Capture or import a source recording first."
-                  : undefined) ??
+                  : undefined,
+                hostConsentBlockedReason,
                 unavailableReason(capabilities.process),
+              ),
             }
           : undefined;
       case "review":
@@ -347,14 +363,15 @@ export function VoiceProductionWorkflow({
                 !userAttestationRecorded ||
                 !hostConsentCurrent ||
                 Boolean(unavailableReason(capabilities.approve)),
-              disabledReason:
-                (!sourceAuthorityAdmitted
-                  ? sourceBlockedReason
-                  : !processed
-                  ? "Complete processing and review first."
-                  : !userAttestationRecorded
-                    ? "Record the user rights assertion and a consent reference before requesting approval."
-                    : undefined) ?? unavailableReason(capabilities.approve),
+              disabledReason: combineBlockReasons(
+                !sourceAuthorityAdmitted ? sourceBlockedReason : undefined,
+                !processed ? "Complete processing and review first." : undefined,
+                !userAttestationRecorded
+                  ? "Record the user rights assertion and a consent reference before requesting approval."
+                  : undefined,
+                hostConsentBlockedReason,
+                unavailableReason(capabilities.approve),
+              ),
             }
           : undefined;
       case "export":
@@ -364,13 +381,12 @@ export function VoiceProductionWorkflow({
               label: "Export governed artifact",
               onAction: onExport,
               disabled: !sourceAuthorityAdmitted || !approved || !hostConsentCurrent || Boolean(unavailableReason(capabilities.export)),
-              disabledReason:
-                (!sourceAuthorityAdmitted
-                  ? sourceBlockedReason
-                  : !approved
-                    ? "Approve the output before export."
-                    : undefined) ??
+              disabledReason: combineBlockReasons(
+                !sourceAuthorityAdmitted ? sourceBlockedReason : undefined,
+                !approved ? "Approve the output before export." : undefined,
+                hostConsentBlockedReason,
                 unavailableReason(capabilities.export),
+              ),
             }
           : undefined;
       default:
@@ -379,6 +395,9 @@ export function VoiceProductionWorkflow({
   }, [
     approved,
     capabilities,
+    hostConsentBlockedReason,
+    hostConsentCurrent,
+    hostConsentObservationMessage,
     userAttestationRecorded,
     currentStep,
     onApprove,
@@ -387,6 +406,8 @@ export function VoiceProductionWorkflow({
     onRecordSource,
     onStepChange,
     processed,
+    sourceBlockedReason,
+    sourceSelected,
     sourceAuthorityAdmitted,
   ]);
 
@@ -426,6 +447,34 @@ export function VoiceProductionWorkflow({
               Upload validation must confirm type, size, checksum, classification,
               retention, and tenant ownership before processing begins.
             </p>
+            <section aria-labelledby={sourceRightsTitleId} className="space-y-2">
+              <h3 id={sourceRightsTitleId} className="text-sm font-semibold">Source rights and voice consent</h3>
+              {sourceRightsPort && exactSourceVersionRef ? (
+                <>
+                  <p role="note">
+                    These DEV_ONLY statements are bound to the exact source version shown above. A separate
+                    authenticated person must confirm voice or likeness use; either participant can revoke.
+                    They do not bind an operation-specific purpose and are not a legal determination or production authorization.
+                  </p>
+                  <DevRightsSection
+                    outputs={sourceRightsPort}
+                    locked={sourceRightsLocked}
+                    artifact={{
+                      artifactId: exactSourceVersionRef.artifactId,
+                      artifactVersionId: exactSourceVersionRef.versionId,
+                    }}
+                    idPrefix={sourceRightsIdPrefix}
+                  />
+                </>
+              ) : (
+                <p role="status" aria-live="polite" data-source-rights-state="unknown">
+                  {exactSourceVersionRef
+                    ? "The host has not connected its source rights lane. Consent and revocation are unknown for this exact version."
+                    : "Select a registered exact source version and connect the host rights lane to inspect or change consent."}
+                  No voice or likeness use is admitted here, and purpose-specific authorization is unavailable.
+                </p>
+              )}
+            </section>
           </div>
         );
       case "inspect":
@@ -498,9 +547,10 @@ export function VoiceProductionWorkflow({
         );
       case "refine":
         return (
-          <p className="text-sm">
-            Use waveform, phrase, take, stem, volume, and pan controls to refine
-            the result. Save a draft before changing models or source artifacts.
+          <p className="text-sm" role="status" aria-live="polite">
+            Refinement controls are unavailable until the host supplies
+            source-bound phrases or stems and their authorized playback and
+            editing operations. No refinement has been applied.
           </p>
         );
       case "approve":

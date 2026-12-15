@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BATCH_RESULT_SCHEMA_VERSION,
   BatchValidationError,
+  batchProcessExitCode,
   decodeBatchFile,
   parseBatch,
   runBatch,
@@ -56,6 +57,13 @@ const runOptions = {
 };
 
 describe('DEV_ONLY J-24 job submission batch', () => {
+  it('keeps process exit codes aligned with final summary and interruption state', () => {
+    expect(batchProcessExitCode({ success: true }, 0, true)).toBe(0);
+    expect(batchProcessExitCode({ success: false }, 10, true)).toBe(130);
+    expect(batchProcessExitCode({ success: false }, 7, false)).toBe(7);
+    expect(batchProcessExitCode({ success: false }, 10, false)).toBe(10);
+  });
+
   it('parses the exact bounded schema and emits deterministic CLI arguments', () => {
     expect(parsed(validItem('first', 'request-1'))).toEqual([{
       id: 'first',

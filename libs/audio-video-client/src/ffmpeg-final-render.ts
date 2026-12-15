@@ -117,8 +117,15 @@ function quoteSrtTime(milliseconds: number): string {
   const millis = clamped % 1_000;
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
 }
-function seconds(ticks: number, timeBase: RenderRational): number {
-  return ticks * timeBase.numerator / timeBase.denominator;
+function captionMillis(ticks: number, timeBase: RenderRational): number | null {
+  if (!Number.isSafeInteger(ticks) || ticks < 0
+    || !Number.isSafeInteger(timeBase.numerator) || timeBase.numerator <= 0
+    || !Number.isSafeInteger(timeBase.denominator) || timeBase.denominator <= 0) return null;
+  const numerator = BigInt(ticks) * BigInt(timeBase.numerator) * 1_000n;
+  const denominator = BigInt(timeBase.denominator);
+  if (numerator % denominator !== 0n) return null;
+  const milliseconds = numerator / denominator;
+  return milliseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(milliseconds) : null;
 }
 function positiveRational(value: string): RenderRational | null {
   const match = /^(\d+)\/(\d+)$/u.exec(value);
@@ -203,6 +210,20 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       || BigInt(totalMillis) * BigInt(request.timeBase.denominator) !== BigInt(request.durationTicks) * 1000n) {
       throw new Error("render duration does not match the exact scene clock");
     }
+    if (!Array.isArray(request.captions) || request.captions.length > 256) throw new Error("caption count exceeds bound");
+    const captionTimes = request.captions.map((caption) => {
+      if (!Number.isSafeInteger(caption.startTicks) || !Number.isSafeInteger(caption.endTicks)
+        || caption.startTicks < 0 || caption.endTicks <= caption.startTicks
+        || caption.endTicks > request.durationTicks) {
+        throw new Error("caption timing is outside the requested render timeline");
+      }
+      const startMillis = captionMillis(caption.startTicks, request.timeBase);
+      const endMillis = captionMillis(caption.endTicks, request.timeBase);
+      if (startMillis === null || endMillis === null) {
+        throw new Error("caption timing is not exactly representable in millisecond SRT output");
+      }
+      return { startMillis, endMillis };
+    });
     const ffmpeg = await this.validateTool(this.options.ffmpegPath, this.ffmpegSha256);
     const ffprobe = await this.validateTool(this.options.ffprobePath, this.ffprobeSha256);
     const version = await runBounded(ffmpeg, ["-version"], this.timeoutMillis, MAX_TOOL_OUTPUT, signal);
@@ -234,7 +255,6 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     if (!Number.isSafeInteger(inputBytes) || inputBytes > MAX_TOTAL_SOURCE_BYTES) {
       throw new Error("combined source inputs exceed the local render bound");
     }
-    if (!Array.isArray(request.captions) || request.captions.length > 256) throw new Error("caption count exceeds bound");
     const captions = await Promise.all(request.captions.map(async (caption) => ({
       ...caption,
       text: await this.options.resolver.resolveCaptionText(caption.captionRef),
@@ -248,7 +268,7 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       const subtitlePath = resolve(work, "captions.srt");
       if (captions.length > 0) {
         const content = captions.map((caption, index) => [String(index + 1),
-          `${quoteSrtTime(seconds(caption.startTicks, request.timeBase) * 1000)} --> ${quoteSrtTime(seconds(caption.endTicks, request.timeBase) * 1000)}`,
+          `${quoteSrtTime(captionTimes[index]!.startMillis)} --> ${quoteSrtTime(captionTimes[index]!.endMillis)}`,
           caption.text.replace(/-->/gu, "—>"), ""].join("\n")).join("\n");
         await writeFile(subtitlePath, content, { encoding: "utf8", mode: 0o600 });
       }
@@ -332,8 +352,11 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       const captionTimings = captions.map((caption, index) => {
         const packet = packetTimes[index];
         if (!packet || packet.start === null || packet.duration === null) throw new Error("subtitle timing was not observed");
-        return { captionRef: caption.captionRef, startTicks: packet.start,
-          endTicks: packet.start + packet.duration };
+        const endTicks = packet.start + packet.duration;
+        if (packet.start !== caption.startTicks || endTicks !== caption.endTicks) {
+          throw new Error("rendered caption timing differs from the requested timeline");
+        }
+        return { captionRef: caption.captionRef, startTicks: packet.start, endTicks };
       });
       const container = metadata.format.format_name;
       if (typeof container !== "string" || !container.split(",").includes("mp4")) {
@@ -427,7 +450,15 @@ interface ProbeDocument { readonly streams: readonly ProbeStream[]; readonly for
 interface ProbePacketsDocument { readonly packets: readonly ProbePacket[]; }
 
 function parseProbeTicks(value: string, timeBase: RenderRational): number | null {
-  if (!/^\d+(?:\.\d+)?$/u.test(value)) return null;
-  const scaled = Number(value) * timeBase.denominator / timeBase.numerator;
-  return Number.isSafeInteger(Math.round(scaled)) ? Math.round(scaled) : null;
+  const match = /^(\d+)(?:\.(\d+))?$/u.exec(value);
+  if (!match || !Number.isSafeInteger(timeBase.numerator) || timeBase.numerator <= 0
+    || !Number.isSafeInteger(timeBase.denominator) || timeBase.denominator <= 0) return null;
+  const fraction = match[2] ?? "";
+  const decimalScale = 10n ** BigInt(fraction.length);
+  const secondsNumerator = BigInt(match[1]!) * decimalScale + BigInt(fraction || "0");
+  const ticksNumerator = secondsNumerator * BigInt(timeBase.denominator);
+  const ticksDenominator = decimalScale * BigInt(timeBase.numerator);
+  if (ticksNumerator % ticksDenominator !== 0n) return null;
+  const ticks = ticksNumerator / ticksDenominator;
+  return ticks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ticks) : null;
 }

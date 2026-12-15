@@ -36,6 +36,100 @@ function json(body: unknown): Response {
 }
 
 describe("OIDC session renewal after suspension", () => {
+  it("uses an accelerated configured token lifetime to renew before expiry before a Media request", async () => {
+    // The local IdP contract supplies expires_in; a short fixture lifetime exercises
+    // the real renewal scheduler without a wall-clock soak or production setting change.
+    const accessTokenLifetimeSeconds = 4;
+    const refreshEarlyMs = 1_000;
+    let now = 1_000_000;
+    let requestCounter = 0;
+    let nextTimerId = 0;
+    const timers = new Map<number, { callback: () => void; delayMs: number }>();
+    const refreshTokens: string[] = [];
+    let reportRefreshStarted!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => { reportRefreshStarted = resolve; });
+    const deps: OidcLoginDeps = {
+      fetch: vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(_input);
+        if (url.endsWith("/.well-known/openid-configuration")) return json(discoveryDocument);
+        const form = new URLSearchParams(init?.body as string);
+        if (form.get("grant_type") === "authorization_code") {
+          return json({
+            access_token: "short-lived-access-0",
+            refresh_token: "fixture-refresh-0",
+            token_type: "Bearer",
+            expires_in: accessTokenLifetimeSeconds,
+          });
+        }
+        refreshTokens.push(form.get("refresh_token") ?? "");
+        reportRefreshStarted();
+        return json({
+          access_token: "short-lived-access-1",
+          refresh_token: "fixture-refresh-1",
+          token_type: "Bearer",
+          expires_in: accessTokenLifetimeSeconds,
+        });
+      }) as unknown as typeof fetch,
+      storage: memoryStorage(),
+      randomBytes: (length) => new Uint8Array(length).fill(++requestCounter),
+      sha256: async (value) => new TextEncoder().encode(`sha256(${value})`),
+      now: () => now,
+    };
+    const state = new URL(await beginLogin(config, deps)).searchParams.get("state");
+    const session = await completeLogin(config, `?code=code&state=${state}`, deps);
+    const scheduler = {
+      setTimeout(callback: () => void, delayMs: number) {
+        const id = ++nextTimerId;
+        timers.set(id, { callback, delayMs });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout(handle: ReturnType<typeof setTimeout>) { timers.delete(Number(handle)); },
+    };
+    const manager = new OidcSessionRenewal(config, deps, scheduler, refreshEarlyMs, 25);
+    const onExpired = vi.fn();
+    manager.activate(session, onExpired);
+    const apiFetch = vi.fn<typeof fetch>().mockResolvedValue(json({
+      tenantId: "tenant-dev",
+      principalId: "principal-dev",
+      selectedAuthorizedWorkspaceId: "workspace-dev",
+      workspaceName: "Local DEV",
+      authority: "test",
+      capabilities: { artifactUpload: false, artifactRead: false },
+      scope: "DEV_ONLY",
+    }));
+    const client = new MediaDevProjectTimelineClient({
+      baseUrl: "http://127.0.0.1:8093",
+      bearerToken: async () => {
+        await manager.refreshIfNeeded(session);
+        return session.accessToken;
+      },
+      fetch: apiFetch,
+    });
+
+    try {
+      const refreshTimer = [...timers.entries()].find(([, timer]) =>
+        timer.delayMs === accessTokenLifetimeSeconds * 1_000 - refreshEarlyMs);
+      expect(refreshTimer).toBeDefined();
+      const [refreshTimerId, scheduledRefresh] = refreshTimer!;
+      now += scheduledRefresh.delayMs;
+      timers.delete(refreshTimerId);
+      scheduledRefresh.callback();
+      await refreshStarted;
+      await manager.refreshIfNeeded(session);
+
+      expect(now).toBeLessThan(session.expiresAtMs);
+      expect(session.accessToken).toBe("short-lived-access-1");
+      expect(refreshTokens).toEqual(["fixture-refresh-0"]);
+      await expect(client.getContext()).resolves.toMatchObject({ principalId: "principal-dev" });
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(new Headers(apiFetch.mock.calls[0]?.[1]?.headers).get("authorization"))
+        .toBe("Bearer short-lived-access-1");
+      expect(onExpired).not.toHaveBeenCalled();
+    } finally {
+      manager.clear();
+    }
+  });
+
   it("waits for renewal before timeline and HTTP-core API requests instead of sending an expired bearer", async () => {
     let now = 1_000_000;
     let requestCounter = 0;

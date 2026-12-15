@@ -37,6 +37,12 @@ const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const MAX_DAYS = 30;
 const DAY_MS = 86_400_000;
 
+function exactReviewSubjectReference(subject: DevReviewSubject): string {
+  return subject.kind === "ARTIFACT_VERSION"
+    ? `artifact_version:${subject.artifactId}@${subject.artifactVersionId}`
+    : `project_revision:${subject.projectId}@${subject.revisionId}`;
+}
+
 const asHost = (error: unknown): DevOutputsHostError => error instanceof DevOutputsHostError ? error
   : new DevOutputsHostError("INVALID_RESPONSE", 200, error instanceof Error ? error.message : "Invalid response.");
 
@@ -72,6 +78,18 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
 
   const choice = subjectChoices.find((candidate) => candidate.id === subjectChoice) ?? subjectChoices[0] ?? null;
   const target = choice?.subject ?? null;
+  const targetReference = target ? choice?.wantedReference ?? exactReviewSubjectReference(target) : null;
+  const targetBindingKey = choice ? `${choice.id}|${targetReference ?? "unavailable"}` : "standalone";
+  const targetBindingKeyRef = React.useRef(targetBindingKey);
+  targetBindingKeyRef.current = targetBindingKey;
+  const targetIdentity = {
+    key: targetBindingKey,
+    choiceId: choice?.id ?? null,
+    kind: target?.kind ?? null,
+    objectId: target?.kind === "PROJECT_REVISION" ? target.projectId
+      : target?.kind === "ARTIFACT_VERSION" ? target.artifactId : null,
+  };
+  const previousTargetIdentity = React.useRef(targetIdentity);
 
   const failReview = (error: unknown): Outcome => {
     const outcome = describeReviewFailure(error);
@@ -90,50 +108,90 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     commentAttempt.current = null; decisionAttempt.current = null; assignAttempt.current = null; revokeAttempt.current = null;
     setConfirmed(false);
   };
+  const ignoreStaleTargetResult = (requestedTargetBindingKey: string, action: "opening" | "reopening" | "refreshing"): boolean => {
+    if (targetBindingKeyRef.current === requestedTargetBindingKey) return false;
+    setReviewOutcome(null);
+    setReviewMessage(`The selected exact review target changed while ${action}. The request result was not attached to the new version.`);
+    return true;
+  };
+
+  React.useEffect(() => {
+    const previous = previousTargetIdentity.current;
+    previousTargetIdentity.current = targetIdentity;
+    if (previous.key === targetIdentity.key) return;
+    // A project head advance should keep its exact case visible as STALE/UNKNOWN after the authoritative reread.
+    if (previous.choiceId === "revision" && targetIdentity.choiceId === "revision"
+      && previous.kind === "PROJECT_REVISION" && targetIdentity.kind === "PROJECT_REVISION"
+      && previous.objectId === targetIdentity.objectId) return;
+    setReview(null);
+    setReviewOutcome(null);
+    commentAttempt.current = null; decisionAttempt.current = null; assignAttempt.current = null; revokeAttempt.current = null;
+    setConfirmed(false);
+    setReviewMessage("The selected exact review target changed. Open a case for the newly selected version; the earlier case is no longer shown here.");
+  // targetIdentity is intentionally reduced to a stable string key for effect scheduling.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetBindingKey]);
 
   const openReview = async (): Promise<void> => {
     if (!target || busy || locked) return;
+    const requestedTargetBindingKey = targetBindingKey;
+    const requestedTargetReference = targetReference;
     setPending("open-review"); setReviewOutcome(null);
     setReviewMessage("Opening a DEV_ONLY review case on the exact version…");
     try {
       const response = await outputs.openReview(target);
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const view = parseReviewView(response.body);
-      const wanted = choice?.wantedReference ?? null;
-      if (view.subjectKind !== target.kind || (wanted !== null && view.subjectReference !== wanted)) {
+      if (ignoreStaleTargetResult(requestedTargetBindingKey, "opening")) return;
+      if (view.subjectKind !== target.kind || view.subjectReference !== requestedTargetReference) {
         throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Review subject does not match the requested exact version.");
       }
       resetAttempts();
       setReview(view);
       setReviewMessage(`${response.status === 201 ? "Opened" : "Reopened existing"} DEV_ONLY review case ${view.reviewCaseId} (${view.currentness}). No approval exists.`);
-    } catch (error) { failReview(asHost(error)); } finally { setPending(null); }
+    } catch (error) {
+      if (!ignoreStaleTargetResult(requestedTargetBindingKey, "opening")) failReview(asHost(error));
+    } finally { setPending(null); }
   };
 
   const reopenKnownReview = async (): Promise<void> => {
     const caseId = knownReviewId.trim();
     if (busy || !OPAQUE_ID.test(caseId)) return;
+    const requestedTargetBindingKey = targetBindingKey;
+    const requestedTargetReference = targetReference;
     setPending("refresh-review"); setReviewOutcome(null);
     setReviewMessage(`Reopening known review case ${caseId}…`);
     try {
       const view = await readCase(caseId);
+      if (ignoreStaleTargetResult(requestedTargetBindingKey, "reopening")) return;
+      if (subjectChoices.length > 0 && (!target || view.subjectKind !== target.kind
+        || view.subjectReference !== requestedTargetReference)) {
+        throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review case does not match the selected exact subject.");
+      }
       if (projectId !== null && view.subjectKind === "PROJECT_REVISION" && !view.subjectReference.startsWith(`project_revision:${projectId}@`)) {
         throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review case belongs to a different project.");
       }
       resetAttempts();
       setReview(view); setKnownReviewId("");
       setReviewMessage(`Reopened review case ${view.reviewCaseId}: ${view.currentness}, case revision ${view.caseRevision}. No approval exists.`);
-    } catch (error) { failReview(asHost(error)); } finally { setPending(null); }
+    } catch (error) {
+      if (!ignoreStaleTargetResult(requestedTargetBindingKey, "reopening")) failReview(asHost(error));
+    } finally { setPending(null); }
   };
 
   const refreshReview = async (): Promise<void> => {
     if (!review || busy) return;
+    const requestedTargetBindingKey = targetBindingKey;
     setPending("refresh-review");
     try {
       const view = await readCase(review.reviewCaseId);
+      if (ignoreStaleTargetResult(requestedTargetBindingKey, "refreshing")) return;
       setReview(view);
       setReviewOutcome(null);
       setReviewMessage(`Re-read review case ${view.reviewCaseId}: ${view.currentness}, case revision ${view.caseRevision}.`);
-    } catch (error) { failReview(asHost(error)); } finally { setPending(null); }
+    } catch (error) {
+      if (!ignoreStaleTargetResult(requestedTargetBindingKey, "refreshing")) failReview(asHost(error));
+    } finally { setPending(null); }
   };
 
   // Currentness is host-derived; re-read when the displayed project head moves so STALE is surfaced.

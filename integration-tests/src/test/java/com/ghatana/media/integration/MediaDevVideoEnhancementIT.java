@@ -95,6 +95,9 @@ class MediaDevVideoEnhancementIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // This test exercises the isolated DEV core Media execution path; native product lifecycle admission
+            // is a separate gate and is not consumed by this scenario.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());

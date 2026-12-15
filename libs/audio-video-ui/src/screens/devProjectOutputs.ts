@@ -12,6 +12,20 @@ import type { DevRightsPort } from "./devRights";
 
 export type DevRenderFormat = "gif" | "mp4";
 
+export interface DevStoryboardShotClipBinding {
+  readonly sceneId: string;
+  readonly shotId: string;
+  readonly clipId: string;
+  readonly layerOrder: number;
+}
+
+export interface DevStoryboardRenderBinding {
+  readonly scenePlanId: string;
+  readonly semanticVersion: string;
+  readonly gapPolicy: "BLACK";
+  readonly shotBindings: readonly DevStoryboardShotClipBinding[];
+}
+
 export interface DevRenderRequest {
   readonly requestId: string;
   readonly revisionId: string;
@@ -20,6 +34,24 @@ export interface DevRenderRequest {
   readonly height: number;
   readonly framesPerSecond: number;
   readonly format: DevRenderFormat;
+  readonly storyboardRenderBinding?: DevStoryboardRenderBinding;
+}
+
+/** Exact acknowledged ScenePlan target used to prepare an explicit shot-to-clip render binding. */
+export interface DevStoryboardRenderPlan {
+  readonly scenePlanId: string;
+  readonly semanticVersion: string;
+  readonly projectRevisionId: string;
+  readonly timelineId: string;
+  readonly timelineSemanticVersionId: string;
+  readonly hasTransitions: boolean;
+  readonly scenes: readonly {
+    readonly sceneId: string;
+    readonly shots: readonly {
+      readonly shotId: string;
+      readonly exactSources: readonly { readonly artifactId: string; readonly artifactVersionId: string }[];
+    }[];
+  }[];
 }
 
 export type DevReviewSubject =
@@ -129,6 +161,7 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const ARTIFACT_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:\x2d]{0,127}$/u;
+const SEMANTIC_VERSION = /^[A-Za-z0-9][A-Za-z0-9.+:-]{0,127}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const isOpaqueArtifactVersionId = (value: string): boolean => ARTIFACT_VERSION_ID.test(value)
   && !/^sha256:[0-9a-f]{64}$/u.test(value) && !/^[0-9a-f]{64}$/u.test(value);
@@ -167,6 +200,10 @@ export interface RenderView {
   readonly frameCount: number | null;
   readonly sources: readonly RenderSource[];
   readonly encoding: RenderEncoding | null;
+  readonly storyboardPlanId?: string;
+  readonly storyboardPlanSemanticVersion?: string;
+  readonly storyboardGapPolicy?: "BLACK";
+  readonly storyboardShots?: readonly { readonly sceneId: string; readonly shotId: string; readonly clipId: string; readonly layerOrder: number }[];
 }
 
 const num = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -175,7 +212,7 @@ const num = (value: unknown): number | null => typeof value === "number" && Numb
  * Accept a render body only when it is internally consistent and matches what was asked.
  * Anything else is an invalid host response, never a success.
  */
-export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; timelineId?: string; format?: DevRenderFormat }): RenderView {
+export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; timelineId?: string; format?: DevRenderFormat; storyboardRenderBinding?: DevStoryboardRenderBinding }): RenderView {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY") throw new Error("Render response is not a DEV_ONLY body.");
   const artifact = raw.artifact;
   const lineage = raw.lineage;
@@ -212,6 +249,46 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
     return { clipId, trackId, artifactId: sourceArtifact, artifactVersionId: sourceVersion,
       startFrame: num(entry.startFrame), endFrameExclusive: num(entry.endFrameExclusive), trackKind: str(entry.trackKind) };
   });
+  const storyboardKeys = ["storyboardPlanId", "storyboardPlanSemanticVersion", "storyboardGapPolicy", "storyboardShots"];
+  const hasStoryboardLineage = storyboardKeys.some((key) => Object.hasOwn(lineage, key));
+  let storyboardPlanId: string | undefined;
+  let storyboardPlanSemanticVersion: string | undefined;
+  let storyboardGapPolicy: "BLACK" | undefined;
+  let storyboardShots: readonly { readonly sceneId: string; readonly shotId: string; readonly clipId: string; readonly layerOrder: number }[] | undefined;
+  if (hasStoryboardLineage || expected.storyboardRenderBinding) {
+    storyboardPlanId = str(lineage.storyboardPlanId) ?? undefined;
+    storyboardPlanSemanticVersion = str(lineage.storyboardPlanSemanticVersion) ?? undefined;
+    storyboardGapPolicy = lineage.storyboardGapPolicy === "BLACK" ? "BLACK" : undefined;
+    if (!storyboardPlanId || !ARTIFACT_VERSION_ID.test(storyboardPlanId)
+      || !storyboardPlanSemanticVersion || !SEMANTIC_VERSION.test(storyboardPlanSemanticVersion) || !storyboardGapPolicy
+      || !Array.isArray(lineage.storyboardShots) || lineage.storyboardShots.length < 1 || lineage.storyboardShots.length > 4096) {
+      throw new Error("Storyboard render lineage is incomplete.");
+    }
+    const seen = new Set<string>();
+    const seenClips = new Set<string>();
+    const seenLayers = new Set<number>();
+    storyboardShots = lineage.storyboardShots.map((entry) => {
+      if (!isRecord(entry)) throw new Error("Storyboard render shot lineage is malformed.");
+      const sceneId = str(entry.sceneId); const shotId = str(entry.shotId); const clipId = str(entry.clipId);
+      const layerOrder = num(entry.layerOrder);
+      if (!sceneId || !ARTIFACT_VERSION_ID.test(sceneId) || !shotId || !ARTIFACT_VERSION_ID.test(shotId)
+        || !clipId || !ARTIFACT_VERSION_ID.test(clipId) || !Number.isSafeInteger(layerOrder) || (layerOrder as number) < 0
+        || seen.has(`${sceneId}\u0000${shotId}`) || seenClips.has(clipId) || seenLayers.has(layerOrder as number)) {
+        throw new Error("Storyboard render shot lineage is inconsistent.");
+      }
+      seen.add(`${sceneId}\u0000${shotId}`); seenClips.add(clipId); seenLayers.add(layerOrder as number);
+      return { sceneId, shotId, clipId, layerOrder: layerOrder as number };
+    });
+    const requested = expected.storyboardRenderBinding;
+    if (requested && (storyboardPlanId !== requested.scenePlanId
+      || storyboardPlanSemanticVersion !== requested.semanticVersion || storyboardGapPolicy !== requested.gapPolicy
+      || storyboardShots.length !== requested.shotBindings.length
+      || storyboardShots.some((shot, index) => {
+        const expectedShot = requested.shotBindings[index];
+        return !expectedShot || shot.sceneId !== expectedShot.sceneId || shot.shotId !== expectedShot.shotId
+          || shot.clipId !== expectedShot.clipId || shot.layerOrder !== expectedShot.layerOrder;
+      }))) throw new Error("Storyboard render lineage does not match the exact requested plan and shot-to-clip binding.");
+  }
   let encoding: RenderEncoding | null = null;
   if (format === "mp4") {
     const e = lineage.encoding;
@@ -225,7 +302,8 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
   return { renderId, artifactId, artifactVersionId, contentType, sizeBytes: num(artifact.sizeBytes), sha256,
     replayed: raw.replayed, projectId: expected.projectId, revisionId, timelineId,
     timelineSemanticVersionId: str(lineage.timelineSemanticVersionId), engine, format,
-    frameCount: num(lineage.frameCount), sources, encoding };
+    frameCount: num(lineage.frameCount), sources, encoding,
+    ...(storyboardPlanId ? { storyboardPlanId, storyboardPlanSemanticVersion, storyboardGapPolicy, storyboardShots } : {}) };
 }
 
 export type Currentness = "CURRENT" | "STALE" | "UNKNOWN";

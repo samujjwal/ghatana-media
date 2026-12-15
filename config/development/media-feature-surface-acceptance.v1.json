@@ -17,7 +17,7 @@
     "otherImplementationUnits": 11,
     "pdp0CapabilityLeaves": 469,
     "productJourneys": 30,
-    "actualHttpRoutes": 34,
+    "actualHttpRoutes": 38,
     "actualGrpcRpcs": 45,
     "namedPdp1Http": 31,
     "namedPdp1Grpc": 43
@@ -38,7 +38,6 @@
         "delivery-agents"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.public-events",
         "media.dev.authorized-agent-delegation"
       ],
       "applicablePdpSourceRoots": [
@@ -134,8 +133,7 @@
       ],
       "relatedOpenTaskIds": [
         "media.dev.service-observability",
-        "media.dev.load-and-quality-profiles",
-        "media.dev.quality-comparison-and-optimization"
+        "media.dev.load-and-quality-profiles"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -169,25 +167,15 @@
       "relatedOpenTaskIds": [
         "media.dev.load-and-quality-profiles",
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -229,16 +217,11 @@
         "studio-video"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.rights-aware-cache",
         "media.dev.stream-session-authority",
         "media.dev.service-observability",
-        "media.dev.http-operation-parity",
         "media.dev.authorized-agent-delegation",
-        "media.dev.web-host",
         "media.dev.stt-streaming-and-caption",
         "media.dev.multimodal-child-orchestration",
-        "media.dev.delivery-export-destination-ack",
         "media.dev.production-studio-host"
       ],
       "applicablePdpSourceRoots": [
@@ -268,14 +251,10 @@
         "creative-preview"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.web-host",
         "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
-        "media.dev.recorder-mux-and-final-artifact",
-        "media.dev.offline-reconnect",
-        "media.dev.interactive-demo-player"
+        "media.dev.recorder-mux-and-final-artifact"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -328,37 +307,18 @@
         "recorder-live"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
         "media.dev.tracked-region-reversible-edits",
-        "media.dev.multitrack-composition-render",
-        "media.dev.quality-comparison-and-optimization",
-        "media.dev.versioned-review-and-approval",
-        "media.dev.offline-reconnect",
-        "media.dev.spatial-and-interactive-export",
-        "media.dev.interactive-demo-player",
         "media.dev.production-studio-host",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -394,10 +354,7 @@
         "vision-multimodal",
         "speech-voice"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity",
-        "media.dev.shared-engine-consolidation"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -422,7 +379,6 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.shared-engine-consolidation",
         "media.dev.stt-model-and-quality",
         "media.dev.tts-model-and-rights",
         "media.dev.vision-model-and-geometry"
@@ -450,10 +406,7 @@
         "headless-media",
         "creative-preview"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.interactive-demo-player"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -504,9 +457,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.rights-aware-cache"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -529,10 +480,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.public-events"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -606,25 +554,15 @@
       ],
       "relatedOpenTaskIds": [
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -685,7 +623,6 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.multimodal-child-orchestration",
         "media.dev.multimodal-grounding-and-quality"
       ],
@@ -711,10 +648,7 @@
       "deliveryAreas": [
         "creative-preview"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.audio-repair-and-comparison",
-        "media.dev.foley-stems-mix-master"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -739,7 +673,6 @@
         "speech-voice"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.stt-model-and-quality",
         "media.dev.stt-streaming-and-caption",
         "media.dev.dubbing-and-translation"
@@ -768,7 +701,6 @@
         "speech-voice"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.tts-model-and-rights",
         "media.dev.tts-streaming-and-finality",
         "media.dev.dubbing-and-translation"
@@ -824,10 +756,8 @@
         "studio-video"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.vision-model-and-geometry",
         "media.dev.vision-document-intelligence",
-        "media.dev.video-restoration-and-comparison",
         "media.dev.tracked-region-reversible-edits"
       ],
       "applicablePdpSourceRoots": [
@@ -855,10 +785,8 @@
         "delivery-agents"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.transactional-event-outbox",
         "media.dev.stt-streaming-and-caption",
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.delivery-export-destination-ack"
+        "media.dev.tts-streaming-and-finality"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -885,11 +813,7 @@
         "workspace-project"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.public-events",
-        "media.dev.authorized-agent-delegation",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
-        "media.dev.versioned-review-and-approval"
+        "media.dev.authorized-agent-delegation"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -959,9 +883,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.transactional-event-outbox"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1037,10 +959,7 @@
         "workspace-project",
         "delivery-agents"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.project-timeline-engine",
-        "media.dev.delivery-export-destination-ack"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1064,10 +983,7 @@
         "headless-media",
         "vision-multimodal"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.http-operation-parity",
-        "media.dev.grpc-operation-parity"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1092,7 +1008,6 @@
         "studio-video"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.web-host",
         "media.dev.production-studio-host"
       ],
       "applicablePdpSourceRoots": [
@@ -1117,9 +1032,7 @@
       "deliveryAreas": [
         "creative-preview"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1142,9 +1055,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.http-operation-parity"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1167,9 +1078,7 @@
       "deliveryAreas": [
         "vision-multimodal"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.grpc-operation-parity"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1194,8 +1103,7 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.stt-streaming-and-caption",
-        "media.dev.grpc-operation-parity"
+        "media.dev.stt-streaming-and-caption"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -1221,8 +1129,7 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.grpc-operation-parity"
+        "media.dev.tts-streaming-and-finality"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -1247,8 +1154,7 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.vision-model-and-geometry",
-        "media.dev.grpc-operation-parity"
+        "media.dev.vision-model-and-geometry"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -1273,8 +1179,7 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.grpc-operation-parity"
+        "media.dev.multimodal-child-orchestration"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -1319,9 +1224,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.structured-cli"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1369,9 +1272,7 @@
       "deliveryAreas": [
         "headless-media"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.public-events"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",
@@ -1442,7 +1343,6 @@
         "speech-voice"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui"
       ],
       "applicablePdpSourceRoots": [
@@ -1585,9 +1485,7 @@
       "deliveryAreas": [
         "creative-preview"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",

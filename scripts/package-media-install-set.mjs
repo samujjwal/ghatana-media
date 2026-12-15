@@ -28,6 +28,7 @@ import {
 } from './lib/media-install-set.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const GHATANA_ROOT = path.resolve(ROOT, process.env.GHATANA_ROOT ?? '../ghatana');
 const args = process.argv.slice(2);
 const out = args[args.indexOf('--out') + 1];
 if (!out || args.indexOf('--out') < 0) { console.error('usage: package-media-install-set.mjs --out <empty dir>'); process.exit(2); }
@@ -35,15 +36,49 @@ const OUT = path.resolve(out);
 if (existsSync(OUT) && readdirSync(OUT).length) { console.error(`--out ${OUT} must be empty`); process.exit(2); }
 mkdirSync(OUT, { recursive: true });
 
-const jdk = process.env.JAVA_HOME ?? path.join(homedir(), '.gradle/jdks/eclipse_adoptium-27-amd64-linux.2');
+const managedJdkRoot = path.join(homedir(), '.gradle', 'jdks');
+const discoveredJdk27 = existsSync(managedJdkRoot)
+  ? readdirSync(managedJdkRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /(?:^|[-_.])27(?:[.+_-]|$)/u.test(entry.name))
+    .map((entry) => path.join(managedJdkRoot, entry.name))
+    .find((candidate) => existsSync(path.join(candidate, 'bin', 'java')))
+  : undefined;
+const jdk = process.env.JAVA_HOME ?? discoveredJdk27;
+if (!jdk) throw new Error('JDK 27 is required; set JAVA_HOME or install a JDK 27 under ~/.gradle/jdks');
+const javaVersion = spawnSync(path.join(jdk, 'bin', 'java'), ['-version'], { encoding: 'utf8' });
+if (javaVersion.status !== 0 || !/version "27(?:[.+-]|")/u.test(`${javaVersion.stdout}\n${javaVersion.stderr}`)) {
+  throw new Error(`JDK 27 is required; JAVA_HOME resolved to ${jdk}`);
+}
 const env = { ...process.env, JAVA_HOME: jdk };
 const run = (cmd, a, cwd = ROOT) => execFileSync(cmd, a, { cwd, env, stdio: 'inherit' });
 const SERIAL_GRADLE_ARGS = ['--offline', '--no-daemon', '--no-build-cache', '--no-parallel', '--max-workers=1'];
 const VERSION = '0.1.0-SNAPSHOT';
 
 const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' }).stdout.trim();
+const ghatanaGit = (...a) => spawnSync('git', a, { cwd: GHATANA_ROOT, encoding: 'utf8' }).stdout.trim();
 const commit = git('rev-parse', 'HEAD');
-const dirty = git('status', '--porcelain', '--', 'runtime-contracts', 'services/document-intelligence/clients/java',
+const clientPath = path.join(GHATANA_ROOT, 'services/document-intelligence/clients/java');
+if (!existsSync(clientPath)) throw new Error(`active Ghatana Document Intelligence Java client not found: ${clientPath}`);
+const clientCommit = ghatanaGit('rev-parse', 'HEAD');
+if (!clientCommit) throw new Error(`active Ghatana checkout not found: ${GHATANA_ROOT}`);
+const clientDirty = ghatanaGit('status', '--porcelain', '--', 'services/document-intelligence/clients/java');
+function sourceTreeFingerprint(root) {
+  const files = [];
+  const visit = (directory, prefix = '') => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!prefix && ['.gradle', 'build'].includes(entry.name)) continue;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(absolute, relative);
+      else if (entry.isFile()) files.push({ path: relative, sha256: sha256Hex(readFileSync(absolute)) });
+      else throw new Error(`DI client source contains a non-regular entry: ${relative}`);
+    }
+  };
+  visit(root);
+  return fingerprintOf({ files });
+}
+const clientSourceFingerprint = sourceTreeFingerprint(clientPath);
+const dirty = git('status', '--porcelain', '--', 'runtime-contracts',
   'providers/security-scanner', 'api/grpc-api', 'modules/speech/stt-service/src/main/proto',
   'modules/speech/tts-service/src/main/proto', 'modules/vision/vision-service/src/main/proto',
   'modules/intelligence/multimodal-service/src/main/proto', 'build.gradle.kts', 'settings.gradle.kts',
@@ -73,7 +108,7 @@ const rcCoord = place('com.ghatana.media', 'runtime-contracts', [
 ]);
 
 // 2. Document Intelligence Java client (standalone build; focused tests run first).
-const di = path.join(ROOT, 'services/document-intelligence/clients/java');
+const di = clientPath;
 run(path.join(ROOT, 'gradlew'), [...SERIAL_GRADLE_ARGS, '-q', 'test', 'jar', 'sourcesJar', 'generatePomFileForClientPublication', 'generateMetadataFileForClientPublication'], di);
 const dib = path.join(di, 'build');
 const diCoord = place('dev.ghatana.documentintelligence', 'document-intelligence-java-client', [
@@ -126,7 +161,20 @@ try {
   const manifest = {
     schemaVersion: SCHEMA,
     mediaVersion: VERSION,
-    source: { repository: 'samujjwal/ghatana-media', commit, uncommittedChangesInPackagedPaths: dirty.length > 0 },
+    source: {
+      repository: 'samujjwal/ghatana-media',
+      commit,
+      uncommittedChangesInPackagedPaths: dirty.length > 0,
+      externalComponents: {
+        documentIntelligenceJavaClient: {
+          repository: 'samujjwal/ghatana',
+          commit: clientCommit,
+          path: 'services/document-intelligence/clients/java',
+          sourceTreeFingerprint: clientSourceFingerprint,
+          uncommittedChanges: clientDirty.length > 0,
+        },
+      },
+    },
     mavenArtifacts,
     npmPackages,
     // Packaging is not provider admission: the clients are transports/contracts only.
@@ -154,7 +202,7 @@ try {
     ...SERIAL_GRADLE_ARGS,
     `-PgrpcApiRepo=${OUT}`, `-PgrpcApiVersion=${VERSION}`, 'run',
   ], path.join(ROOT, 'api/grpc-consumer'));
-  console.log(`PASS ${OUT}\n${manifest.manifestFingerprint}${dirty ? '\nWARNING: uncommitted changes in packaged paths' : ''}`);
+  console.log(`PASS ${OUT}\n${manifest.manifestFingerprint}${dirty || clientDirty ? '\nWARNING: uncommitted changes in packaged paths' : ''}`);
 } finally {
   rmSync(scannerStageRoot, { recursive: true, force: true });
 }

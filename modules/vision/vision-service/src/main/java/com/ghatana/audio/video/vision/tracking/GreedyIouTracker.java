@@ -67,6 +67,7 @@ public final class GreedyIouTracker {
     private final List<Live> all = new ArrayList<>();
     private int ordinal = -1;
     private long lastPts = Long.MIN_VALUE;
+    private int lastFrameIndex = -1;
 
     public GreedyIouTracker(double minIou, int maxMissedFrames) {
         if (!(minIou > 0 && minIou < 1)) throw new IllegalArgumentException("minIou must be within (0, 1)");
@@ -77,11 +78,16 @@ public final class GreedyIouTracker {
         this.maxMissedFrames = maxMissedFrames;
     }
 
-    /** Feeds the detections of the next sampled frame; PTS must be strictly increasing. */
+    /** Feeds the detections of the next sampled frame; source frame index and PTS must both increase strictly. */
     public void update(int frameIndex, long pts, List<Detection> detections) {
         List<Detection> frameDetections = snapshotDetections(detections);
+        if (frameIndex < 0) throw new IllegalArgumentException("frame index must be non-negative");
+        if (frameIndex <= lastFrameIndex) {
+            throw new IllegalArgumentException("frames must be fed in strictly increasing source frame index order");
+        }
         if (pts <= lastPts) throw new IllegalArgumentException("frames must be fed in strictly increasing PTS order");
         lastPts = pts;
+        lastFrameIndex = frameIndex;
         ordinal++;
         record Pair(double score, Live track, int detection) { }
         List<Pair> pairs = new ArrayList<>();

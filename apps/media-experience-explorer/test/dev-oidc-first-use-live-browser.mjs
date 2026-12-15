@@ -678,8 +678,31 @@ try {
 
   // The same in-memory token still verifies against the restarted launcher; the exact head reopens from storage.
   const callsBeforeReopen = seen.apiRequests.length;
+  const responsesBeforeReopen = seen.apiResponses.length;
   await page.getByRole("button", { name: "Reopen current project" }).click();
-  await page.getByText(new RegExp(`Reopened project ${projectId} at head ${headRevision.revisionId}\\.`)).waitFor();
+  const reopenedMessage = new RegExp(`Reopened project ${projectId} at head ${headRevision.revisionId}\\.`);
+  try {
+    await page.getByText(reopenedMessage).waitFor();
+  } catch (error) {
+    const workspaceStatus = await page.locator("#workspace-status").textContent().catch(() => "<unavailable>");
+    const requestSummary = seen.apiRequests.slice(callsBeforeReopen).map((request) => ({
+      method: request.method,
+      path: new URL(request.url).pathname,
+    }));
+    const responseSummary = seen.apiResponses.slice(responsesBeforeReopen).map((response) => ({
+      method: response.method,
+      path: new URL(response.url).pathname,
+      status: response.status,
+    }));
+    const screenshotPath = resolve("/tmp", `media-dev-first-use-reopen-failure-${Date.now()}.png`);
+    await page.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
+    throw new Error(redactDiagnosticText(`Reopen did not confirm the exact project head; `
+      + `status=${JSON.stringify(workspaceStatus)}; requests=${JSON.stringify(requestSummary)}; `
+      + `responses=${JSON.stringify(responseSummary)}; pageErrorCount=${seen.pageErrors.length}; `
+      + `pageErrors=${JSON.stringify(seen.pageErrors.slice(-8).map(redactDiagnosticText))}; `
+      + `diagnostics=${JSON.stringify(pageDiagnostics(page).slice(-8).map(redactDiagnosticText))}; `
+      + `screenshot=${screenshotPath}; cause=${error instanceof Error ? error.name : "Error"}`));
+  }
   const reopened = await jsonFrom(page.locator("#readback-json"));
   assert.equal(reopened.currentRevision.revisionId, headRevision.revisionId);
   assert.deepEqual(reopened.currentRevision.timelines[0].graph.scenes, [{ sceneId, order: 0 }]);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type { DevProject, DevProjectRead, DevProjectRevision, DevRevisionRead, DevTimelineClip } from "@audio-video/client/dev-project-timeline";
 import { MediaProductRenderer, MEDIA_PRODUCT_RENDERER_ROUTE_DISPOSITIONS } from "./MediaProductRenderer";
@@ -67,7 +67,13 @@ const clipRemovedRevision: DevProjectRevision = {
   ],
 };
 
+const timelineCreateRecoveryKey = (): string => `media.dev.timeline-create-recovery.v1:${encodeURIComponent(JSON.stringify([
+  project.tenantId, project.workspaceId, project.ownerPrincipalId, project.projectId,
+]))}`;
+
 describe("DevProjectTimelineWorkspaceScreen", () => {
+  beforeEach(() => window.sessionStorage.clear());
+
   it("creates an empty timeline, reads its exact persisted revision, then restores it as a successor revision", async () => {
     let head = initial;
     let requestNumber = 0;
@@ -95,6 +101,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     });
     render(React.createElement(MediaProductRenderer, {
       kind: "dev-project-timeline", client, project, revision: initial,
+      principalId: "principal-a",
       newRequestId: () => `timeline-command-${++requestNumber}`,
       onRevisionObserved,
     }));
@@ -386,6 +393,319 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByRole("button", { name: "Create timeline" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("reconciles an unknown timeline create only from its exact read-only receipt and successor revision", async () => {
+    let requestNumber = 0;
+    const readTimelineCreateReceipt = vi.fn(async (_projectId: string, request: {
+      expectedHeadRevisionId: string; timelineId: string; requestId: string;
+    }) => ({ outcome: "APPLIED" as const, requestId: request.requestId, revisionId: timelineRevision.revisionId }));
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({
+        project: { ...project, headRevisionId: timelineRevision.revisionId },
+        currentRevision: timelineRevision,
+        scope: "DEV_ONLY" as const,
+      })),
+      getRevision: vi.fn(async (_projectId, revisionId) => ({
+        revision: revisionId === timelineRevision.revisionId ? timelineRevision : initial,
+        scope: "DEV_ONLY" as const,
+      })),
+      createTimeline: vi.fn(async () => { throw new Error("create response lost"); }),
+      editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt,
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial,
+      principalId: "principal-a", newRequestId: () => `timeline-command-${++requestNumber}`,
+    }));
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/Exact timeline-create receipt confirms request timeline-command-1 applied in revision revision-2/)).toBeTruthy();
+    expect(readTimelineCreateReceipt).toHaveBeenCalledWith("project-dev-1", {
+      expectedHeadRevisionId: "revision-1", timelineId: "main-cut", requestId: "timeline-command-1",
+    });
+    expect(client.getRevision).toHaveBeenCalledWith("project-dev-1", "revision-2");
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
+    expect(requestNumber).toBe(1);
+  });
+
+  it("recovers the exact persisted timeline-create identity after remount and never creates twice", async () => {
+    let requestNumber = 0;
+    const firstClient: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async (_projectId, request) => {
+        const persisted = JSON.parse(window.sessionStorage.getItem(timelineCreateRecoveryKey()) ?? "null") as {
+          version: number; scope: { tenantId: string; workspaceId: string; ownerPrincipalId: string; projectId: string; principalId: string };
+          request: { expectedHeadRevisionId: string; timelineId: string; requestId: string }; dispatchState: string;
+        } | null;
+        expect(persisted).toEqual({
+          version: 1,
+          scope: { tenantId: project.tenantId, workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, projectId: project.projectId, principalId: "principal-a" },
+          request: { expectedHeadRevisionId: initial.revisionId, timelineId: "main-cut", requestId: request.requestId },
+          dispatchState: "MAY_HAVE_BEEN_SENT",
+        });
+        throw new Error("response lost after possible dispatch");
+      }),
+      editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+    };
+    const firstRender = render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client: firstClient, project, revision: initial,
+      principalId: "principal-a", newRequestId: () => `persisted-timeline-${++requestNumber}`,
+    }));
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
+    expect(firstClient.createTimeline).toHaveBeenCalledTimes(1);
+    firstRender.unmount();
+
+    const readTimelineCreateReceipt = vi.fn(async (_projectId: string, request: {
+      expectedHeadRevisionId: string; timelineId: string; requestId: string;
+    }) => ({ outcome: "APPLIED" as const, requestId: request.requestId, revisionId: timelineRevision.revisionId }));
+    const recoveredClient: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project: { ...project, headRevisionId: timelineRevision.revisionId }, currentRevision: timelineRevision, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => { throw new Error("a recovered request must never be resubmitted"); }),
+      editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt,
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client: recoveredClient, project, revision: initial,
+      principalId: "principal-a", newRequestId: () => `must-not-generate-${++requestNumber}`,
+    }));
+    expect((screen.getByLabelText("Timeline ID") as HTMLInputElement).value).toBe("main-cut");
+    expect(await screen.findByText(/recovered timeline-create request persisted-timeline-1 for main-cut/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/Exact timeline-create receipt confirms request persisted-timeline-1 applied in revision revision-2/)).toBeTruthy();
+    expect(readTimelineCreateReceipt).toHaveBeenCalledWith("project-dev-1", {
+      expectedHeadRevisionId: "revision-1", timelineId: "main-cut", requestId: "persisted-timeline-1",
+    });
+    expect(firstClient.createTimeline).toHaveBeenCalledTimes(1);
+    expect(recoveredClient.createTimeline).not.toHaveBeenCalled();
+    expect(requestNumber).toBe(1);
+    expect(window.sessionStorage.getItem(timelineCreateRecoveryKey())).toBeNull();
+  });
+
+  it("keeps a remounted timeline request fenced when its exact receipt remains UNKNOWN", async () => {
+    const pendingRecord = {
+      version: 1,
+      scope: { tenantId: project.tenantId, workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, projectId: project.projectId, principalId: "principal-a" },
+      request: { expectedHeadRevisionId: initial.revisionId, timelineId: "main-cut", requestId: "timeline-unknown-after-reload" },
+      dispatchState: "MAY_HAVE_BEEN_SENT",
+    };
+    window.sessionStorage.setItem(timelineCreateRecoveryKey(), JSON.stringify(pendingRecord));
+    const readTimelineCreateReceipt = vi.fn(async (_projectId: string, request: {
+      expectedHeadRevisionId: string; timelineId: string; requestId: string;
+    }) => ({ outcome: "OUTCOME_UNKNOWN" as const, requestId: request.requestId }));
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => { throw new Error("UNKNOWN records must never be replayed"); }),
+      editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt,
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a",
+      newRequestId: () => "must-not-generate",
+    }));
+    expect(await screen.findByText(/recovered timeline-create request timeline-unknown-after-reload/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/The exact timeline-create receipt is not final. Outcome remains UNKNOWN; no retry was sent/)).toBeTruthy();
+    expect(readTimelineCreateReceipt).toHaveBeenCalledWith("project-dev-1", {
+      expectedHeadRevisionId: "revision-1", timelineId: "main-cut", requestId: "timeline-unknown-after-reload",
+    });
+    expect(client.createTimeline).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(timelineCreateRecoveryKey())).toBe(JSON.stringify(pendingRecord));
+  });
+
+  it("fails closed on malformed or foreign-principal timeline recovery records", async () => {
+    window.sessionStorage.setItem(timelineCreateRecoveryKey(), "{");
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+      editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt: vi.fn(async () => ({ outcome: "OUTCOME_UNKNOWN" as const, requestId: "anything" })),
+    };
+    const malformedRender = render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a",
+    }));
+    expect(await screen.findByText(/saved timeline-create record is malformed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/preserve this record for its original context/)).toBeTruthy();
+    expect(client.readTimelineCreateReceipt).not.toHaveBeenCalled();
+    expect(client.createTimeline).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Create timeline" }).hasAttribute("disabled")).toBe(true);
+    expect(window.sessionStorage.getItem(timelineCreateRecoveryKey())).toBe("{");
+    malformedRender.unmount();
+
+    window.sessionStorage.setItem(timelineCreateRecoveryKey(), JSON.stringify({
+      version: 1,
+      scope: { tenantId: project.tenantId, workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, projectId: project.projectId, principalId: "principal-a" },
+      request: { expectedHeadRevisionId: initial.revisionId, timelineId: "main-cut", requestId: "foreign-request" },
+      dispatchState: "MAY_HAVE_BEEN_SENT",
+    }));
+    const foreignClient = { ...client, createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })) };
+    const foreignRender = render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client: foreignClient, project, revision: initial, principalId: "principal-b",
+    }));
+    expect(await screen.findByText(/different verified principal or project scope/)).toBeTruthy();
+    expect(foreignClient.createTimeline).not.toHaveBeenCalled();
+    expect(foreignClient.readTimelineCreateReceipt).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Create timeline" }).hasAttribute("disabled")).toBe(true);
+    foreignRender.unmount();
+
+    window.sessionStorage.setItem(timelineCreateRecoveryKey(), JSON.stringify({
+      version: 1,
+      scope: { tenantId: project.tenantId, workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, projectId: "project-other", principalId: "principal-a" },
+      request: { expectedHeadRevisionId: initial.revisionId, timelineId: "main-cut", requestId: "foreign-project-request" },
+      dispatchState: "MAY_HAVE_BEEN_SENT",
+    }));
+    const projectForeignClient = { ...client, createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })) };
+    const projectForeignRender = render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client: projectForeignClient, project, revision: initial, principalId: "principal-a",
+    }));
+    expect(await screen.findByText(/different verified principal or project scope/)).toBeTruthy();
+    expect(projectForeignClient.createTimeline).not.toHaveBeenCalled();
+    expect(projectForeignClient.readTimelineCreateReceipt).not.toHaveBeenCalled();
+    projectForeignRender.unmount();
+  });
+
+  it("clears an unresolved create only after an authoritative pre-dispatch revision conflict", async () => {
+    const competingRevision: DevProjectRevision = {
+      ...initial, revisionId: "revision-competing", parentRevisionId: "revision-1",
+    };
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({
+        project: { ...project, headRevisionId: competingRevision.revisionId },
+        currentRevision: competingRevision,
+        scope: "DEV_ONLY" as const,
+      })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => {
+        throw new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "The base head is stale; no create was applied.");
+      }),
+      editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial,
+      principalId: "principal-a", newRequestId: () => "conflicted-timeline-request",
+    }));
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+    expect(await screen.findByText(/REVISION_CONFLICT: Creating timeline main-cut was not applied/)).toBeTruthy();
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(timelineCreateRecoveryKey())).toBeNull();
+  });
+
+  it.each(["OUTCOME_UNKNOWN", "IDEMPOTENCY_CONFLICT"] as const)(
+    "keeps a timeline create unresolved for an exact %s receipt without retrying", async (outcome) => {
+      const readTimelineCreateReceipt = vi.fn(async (_projectId: string, request: {
+        expectedHeadRevisionId: string; timelineId: string; requestId: string;
+      }) => ({ outcome, requestId: request.requestId }));
+      const client: DevProjectTimelineWorkspacePort = {
+        getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+        getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
+        getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+        createTimeline: vi.fn(async () => { throw new Error("create response lost"); }),
+        editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+        restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+        readTimelineCreateReceipt,
+      };
+      render(React.createElement(MediaProductRenderer, {
+        kind: "dev-project-timeline", client, project, revision: initial,
+        principalId: "principal-a",
+        newRequestId: () => "timeline-create-unknown",
+      }));
+      fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+      expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+      expect(await screen.findByText(/Outcome remains UNKNOWN; no retry was sent/)).toBeTruthy();
+      expect(readTimelineCreateReceipt).toHaveBeenCalledTimes(1);
+      expect(client.createTimeline).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Create timeline" }).hasAttribute("disabled")).toBe(true);
+    },
+  );
+
+  it("does not accept an APPLIED timeline receipt whose exact successor is non-empty", async () => {
+    const nonEmptySuccessor: DevProjectRevision = {
+      ...timelineRevision,
+      revisionId: "revision-nonempty",
+      timelines: [{
+        ...timelineRevision.timelines[0]!,
+        graph: { ...timelineRevision.timelines[0]!.graph, scenes: [{ sceneId: "unexpected", order: 0 }] },
+      }],
+    };
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({
+        project: { ...project, headRevisionId: nonEmptySuccessor.revisionId },
+        currentRevision: nonEmptySuccessor,
+        scope: "DEV_ONLY" as const,
+      })),
+      getRevision: vi.fn(async () => ({ revision: nonEmptySuccessor, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => { throw new Error("create response lost"); }),
+      editTimeline: vi.fn(async () => ({ revision: nonEmptySuccessor, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: nonEmptySuccessor, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt: vi.fn(async (_projectId: string, request: {
+        expectedHeadRevisionId: string; timelineId: string; requestId: string;
+      }) => ({ outcome: "APPLIED" as const, requestId: request.requestId, revisionId: nonEmptySuccessor.revisionId })),
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a",
+      newRequestId: () => "timeline-create-unknown",
+    }));
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/read-only timeline-create receipt could not be verified.*Outcome remains UNKNOWN; no retry was sent/)).toBeTruthy();
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
+  });
+
+  it("keeps timeline creation UNKNOWN when the read-only receipt is unavailable", async () => {
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+      getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
+      getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      createTimeline: vi.fn(async () => { throw new Error("create response lost"); }),
+      editTimeline: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      restoreRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
+      readTimelineCreateReceipt: vi.fn(async () => { throw new Error("receipt route unavailable"); }),
+    };
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a",
+      newRequestId: () => "timeline-create-unknown",
+    }));
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
+    expect(await screen.findByText(/read-only timeline-create receipt could not be verified.*Outcome remains UNKNOWN; no retry was sent/)).toBeTruthy();
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
+  });
+
   it("preserves an unknown edit across same-principal HMR and resolves it with the exact read-only receipt", async () => {
     let requestNumber = 0;
     let head = timelineRevision;
@@ -436,7 +756,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(requestNumber).toBe(1);
   });
 
-  it("does not preserve an unknown mutation across principal changes", async () => {
+  it("fences an unresolved timeline create across principal changes", async () => {
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
@@ -456,9 +776,10 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     rerender(React.createElement(MediaProductRenderer, {
       kind: "dev-project-timeline", client: { ...client }, project, revision: initial, principalId: "principal-b",
     }));
-    expect(screen.queryByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main-cut/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reconcile timeline outcome" })).toBeNull();
+    expect(await screen.findByText(/different verified principal or project scope/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reconcile timeline outcome" })).toBeTruthy();
     expect((screen.getByLabelText("Timeline ID") as HTMLInputElement).value).toBe("");
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
   });
 
   it("refuses mutations when the host-projected revision is not the project head", () => {
@@ -491,7 +812,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
       restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
     };
-    render(React.createElement(MediaProductRenderer, { kind: "dev-project-timeline", client, project, revision: initial }));
+    render(React.createElement(MediaProductRenderer, { kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a" }));
     fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
     fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));
 
@@ -1006,7 +1327,8 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
     };
     render(React.createElement(MediaProductRenderer, {
-      kind: "dev-project-timeline", client, project, revision: initial, newRequestId: () => "timeline-command-1",
+      kind: "dev-project-timeline", client, project, revision: initial, principalId: "principal-a",
+      newRequestId: () => "timeline-command-1",
     }));
     fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main-cut" } });
     fireEvent.click(screen.getByRole("button", { name: "Create timeline" }));

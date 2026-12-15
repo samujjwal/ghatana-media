@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -50,6 +51,8 @@ import java.util.Optional;
  */
 public final class MediaDevGroundedAnswerRuntime {
     public static final String SCHEMA = "media.dev.grounded-answer.v1";
+    static final String PROCESSING_PURPOSE =
+            com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE;
     public static final String KIND = "LOCAL_GROUNDED_ANSWER";
     static final int MAX_SOURCE_BYTES = 128 * 1024 * 1024;
     static final int MAX_SCENE_TEXT_CHARS = 8192;
@@ -66,15 +69,27 @@ public final class MediaDevGroundedAnswerRuntime {
     static final class Source {
         private final MediaArtifact artifact;
         private final Path file;
+        private final AuthenticatedPrincipal authenticatedPrincipal;
+        private final String requestId;
         private volatile long[] framePts;
 
-        Source(MediaArtifact artifact, Path file) {
+        Source(MediaArtifact artifact, Path file, AuthenticatedPrincipal authenticatedPrincipal, String requestId) {
             this.artifact = Objects.requireNonNull(artifact, "artifact");
             this.file = Objects.requireNonNull(file, "file");
+            this.authenticatedPrincipal = Objects.requireNonNull(authenticatedPrincipal, "authenticatedPrincipal");
+            this.requestId = Objects.requireNonNull(requestId, "requestId");
+            if (!artifact.tenantId().equals(authenticatedPrincipal.tenantId())) {
+                throw new IllegalArgumentException("authenticated source tenant must match the staged artifact");
+            }
+            if (!requestId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) {
+                throw new IllegalArgumentException("requestId must be a bounded opaque id");
+            }
         }
 
         MediaArtifact artifact() { return artifact; }
         Path file() { return file; }
+        AuthenticatedPrincipal authenticatedPrincipal() { return authenticatedPrincipal; }
+        String requestId() { return requestId; }
 
         void bindFramePts(long[] decodedFramePts) {
             if (decodedFramePts == null || decodedFramePts.length == 0) {
@@ -242,13 +257,14 @@ public final class MediaDevGroundedAnswerRuntime {
         Map<String, Object> out = new LinkedHashMap<>(children.status());
         out.put("rightsAuthority", Map.of("resolverId", rights.resolverId(), "ready", rights.ready(),
                 "scope", Scope.PROCESSING.name()));
-        out.put("documentIntelligence", documentIntelligenceUnavailable());
+        out.putIfAbsent("documentIntelligence", documentIntelligenceUnavailable());
         out.put("scope", "DEV_ONLY");
         return out;
     }
 
     static Map<String, Object> documentIntelligenceUnavailable() {
         return Map.of("kind", "DOCUMENT_INTELLIGENCE", "status", ChildStatus.UNAVAILABLE.name(),
+                "binding", "UNAVAILABLE", "health", "NOT_CHECKED",
                 "reason", "no Document Intelligence v1 gateway client is configured; grounded answers fail closed "
                         + "without local OCR fallback");
     }
@@ -331,7 +347,8 @@ public final class MediaDevGroundedAnswerRuntime {
                     throw new IllegalStateException("source artifact content could not be read", failure);
                 }
             }
-            return run(context, tenantId, principalId, request, admission, new Source(artifact, file));
+            return run(context, tenantId, principalId, request, admission,
+                    new Source(artifact, file, context.authenticatedPrincipal(), request.requestId()));
         } catch (IOException failure) {
             IllegalStateException wrapped = new IllegalStateException("source staging failed", failure);
             primaryFailure = wrapped;
@@ -383,7 +400,7 @@ public final class MediaDevGroundedAnswerRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING, PROCESSING_PURPOSE));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -735,7 +752,7 @@ public final class MediaDevGroundedAnswerRuntime {
         context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
-        metadata.put("purpose", "grounded-answer");
+        metadata.put("purpose", PROCESSING_PURPOSE);
         UploadRequest upload = new UploadRequest(tenantId, principalId, "grounded-answer.json", "application/json",
                 bytes.length, sha256, "INTERNAL", Duration.ofDays(30), metadata);
         String idempotencyKey = "dev-grounded:" + MediaDevProjectRenderRuntime.sha256Hex(

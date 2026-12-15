@@ -154,6 +154,18 @@ class ReversibleRegionEditEngineTest {
         assertThatThrownBy(() -> fixture.prepare(evidence(List.of(collapsed))))
                 .isInstanceOf(ReversibleRegionEditEngine.RegionMappingConflictException.class)
                 .hasMessageContaining("finite and invertible");
+
+        ReversibleRegionEditEngine.TrackedSample numericallySingular = new ReversibleRegionEditEngine.TrackedSample(
+                sourcePts(0), "source-frame-v1", "edited-frame-v1",
+                new ReversibleRegionEditEngine.BoxShape(new NormalizedBox(.1, .1, .2, .2)),
+                new ReversibleRegionEditEngine.BoxShape(new NormalizedBox(.02, .02, .04, .04)),
+                new ReversibleRegionEditEngine.AffineTransform(.1, .1, .1, .1, 0, 0));
+        int rightsCallsBeforeSingularTransform = fixture.rightsCalls;
+        assertThat(numericallySingular.originalToEdited().preservesArea()).isFalse();
+        assertThatThrownBy(() -> fixture.prepare(evidence(List.of(numericallySingular))))
+                .isInstanceOf(ReversibleRegionEditEngine.RegionMappingConflictException.class)
+                .hasMessageContaining("finite and invertible");
+        assertThat(fixture.rightsCalls).isEqualTo(rightsCallsBeforeSingularTransform);
     }
 
     @Test

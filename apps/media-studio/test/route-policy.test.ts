@@ -20,6 +20,8 @@ describe("Media Studio development proxy route policy", () => {
 
   it("admits the exact timeline edit, receipt, restore and source metadata operations", () => {
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/receipt")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p%3A1/timelines/receipt")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p%3A1/source-artifacts/a%3A1/metadata")).toBe(true);
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits")).toBe(true);
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits/receipt")).toBe(true);
@@ -27,9 +29,31 @@ describe("Media Studio development proxy route policy", () => {
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/source-artifacts/a1/metadata")).toBe(true);
   });
 
+  it("admits only the exact authenticated storyboard save and SceneGraph metadata operations", () => {
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-plans")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project%3A1/storyboard-plans")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-scene-graphs/resolve")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project%3A1/storyboard-scene-graphs/resolve")).toBe(true);
+
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/project-1/storyboard-plans")).toBe(false);
+    expect(isAllowedMediaStudioRequest("PUT", "/dev/v1/projects/project-1/storyboard-plans")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-plans?debug=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-plans/extra")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project%3a1/storyboard-plans")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project%2Fother/storyboard-plans")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/project-1/storyboard-scene-graphs/resolve")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-scene-graphs/resolve?debug=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/project-1/storyboard-scene-graphs/resolve/extra")).toBe(false);
+  });
+
   it("rejects extra methods, query strings and unlisted development routes", () => {
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/timelines/t1/edits")).toBe(false);
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits?debug=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/timelines/receipt")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/receipt?debug=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p%3a1/timelines/receipt")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p%2Fother/timelines/receipt")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/receipt/extra")).toBe(false);
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/credentials")).toBe(false);
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1%2Fother/timelines")).toBe(false);
   });
@@ -69,5 +93,41 @@ describe("Media Studio development proxy route policy", () => {
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/artifact-1/metadata?versionId=v1&latest=true")).toBe(false);
     expect(isAllowedMediaStudioRequest("PUT", "/dev/v1/artifacts/uploads/upload-1/completion")).toBe(false);
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/artifacts/uploads/upload-1/completion?retry=true")).toBe(false);
+  });
+
+  it("allows only the bounded read-only J18 preparation query on an exact revision", () => {
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=render-intent%3Adev-v1&purposeRef=purpose%3Arender"))
+      .toBe(true);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project%3A1/revisions/revision%3A1?prepareRender=j18&requestId=render-intent%3Adev-v1&purposeRef=purpose%3Arender&maximumInputBytes=268435456&maximumOutputBytes=1024"))
+      .toBe(true);
+
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/project-1/revisions/revision-1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=render-intent%3Adev-v1&purposeRef=purpose%3Arender"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=other&requestId=r1&purposeRef=purpose%3Arender"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&purposeRef=purpose%3Arender&debug=true"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&requestId=r2&purposeRef=purpose%3Arender"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&purposeRef=%20"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&purposeRef=purpose&maximumInputBytes=0"))
+      .toBe(false);
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&purposeRef=purpose&maximumOutputBytes=1073741825"))
+      .toBe(false);
+    // Java Character.isWhitespace does not classify NBSP as whitespace; retain the host's exact contract.
+    expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=r1&purposeRef=%C2%A0"))
+      .toBe(true);
   });
 });

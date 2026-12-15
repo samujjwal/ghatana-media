@@ -466,9 +466,10 @@
       "allowedProcessingPurposes": [
         "video.optimize",
         "video.enhance",
-        "video.compare"
+        "video.compare",
+        "grounded-answer"
       ],
-      "catalogVersion": "1.2",
+      "catalogVersion": "1.3",
       "expiresAt": "2099-12-31T23:59:59Z",
       "id": "blender-big-buck-bunny-j19-reference",
       "licenseId": "CC-BY-3.0",
@@ -539,9 +540,10 @@
       "allowedProcessingPurposes": [
         "video.optimize",
         "video.enhance",
-        "video.compare"
+        "video.compare",
+        "grounded-answer"
       ],
-      "catalogVersion": "1.2",
+      "catalogVersion": "1.3",
       "expiresAt": "2099-12-31T23:59:59Z",
       "id": "blender-big-buck-bunny-j19-degraded-source",
       "licenseId": "CC-BY-3.0",
@@ -729,6 +731,31 @@
       "verificationEvidenceSha256": "c9930167720dedf91dae0eade5a70a3b44895386826feab2f62440cbe59929a4",
       "preparationManifestRef": "repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
       "preparationManifestSha256": "f9df1e5527a98ce69836c4f7f5ffff57b207301f3709a0e6f742dc56d64fad05"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "grounded-answer"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "blender-tears-of-steel-j06-cross-modal-source",
+      "licenseId": "CC-BY-3.0",
+      "licenseVersion": "3.0 Unported",
+      "preparedArtifactSha256": "93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7",
+      "publisher": "Blender Foundation",
+      "requiredAttribution": "Tears of Steel © 2012 Blender Foundation. Licensed under CC BY 3.0 Unported. Source: https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov and official English subtitles https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt. Changes: concatenated the 00:00:21–00:00:45 dialogue excerpt with the complete 00:09:58–00:11:51 closing credit sequence; burned in the matching official subtitle cues; resized 1280×534 to 960×400; encoded H.264/AAC; retained source audio only for the dialogue excerpt. The complete credit sequence and its CC BY 3.0 card are retained. Local DEV technical verification only; no claim of Ghatana ownership or performer commercial/production rights.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Blender Foundation",
+      "sourceUrl": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov",
+      "upstreamAssetSha256": "efa9062d9cdb7a338e40ad530dfdf234806743f29ae6a1a136b97ece4e588e8f",
+      "upstreamFileSha256s": [
+        "efa9062d9cdb7a338e40ad530dfdf234806743f29ae6a1a136b97ece4e588e8f",
+        "ce9578f6fe098a5821045a38884b229160f9e7ba27890448a92f5be330c6e6fe"
+      ],
+      "verificationEvidenceRef": "repo:test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/RIGHTS-BASIS.txt",
+      "verificationEvidenceSha256": "7c398e07aac6e33f0dc3dda832f251aa44f49da65b043495c435a11ef4ee8b41",
+      "preparationManifestRef": "repo:test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/provenance.json",
+      "preparationManifestSha256": "32c3c1e67522d6b29f4a5f2b607a1df15392e3442e2f7572902c40cc2e39fbfb"
     }
   ],
   "schemaVersion": 2

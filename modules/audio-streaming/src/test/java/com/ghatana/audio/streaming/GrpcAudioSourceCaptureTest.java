@@ -76,7 +76,7 @@ class GrpcAudioSourceCaptureTest {
                 "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7",
                 SOURCE_REF, 7, CLOCK_DOMAIN_REF);
         FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(
-                List.of(frame(10, 7, "source@v7")), false));
+                List.of(frame(request, 10, 7, "source@v7")), false));
 
         var result = new GrpcAudioSourceCapture(port, source).capture(request);
 
@@ -109,6 +109,64 @@ class GrpcAudioSourceCaptureTest {
             assertThat(source.batchReads).isZero();
             assertThat(port.offeredSequences).isEmpty();
         }
+    }
+
+    @Test
+    void authorizedReadbackMustEchoExactSessionSourceAndClockBeforeBatchRead() {
+        FakePort port = new FakePort();
+        AtomicInteger batchReads = new AtomicInteger();
+        GrpcAudioSourceCapture.AuthenticatedGrpcSource source = new GrpcAudioSourceCapture.AuthenticatedGrpcSource() {
+            @Override public GrpcAudioSourceCapture.Readback readback(
+                    GrpcAudioSourceCapture.Request request, long cursor, long mediaSequence) {
+                return new GrpcAudioSourceCapture.Readback(
+                        GrpcAudioSourceCapture.Authorization.AUTHORIZED, request.sourceVersion(),
+                        cursor < 0 ? 10 : cursor, mediaSequence, request.streamId(), request.sourceRef(),
+                        request.sequenceStart(), "another-camera-clock");
+            }
+            @Override public GrpcAudioSourceCapture.Batch readBatch(
+                    GrpcAudioSourceCapture.Request request, GrpcAudioSourceCapture.Readback readback,
+                    int maxFrames, long maxBytes) {
+                batchReads.incrementAndGet();
+                return new GrpcAudioSourceCapture.Batch(List.of(frame(10, 0, "source@v7")), false);
+            }
+        };
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.UNKNOWN);
+        assertThat(batchReads).hasValue(0);
+        assertThat(port.offeredSequences).isEmpty();
+    }
+
+    @Test
+    void sourceFrameMustEchoExactCaptureSessionSourceAndClockBeforeOffer() {
+        FakePort port = new FakePort();
+        GrpcAudioSourceCapture.SourceFrame mismatched = new GrpcAudioSourceCapture.SourceFrame(
+                "source@v7", 10, 0, 1234L, new byte[] {1}, "stream-1", SOURCE_REF,
+                SEQUENCE_START, "another-camera-clock");
+        FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(List.of(mismatched), false));
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.UNKNOWN);
+        assertThat(port.offeredSequences).isEmpty();
+    }
+
+    @Test
+    void legacyUnboundCaptureRemainsUnboundAndDoesNotInventSourceClock() {
+        GrpcAudioSourceCapture.Request request = new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7");
+        FakePort port = new FakePort();
+        port.sourceRef = null;
+        port.clockDomainRef = null;
+        FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(
+                List.of(frame(request, 10, 0, "source@v7")), false));
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(request);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.ACCEPTED);
+        assertThat(source.lastRequest.clockDomainRef()).isNull();
+        assertThat(port.offeredSequences).containsExactly(0);
     }
 
     @Test
@@ -231,7 +289,8 @@ class GrpcAudioSourceCaptureTest {
         byte[] transportBytes = new byte[] {0, (byte) 0xff, 0x23, (byte) 0x80, 0x7f};
         byte[] expectedBytes = transportBytes.clone();
         var sourceFrame = new GrpcAudioSourceCapture.SourceFrame(
-                "source@v7", 10, 0, 1234L, transportBytes);
+                "source@v7", 10, 0, 1234L, transportBytes, REQUEST.streamId(), SOURCE_REF,
+                SEQUENCE_START, CLOCK_DOMAIN_REF);
         java.util.Arrays.fill(transportBytes, (byte) 0);
         byte[] exposedSourcePayload = sourceFrame.payload();
         java.util.Arrays.fill(exposedSourcePayload, (byte) 1);
@@ -467,6 +526,22 @@ class GrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void preReadAndEosLeaseChecksUseCanonicalClock() {
+        FakePort port = new FakePort();
+        port.canonicalNow = Instant.parse("2000-01-01T00:00:00Z");
+        port.canonicalLeaseExpiry = port.canonicalNow.plusSeconds(30);
+        FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(
+                List.of(frame(10, 0, "source@v7")), true));
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.EOS);
+        assertThat(source.batchReads).isEqualTo(1);
+        assertThat(port.offeredSequences).containsExactly(0);
+        assertThat(port.eosCalls).isEqualTo(1);
+    }
+
+    @Test
     void changedCanonicalCursorBeforeSourceReadDoesNotFetchSourceFrames() {
         FakePort port = new FakePort();
         port.changeAckOnBindingCall = 2;
@@ -586,7 +661,15 @@ class GrpcAudioSourceCaptureTest {
     }
 
     private static GrpcAudioSourceCapture.SourceFrame frame(long cursor, int sequence, String version) {
-        return new GrpcAudioSourceCapture.SourceFrame(version, cursor, sequence, 1234L, new byte[] {(byte) sequence});
+        return new GrpcAudioSourceCapture.SourceFrame(version, cursor, sequence, 1234L,
+                new byte[] {(byte) sequence}, REQUEST.streamId(), SOURCE_REF, SEQUENCE_START, CLOCK_DOMAIN_REF);
+    }
+
+    private static GrpcAudioSourceCapture.SourceFrame frame(
+            GrpcAudioSourceCapture.Request request, long cursor, int sequence, String version) {
+        return new GrpcAudioSourceCapture.SourceFrame(version, cursor, sequence, 1234L,
+                new byte[] {(byte) sequence}, request.sourceRef() == null ? null : request.streamId(),
+                request.sourceRef(), request.sequenceStart(), request.clockDomainRef());
     }
 
     private static final class FakeSource implements GrpcAudioSourceCapture.AuthenticatedGrpcSource {
@@ -612,7 +695,12 @@ class GrpcAudioSourceCaptureTest {
             var status = readbackCalls == denyReadbackCall ? GrpcAudioSourceCapture.Authorization.REVOKED : authorization;
             return new GrpcAudioSourceCapture.Readback(status,
                     status == GrpcAudioSourceCapture.Authorization.AUTHORIZED ? request.sourceVersion() : null,
-                    cursor < 0 ? 10 : cursor, mediaSequence);
+                    cursor < 0 ? 10 : cursor, mediaSequence,
+                    status == GrpcAudioSourceCapture.Authorization.AUTHORIZED && request.sourceRef() != null
+                            ? request.streamId() : null,
+                    status == GrpcAudioSourceCapture.Authorization.AUTHORIZED ? request.sourceRef() : null,
+                    status == GrpcAudioSourceCapture.Authorization.AUTHORIZED ? request.sequenceStart() : 0,
+                    status == GrpcAudioSourceCapture.Authorization.AUTHORIZED ? request.clockDomainRef() : null);
         }
 
         @Override public GrpcAudioSourceCapture.Batch readBatch(
@@ -634,6 +722,10 @@ class GrpcAudioSourceCaptureTest {
         private String sourceVersion;
         private Long sourceCursor;
         private long sequenceStart = SEQUENCE_START;
+        private String sourceRef = SOURCE_REF;
+        private String clockDomainRef = CLOCK_DOMAIN_REF;
+        private Instant canonicalNow = Instant.now();
+        private Instant canonicalLeaseExpiry = Instant.now().plusSeconds(30);
         private int offerCalls;
         private int eosCalls;
         private int bindingCalls;
@@ -651,10 +743,14 @@ class GrpcAudioSourceCaptureTest {
             long generation = bindingCalls == changeGenerationOnBindingCall ? 2 : 1;
             long acknowledgedSequence = bindingCalls == changeAckOnBindingCall ? 0 : lastAck;
             Instant leaseExpiry = bindingCalls == expireLeaseOnBindingCall
-                    ? Instant.EPOCH : Instant.now().plusSeconds(30);
+                    ? Instant.EPOCH : canonicalLeaseExpiry;
             return Optional.of(new Binding(streamId, tenantId, principalId, "purpose-1", generation, 1,
                     acknowledgedSequence, leaseExpiry, sourceVersion, sourceCursor,
-                    SOURCE_REF, sequenceStart, CLOCK_DOMAIN_REF));
+                    sourceRef, sequenceStart, clockDomainRef));
+        }
+
+        @Override public boolean isLeaseCurrent(Binding binding) {
+            return binding != null && binding.leaseExpiresAt().isAfter(canonicalNow);
         }
 
         @Override public Result offer(Binding expected, AudioStreamSession.DecodedFrame frame) {

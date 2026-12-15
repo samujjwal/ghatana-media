@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "media.j06.licensed-cross-modal-source.v1",
+  "sourceKind": "THIRD_PARTY_OPENLY_LICENSED",
+  "work": {
+    "title": "Tears of Steel",
+    "year": 2012,
+    "sourceOwner": "Blender Foundation",
+    "publisher": "Blender Foundation",
+    "sourceHolderLicenseDeclaration": "https://mango.blender.org/about/",
+    "license": {
+      "id": "CC-BY-3.0",
+      "version": "3.0 Unported",
+      "url": "https://creativecommons.org/licenses/by/3.0/"
+    },
+    "sourceFiles": [
+      {
+        "role": "video",
+        "fileName": "tears_of_steel_720p.mov",
+        "url": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov",
+        "sha256": "efa9062d9cdb7a338e40ad530dfdf234806743f29ae6a1a136b97ece4e588e8f"
+      },
+      {
+        "role": "official-English-subtitles",
+        "fileName": "TOS-en.srt",
+        "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt",
+        "sha256": "ce9578f6fe098a5821045a38884b229160f9e7ba27890448a92f5be330c6e6fe"
+      }
+    ]
+  },
+  "preparedArtifact": {
+    "fileName": "tears-of-steel-dialogue-and-credit-roll.mp4",
+    "path": "prepared/tears-of-steel-dialogue-and-credit-roll.mp4",
+    "contentType": "video/mp4",
+    "sha256": "93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7",
+    "sizeBytes": 13306548,
+    "video": {
+      "codec": "H.264/AVC",
+      "width": 960,
+      "height": 400,
+      "frameRate": "24/1",
+      "durationSeconds": 137,
+      "sampledSourceSegmentsSeconds": [
+        {"startInclusive": 21, "endExclusive": 45, "role": "speech-and-caption-evidence"},
+        {"startInclusive": 598, "endExclusive": 711, "role": "complete-closing-credit-sequence"}
+      ],
+      "subtitleOverlay": {
+        "source": "official English SRT cues 1–9, rebased to the dialogue excerpt",
+        "style": "white DejaVu Sans text on black subtitle box, bottom aligned"
+      }
+    },
+    "audio": {
+      "codec": "AAC",
+      "sampleRateHz": 48000,
+      "bitRateBitsPerSecond": 96000,
+      "durationSeconds": 24,
+      "sourceSegmentSeconds": {"startInclusive": 21, "endExclusive": 45},
+      "remainingVideoHasAudio": false
+    }
+  },
+  "permittedUse": {
+    "scope": "PROCESSING",
+    "purposes": ["grounded-answer"],
+    "environment": "local DEV technical verification only",
+    "attributionFile": "ATTRIBUTION.txt",
+    "rightsEvidenceFile": "sources/RIGHTS-BASIS.txt"
+  },
+  "limitations": [
+    "The fixture is not owned by Ghatana Media.",
+    "The source-holder page identifies separate actor image and privacy rights; this record does not establish performer commercial, advertising, or production rights.",
+    "The fixture is not admitted for commercial or production use."
+  ]
+}

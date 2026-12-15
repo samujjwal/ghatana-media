@@ -77,6 +77,9 @@ public final class MediaSourceAuthorizationContracts {
     public static final String RECORDING_RENDER_PURPOSE = "media.recording.render";
     public static final String PROJECT_RENDER_PROVIDER = "media.dev.project-render";
     public static final String PROJECT_RENDER_PROVIDER_VERSION = "dev-v1";
+    /** Exact Media operation and purpose used when a licensed video source is sent to Document Intelligence. */
+    public static final String GROUNDED_ANSWER_OPERATION = MediaRuntimeContracts.JobType.VISION.name();
+    public static final String GROUNDED_ANSWER_PURPOSE = "grounded-answer";
 
     public enum Status { ALLOWED, DENIED, REVOKED, STALE, UNAVAILABLE }
 

@@ -1,0 +1,12 @@
+Tears of Steel source-rights evidence
+
+Source holder and creator: Blender Foundation.
+Work: Tears of Steel (2012).
+License declared by the source holder: Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+Official source-holder declaration: https://mango.blender.org/about/
+Official download directory: https://download.blender.org/demo/movies/ToS/
+Official video file: https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+Official English subtitle file: https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt
+License text: https://creativecommons.org/licenses/by/3.0/
+
+This fixture is limited to local DEV technical verification. The Blender Foundation's source page notes that actor image/privacy rights remain separate; this catalog entry does not establish commercial, advertising, or production rights for performers.

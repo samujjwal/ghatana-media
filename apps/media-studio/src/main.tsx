@@ -409,6 +409,7 @@ function App(): React.ReactElement {
       {selected && revision && projectReadbackBinding && client && contextMatchesCurrentClient && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
         && <React.Suspense fallback={<p role="status" aria-live="polite">Loading the selected project timeline…</p>}>
           <MediaStudioProjectWorkspace client={client} accessToken={token} getAccessToken={getAccessToken} tenantId={context?.tenantId ?? null}
+            canonicalClient={canonicalClient}
             projectReadbackBinding={projectReadbackBinding}
             principalId={context?.principalId ?? null} project={selected.project} revision={revision}
             onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />

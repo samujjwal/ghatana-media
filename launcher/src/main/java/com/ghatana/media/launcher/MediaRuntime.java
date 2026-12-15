@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.WorkloadDelegationGateway;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
+import com.ghatana.audio.streaming.GrpcAudioSourceCapture;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaOperationDeadline;
@@ -1181,6 +1182,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 environment, this, authority, clock).orElse(null);
     }
 
+    MediaVerifiedLicenseIngestion.RevocationResult revokeProductVerifiedLicense(
+            com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity revoker,
+            String attestationId, String catalogEntryId, String artifactId, String artifactVersionId, String reason) {
+        MediaVerifiedLicenseIngestion ingestion = verifiedLicenseIngestion;
+        if (ingestion == null) {
+            throw new MediaVerifiedLicenseIngestion.RevocationException(
+                    MediaVerifiedLicenseIngestion.RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        return ingestion.revokeProductLicense(
+                revoker, attestationId, catalogEntryId, artifactId, artifactVersionId, reason);
+    }
+
     /** @deprecated Principal-less upload mutation cannot prove ownership and always fails closed. */
     @Deprecated
     public MediaArtifact completeUpload(String tenantId, String uploadId) {
@@ -1790,6 +1803,65 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } catch (RuntimeException unavailable) {
             return sourceAuthorizationDecision(
                     MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    @Override
+    public MediaSourceAuthorizationContracts.Decision resolveLocalSourceAuthorization(
+            MediaSourceAuthorizationContracts.Request requested,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(requested, "requested");
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        if (!authenticated.tenantId().equals(requested.tenantId())
+                || !authenticated.principalId().equals(requested.principalId())
+                || requested.useMode() != MediaSourceAuthorizationContracts.UseMode.PROCESSING
+                || requested.processingBoundary() != ProcessingBoundary.LOCAL
+                || !"local".equals(requested.processingRegion())
+                || requested.providerRetention() != ProviderDataRetention.NONE
+                || !MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION.equals(requested.operation())
+                || !MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE.equals(requested.purpose())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        final MediaArtifact artifact;
+        try {
+            artifact = artifact(requested.tenantId(), requested.principalId(), requested.artifactId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (artifact == null || !artifact.expiresAt().isAfter(clock.instant())
+                || !artifact.version().equals(requested.sourceVersion())
+                || !artifact.sha256().equals(requested.sourceSha256())
+                || !requested.sourceVersion().value().equals("sha256:" + requested.sourceSha256())
+                || !requested.sourceVersionId().isBlank()
+                        && !artifact.versionId().equals(requested.sourceVersionId())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()
+                || (config.productionLike() && !sourceAuthorizationAuthority.productionEligible())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        final MediaSourceAuthorizationContracts.Request exact;
+        try {
+            exact = new MediaSourceAuthorizationContracts.Request(requested.tenantId(), requested.principalId(),
+                    artifact.artifactId(), artifact.version(), artifact.sha256(), requested.operation(),
+                    requested.purpose(), requested.providerId(), requested.providerVersion(),
+                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId(),
+                    MediaSourceAuthorizationContracts.UseMode.PROCESSING, null, null);
+        } catch (IllegalArgumentException malformed) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        try {
+            MediaSourceAuthorizationContracts.Decision decision =
+                    sourceAuthorizationAuthority.resolve(exact, authenticated);
+            if (decision == null) return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            if (decision.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
+                    && (!decision.evidence().matches(exact) || !decision.evidence().currentAt(clock))) {
+                return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            return decision;
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
     }
 
@@ -9389,7 +9461,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         requireStreamSourceAdmission(provider);
         String sessionId = UUID.randomUUID().toString();
         String token = connectionToken();
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Map<String, Object> metadata = governedStreamMetadata(request.metadata(), request.governanceContext(), consent);
         StreamSession opening = new StreamSession(
                 authenticated.tenantId(), sessionId, authenticated.principalId(), request.streamKind(),
@@ -9459,7 +9531,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "stream:" + current.streamKind().name(), provider);
             requireStreamSourceAdmission(provider);
             StreamSession connected = streamStore.connect(
-                    current, tokenHash, Instant.now().plusSeconds(30));
+                    current, tokenHash, clock.instant().plusSeconds(30));
             activeStreams.put(streamKey(tenantId, sessionId),
                     new StreamControl(new Cancellation(), provider, governance, consent));
             audit.info("MEDIA_STREAM_CONNECTED tenantId={} sessionId={} reconnectCount={} consentAuthority={}",
@@ -9601,7 +9673,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (current.state() != StreamState.CONNECTED && current.state() != StreamState.DEGRADED) {
             throw new IllegalStateException("Media stream is not connected");
         }
-        if (current.leaseExpiresAt() == null || !current.leaseExpiresAt().isAfter(Instant.now())) {
+        if (current.leaseExpiresAt() == null || !current.leaseExpiresAt().isAfter(clock.instant())) {
             throw new IllegalStateException("Media stream connection lease expired");
         }
         if (frame.modality() != null && !streamStore.supportsPerFrameModalityCheckpoint()) {
@@ -9665,6 +9737,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     throw new java.util.concurrent.CancellationException(
                             "Media stream close fenced the uncommitted frame acknowledgement");
                 }
+                // The provider may have completed after consent was revoked or expired. Re-read
+                // the configured authority at the finality boundary; if it no longer permits the
+                // stream, leave the durable reservation UNKNOWN rather than committing an ACK.
+                refreshConsent(reserved, control);
                 recorded = streamStore.recordFrame(
                         reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
                         frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(), frame.modality());
@@ -9962,6 +10038,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(value -> value.principalId().equals(principalId));
     }
 
+    /** Wall-clock instant shared by stream lease checks and receipt timestamps. */
+    Instant currentTime() {
+        return clock.instant();
+    }
+
     /** Reads an exact principal-scoped observation receipt; unsupported stores fail closed. */
     public Optional<StreamSessionReadSnapshot> readStreamStateSnapshot(
             String tenantId, String principalId, String sessionId) {
@@ -9992,6 +10073,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         return new MediaRuntimeCanonicalStreamFramePort(
                 this, tenantId, principalId, sessionId, connectionToken);
+    }
+
+    /**
+     * Captures one bounded batch from a trusted authenticated gRPC source into the current canonical
+     * audio session. Session identity, source binding, purpose, sequence start, and clock label are
+     * taken from the token-bound Media session; the source client must still authorize the exact
+     * source version on every readback. This does not qualify clock provenance or create rights.
+     */
+    public GrpcAudioSourceCapture.Result captureAudioSource(
+            String tenantId,
+            String principalId,
+            String sessionId,
+            String connectionToken,
+            String trustedSourceVersion,
+            GrpcAudioSourceCapture.AuthenticatedGrpcSource authenticatedSource) {
+        ensureOpen();
+        return MediaRuntimeGrpcAudioSourceCapture.bind(
+                this, tenantId, principalId, sessionId, connectionToken,
+                trustedSourceVersion, authenticatedSource).capture();
     }
 
     /**
@@ -11216,11 +11316,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 cancellationResult.put("failureType", cause == null
                         ? "Cancellation"
                         : cause.getClass().getSimpleName());
-                cancellationResult.putIfAbsent("cancellationOutcome", "UNCONFIRMED");
+                if (cancellation.cancelled()) {
+                    cancellationResult.putIfAbsent("cancellationOutcome", "UNCONFIRMED");
+                }
                 cancellationResult.put("providerOutcome", "UNKNOWN");
                 terminal = transition(cancellationBase, JobStatus.OUTCOME_UNKNOWN,
                         cancellationResult,
-                        "PROCESSING_CANCELLED_UNCONFIRMED");
+                        cancellation.cancelled()
+                                ? "PROCESSING_CANCELLED_UNCONFIRMED"
+                                : "PROCESSING_OUTCOME_UNKNOWN");
             } else if (preDispatchNoEffect) {
                 Map<String, Object> denial = new LinkedHashMap<>();
                 denial.put("providerOutcome", "NO_EFFECT_PROVEN");
@@ -13324,12 +13428,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             ProcessingBoundary boundary,
             String processingRegion,
             com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention retention) {
+        return consentFor(tenantId, principalId, governance, operation, boundary,
+                processingRegion, retention, false);
+    }
+
+    private ConsentDecision consentFor(
+            String tenantId,
+            String principalId,
+            MediaGovernanceContext governance,
+            String operation,
+            ProcessingBoundary boundary,
+            String processingRegion,
+            com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention retention,
+            boolean verifyLocalAuthority) {
         io.micrometer.core.instrument.Timer.Sample policySample = workflowMetrics.startTimer();
         try {
-            if (boundary == ProcessingBoundary.LOCAL) return ConsentDecision.unverified();
+            // Preserve the local development path when no consent authority is configured, while
+            // allowing stream callers to require a configured authority even for local execution.
+            // Other local processing keeps its existing contract through the default overload.
+            if (boundary == ProcessingBoundary.LOCAL
+                    && (!verifyLocalAuthority || consentAuthority == null)) {
+                return ConsentDecision.unverified();
+            }
             if (consentAuthority == null || !consentAuthority.ready()) {
                 throw denied("CONSENT_AUTHORITY_UNAVAILABLE",
-                        "External Media processing requires a ready consent authority");
+                        "Media processing requires a ready consent authority");
             }
             ConsentDecision decision = java.util.Objects.requireNonNull(
                     consentAuthority.verify(tenantId, principalId, governance, operation),
@@ -13346,6 +13469,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (!governance.consentId().equals(decision.consentId())) {
                 throw denied("CONSENT_IDENTITY_MISMATCH",
                         "Media consent identity does not match requested consent");
+            }
+            if (verifyLocalAuthority && boundary == ProcessingBoundary.LOCAL
+                    && !decision.permitsPurpose(governance.purpose())) {
+                throw denied("PURPOSE_NOT_ALLOWED",
+                        "Current consent does not permit the requested Media purpose");
             }
             return decision;
         } finally {
@@ -13431,9 +13559,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     private ConsentDecision refreshConsent(StreamSession session, StreamControl control) {
-        if (control.provider().processingBoundary() == ProcessingBoundary.LOCAL) {
-            return ConsentDecision.unverified();
-        }
         return verifiedStreamConsent(
                 session.tenantId(), session.principalId(), control.governance(),
                 "stream:" + session.streamKind().name(), control.provider());
@@ -13449,7 +13574,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         try {
             ConsentDecision consent = consentFor(tenantId, principalId, governance, operation,
                     provider.processingBoundary(), provider.processingRegion(),
-                    provider.providerDataRetention());
+                    provider.providerDataRetention(), true);
             if (provider.processingBoundary() == ProcessingBoundary.EXTERNAL) {
                 requireExternalEffectAuthorization(governance, consent, provider.processingRegion(),
                         provider.providerDataRetention(), null, governance.biometricProcessingAllowed());

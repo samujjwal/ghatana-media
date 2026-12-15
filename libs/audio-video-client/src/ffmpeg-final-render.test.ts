@@ -33,7 +33,13 @@ describe("PinnedFfmpegFinalRenderMuxer", () => {
       const source = join(root, "scene.mp4");
       const invocationMarker = join(root, "codec-invoked");
       await writeFile(source, new Uint8Array([1]));
-      const ffmpegStub = `#!/bin/sh\nprintf '%s\\n' invoked >> '${invocationMarker}'\nprintf '%s\\n' 'ffmpeg version ${expectedVersion}'\n`;
+      const ffmpegStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffmpeg version ${expectedVersion}'
+else
+  printf '%s\\n' invoked >> '${invocationMarker}'
+fi
+`;
       const ffprobeStub = `#!/bin/sh\nprintf '%s\\n' 'ffprobe version ${expectedVersion}'\n`;
       const ffmpegStubPath = join(root, "ffmpeg-fixture");
       const ffprobeStubPath = join(root, "ffprobe-fixture");
@@ -348,6 +354,185 @@ fi
 
       await expect(muxer.muxAndVerify(request))
         .rejects.toThrow(/decoded frame count differs from the requested timeline/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a decoded caption packet whose observed timing differs from its request", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-caption-timing-mismatch-"));
+    try {
+      const source = join(root, "scene.mp4");
+      const ffmpegStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffmpeg version ${expectedVersion}'
+elif [ "$*" = "" ]; then
+  exit 0
+else
+  case " $* " in
+    *" -filter_complex "*)
+      for arg in "$@"; do output=$arg; done
+      printf '%s' 'fixture output' > "$output"
+      ;;
+    *) exit 0 ;;
+  esac
+fi
+`;
+      const ffprobeStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffprobe version ${expectedVersion}'
+elif [ "$*" = "" ]; then
+  exit 0
+else
+  case " $* " in
+    *" -show_packets "*)
+      printf '%s\\n' '{"packets":[{"pts_time":"0.210000","duration_time":"0.590000","size":"20"}]}'
+      ;;
+    *)
+      printf '%s\\n' '{"streams":[{"codec_type":"video","avg_frame_rate":"30/1","time_base":"1/90000","duration_ts":"90000","nb_read_frames":"30"},{"codec_type":"subtitle"}],"format":{"format_name":"mov,mp4"}}'
+      ;;
+  esac
+fi
+`;
+      const ffmpegStubPath = join(root, "ffmpeg-fixture");
+      const ffprobeStubPath = join(root, "ffprobe-fixture");
+      await writeFile(source, new Uint8Array([1]));
+      await writeFile(ffmpegStubPath, ffmpegStub, { mode: 0o700 });
+      await writeFile(ffprobeStubPath, ffprobeStub, { mode: 0o700 });
+      const plan = orchestrateScenario({ scenarioId: "caption-timing", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene", sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: ["captions/synthetic@v1"], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/caption-timing/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [{ captionRef: "captions/synthetic@v1", startTicks: 18_000, endTicks: 72_000 }],
+        creditRefs: [], fileName: "caption-timing.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath: ffmpegStubPath, ffmpegSha256: digest(ffmpegStub),
+        ffprobePath: ffprobeStubPath, ffprobeSha256: digest(ffprobeStub), expectedVersion,
+        sourceRoot: root,
+        resolver: { resolveSceneSource: () => source, resolveNarrationSource: () => source,
+          resolveCaptionText: () => "Synthetic caption" },
+        developmentLicenseProfileRef: "fixture-only",
+      });
+
+      await expect(muxer.muxAndVerify(request))
+        .rejects.toThrow(/rendered caption timing differs from the requested timeline/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects sub-tick ffprobe caption times that would round to the requested boundaries", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-caption-subtick-probe-"));
+    try {
+      const source = join(root, "scene.mp4");
+      const ffmpegStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffmpeg version ${expectedVersion}'
+elif [ "$*" = "" ]; then
+  exit 0
+else
+  case " $* " in
+    *" -filter_complex "*)
+      for arg in "$@"; do output=$arg; done
+      printf '%s' 'fixture output' > "$output"
+      ;;
+    *) exit 0 ;;
+  esac
+fi
+`;
+      const ffprobeStub = `#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf '%s\\n' 'ffprobe version ${expectedVersion}'
+elif [ "$*" = "" ]; then
+  exit 0
+else
+  case " $* " in
+    *" -show_packets "*)
+      printf '%s\\n' '{"packets":[{"pts_time":"0.200001","duration_time":"0.599999","size":"20"}]}'
+      ;;
+    *)
+      printf '%s\\n' '{"streams":[{"codec_type":"video","avg_frame_rate":"30/1","time_base":"1/90000","duration_ts":"90000","nb_read_frames":"30"},{"codec_type":"subtitle"}],"format":{"format_name":"mov,mp4"}}'
+      ;;
+  esac
+fi
+`;
+      const ffmpegStubPath = join(root, "ffmpeg-fixture");
+      const ffprobeStubPath = join(root, "ffprobe-fixture");
+      await writeFile(source, new Uint8Array([1]));
+      await writeFile(ffmpegStubPath, ffmpegStub, { mode: 0o700 });
+      await writeFile(ffprobeStubPath, ffprobeStub, { mode: 0o700 });
+      const plan = orchestrateScenario({ scenarioId: "caption-subtick-probe", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene", sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: ["captions/synthetic@v1"], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/caption-subtick-probe/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [{ captionRef: "captions/synthetic@v1", startTicks: 18_000, endTicks: 72_000 }],
+        creditRefs: [], fileName: "caption-subtick-probe.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath: ffmpegStubPath, ffmpegSha256: digest(ffmpegStub),
+        ffprobePath: ffprobeStubPath, ffprobeSha256: digest(ffprobeStub), expectedVersion,
+        sourceRoot: root,
+        resolver: { resolveSceneSource: () => source, resolveNarrationSource: () => source,
+          resolveCaptionText: () => "Synthetic caption" },
+        developmentLicenseProfileRef: "fixture-only",
+      });
+
+      await expect(muxer.muxAndVerify(request)).rejects.toThrow(/subtitle timing was not observed/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects sub-millisecond caption timing before starting the codec", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-caption-submillisecond-"));
+    try {
+      const source = join(root, "scene.mp4");
+      const invocationMarker = join(root, "codec-invoked");
+      await writeFile(source, new Uint8Array([1]));
+      const ffmpegStub = `#!/bin/sh\nprintf '%s\\n' invoked >> '${invocationMarker}'\nprintf '%s\\n' 'ffmpeg version ${expectedVersion}'\n`;
+      const ffprobeStub = `#!/bin/sh\nprintf '%s\\n' 'ffprobe version ${expectedVersion}'\n`;
+      const ffmpegStubPath = join(root, "ffmpeg-fixture");
+      const ffprobeStubPath = join(root, "ffprobe-fixture");
+      await writeFile(ffmpegStubPath, ffmpegStub, { mode: 0o700 });
+      await writeFile(ffprobeStubPath, ffprobeStub, { mode: 0o700 });
+      const plan = orchestrateScenario({ scenarioId: "caption-submillisecond", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene", sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: ["captions/synthetic@v1"], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/caption-submillisecond/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [{ captionRef: "captions/synthetic@v1", startTicks: 1, endTicks: 90 }],
+        creditRefs: [], fileName: "caption-submillisecond.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath: ffmpegStubPath, ffmpegSha256: digest(ffmpegStub),
+        ffprobePath: ffprobeStubPath, ffprobeSha256: digest(ffprobeStub), expectedVersion,
+        sourceRoot: root,
+        resolver: { resolveSceneSource: () => source, resolveNarrationSource: () => source,
+          resolveCaptionText: () => "Synthetic caption" },
+        developmentLicenseProfileRef: "fixture-only",
+      });
+
+      await expect(muxer.muxAndVerify(request))
+        .rejects.toThrow(/caption timing is not exactly representable in millisecond SRT output/u);
+      expect(existsSync(invocationMarker)).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

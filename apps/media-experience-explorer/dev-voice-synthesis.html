@@ -19,6 +19,18 @@
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="voice-root"></div>
+      <section class="panel" aria-labelledby="voice-source-rights-title">
+        <h2 id="voice-source-rights-title">Source rights for a registered voice recording</h2>
+        <p>This DEV_ONLY rights lane is separate from stock synthesis above. Enter an existing artifact and version to read or manage its source declarations. This does not authorize synthesis, training, or any other operation.</p>
+        <form id="voice-source-form">
+          <label for="voice-source-artifact-id">Artifact ID</label>
+          <input id="voice-source-artifact-id" autocomplete="off" required maxlength="128" />
+          <label for="voice-source-version-id">Artifact version ID</label>
+          <input id="voice-source-version-id" autocomplete="off" required maxlength="128" />
+          <button id="voice-source-inspect" type="submit" disabled>Inspect source rights</button>
+        </form>
+      </section>
+      <div id="voice-workflow-root"></div>
     </main>
     <script type="module" src="/src/dev-voice-synthesis.tsx"></script>
   </body>

@@ -269,6 +269,13 @@
       "path": "/api/v1/caption-versions/{captionVersionId}",
       "operationId": "getMediaCaptionVersion",
       "visibility": "authenticated"
+    },
+    {
+      "id": "POST /api/v1/rights/verified-license-registrations/{attestationId}/revoke",
+      "method": "POST",
+      "path": "/api/v1/rights/verified-license-registrations/{attestationId}/revoke",
+      "operationId": "revokeProductVerifiedLicenseRegistration",
+      "visibility": "authenticated"
     }
   ],
   "comparedContract": "contracts/openapi/media.yaml",

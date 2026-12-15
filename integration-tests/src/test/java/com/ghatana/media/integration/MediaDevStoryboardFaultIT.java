@@ -11,7 +11,11 @@ import tools.jackson.databind.JsonNode;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
@@ -441,11 +446,16 @@ class MediaDevStoryboardFaultIT {
                     Map.entry(sourceArtifactId, sourceVersionId)));
             // Saving a plan with exact source references is authorized against the post-attachment project/timeline
             // revision. Refresh the policy binding for those exact identities before the plan save is evaluated.
+            List<Map<String, Object>> planSaveAndRenderRules = new ArrayList<>();
+            storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256, sourceProvenanceRef,
+                    projectId, "timeline-main", projectRevisionId, projectRevisionId, timelineVersionId, true)
+                    .forEach(rule -> planSaveAndRenderRules.add(policyRuleWithSuffix(rule, "plan-save")));
+            storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256, sourceProvenanceRef,
+                    projectId, "timeline-main", projectRevisionId, projectRevisionId, timelineVersionId, false)
+                    .forEach(rule -> planSaveAndRenderRules.add(policyRuleWithSuffix(rule, "render")));
             writeStoryboardSourceUseSnapshot(host.environment,
-                    host.work.resolve("storyboard-plan-save-policy-" + host.run + ".json"), host.run, "plan-save",
-                    storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
-                            sourceProvenanceRef, projectId, "timeline-main", projectRevisionId, projectRevisionId,
-                            timelineVersionId, true));
+                    host.work.resolve("storyboard-plan-save-render-policy-" + host.run + ".json"), host.run,
+                    "plan-save-and-render", planSaveAndRenderRules);
             host.restart();
 
             Map<String, Object> planRef = canonicalRef("media.domain.scene-plan", Map.of(
@@ -479,25 +489,20 @@ class MediaDevStoryboardFaultIT {
             Map<String, Object> brief = Map.of("briefId", "persisted-brief", "semanticVersion", "brief-v1",
                     "purpose", "storyboard-preview", "narrative", "A single exact authorized test frame.",
                     "exactReferences", List.of(sourceRef));
-            Map<String, Object> authoredDraft = Map.of("projectRevisionRef", revisionRef,
-                    "storyTimebase", storyTimebase, "brief", brief, "scenes", List.of(scene),
-                    "transitionSpecs", List.of());
-            Map<String, Object> payload = Map.of("scenePlanRef", planRef, "sceneRefs", List.of(graphRef),
-                    "timelineRef", timelineRef, "authoredDraft", authoredDraft);
-            String saveRequestId = "persisted-storyboard-save-" + host.run;
-            Map<String, Object> effect = new LinkedHashMap<>();
-            effect.put("operationRef", "media.operation.action.save-storyboard-revision");
-            effect.put("actionRef", "media.action.save-storyboard-revision");
-            effect.put("requestId", saveRequestId);
-            effect.put("exactTarget", planRef);
-            effect.put("expectedParentOrRevision", revisionRef);
-            effect.put("payload", payload);
-            String effectDigest = "sha256:" + sha256(com.ghatana.media.runtime.MediaJobRequestFingerprint
-                    .canonicalJson(effect).getBytes(StandardCharsets.UTF_8));
-            Map<String, Object> saveCommand = new LinkedHashMap<>(effect);
-            saveCommand.put("explicitConfirmation", Map.of("confirmed", true, "targetRef", planRef,
-                    "effectDigest", effectDigest));
-            JsonNode saved = host.ownerPost("/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand, 200);
+            Map<String, Object> authoredFields = Map.of("storyTimebase", storyTimebase, "brief", brief,
+                    "scenes", List.of(scene), "transitionSpecs", List.of());
+            List<Map<String, Object>> expectedShotBindings = List.of(
+                    Map.of("sceneId", "planned-scene", "shotId", "planned-red", "clipId", "clip-red", "layerOrder", 0),
+                    Map.of("sceneId", "planned-scene", "shotId", "planned-blue", "clipId", "clip-blue", "layerOrder", 1),
+                    Map.of("sceneId", "planned-scene", "shotId", "planned-after-gap", "clipId", "clip-blue-extra", "layerOrder", 2));
+            JsonNode browserJourney = runMediaStudioStoryboardBrowser(host, projectId, projectRevisionId,
+                    "persisted-plan", "v1", "clip-blue-extra", expectedShotBindings, List.of(graphRef), authoredFields);
+            assertThat(browserJourney.path("event").asString()).isEqualTo("studio-storyboard-rendered");
+            assertThat(browserJourney.path("projectId").asString()).isEqualTo(projectId);
+            assertThat(browserJourney.path("revisionId").asString()).isEqualTo(projectRevisionId);
+            Map<String, Object> saveCommand = readJsonObject(browserJourney.path("saveRequestBody").asString());
+            String saveRequestId = saveCommand.get("requestId").toString();
+            JsonNode saved = browserJourney.path("saveResponseBody");
             assertThat(saved.path("outcome").asString()).isEqualTo("ACKNOWLEDGED");
             assertThat(saved.path("persistedEdition").path("state").asString()).isEqualTo("PERSISTED_DRAFT");
             assertThat(saved.path("boundRefs").path("orderedSceneRefs").get(0).path("identity")
@@ -523,47 +528,33 @@ class MediaDevStoryboardFaultIT {
                     + "\u0000" + targetDigest + "\u0000" + storeReceiptRef + "\u0000" + acceptedAt)
                     .getBytes(StandardCharsets.UTF_8)));
 
-            // The new process has to reopen the same PostgreSQL plan before the existing renderer can use it.
+            Map<String, Object> renderRequest = readJsonObject(browserJourney.path("renderRequestBody").asString());
+            String renderPath = "/dev/v1/projects/" + projectId + "/renders";
+            JsonNode rendered = browserJourney.path("renderResponseBody");
+            String renderId = rendered.path("renderId").asString();
+            assertThat(renderId).isNotBlank();
+            assertThat(renderRequest.get("storyboardRenderBinding")).isNotNull();
+            assertThat(browserJourney.path("readbackResponseBody").path("renderId").asString()).isEqualTo(renderId);
+
+            // The browser saved the plan and rendered it through the same real launcher. Restart now and prove both
+            // the immutable save receipt and the registered output still read back from PostgreSQL/S3.
             host.restart();
+            assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
+            assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
+                    licenseAttestationId, sourceProvenanceRef);
             JsonNode saveReplay = host.ownerPost("/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand, 200);
             assertThat(saveReplay.path("ownerReceipt")).as("exact durable save receipt survives restart")
                     .isEqualTo(ownerReceipt);
             assertThat(saveReplay.path("persistedEdition")).isEqualTo(saved.path("persistedEdition"));
             assertThat(saveReplay.path("boundRefs")).isEqualTo(saved.path("boundRefs"));
-            HttpResponse<String> nonOwnerPlanReplay = host.other("POST",
-                    "/dev/v1/projects/" + projectId + "/storyboard-plans", saveCommand);
-            assertThat(nonOwnerPlanReplay.statusCode()).as(nonOwnerPlanReplay.body()).isEqualTo(404);
-            writeStoryboardSourceUseSnapshot(host.environment,
-                    host.work.resolve("storyboard-render-policy-" + host.run + ".json"), host.run, "render",
-                    storyboardSourceUseRules(host, sourceArtifactId, sourceVersionId, sourceSha256,
-                            sourceProvenanceRef, projectId, "timeline-main", projectRevisionId, projectRevisionId,
-                            timelineVersionId, false));
-            host.restart();
-            assertLicenseReadback(host, sourceArtifactId, sourceVersionId, licenseAttestationId, sourceSha256);
-            assertLicensedSourceRecord(host, sourceArtifactId, sourceVersionId, sourceSha256,
-                    licenseAttestationId, sourceProvenanceRef);
+            JsonNode durableRenderReadback = host.ownerGet(renderPath + "/" + renderId, 200);
+            assertThat(durableRenderReadback.path("lineage")).isEqualTo(rendered.path("lineage"));
             assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
                     "LOCAL_METADATA_REFERENCE", "", "", host.auth.workspace(), host.auth.workspace(), projectId,
                     headWithTrack, headWithTrack, "timeline-main", timelineVersionBeforePlacement);
-            Map<String, Object> renderRequest = Map.of("requestId", "persisted-storyboard-render-" + host.run,
-                    "revisionId", projectRevisionId, "timelineId", "timeline-main", "width", 32,
-                    "height", 32, "framesPerSecond", 25, "storyboardRenderBinding", Map.of(
-                            "scenePlanId", "persisted-plan", "semanticVersion", "v1", "gapPolicy", "BLACK",
-                            "shotBindings", List.of(
-                                    Map.of("sceneId", "planned-scene", "shotId", "planned-red", "clipId", "clip-red", "layerOrder", 2),
-                                    Map.of("sceneId", "planned-scene", "shotId", "planned-blue", "clipId", "clip-blue", "layerOrder", 1),
-                                    Map.of("sceneId", "planned-scene", "shotId", "planned-after-gap", "clipId", "clip-blue-extra", "layerOrder", 0))));
-            String renderPath = "/dev/v1/projects/" + projectId + "/renders";
-            HttpResponse<String> nonOwnerRender = host.other("POST", renderPath, renderRequest);
-            assertThat(nonOwnerRender.statusCode()).as(nonOwnerRender.body()).isEqualTo(404);
-            HttpResponse<String> foreignTenantRender = host.foreignTenant("POST", renderPath, renderRequest);
-            assertThat(foreignTenantRender.statusCode()).as(foreignTenantRender.body()).isEqualTo(404);
-            assertThat(projectRenderRows(host, renderRequest.get("requestId").toString()))
-                    .as("unauthorized plan access does not register an output under any tenant or principal")
-                    .isZero();
-            JsonNode rendered = host.ownerPost(renderPath, renderRequest, 201);
+            assertThat(browserJourney.path("renderResponseStatus").asInt()).isEqualTo(201);
             assertThat(rendered.path("lineage").path("projectId").asString()).isEqualTo(projectId);
             assertThat(rendered.path("lineage").path("revisionId").asString()).isEqualTo(projectRevisionId);
             assertThat(rendered.path("lineage").path("timelineId").asString()).isEqualTo("timeline-main");
@@ -575,7 +566,6 @@ class MediaDevStoryboardFaultIT {
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION,
                     host.auth.workspace(), host.auth.workspace(), projectId,
                     projectRevisionId, projectRevisionId, "timeline-main", timelineVersionId);
-            String renderId = rendered.path("renderId").asString();
             JsonNode lineage = rendered.path("lineage");
             assertThat(lineage.path("storyboardPlanId").asString()).isEqualTo("persisted-plan");
             assertThat(lineage.path("storyboardPlanSemanticVersion").asString()).isEqualTo("v1");
@@ -593,6 +583,11 @@ class MediaDevStoryboardFaultIT {
             assertThat(lineage.path("storyboardTimebase").path("ticksPerSecondNumerator").asString()).isEqualTo("100");
             assertThat(lineage.path("storyboardTimebase").path("ticksPerSecondDenominator").asString()).isEqualTo("1");
             assertThat(lineage.path("storyboardShots").get(0).path("shotId").asString()).isEqualTo("planned-red");
+            assertThat(lineage.path("storyboardShots").get(0).path("sceneId").asString()).isEqualTo("planned-scene");
+            assertThat(lineage.path("storyboardShots").get(0).path("clipId").asString()).isEqualTo("clip-red");
+            assertThat(lineage.path("storyboardShots").get(0).path("layerOrder").asInt()).isZero();
+            assertThat(lineage.path("storyboardShots").get(0).path("authoredSceneOrder").asInt()).isZero();
+            assertThat(lineage.path("storyboardShots").get(0).path("authoredShotOrder").asInt()).isZero();
             assertThat(lineage.path("storyboardShots").get(0).path("authoredStoryStart").path("ticks").asString())
                     .isEqualTo("0");
             assertThat(lineage.path("storyboardShots").get(0).path("authoredStoryStart").path("clock").asString())
@@ -603,8 +598,18 @@ class MediaDevStoryboardFaultIT {
                     .isEqualTo("100");
             assertThat(lineage.path("storyboardShots").get(1).path("authoredStoryDuration").path("ticks").asString())
                     .isEqualTo("200");
+            assertThat(lineage.path("storyboardShots").get(1).path("shotId").asString()).isEqualTo("planned-blue");
+            assertThat(lineage.path("storyboardShots").get(1).path("sceneId").asString()).isEqualTo("planned-scene");
+            assertThat(lineage.path("storyboardShots").get(1).path("clipId").asString()).isEqualTo("clip-blue");
+            assertThat(lineage.path("storyboardShots").get(1).path("layerOrder").asInt()).isEqualTo(1);
+            assertThat(lineage.path("storyboardShots").get(1).path("authoredShotOrder").asInt()).isEqualTo(1);
             assertThat(lineage.path("storyboardShots").get(2).path("authoredStoryStart").path("ticks").asString())
                     .isEqualTo("400");
+            assertThat(lineage.path("storyboardShots").get(2).path("shotId").asString()).isEqualTo("planned-after-gap");
+            assertThat(lineage.path("storyboardShots").get(2).path("sceneId").asString()).isEqualTo("planned-scene");
+            assertThat(lineage.path("storyboardShots").get(2).path("clipId").asString()).isEqualTo("clip-blue-extra");
+            assertThat(lineage.path("storyboardShots").get(2).path("layerOrder").asInt()).isEqualTo(2);
+            assertThat(lineage.path("storyboardShots").get(2).path("authoredShotOrder").asInt()).isEqualTo(2);
             assertThat(lineage.path("storyboardShots").get(2).path("authoredStoryDuration").path("ticks").asString())
                     .isEqualTo("100");
             assertThat(lineage.path("storyboardShots").get(2).path("outputStoryStart").path("ticks").asString())
@@ -612,13 +617,13 @@ class MediaDevStoryboardFaultIT {
             assertThat(lineage.path("storyboardShots").get(2).path("outputStoryStart").path("clock").asString())
                     .isEqualTo("STORY");
             assertThat(lineage.path("frameCount").asInt()).isEqualTo(125);
-            assertThat(lineage.path("sources").get(0).path("shotId").asString()).isEqualTo("planned-after-gap");
+            assertThat(lineage.path("sources").get(0).path("shotId").asString()).isEqualTo("planned-red");
             assertThat(lineage.path("sources").get(0).path("artifactId").asString()).isEqualTo(sourceArtifactId);
             assertThat(lineage.path("sources").get(0).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
             assertThat(lineage.path("sources").get(1).path("shotId").asString()).isEqualTo("planned-blue");
             assertThat(lineage.path("sources").get(1).path("artifactId").asString()).isEqualTo(sourceArtifactId);
             assertThat(lineage.path("sources").get(1).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
-            assertThat(lineage.path("sources").get(2).path("shotId").asString()).isEqualTo("planned-red");
+            assertThat(lineage.path("sources").get(2).path("shotId").asString()).isEqualTo("planned-after-gap");
             assertThat(lineage.path("sources").get(2).path("artifactId").asString()).isEqualTo(sourceArtifactId);
             assertThat(lineage.path("sources").get(2).path("artifactVersionId").asString()).isEqualTo(sourceVersionId);
             byte[] renderedBytes = host.artifactBytes(renderId);
@@ -679,6 +684,148 @@ class MediaDevStoryboardFaultIT {
             assertThat(projectRenderRows(host, staleRequest.get("requestId").toString())).isZero();
             host.markPassed();
         }
+    }
+
+    private static JsonNode runMediaStudioStoryboardBrowser(StoryboardOidcHost host, String projectId,
+            String revisionId, String planId, String semanticVersion, String finalShotClipId,
+            List<Map<String, Object>> expectedShotBindings,
+            List<Map<String, Object>> sceneRefs, Map<String, Object> authoredFields) throws Exception {
+        Path repoRoot = mediaRepositoryRoot();
+        Path script = repoRoot.resolve("apps/media-studio/test/media-studio-live-browser.mjs");
+        Path viteBinary = repoRoot.resolve("apps/media-studio/node_modules/vite/bin/vite.js");
+        if (!Files.isRegularFile(viteBinary)) viteBinary = repoRoot.resolve("apps/media-experience-explorer/node_modules/vite/bin/vite.js");
+        Path playwrightModule = repoRoot.resolve("node_modules/playwright/index.mjs");
+        if (!Files.isRegularFile(playwrightModule)) playwrightModule = repoRoot.resolve("apps/media-experience-explorer/node_modules/playwright/index.mjs");
+        assertThat(script).exists();
+        assertThat(viteBinary).as("the pinned workspace Vite executable").exists();
+        assertThat(playwrightModule).as("the pinned Playwright ESM entrypoint").exists();
+        Path vitePackage = viteBinary.toRealPath().getParent().getParent().resolve("package.json");
+        String viteVersion = JSON.readTree(Files.readString(vitePackage)).path("version").asString();
+        int studioPort = MediaDevProjectTimelineRestartIT.freePort();
+        ProcessBuilder builder = new ProcessBuilder("node", script.toString());
+        builder.directory(repoRoot.toFile());
+        builder.redirectError(ProcessBuilder.Redirect.appendTo(host.log.toFile()));
+        Map<String, String> env = builder.environment();
+        env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(host.port));
+        env.put("MEDIA_J01_STUDIO_PORT", Integer.toString(studioPort));
+        env.put("MEDIA_J01_OWNER_USER", "storyboard-test-owner");
+        env.put("MEDIA_J01_TEST_PASSWORD", "test-fixture-does-not-prompt");
+        env.put("MEDIA_J01_OWNER_TENANT", host.tenant);
+        env.put("VITE_MEDIA_OIDC_ISSUER", host.auth.issuer());
+        env.put("VITE_MEDIA_OIDC_CLIENT_ID", "ghatana-media-explorer");
+        env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
+        env.put("MEDIA_DEV_VITE_VERSION", viteVersion);
+        env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+        env.put("MEDIA_STUDIO_VISUAL_MODE", "off");
+        env.put("MEDIA_J09_STUDIO_STORYBOARD_ONLY", "true");
+        env.put("MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN", host.token);
+        env.put("MEDIA_J09_STUDIO_PROJECT_ID", projectId);
+        env.put("MEDIA_J09_STUDIO_REVISION_ID", revisionId);
+        env.put("MEDIA_J09_STUDIO_PLAN_ID", planId);
+        env.put("MEDIA_J09_STUDIO_PLAN_VERSION", semanticVersion);
+        env.put("MEDIA_J09_STUDIO_CLIP_ID", finalShotClipId);
+        env.put("MEDIA_J09_STUDIO_SCENE_REFS", JSON.writeValueAsString(sceneRefs));
+        env.put("MEDIA_J09_STUDIO_AUTHORED_FIELDS", JSON.writeValueAsString(authoredFields));
+        Process browser = builder.start();
+        try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
+             BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+            JsonNode savedInBrowser = readStudioBrowserEvent(browser, output, "studio-storyboard-plan-saved", host.log);
+            assertThat(savedInBrowser.path("projectId").asString()).isEqualTo(projectId);
+            assertThat(savedInBrowser.path("revisionId").asString()).isEqualTo(revisionId);
+            Map<String, Object> saveCommand = readJsonObject(savedInBrowser.path("saveRequestBody").asString());
+            JsonNode browserSaveResponse = savedInBrowser.path("saveResponseBody");
+            // Restart after the authenticated browser save but before allowing its renderer request. The exact
+            // idempotent save replay reopens the immutable edition and receipt from PostgreSQL; the following
+            // browser render must resolve that edition through the freshly composed project-render runtime.
+            host.restart();
+            JsonNode durableSaveReadback = host.ownerPost("/dev/v1/projects/" + projectId + "/storyboard-plans",
+                    saveCommand, 200);
+            assertThat(durableSaveReadback.path("ownerReceipt")).isEqualTo(browserSaveResponse.path("ownerReceipt"));
+            assertThat(durableSaveReadback.path("persistedEdition")).isEqualTo(browserSaveResponse.path("persistedEdition"));
+            assertThat(durableSaveReadback.path("boundRefs")).isEqualTo(browserSaveResponse.path("boundRefs"));
+            input.write("studio-storyboard-render-armed\n");
+            input.flush();
+
+            JsonNode renderAttempt = readStudioBrowserEvent(browser, output, "studio-storyboard-render-attempt", host.log);
+            Map<String, Object> renderRequest = readJsonObject(renderAttempt.path("renderRequestBody").asString());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> storyboardBinding = (Map<String, Object>) renderRequest.get("storyboardRenderBinding");
+            assertThat(storyboardBinding).as("Studio's intercepted render request binds the saved edition; request=%s",
+                            renderAttempt.path("renderRequestBody").asString())
+                    .isNotNull()
+                    .containsEntry("scenePlanId", planId)
+                    .containsEntry("semanticVersion", semanticVersion)
+                    .containsEntry("gapPolicy", "BLACK");
+            assertThat(storyboardBinding.get("shotBindings"))
+                    .as("the request maps every authored shot to its exact selected timeline clip")
+                    .isEqualTo(expectedShotBindings);
+            String renderPath = "/dev/v1/projects/" + projectId + "/renders";
+            HttpResponse<String> nonOwnerRender = host.other("POST", renderPath, renderRequest);
+            assertThat(nonOwnerRender.statusCode()).as(nonOwnerRender.body()).isEqualTo(404);
+            HttpResponse<String> foreignTenantRender = host.foreignTenant("POST", renderPath, renderRequest);
+            assertThat(foreignTenantRender.statusCode()).as(foreignTenantRender.body()).isEqualTo(404);
+            assertThat(projectRenderRows(host, renderRequest.get("requestId").toString()))
+                    .as("the exact browser request has no unauthorized output side effects")
+                    .isZero();
+            input.write("studio-storyboard-render-authorized\n");
+            input.flush();
+
+            JsonNode renderResponse = readStudioBrowserEvent(browser, output,
+                    "studio-storyboard-render-response", host.log);
+            assertThat(renderResponse.path("renderResponseStatus").asInt()).isEqualTo(201);
+            JsonNode renderResponseBody = renderResponse.path("renderResponseBody");
+            assertThat(renderResponseBody.path("lineage").path("storyboardPlanId").asString())
+                    .as("the actual HTTP render response must carry the exact ScenePlan lineage: %s",
+                            renderResponseBody.path("lineage").toString())
+                    .isEqualTo(planId);
+            assertThat(renderResponseBody.path("lineage").path("storyboardPlanSemanticVersion").asString())
+                    .isEqualTo(semanticVersion);
+            JsonNode responseShots = renderResponseBody.path("lineage").path("storyboardShots");
+            assertThat(responseShots.isArray()).as("renderer response shot lineage is an array").isTrue();
+            assertThat(responseShots.size()).as("renderer returns every authored shot").isEqualTo(expectedShotBindings.size());
+
+            JsonNode completed = readStudioBrowserEvent(browser, output, "studio-storyboard-rendered", host.log);
+            assertThat(completed.path("projectId").asString()).isEqualTo(projectId);
+            assertThat(completed.path("revisionId").asString()).isEqualTo(revisionId);
+            assertThat(completed.path("saveRequestBody").asString()).isEqualTo(savedInBrowser.path("saveRequestBody").asString());
+            assertThat(completed.path("renderRequestBody").asString()).isEqualTo(renderAttempt.path("renderRequestBody").asString());
+            assertThat(browser.waitFor(60, TimeUnit.SECONDS)).as("Studio browser process completion").isTrue();
+            assertThat(browser.exitValue()).as("pinned Studio browser journey; see " + host.log).isZero();
+            return completed;
+        } finally {
+            if (browser.isAlive()) {
+                browser.descendants().forEach(ProcessHandle::destroyForcibly);
+                browser.destroyForcibly();
+            }
+        }
+    }
+
+    private static JsonNode readStudioBrowserEvent(Process browser, BufferedReader output, String expectedEvent,
+            Path log) throws Exception {
+        FutureTask<String> lineTask = new FutureTask<>(output::readLine);
+        Thread reader = new Thread(lineTask, "media-studio-j09-storyboard-browser-output");
+        reader.setDaemon(true);
+        reader.start();
+        String line;
+        try {
+            line = lineTask.get(600, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            browser.descendants().forEach(ProcessHandle::destroyForcibly);
+            browser.destroyForcibly();
+            throw new AssertionError("Timed out waiting for Studio browser event " + expectedEvent
+                    + "; host log: " + log, timeout);
+        }
+        assertThat(line).as("browser event " + expectedEvent + "; host log: " + log).isNotNull();
+        JsonNode event = JSON.readTree(line);
+        assertThat(event.path("event").asString()).as(line).isEqualTo(expectedEvent);
+        return event;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readJsonObject(String raw) throws Exception {
+        JsonNode value = JSON.readTree(raw);
+        assertThat(value.isObject()).isTrue();
+        return (Map<String, Object>) JSON.convertValue(value, Map.class);
     }
 
     /** OIDC-only local test identities for generated media; claims and declarations are TEST_ONLY fixtures. */
@@ -1142,6 +1289,12 @@ class MediaDevStoryboardFaultIT {
                 "priority", 1, "applicableActionClasses", List.of(actionClass),
                 "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(tenant),
                 "decision", "ALLOW", "conditions", conditions, "enabled", true);
+    }
+
+    private static Map<String, Object> policyRuleWithSuffix(Map<String, Object> rule, String suffix) {
+        Map<String, Object> scoped = new LinkedHashMap<>(rule);
+        scoped.put("id", rule.get("id") + "-" + suffix);
+        return Map.copyOf(scoped);
     }
 
     private static void writeStoryboardSourceUseSnapshot(

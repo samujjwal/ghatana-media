@@ -221,6 +221,52 @@ describe('ghatanamedia-api-dev batch command confirmation boundary', () => {
     expect(JSON.stringify(requests)).not.toContain(token);
   });
 
+  it('keeps a job UNKNOWN when SIGINT interrupts its final readback', async () => {
+    const plan = await writePlan('sigint-after-final-readback.json', [batchItem('request-final-sigint', 5_000)]);
+    const fixture = join(directory, 'sigint-after-final-readback-fetch.mjs');
+    const requestsPath = join(directory, 'sigint-after-final-readback-requests.jsonl');
+    await writeFile(fixture, `
+import { appendFileSync } from 'node:fs';
+const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const createdAt = '2026-11-29T12:00:00.000Z';
+const job = (request, status) => ({
+  jobId: 'job-final-sigint', requestId: request.requestId, tenantId: request.tenantId,
+  principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType,
+  providerId: null, status, createdAt, startedAt: status === 'ACCEPTED' ? null : createdAt,
+  completedAt: status === 'COMPLETED' ? createdAt : null, result: {}, failureCode: null,
+  version: status === 'ACCEPTED' ? 1 : 2, expectedArtifactVersion: '',
+  requestFingerprint: 'sha256:' + 'f'.repeat(64),
+});
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  appendFileSync(process.env.SIGINT_FINAL_LOG, JSON.stringify({ method, path: url.pathname }) + '\\n');
+  if (method === 'POST' && url.pathname === '/api/v1/jobs') {
+    return json(job(JSON.parse(String(init.body)), 'ACCEPTED'), 202);
+  }
+  if (method === 'GET' && url.pathname === '/api/v1/jobs/job-final-sigint') {
+    process.kill(process.pid, 'SIGINT');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    return json(job({ tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a',
+      requestId: 'request-final-sigint', jobType: 'TRANSCODE' }, 'COMPLETED'), 200);
+  }
+  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected', retryable: false } }, 500);
+};
+`);
+    const result = await invokePlan(plan.planPath, plan.fingerprint, fixture, { SIGINT_FINAL_LOG: requestsPath });
+    expect(result.status).toBe(130);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      items: [{ id: 'item-a', requestId: 'request-final-sigint', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN' }],
+      summary: { total: 1, succeeded: 0, outcomeUnknown: 1, notRun: 0, success: false },
+    });
+    const requests = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests).toEqual([
+      { method: 'POST', path: '/api/v1/jobs' },
+      { method: 'GET', path: '/api/v1/jobs/job-final-sigint' },
+    ]);
+  });
+
   it('keeps transport-defined definitive submit rejections typed while a 422 stays unknown', async () => {
     const plan = await writePlan('typed-submit-rejections.json', [
       batchItem('request-first', 5_000),

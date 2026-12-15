@@ -247,15 +247,21 @@ class MediaDevVerifiedLicenseCatalogTest {
                 MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
                 MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
 
-        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(J18_PURPOSES))
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(J18_PURPOSES))
                 .containsExactlyInAnyOrder(attach, j18Render);
-        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(
                 Set.of(MediaDevRightsRuntime.J18_CANONICAL_RENDER_PURPOSE)))
                 .containsExactly(j18Render);
-        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(
                 Set.of(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)))
                 .containsExactly(projectRender);
-        assertThat(MediaDevRightsRuntime.licensedProjectSourceUsePairs(Set.of("master.mix"))).isEmpty();
+        OperationPurposePair groundedAnswer = new OperationPurposePair(
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE);
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(
+                Set.of(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)))
+                .containsExactly(groundedAnswer);
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(Set.of("master.mix"))).isEmpty();
     }
 
     @Test

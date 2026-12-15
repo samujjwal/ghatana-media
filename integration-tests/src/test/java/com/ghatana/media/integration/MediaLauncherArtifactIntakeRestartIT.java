@@ -109,9 +109,11 @@ class MediaLauncherArtifactIntakeRestartIT {
     void authenticatedUploadResumesAcknowledgedPrefixAfterLauncherProcessRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-upload-restart-" + run;
+        String workspaceSchema = "media_dev_" + run;
         Process launcher = null;
         Path services = null;
         Path log = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
         String objectReference = "";
         try {
             try (S3Client s3 = s3()) {
@@ -120,7 +122,10 @@ class MediaLauncherArtifactIntakeRestartIT {
             int port;
             try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
             Map<String, String> environment = environment(bucket, port);
-            // This canonical host must not inherit optional DEV model composition from a mixed test run.
+            environment.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+            environment.put("MEDIA_PROFILE", "dev");
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            // Keep this isolated DEV upload journey independent of optional local model composition.
             environment.put("MEDIA_DEV_RENDER_FFMPEG", "");
             environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", "");
             services = Files.createTempDirectory("media-launcher-upload-services-");
@@ -129,10 +134,16 @@ class MediaLauncherArtifactIntakeRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             log = Files.createTempFile("media-launcher-upload-process-", ".log");
-            String token = authenticatedJwt(PRINCIPAL, TENANT, JWT_SECRET);
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"), run, TENANT,
+                    "j02-upload-restart-" + run);
+            String principal = auth.principal();
+            auth.configure(environment);
+            String token = auth.token(List.copyOf(UPLOAD_PERMISSIONS), 840);
+            configureWorkspaceSelection(environment, workspaceSchema, run);
 
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
 
             byte[] completeBytes = syntheticWav();
             byte[] first = java.util.Arrays.copyOfRange(completeBytes, 0, 128);
@@ -146,7 +157,7 @@ class MediaLauncherArtifactIntakeRestartIT {
                      "retention":"P30D","metadata":{"sourceClockId":"fixture-clock",
                        "sourceClockMappingEvidenceRef":"fixture-clock-evidence",
                        "sourceClockTicksPerSecond":16000,"sourceDurationTicks":16000}}
-                    """.formatted(TENANT, PRINCIPAL, completeBytes.length, expectedDigest);
+                    """.formatted(TENANT, principal, completeBytes.length, expectedDigest);
             HttpResponse<String> begun = send(port, TENANT, token, "POST", "/api/v1/artifacts/uploads",
                     request, "application/json", "artifact-intake-restart-" + run);
             assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
@@ -181,8 +192,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             // authority in a caller's current credential. The same principal can
             // inspect its upload with read permission, but a read-only token cannot
             // append the next contiguous chunk or change the acknowledged prefix.
-            String readOnlyToken = authenticatedJwt(PRINCIPAL, TENANT, JWT_SECRET,
-                    Set.of("media:artifact:read"));
+            String readOnlyToken = auth.token(List.of("media:artifact:read"), 840);
             HttpResponse<String> deniedAppend = sendBytes(port, TENANT, readOnlyToken, "PUT",
                     "/api/v1/artifacts/uploads/" + uploadId + "/chunks/2", finalChunk);
             assertThat(deniedAppend.statusCode()).as(deniedAppend.body()).isEqualTo(403);
@@ -197,12 +207,16 @@ class MediaLauncherArtifactIntakeRestartIT {
             // J-02 upload identity is scoped by the authenticated tenant/principal pair.
             // Reusing the same client key from another principal must not disclose or
             // resume the original session after the launcher has recreated its runtime.
-            String otherPrincipal = "media-upload-other-principal";
-            String otherToken = authenticatedJwt(otherPrincipal, TENANT, JWT_SECRET);
+            String otherSubject = "media-upload-other-principal-" + run;
+            MediaDevIssuerHeadlessAuthFixture.TestMember otherMember = auth.addMember(
+                    TENANT, otherSubject, Set.of());
+            String otherPrincipal = otherMember.principal();
+            String otherToken = auth.tokenForTenant(TENANT, otherSubject, List.copyOf(UPLOAD_PERMISSIONS), 840);
+            auth.selectWorkspaceContext(port, otherToken, TENANT, otherMember.workspace());
             HttpResponse<String> foreignReadback = send(port, TENANT, otherToken, "GET",
                     "/api/v1/artifacts/uploads/" + uploadId, "", "application/json", null);
             assertThat(foreignReadback.statusCode()).as(foreignReadback.body()).isEqualTo(404);
-            String otherRequest = request.replace(PRINCIPAL, otherPrincipal);
+            String otherRequest = request.replace(principal, otherPrincipal);
             HttpResponse<String> otherBegin = send(port, TENANT, otherToken, "POST", "/api/v1/artifacts/uploads",
                     otherRequest, "application/json", "artifact-intake-restart-" + run);
             assertThat(otherBegin.statusCode()).as(otherBegin.body()).isEqualTo(201);
@@ -215,7 +229,11 @@ class MediaLauncherArtifactIntakeRestartIT {
                     .isEqualTo(otherPrincipal);
 
             String otherTenant = "tenant-upload-other-scope";
-            String otherTenantToken = authenticatedJwt(PRINCIPAL, otherTenant, JWT_SECRET);
+            MediaDevIssuerHeadlessAuthFixture.TestMember otherTenantMember = auth.addMember(
+                    otherTenant, auth.subject(), Set.of());
+            String otherTenantToken = auth.tokenForTenant(
+                    otherTenant, auth.subject(), List.copyOf(UPLOAD_PERMISSIONS), 840);
+            auth.selectWorkspaceContext(port, otherTenantToken, otherTenant, otherTenantMember.workspace());
             HttpResponse<String> foreignTenantReadback = send(port, otherTenant, otherTenantToken, "GET",
                     "/api/v1/artifacts/uploads/" + uploadId, "", "application/json", null);
             assertThat(foreignTenantReadback.statusCode()).as(foreignTenantReadback.body()).isEqualTo(404);
@@ -303,7 +321,7 @@ class MediaLauncherArtifactIntakeRestartIT {
                      "correlationId":"artifact-intake-diagnostic-correlation-%s",
                      "artifactId":"%s","expectedArtifactVersion":"sha256:%s",
                      "jobType":"TRANSCODE","providerHint":"local-diagnostic","parameters":{}}
-                    """.formatted(jobRequestId, TENANT, PRINCIPAL, run, artifactId, expectedDigest);
+                    """.formatted(jobRequestId, TENANT, principal, run, artifactId, expectedDigest);
             HttpResponse<String> submittedJob = send(port, TENANT, token, "POST", "/api/v1/jobs",
                     jobRequest, "application/json", null);
             assertThat(submittedJob.statusCode()).as(submittedJob.body()).isEqualTo(202);
@@ -409,7 +427,7 @@ class MediaLauncherArtifactIntakeRestartIT {
                      "contentType":"audio/wav","expectedSizeBytes":%d,
                      "expectedSha256":"%s","classification":"CONFIDENTIAL",
                      "retention":"P30D","metadata":{}}
-                    """.formatted(TENANT, PRINCIPAL, corruptBytes.length, sha256(syntheticWav()));
+                    """.formatted(TENANT, principal, corruptBytes.length, sha256(syntheticWav()));
             HttpResponse<String> rejectedBegin = send(port, TENANT, token, "POST", "/api/v1/artifacts/uploads",
                     rejectedRequest, "application/json", "artifact-intake-corrupt-" + run);
             assertThat(rejectedBegin.statusCode()).as(rejectedBegin.body()).isEqualTo(201);
@@ -458,16 +476,24 @@ class MediaLauncherArtifactIntakeRestartIT {
                 if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             } finally {
                 try {
-                    if (log != null) Files.deleteIfExists(log);
+                    if (auth != null) auth.close();
                 } finally {
                     try {
-                        deleteBucket(bucket);
+                        if (log != null) Files.deleteIfExists(log);
                     } finally {
-                        if (services != null && Files.exists(services)) {
-                            try (var paths = Files.walk(services)) {
-                                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
-                                });
+                        try {
+                            deleteBucket(bucket);
+                        } finally {
+                            try {
+                                dropWorkspaceSelectionSchema(workspaceSchema);
+                            } finally {
+                                if (services != null && Files.exists(services)) {
+                                    try (var paths = Files.walk(services)) {
+                                        paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                                            try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -480,9 +506,11 @@ class MediaLauncherArtifactIntakeRestartIT {
     void devOnlyUploadCompletionReplaysSameArtifactVersionAcrossRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-dev-upload-replay-" + run;
+        String workspaceSchema = "media_dev_" + run;
         Process launcher = null;
         Path services = null;
         Path log = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
         try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -498,10 +526,15 @@ class MediaLauncherArtifactIntakeRestartIT {
             log = Files.createTempFile("media-launcher-dev-upload-replay-process-", ".log");
             Set<String> permissions = Set.of(
                     "media:artifact:create", "media:artifact:write", "media:artifact:read");
-            String devPrincipal = "media-dev-upload-owner-" + run;
-            String token = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET, permissions);
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"), run, TENANT,
+                    "j02-dev-upload-replay-" + run);
+            String devPrincipal = auth.principal();
+            auth.configure(env);
+            String token = auth.token(List.copyOf(permissions), 840);
+            configureWorkspaceSelection(env, workspaceSchema, run);
             launcher = startLauncher(classpath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
 
             byte[] completeBytes = syntheticWav();
             List<byte[]> chunks = List.of(
@@ -554,8 +587,8 @@ class MediaLauncherArtifactIntakeRestartIT {
             // This DEV_ONLY metadata read uses the opaque version returned by the
             // owner completion receipt; it must not derive a version from the digest
             // or turn an unknown recorded disposition into availability.
-            String readOnlyToken = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET,
-                    Set.of("media:artifact:read", "media:project:dev:read"));
+            String readOnlyToken = auth.token(
+                    List.of("media:artifact:read", "media:project:dev:read"), 840);
             String encodedVersion = java.net.URLEncoder.encode(artifactVersionId, StandardCharsets.UTF_8);
             String artifactPath = "/dev/v1/artifacts/" + artifactId;
             String exactMetadataPath = artifactPath + "/metadata?versionId=" + encodedVersion;
@@ -585,7 +618,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             HttpResponse<String> replay = send(port, TENANT, token, "POST",
                     "/dev/v1/artifacts/uploads/" + uploadId + "/completion", "", "application/json", null);
@@ -630,16 +663,24 @@ class MediaLauncherArtifactIntakeRestartIT {
                 if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             } finally {
                 try {
-                    if (log != null) Files.deleteIfExists(log);
+                    if (auth != null) auth.close();
                 } finally {
                     try {
-                        deleteBucket(bucket);
+                        if (log != null) Files.deleteIfExists(log);
                     } finally {
-                        if (services != null && Files.exists(services)) {
-                            try (var paths = Files.walk(services)) {
-                                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
-                                });
+                        try {
+                            deleteBucket(bucket);
+                        } finally {
+                            try {
+                                dropWorkspaceSelectionSchema(workspaceSchema);
+                            } finally {
+                                if (services != null && Files.exists(services)) {
+                                    try (var paths = Files.walk(services)) {
+                                        paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                                            try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -674,7 +715,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             String devPrincipal = "media-dev-owner-" + run;
             String token = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET, permissions);
             launcher = startLauncher(classpath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             String context = "MEDIA_PROFILE=dev, MEDIA_RUNTIME_ENVIRONMENT=dev, bucket=" + bucket;
             HttpResponse<String> providers = send(port, TENANT, token, "GET",
@@ -759,7 +800,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             HttpResponse<String> artifactReadback = send(port, TENANT, token, "GET",
                     "/api/v1/artifacts/" + artifactId, "", "application/json", null);
@@ -829,9 +870,51 @@ class MediaLauncherArtifactIntakeRestartIT {
         Map<String, String> env = environment(bucket, port);
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_JWT_SECRET);
         return env;
+    }
+
+    private static void configureWorkspaceSelection(Map<String, String> environment, String schema, String run)
+            throws Exception {
+        if (schema == null || !schema.matches("media_dev_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid J-02 workspace selection schema");
+        }
+        // Reapply the DEV timeline configuration after the OIDC fixture merge. The PostgreSQL
+        // provider owns schema creation and runs its db/media-project-timeline-dev Flyway migrations.
+        environment.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+        environment.put("MEDIA_PROFILE", "dev");
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+        environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+        environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+        environment.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
+        environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
+        environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
+                "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
+        environment.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
+        environment.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE",
+                "secret:env:MEDIA_PROJECT_TIMELINE_FEED_TOKEN_KEY");
+        environment.put("MEDIA_PROJECT_TIMELINE_FEED_TOKEN_KEY", "media-j02-workspace-feed-" + run);
+        environment.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE",
+                "secret:env:MEDIA_PROJECT_TIMELINE_REDACTION_KEY");
+        environment.put("MEDIA_PROJECT_TIMELINE_REDACTION_KEY", "media-j02-workspace-redaction-" + run);
+        if (!"false".equalsIgnoreCase(environment.get("MEDIA_DEV_IDENTITY_ENABLED"))
+                || !"true".equalsIgnoreCase(environment.get("MEDIA_OIDC_REQUIRED"))) {
+            throw new IllegalStateException(
+                    "J-02 workspace selection requires exactly the fixture's OIDC development auth mode");
+        }
+    }
+
+    private static void dropWorkspaceSelectionSchema(String schema) {
+        if (schema == null || !schema.matches("media_dev_[a-f0-9]{32}")) return;
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
+        } catch (Exception ignored) {
+            // The disposable PostgreSQL container is the final cleanup boundary.
+        }
     }
 
     private static JsonNode awaitDiagnosticJob(

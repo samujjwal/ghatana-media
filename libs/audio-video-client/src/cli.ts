@@ -27,6 +27,7 @@ import { isCanonicalMediaContentType } from './upload-validation.js';
 import {
   BATCH_COMMAND_ID,
   BatchValidationError,
+  batchProcessExitCode,
   decodeBatchFile,
   parseBatch,
   readBatchFileBytes,
@@ -1009,7 +1010,7 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
       return;
     }
     process.stdout.write(`${JSON.stringify(report.document)}\n`);
-    process.exitCode = controller.signal.aborted ? 130 : report.exitCode;
+    process.exitCode = batchProcessExitCode(report.document.summary, report.exitCode, controller.signal.aborted);
   } finally {
     process.removeListener('SIGINT', onInterrupt);
   }

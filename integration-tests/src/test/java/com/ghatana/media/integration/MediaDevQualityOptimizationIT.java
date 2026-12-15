@@ -114,6 +114,16 @@ class MediaDevQualityOptimizationIT {
 
     private record J19MeasuredQuality(double ssimY, double psnrY) { }
 
+    private record J08RestorationResult(
+            Map<String, Object> enhancementRequest,
+            String enhancedId,
+            String enhancedVersion,
+            String enhancedSha,
+            Map<String, Object> comparisonRequest,
+            String comparisonId,
+            String comparisonVersion,
+            String comparisonSha) { }
+
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
@@ -137,18 +147,41 @@ class MediaDevQualityOptimizationIT {
         runLicensedBbbJourney(false, true);
     }
 
+    @Test
+    void licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg() throws Exception {
+        runLicensedBbbJourney(false, true, true);
+    }
+
+    @Test
+    void licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation() throws Exception {
+        runLicensedBbbJourney(false, true, false, true);
+    }
+
     private void runLicensedBbbJourney(boolean includeFaultScenarios) throws Exception {
         runLicensedBbbJourney(includeFaultScenarios, false);
     }
 
     private void runLicensedBbbJourney(boolean includeFaultScenarios, boolean restorationOnly) throws Exception {
+        runLicensedBbbJourney(includeFaultScenarios, restorationOnly, false);
+    }
+
+    private void runLicensedBbbJourney(boolean includeFaultScenarios, boolean restorationOnly,
+            boolean restorationFaultScenarios) throws Exception {
+        runLicensedBbbJourney(includeFaultScenarios, restorationOnly, restorationFaultScenarios, false);
+    }
+
+    private void runLicensedBbbJourney(boolean includeFaultScenarios, boolean restorationOnly,
+            boolean restorationFaultScenarios, boolean restorationBrowserJourney) throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "media-local";
         String bucket = "media-j19-" + run.substring(0, 16);
         String schema = "media_dev_j19_" + run;
+        String mediaSchema = "media_dev_store_j19_" + run;
         String authSchema = "media_auth_" + run;
         String subject = requiredQualityEnvironment("MEDIA_DEV_LICENSE_INPUT_SUBJECT");
-        String registrarSubject = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT");
+        String devRegistrarSubject = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT");
+        String registrarSubject = restorationOnly ? devRegistrarSubject
+                : requiredQualityEnvironment("MEDIA_LICENSE_REGISTRAR_SUBJECT");
         String issuer = requiredQualityEnvironment("MEDIA_OIDC_ISSUER");
         String jwksUri = requiredQualityEnvironment("MEDIA_OIDC_JWKS_URI");
         String audience = requiredQualityEnvironment("MEDIA_OIDC_AUDIENCE");
@@ -157,10 +190,17 @@ class MediaDevQualityOptimizationIT {
         String inputClientId = requiredQualityEnvironment("MEDIA_DEV_LICENSE_INPUT_CLIENT_ID");
         String inputTokenUrl = requiredQualityEnvironment("MEDIA_DEV_LICENSE_INPUT_TOKEN_URL");
         Path inputSecretFile = requiredQualityPath("MEDIA_DEV_LICENSE_INPUT_CLIENT_SECRET_FILE");
-        String registrarClientId = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID");
-        String registrarTokenUrl = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL");
-        Path registrarSecretFile = requiredQualityPath("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE");
-        Path catalogPath = requiredQualityPath("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE");
+        String devRegistrarClientId = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID");
+        String devRegistrarTokenUrl = requiredQualityEnvironment("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL");
+        Path devRegistrarSecretFile = requiredQualityPath("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE");
+        String registrarClientId = restorationOnly ? devRegistrarClientId
+                : requiredQualityEnvironment("MEDIA_LICENSE_REGISTRAR_CLIENT_ID");
+        String registrarTokenUrl = restorationOnly ? devRegistrarTokenUrl
+                : requiredQualityEnvironment("MEDIA_LICENSE_REGISTRAR_TOKEN_URL");
+        Path registrarSecretFile = restorationOnly ? devRegistrarSecretFile
+                : requiredQualityPath("MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE");
+        Path catalogPath = requiredQualityPath(restorationOnly
+                ? "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE" : "MEDIA_LICENSE_SOURCE_CATALOG_FILE");
         String ffmpegValue = requiredQualityEnvironment("MEDIA_DEV_RENDER_FFMPEG");
         String ffprobeValue = requiredQualityEnvironment("MEDIA_DEV_RENDER_FFPROBE");
         Path ffmpeg = Path.of(ffmpegValue);
@@ -189,7 +229,9 @@ class MediaDevQualityOptimizationIT {
             assertThat(Files.isSymbolicLink(catalogPath)).as("the selected license catalog is a direct file").isFalse();
             assertThat(tenant).isEqualTo("media-local");
             assertThat(inputClientId).isEqualTo("media-licensed-source-ingester");
-            assertThat(registrarClientId).isEqualTo("media-license-source-registrar");
+            assertThat(devRegistrarClientId).isEqualTo("media-license-source-registrar");
+            assertThat(registrarClientId).isEqualTo(restorationOnly
+                    ? "media-license-source-registrar" : "media-license-registrar");
 
             Path provenancePath = fixture.resolve("provenance.json");
             JsonNode provenance = JSON.readTree(Files.readAllBytes(provenancePath));
@@ -322,6 +364,8 @@ class MediaDevQualityOptimizationIT {
 
             VideoEnhancementFixture.Probe sourceProbe = VideoEnhancementFixture.probe(ffprobe, sourceFile);
             VideoEnhancementFixture.Probe referenceProbe = VideoEnhancementFixture.probe(ffprobe, referenceFile);
+            assertJ19VideoGeometry(ffprobe, sourceFile);
+            assertJ19VideoGeometry(ffprobe, referenceFile);
             assertThat(sourceProbe.pts()).hasSize(48);
             assertThat(referenceProbe.pts()).hasSize(48);
             assertThat(sourceProbe.timeBaseNum()).isEqualTo(referenceProbe.timeBaseNum());
@@ -368,6 +412,10 @@ class MediaDevQualityOptimizationIT {
                     .isEqualTo(200);
 
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            if (restorationOnly) {
+                createQualityMediaSchema(mediaSchema);
+                environment.put("MEDIA_POSTGRES_JDBC_URL", qualityMediaSchemaJdbcUrl(mediaSchema));
+            }
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
@@ -378,13 +426,25 @@ class MediaDevQualityOptimizationIT {
             environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", permissionClaims);
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", requiredQualityEnvironment("MEDIA_OIDC_CLOCK_SKEW_SECONDS"));
             environment.put("MEDIA_OIDC_REQUIRED", "true");
-            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", registrarSubject);
-            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID", registrarClientId);
-            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", registrarTokenUrl);
+            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", devRegistrarSubject);
+            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID", devRegistrarClientId);
+            environment.put("MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", devRegistrarTokenUrl);
             environment.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE",
-                    registrarSecretFile.toAbsolutePath().normalize().toString());
-            environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalogPath.toAbsolutePath().toString());
-            environment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toAbsolutePath().normalize().toString());
+                    devRegistrarSecretFile.toAbsolutePath().normalize().toString());
+            environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", requiredQualityPath(
+                    "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE").toAbsolutePath().toString());
+            environment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", requiredQualityPath(
+                    "MEDIA_DEV_LICENSE_EVIDENCE_ROOT").toAbsolutePath().normalize().toString());
+            if (!restorationOnly) {
+                environment.put("MEDIA_LICENSE_REGISTRAR_SUBJECT", registrarSubject);
+                environment.put("MEDIA_LICENSE_REGISTRAR_CLIENT_ID", registrarClientId);
+                environment.put("MEDIA_LICENSE_REGISTRAR_TOKEN_URL", registrarTokenUrl);
+                environment.put("MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE",
+                        registrarSecretFile.toAbsolutePath().normalize().toString());
+                environment.put("MEDIA_LICENSE_SOURCE_CATALOG_FILE", catalogPath.toAbsolutePath().toString());
+                environment.put("MEDIA_LICENSE_EVIDENCE_ROOT", requiredQualityPath(
+                        "MEDIA_LICENSE_EVIDENCE_ROOT").toAbsolutePath().normalize().toString());
+            }
             environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspaceId);
             environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
             environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -398,23 +458,46 @@ class MediaDevQualityOptimizationIT {
             MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, ownerToken, workspaceId);
 
             String sourceId = upload(port, tenant, principal, ownerToken, run + "-source", sourceFile.getFileName().toString(),
-                    "video/mp4", sourceBytes);
-            StoredArtifact sourceRow = storedArtifact(POSTGRES, tenant, principal, sourceId);
+                    "video/mp4", sourceBytes, restorationOnly ? POSTGRES : null,
+                    restorationOnly ? mediaSchema : null);
+            StoredArtifact sourceRow = storedArtifact(POSTGRES, tenant, principal, sourceId,
+                    restorationOnly ? mediaSchema : null);
             assertThat(sourceRow.sha256()).isEqualTo(sourceSha);
             assertThat(s3Bytes(LOCALSTACK, bucket, sourceRow)).isEqualTo(sourceBytes);
             String referenceId = upload(port, tenant, principal, ownerToken, run + "-reference",
-                    referenceFile.getFileName().toString(), "video/x-matroska", referenceBytes);
-            StoredArtifact referenceRow = storedArtifact(POSTGRES, tenant, principal, referenceId);
+                    referenceFile.getFileName().toString(), "video/x-matroska", referenceBytes,
+                    restorationOnly ? POSTGRES : null, restorationOnly ? mediaSchema : null);
+            StoredArtifact referenceRow = storedArtifact(POSTGRES, tenant, principal, referenceId,
+                    restorationOnly ? mediaSchema : null);
             assertThat(referenceRow.sha256()).isEqualTo(referenceSha);
             assertThat(s3Bytes(LOCALSTACK, bucket, referenceRow)).isEqualTo(referenceBytes);
             String sourceVersion = sourceRow.versionId();
             String referenceVersion = referenceRow.versionId();
+            JsonNode referenceRegistration = null;
+            JsonNode degradedRegistration = null;
+            if (!restorationOnly) {
+                JsonNode referenceRightsAfterUpload = get(port, tenant, ownerToken,
+                        "/dev/v1/rights/artifacts/" + referenceId + "/versions/" + referenceVersion
+                                + "/attestations", 200);
+                JsonNode sourceRightsAfterUpload = get(port, tenant, ownerToken,
+                        "/dev/v1/rights/artifacts/" + sourceId + "/versions/" + sourceVersion
+                                + "/attestations", 200);
+                referenceRegistration = assertBigBuckBunnyAutoIngestion(referenceRightsAfterUpload, referenceEntry,
+                        referenceId, referenceVersion, referenceSha, principal, workspaceId,
+                        MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, registrarSubject),
+                        frameShas, expectedAttribution);
+                degradedRegistration = assertBigBuckBunnyAutoIngestion(sourceRightsAfterUpload, degradedEntry,
+                        sourceId, sourceVersion, sourceSha, principal, workspaceId,
+                        MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, registrarSubject),
+                        frameShas, expectedAttribution);
+            }
 
             Map<String, Object> request = licensedBbbOptimizationRequest(
                     "j19-bbb-opt-" + run, "j19-bbb-lineage-" + run,
                     sourceId, sourceVersion, referenceId, referenceVersion, optimizerProfile);
-            int videoCountBeforeRights = countArtifacts(tenant, principal, "video/mp4");
-            int reportCountBeforeRights = countArtifacts(tenant, principal, "application/json");
+            String artifactSchema = restorationOnly ? mediaSchema : null;
+            int videoCountBeforeRights = countArtifacts(tenant, principal, "video/mp4", artifactSchema);
+            int reportCountBeforeRights = countArtifacts(tenant, principal, "application/json", artifactSchema);
             if (restorationOnly) {
                 Map<String, Object> deniedEnhancement = licensedBbbEnhancementRequest(
                         "j08-no-rights-enhance-" + run, sourceId, sourceVersion);
@@ -430,49 +513,73 @@ class MediaDevQualityOptimizationIT {
                 assertThat(deniedEnhancementResponse.body()).contains("RIGHTS_DENIED");
                 assertThat(deniedComparisonResponse.statusCode()).as(deniedComparisonResponse.body()).isEqualTo(403);
                 assertThat(deniedComparisonResponse.body()).contains("RIGHTS_DENIED");
-            } else {
-                HttpResponse<String> noRights = send(port, tenant, ownerToken, "POST", OPTIMIZATIONS,
-                        JSON.writeValueAsString(request));
-                assertThat(noRights.statusCode()).as(noRights.body()).isEqualTo(403);
-                assertThat(noRights.body()).contains("RIGHTS_DENIED");
             }
-            assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(videoCountBeforeRights);
-            assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(reportCountBeforeRights);
+            assertThat(countArtifacts(tenant, principal, "video/mp4", artifactSchema)).isEqualTo(videoCountBeforeRights);
+            assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema)).isEqualTo(reportCountBeforeRights);
 
-            JsonNode referenceRegistration = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference", "artifactId", referenceId,
-                            "artifactVersionId", referenceVersion), 201);
-            assertBigBuckBunnyRegistration(referenceRegistration, referenceEntry, referenceId,
-                    referenceVersion, referenceSha, frameShas, expectedAttribution, false);
-            JsonNode degradedRegistration = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", restorationOnly ? "blender-big-buck-bunny-j08-restoration-source"
-                                    : "blender-big-buck-bunny-j19-degraded-source", "artifactId", sourceId,
-                            "artifactVersionId", sourceVersion), 201);
-            assertBigBuckBunnyRegistration(degradedRegistration, degradedEntry, sourceId,
-                    sourceVersion, sourceSha, frameShas, expectedAttribution, false);
-            JsonNode referenceRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference", "artifactId", referenceId,
-                            "artifactVersionId", referenceVersion), 200);
-            assertThat(referenceRegistrationReplay.path("attestationId").asString())
-                    .isEqualTo(referenceRegistration.path("attestationId").asString());
-            assertThat(referenceRegistrationReplay.path("replayed").asBoolean()).isTrue();
-            JsonNode degradedRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", restorationOnly ? "blender-big-buck-bunny-j08-restoration-source"
-                                    : "blender-big-buck-bunny-j19-degraded-source", "artifactId", sourceId,
-                            "artifactVersionId", sourceVersion), 200);
-            assertThat(degradedRegistrationReplay.path("attestationId").asString())
-                    .isEqualTo(degradedRegistration.path("attestationId").asString());
-            assertThat(degradedRegistrationReplay.path("replayed").asBoolean()).isTrue();
+            if (restorationFaultScenarios) {
+                Map<String, Object> invalidParameters = new LinkedHashMap<>(
+                        licensedBbbEnhancementRequest("j08-invalid-parameters-" + run, sourceId, sourceVersion));
+                invalidParameters.put("operations", List.of(Map.of("type", "sharpen", "amount", 99.0)));
+                HttpResponse<String> invalid = send(port, tenant, ownerToken, "POST", "/dev/v1/video/enhancements",
+                        JSON.writeValueAsString(invalidParameters));
+                assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(422);
+                assertThat(invalid.body()).contains("VIDEO_PARAMETER_OUT_OF_RANGE");
+                assertThat(countArtifacts(tenant, principal, "video/mp4", artifactSchema))
+                        .as("invalid enhancement parameters are refused before output registration")
+                        .isEqualTo(videoCountBeforeRights);
+                assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema))
+                        .as("invalid enhancement parameters register no report")
+                        .isEqualTo(reportCountBeforeRights);
+
+                Map<String, Object> staleVersion = licensedBbbEnhancementRequest(
+                        "j08-stale-version-" + run, sourceId, "missing-video-version");
+                HttpResponse<String> stale = send(port, tenant, ownerToken, "POST", "/dev/v1/video/enhancements",
+                        JSON.writeValueAsString(staleVersion));
+                assertThat(stale.statusCode()).as(stale.body()).isEqualTo(404);
+                assertThat(stale.body()).contains("SOURCE_VERSION_NOT_FOUND");
+                assertThat(countArtifacts(tenant, principal, "video/mp4", artifactSchema))
+                        .as("a stale exact source version registers no output")
+                        .isEqualTo(videoCountBeforeRights);
+                assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema))
+                        .as("a stale exact source version registers no report")
+                        .isEqualTo(reportCountBeforeRights);
+            }
+
+            if (restorationOnly) {
+                referenceRegistration = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                        Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference", "artifactId", referenceId,
+                                "artifactVersionId", referenceVersion), 201);
+                assertBigBuckBunnyRegistration(referenceRegistration, referenceEntry, referenceId,
+                        referenceVersion, referenceSha, frameShas, expectedAttribution, false);
+                degradedRegistration = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                        Map.of("catalogEntryId", "blender-big-buck-bunny-j08-restoration-source", "artifactId", sourceId,
+                                "artifactVersionId", sourceVersion), 201);
+                assertBigBuckBunnyRegistration(degradedRegistration, degradedEntry, sourceId,
+                        sourceVersion, sourceSha, frameShas, expectedAttribution, false);
+                JsonNode referenceRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                        Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference", "artifactId", referenceId,
+                                "artifactVersionId", referenceVersion), 200);
+                assertThat(referenceRegistrationReplay.path("attestationId").asString())
+                        .isEqualTo(referenceRegistration.path("attestationId").asString());
+                assertThat(referenceRegistrationReplay.path("replayed").asBoolean()).isTrue();
+                JsonNode degradedRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                        Map.of("catalogEntryId", "blender-big-buck-bunny-j08-restoration-source", "artifactId", sourceId,
+                                "artifactVersionId", sourceVersion), 200);
+                assertThat(degradedRegistrationReplay.path("attestationId").asString())
+                        .isEqualTo(degradedRegistration.path("attestationId").asString());
+                assertThat(degradedRegistrationReplay.path("replayed").asBoolean()).isTrue();
+            }
 
             if (restorationOnly) {
                 HttpResponse<String> purposeDenied = send(port, tenant, ownerToken, "POST", OPTIMIZATIONS,
                         JSON.writeValueAsString(request));
                 assertThat(purposeDenied.statusCode()).as(purposeDenied.body()).isEqualTo(403);
                 assertThat(purposeDenied.body()).contains("RIGHTS_DENIED");
-                assertThat(countArtifacts(tenant, principal, "video/mp4"))
+                assertThat(countArtifacts(tenant, principal, "video/mp4", artifactSchema))
                         .as("the restoration-only license does not authorize optimizer execution")
                         .isEqualTo(videoCountBeforeRights);
-                assertThat(countArtifacts(tenant, principal, "application/json"))
+                assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema))
                         .as("a denied out-of-scope optimization registers no report")
                         .isEqualTo(reportCountBeforeRights);
             }
@@ -494,10 +601,114 @@ class MediaDevQualityOptimizationIT {
             }
 
             if (restorationOnly) {
-                exerciseLicensedBbbRestoration(port, tenant, principal, bucket, ownerToken, run, sourceId, sourceVersion,
+                J08RestorationResult restoration = exerciseLicensedBbbRestoration(
+                        port, tenant, principal, bucket, ownerToken, run, mediaSchema, sourceId, sourceVersion,
                         sourceSha, sourceBytes, sourceProbe, referenceId, referenceVersion, referenceSha,
                         referenceBytes, ffmpeg, ffprobe, work, degradedRegistration,
                         degradedEntry, referenceRegistration, referenceEntry, expectedAttribution);
+                if (restorationBrowserJourney) {
+                    int videosBeforeBrowser = countArtifacts(tenant, principal, "video/mp4", artifactSchema);
+                    int reportsBeforeBrowser = countArtifacts(tenant, principal, "application/json", artifactSchema);
+                    Path browserScript = repo.resolve("apps/media-experience-explorer/test/dev-video-comparison-live-browser.mjs");
+                    assertThat(Files.isRegularFile(browserScript)).isTrue();
+                    Path viteBinary = findViteBinary(repo);
+                    Path playwrightModule = findPlaywrightModule(repo);
+                    String viteVersion = packageVersion(viteBinary);
+                    assertThat(viteVersion).isIn("7.3.1", "8.3.0");
+                    int vitePort = MediaDevProjectTimelineRestartIT.freePort();
+                    ProcessBuilder browserBuilder = new ProcessBuilder("node", browserScript.toString());
+                    browserBuilder.directory(repo.toFile());
+                    browserBuilder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
+                    Map<String, String> browserEnvironment = browserBuilder.environment();
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_TOKEN", ownerToken);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_ID", referenceId);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_VERSION", referenceVersion);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_SHA256", referenceSha);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_ID", sourceId);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_VERSION", sourceVersion);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_SHA256", sourceSha);
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_ID", restoration.enhancedId());
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_VERSION", restoration.enhancedVersion());
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_SHA256", restoration.enhancedSha());
+                    browserEnvironment.put("MEDIA_DEV_VIDEO_BROWSER_VITE_PORT", Integer.toString(vitePort));
+                    browserEnvironment.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
+                    browserEnvironment.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
+                    browserEnvironment.put("MEDIA_DEV_VITE_VERSION", viteVersion);
+                    browserEnvironment.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+                    Process browser = browserBuilder.start();
+                    try (BufferedReader browserOutput = new BufferedReader(new InputStreamReader(
+                            browser.getInputStream(), StandardCharsets.UTF_8));
+                            BufferedWriter browserInput = new BufferedWriter(new OutputStreamWriter(
+                                    browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                        JsonNode created = readBrowserEvent(browser, browserOutput, "created", log, 900);
+                        String browserComparisonId = created.path("outputId").asString();
+                        String browserComparisonSha = created.path("outputSha").asString();
+                        StoredArtifact browserComparison = storedArtifact(
+                                POSTGRES, tenant, principal, browserComparisonId, artifactSchema);
+                        assertThat(browserComparison.contentType()).isEqualTo("application/json");
+                        assertThat(browserComparison.sha256()).isEqualTo(browserComparisonSha);
+                        assertThat(sha256(s3Bytes(LOCALSTACK, bucket, browserComparison)))
+                                .isEqualTo(browserComparisonSha);
+                        assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema))
+                                .as("the Explorer registered exactly one licensed comparison")
+                                .isEqualTo(reportsBeforeBrowser + 1);
+                        assertThat(countArtifacts(tenant, principal, "video/mp4", artifactSchema))
+                                .isEqualTo(videosBeforeBrowser);
+
+                        stopLauncher(launcher);
+                        launcher = null;
+                        ownerToken = licensedQualityClientCredentialsToken(inputTokenUrl, inputClientId, inputSecretFile);
+                        registrarToken = licensedQualityClientCredentialsToken(
+                                registrarTokenUrl, registrarClientId, registrarSecretFile);
+                        launcher = startLauncher(classpath, environment, log);
+                        awaitReady(launcher, port);
+                        MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, ownerToken, workspaceId);
+                        browserInput.write("host-restarted " + ownerToken + "\n");
+                        browserInput.flush();
+                        JsonNode readback = readBrowserEvent(browser, browserOutput, "readback", log, 180);
+                        assertThat(readback.path("outputId").asString()).isEqualTo(browserComparisonId);
+                        assertThat(readback.path("outputSha").asString()).isEqualTo(browserComparisonSha);
+
+                        String sourceAttestationId = degradedRegistration.path("attestationId").asString();
+                        HttpResponse<String> revoked = send(port, tenant, registrarToken, "POST",
+                                LICENSE_REGISTRATIONS + "/" + sourceAttestationId + "/revoke",
+                                JSON.writeValueAsString(Map.of("reason",
+                                        "J-08 browser journey verifies catalog license revocation fails closed")));
+                        assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(200);
+                        JsonNode revokedBody = JSON.readTree(revoked.body());
+                        assertThat(revokedBody.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+                        assertThat(revokedBody.path("status").asString()).isEqualTo("REVOKED");
+                        JsonNode sourceRightsAfterRevoke = get(port, tenant, ownerToken,
+                                "/dev/v1/rights/artifacts/" + sourceId + "/versions/" + sourceVersion
+                                        + "/attestations", 200);
+                        assertThat(sourceRightsAfterRevoke.path("attestations").get(0).path("status").asString())
+                                .isEqualTo("REVOKED");
+                        browserInput.write("rights-revoked\n");
+                        browserInput.flush();
+                        readBrowserEvent(browser, browserOutput, "denied", log, 180);
+                        assertThat(browser.waitFor(120, TimeUnit.SECONDS)).isTrue();
+                        assertThat(browser.exitValue()).as("licensed Explorer comparison journey; diagnostics at "
+                                + log.toAbsolutePath().normalize()).isZero();
+                        assertThat(countArtifacts(tenant, principal, "application/json", artifactSchema))
+                                .as("revoked source rights deny a new browser comparison without registration")
+                                .isEqualTo(reportsBeforeBrowser + 1);
+                    } finally {
+                        if (browser.isAlive()) stopProcessTree(browser);
+                    }
+                }
+                if (restorationFaultScenarios) {
+                    stopLauncher(launcher);
+                    launcher = null;
+                    ownerToken = licensedQualityClientCredentialsToken(inputTokenUrl, inputClientId, inputSecretFile);
+                    registrarToken = licensedQualityClientCredentialsToken(
+                            registrarTokenUrl, registrarClientId, registrarSecretFile);
+                    launcher = startLauncher(classpath, environment, log);
+                    awaitReady(launcher, port);
+                    MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, ownerToken, workspaceId);
+                    exerciseLicensedJ08Faults(port, tenant, principal, bucket, ownerToken, registrarToken,
+                            launcher, run, mediaSchema, sourceId, sourceVersion, referenceId, referenceVersion,
+                            degradedRegistration, referenceRegistration, degradedEntry, referenceEntry, restoration);
+                }
                 passed = true;
                 return;
             }
@@ -849,16 +1060,17 @@ class MediaDevQualityOptimizationIT {
             assertThat(referenceRightsAfterRestart.path("attestations")).hasSize(1);
             assertPreparationManifestReadback(referenceRightsAfterRestart, referenceEntry);
             assertPreparationManifestReadback(sourceRightsAfterRestart, degradedEntry);
-            JsonNode sourceRegistrationAfterRestart = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", "blender-big-buck-bunny-j19-degraded-source", "artifactId", sourceId,
-                            "artifactVersionId", sourceVersion), 200);
-            assertThat(sourceRegistrationAfterRestart.path("replayed").asBoolean()).isTrue();
+            JsonNode sourceRegistrationAfterRestart = assertBigBuckBunnyAutoIngestion(sourceRightsAfterRestart,
+                    degradedEntry, sourceId, sourceVersion, sourceSha, principal, workspaceId,
+                    MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, registrarSubject),
+                    frameShas, expectedAttribution);
             assertThat(sourceRegistrationAfterRestart.path("attestationId").asString())
                     .isEqualTo(degradedRegistration.path("attestationId").asString());
-            JsonNode referenceRegistrationAfterRestart = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
-                    Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference", "artifactId", referenceId,
-                            "artifactVersionId", referenceVersion), 200);
-            assertThat(referenceRegistrationAfterRestart.path("replayed").asBoolean()).isTrue();
+            JsonNode referenceRegistrationAfterRestart = assertBigBuckBunnyAutoIngestion(
+                    referenceRightsAfterRestart, referenceEntry, referenceId, referenceVersion,
+                    referenceSha, principal, workspaceId,
+                    MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, registrarSubject),
+                    frameShas, expectedAttribution);
             assertThat(referenceRegistrationAfterRestart.path("attestationId").asString())
                     .isEqualTo(referenceRegistration.path("attestationId").asString());
             JsonNode replay = post(port, tenant, ownerToken, OPTIMIZATIONS, request, 200);
@@ -941,9 +1153,32 @@ class MediaDevQualityOptimizationIT {
             assertThat(revocationBarrierEncoder)
                     .as("the licensed encoder is active before its source grant is revoked")
                     .isNotNull();
-            post(port, tenant, registrarToken, LICENSE_REGISTRATIONS + "/"
-                    + degradedRegistration.path("attestationId").asString() + "/revoke",
-                    Map.of("reason", "J19 test revokes a source during the encode barrier"), 200);
+            String revocationReason = "J19 test revokes a source during the encode barrier";
+            JsonNode productRevocation = post(port, tenant, registrarToken,
+                    "/api/v1/rights/verified-license-registrations/"
+                            + degradedRegistration.path("attestationId").asString() + "/revoke",
+                    Map.of("catalogEntryId", degradedEntry.path("id").asString(),
+                            "artifactId", sourceId,
+                            "artifactVersionId", sourceVersion,
+                            "reason", revocationReason), 200);
+            assertThat(productRevocation.path("attestationId").asString())
+                    .isEqualTo(degradedRegistration.path("attestationId").asString());
+            assertThat(productRevocation.path("artifactId").asString()).isEqualTo(sourceId);
+            assertThat(productRevocation.path("artifactVersionId").asString()).isEqualTo(sourceVersion);
+            assertThat(productRevocation.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+            assertThat(productRevocation.path("status").asString()).isEqualTo("REVOKED");
+            assertThat(productRevocation.path("reason").asString()).isEqualTo(revocationReason);
+            assertThat(productRevocation.path("revokedByPrincipalId").asString())
+                    .isEqualTo(MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, registrarSubject));
+            assertThat(productRevocation.path("replayed").asBoolean()).isFalse();
+            JsonNode revokedSourceRights = get(port, tenant, ownerToken,
+                    "/dev/v1/rights/artifacts/" + sourceId + "/versions/" + sourceVersion + "/attestations", 200);
+            JsonNode revokedSourceAttestation = revokedSourceRights.path("attestations").get(0);
+            assertThat(revokedSourceAttestation.path("attestationId").asString())
+                    .isEqualTo(degradedRegistration.path("attestationId").asString());
+            assertThat(revokedSourceAttestation.path("status").asString()).isEqualTo("REVOKED");
+            assertThat(revokedSourceAttestation.path("revocation").path("reason").asString())
+                    .isEqualTo(revocationReason);
             HttpResponse<String> encodeTimeRevocation = encodeTimeRevocationSearch.get(2, TimeUnit.MINUTES);
             assertThat(encodeTimeRevocation.statusCode()).as(encodeTimeRevocation.body()).isEqualTo(409);
             assertThat(JSON.readTree(encodeTimeRevocation.body()).path("error").path("code").asString())
@@ -983,6 +1218,7 @@ class MediaDevQualityOptimizationIT {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             if (sharedAuth != null) sharedAuth.close();
             dropSchema(POSTGRES, schema);
+            dropSchema(POSTGRES, mediaSchema);
             dropSchema(POSTGRES, authSchema);
             deleteBucket(LOCALSTACK, bucket);
             deleteTree(services);
@@ -1235,8 +1471,8 @@ class MediaDevQualityOptimizationIT {
         throw new AssertionError("J-19 source-license catalog entry is missing: " + id);
     }
 
-    private void exerciseLicensedBbbRestoration(int port, String tenant, String principal, String bucket,
-            String token, String run,
+    private J08RestorationResult exerciseLicensedBbbRestoration(int port, String tenant, String principal, String bucket,
+            String token, String run, String schema,
             String sourceId, String sourceVersion, String sourceSha, byte[] sourceBytes,
             VideoEnhancementFixture.Probe sourceProbe, String referenceId, String referenceVersion,
             String referenceSha, byte[] referenceBytes,
@@ -1244,7 +1480,7 @@ class MediaDevQualityOptimizationIT {
             JsonNode referenceRegistration, JsonNode referenceEntry, String expectedAttribution) throws Exception {
         Map<String, Object> enhanceRequest = licensedBbbEnhancementRequest(
                 "j08-bbb-enhance-" + run, sourceId, sourceVersion);
-        int videosBeforeEnhance = countArtifacts(tenant, principal, "video/mp4");
+        int videosBeforeEnhance = countArtifacts(tenant, principal, "video/mp4", schema);
         long enhancementStarted = System.nanoTime();
         JsonNode enhanced = post(port, tenant, token, "/dev/v1/video/enhancements", enhanceRequest, 201);
         long enhancementMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - enhancementStarted);
@@ -1266,13 +1502,13 @@ class MediaDevQualityOptimizationIT {
         assertThat(enhancementLineage.path("filterGraph").asString())
                 .contains("hqdn3d", "deblock", "unsharp", "eq=");
 
-        StoredArtifact enhancedRow = storedArtifact(POSTGRES, tenant, principal, enhancedId);
+        StoredArtifact enhancedRow = storedArtifact(POSTGRES, tenant, principal, enhancedId, schema);
         assertThat(enhancedRow.versionId()).isEqualTo(enhancedVersion);
         assertThat(enhancedRow.sha256()).isEqualTo(enhancedSha);
         byte[] enhancedBytes = s3Bytes(LOCALSTACK, bucket, enhancedRow);
         assertThat(sha256(enhancedBytes)).isEqualTo(enhancedSha);
         assertThat(exactContent(port, tenant, token, enhancedId, enhancedVersion, enhancedSha)).isEqualTo(enhancedBytes);
-        assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, sourceId)))
+        assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, sourceId, schema)))
                 .as("enhancement never mutates the licensed degraded source").isEqualTo(sourceBytes);
         Path enhancedFile = work.resolve("j08-bbb-enhanced.mp4");
         Files.write(enhancedFile, enhancedBytes);
@@ -1317,18 +1553,18 @@ class MediaDevQualityOptimizationIT {
         JsonNode replayedEnhancement = post(port, tenant, token, "/dev/v1/video/enhancements", enhanceRequest, 200);
         assertThat(replayedEnhancement.path("replayed").asBoolean()).isTrue();
         assertThat(replayedEnhancement.path("outputId").asString()).isEqualTo(enhancedId);
-        assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(videosBeforeEnhance + 1);
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema)).isEqualTo(videosBeforeEnhance + 1);
 
         Map<String, Object> comparisonRequest = licensedBbbComparisonRequest("j08-bbb-compare-" + run,
                 referenceId, referenceVersion, sourceId, sourceVersion, enhancedId, enhancedVersion);
-        int reportsBeforeCompare = countArtifacts(tenant, principal, "application/json");
+        int reportsBeforeCompare = countArtifacts(tenant, principal, "application/json", schema);
         JsonNode compared = post(port, tenant, token, "/dev/v1/video/comparisons", comparisonRequest, 201);
         String comparisonId = compared.path("outputId").asString();
         String comparisonVersion = compared.path("artifact").path("artifactVersionId").asString();
         String comparisonSha = compared.path("artifact").path("sha256").asString();
         assertThat(compared.path("admission").path("scope").asString()).isEqualTo("PROCESSING");
         assertThat(compared.path("admission").path("verdict").asString()).isEqualTo("ADMITTED");
-        StoredArtifact comparisonRow = storedArtifact(POSTGRES, tenant, principal, comparisonId);
+        StoredArtifact comparisonRow = storedArtifact(POSTGRES, tenant, principal, comparisonId, schema);
         assertThat(comparisonRow.versionId()).isEqualTo(comparisonVersion);
         assertThat(comparisonRow.contentType()).isEqualTo("application/json");
         byte[] comparisonBytes = s3Bytes(LOCALSTACK, bucket, comparisonRow);
@@ -1399,12 +1635,200 @@ class MediaDevQualityOptimizationIT {
         JsonNode replayedComparison = post(port, tenant, token, "/dev/v1/video/comparisons", comparisonRequest, 200);
         assertThat(replayedComparison.path("replayed").asBoolean()).isTrue();
         assertThat(replayedComparison.path("outputId").asString()).isEqualTo(comparisonId);
-        assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(reportsBeforeCompare + 1);
+        assertThat(countArtifacts(tenant, principal, "application/json", schema)).isEqualTo(reportsBeforeCompare + 1);
         System.out.println("J08-BBB-RESTORATION elapsedMs=" + enhancementMillis + " sourceSha=" + sourceSha
                 + " enhancedSha=" + enhancedSha + " comparisonSha=" + comparisonSha
                 + " degradedLumaPsnr=" + independentDegradedPsnr + " enhancedLumaPsnr=" + independentEnhancedPsnr
                 + " degradedLumaSsim=" + independentDegradedSsim + " enhancedLumaSsim=" + independentEnhancedSsim
                 + " measuredVerdict=" + delta.path("verdict").asString());
+        return new J08RestorationResult(enhanceRequest, enhancedId, enhancedVersion, enhancedSha,
+                comparisonRequest, comparisonId, comparisonVersion, comparisonSha);
+    }
+
+    /**
+     * Exercises J-08 recovery only with the exact catalog-registered source/reference pair. The foreign-principal
+     * exact-version case remains covered by MediaDevVideoHttpTest, whose isolated rights fixture can represent a
+     * second principal without minting a synthetic OIDC identity in this licensed integration journey.
+     */
+    private void exerciseLicensedJ08Faults(int port, String tenant, String principal, String bucket,
+            String ownerToken, String registrarToken, Process launcher, String run, String schema,
+            String sourceId, String sourceVersion, String referenceId, String referenceVersion,
+            JsonNode sourceRegistration, JsonNode referenceRegistration, JsonNode sourceEntry, JsonNode referenceEntry,
+            J08RestorationResult restoration) throws Exception {
+        int videosAfterPositive = countArtifacts(tenant, principal, "video/mp4", schema);
+        int reportsAfterPositive = countArtifacts(tenant, principal, "application/json", schema);
+
+        JsonNode sourceRightsAfterRestart = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + sourceId + "/versions/" + sourceVersion + "/attestations", 200);
+        JsonNode referenceRightsAfterRestart = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + referenceId + "/versions/" + referenceVersion + "/attestations", 200);
+        assertThat(sourceRightsAfterRestart.path("attestations")).hasSize(1);
+        assertThat(sourceRightsAfterRestart.path("attestations").get(0).path("origin").asString())
+                .isEqualTo("VERIFIED_LICENSE");
+        assertThat(sourceRightsAfterRestart.path("attestations").get(0).path("attestationId").asString())
+                .isEqualTo(sourceRegistration.path("attestationId").asString());
+        assertPreparationManifestReadback(sourceRightsAfterRestart, sourceEntry);
+        assertThat(sourceRightsAfterRestart.path("processingAdmissionByPurpose").path("video.enhance")
+                .path("verdict").asString()).isEqualTo("ADMITTED");
+        assertThat(referenceRightsAfterRestart.path("attestations")).hasSize(1);
+        assertThat(referenceRightsAfterRestart.path("attestations").get(0).path("origin").asString())
+                .isEqualTo("VERIFIED_LICENSE");
+        assertThat(referenceRightsAfterRestart.path("attestations").get(0).path("attestationId").asString())
+                .isEqualTo(referenceRegistration.path("attestationId").asString());
+        assertPreparationManifestReadback(referenceRightsAfterRestart, referenceEntry);
+        assertThat(referenceRightsAfterRestart.path("processingAdmissionByPurpose").path("video.compare")
+                .path("verdict").asString()).isEqualTo("ADMITTED");
+
+        JsonNode sourceRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                Map.of("catalogEntryId", "blender-big-buck-bunny-j08-restoration-source",
+                        "artifactId", sourceId, "artifactVersionId", sourceVersion), 200);
+        assertThat(sourceRegistrationReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(sourceRegistrationReplay.path("attestationId").asString())
+                .isEqualTo(sourceRegistration.path("attestationId").asString());
+        JsonNode referenceRegistrationReplay = post(port, tenant, registrarToken, LICENSE_REGISTRATIONS,
+                Map.of("catalogEntryId", "blender-big-buck-bunny-j19-reference",
+                        "artifactId", referenceId, "artifactVersionId", referenceVersion), 200);
+        assertThat(referenceRegistrationReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(referenceRegistrationReplay.path("attestationId").asString())
+                .isEqualTo(referenceRegistration.path("attestationId").asString());
+
+        JsonNode enhancedRightsAfterRestart = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + restoration.enhancedId() + "/versions/"
+                        + restoration.enhancedVersion() + "/attestations", 200);
+        assertDerivedLicense(enhancedRightsAfterRestart, restoration.enhancedSha(), sourceRegistration,
+                sourceId, sourceVersion, "video.enhance");
+        StoredArtifact enhancedRowAfterRestart = storedArtifact(
+                POSTGRES, tenant, principal, restoration.enhancedId(), schema);
+        assertThat(enhancedRowAfterRestart.versionId()).isEqualTo(restoration.enhancedVersion());
+        assertThat(enhancedRowAfterRestart.sha256()).isEqualTo(restoration.enhancedSha());
+        byte[] enhancedBytesAfterRestart = s3Bytes(LOCALSTACK, bucket, enhancedRowAfterRestart);
+        assertThat(sha256(enhancedBytesAfterRestart)).isEqualTo(restoration.enhancedSha());
+        assertThat(exactContent(port, tenant, ownerToken, restoration.enhancedId(), restoration.enhancedVersion(),
+                restoration.enhancedSha())).isEqualTo(enhancedBytesAfterRestart);
+        StoredArtifact comparisonRowAfterRestart = storedArtifact(
+                POSTGRES, tenant, principal, restoration.comparisonId(), schema);
+        assertThat(comparisonRowAfterRestart.versionId()).isEqualTo(restoration.comparisonVersion());
+        assertThat(comparisonRowAfterRestart.sha256()).isEqualTo(restoration.comparisonSha());
+        byte[] comparisonBytesAfterRestart = s3Bytes(LOCALSTACK, bucket, comparisonRowAfterRestart);
+        assertThat(sha256(comparisonBytesAfterRestart)).isEqualTo(restoration.comparisonSha());
+        assertThat(exactContent(port, tenant, ownerToken, restoration.comparisonId(),
+                restoration.comparisonVersion(), restoration.comparisonSha())).isEqualTo(comparisonBytesAfterRestart);
+        JsonNode enhancementReplay = post(port, tenant, ownerToken, "/dev/v1/video/enhancements",
+                restoration.enhancementRequest(), 200);
+        assertThat(enhancementReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(enhancementReplay.path("outputId").asString()).isEqualTo(restoration.enhancedId());
+        assertThat(enhancementReplay.path("artifact").path("artifactVersionId").asString())
+                .isEqualTo(restoration.enhancedVersion());
+        assertThat(enhancementReplay.path("artifact").path("sha256").asString())
+                .isEqualTo(restoration.enhancedSha());
+        JsonNode comparisonReplay = post(port, tenant, ownerToken, "/dev/v1/video/comparisons",
+                restoration.comparisonRequest(), 200);
+        assertThat(comparisonReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(comparisonReplay.path("outputId").asString()).isEqualTo(restoration.comparisonId());
+        assertThat(comparisonReplay.path("artifact").path("artifactVersionId").asString())
+                .isEqualTo(restoration.comparisonVersion());
+        assertThat(comparisonReplay.path("artifact").path("sha256").asString())
+                .isEqualTo(restoration.comparisonSha());
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema)).isEqualTo(videosAfterPositive);
+        assertThat(countArtifacts(tenant, principal, "application/json", schema)).isEqualTo(reportsAfterPositive);
+
+        Map<String, Object> killRequest = new LinkedHashMap<>(
+                licensedBbbEnhancementRequest("j08-killed-ffmpeg-" + run, sourceId, sourceVersion));
+        killRequest.put("operations", List.of(Map.of("type", "denoise", "method", "nlmeans", "strength", 6.0)));
+        CompletableFuture<HttpResponse<String>> killedEnhancement = CompletableFuture.supplyAsync(() -> {
+            try {
+                return send(port, tenant, ownerToken, "POST", "/dev/v1/video/enhancements",
+                        JSON.writeValueAsString(killRequest));
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        });
+        ProcessHandle killedEncoder = awaitEncoder(launcher);
+        assertThat(killedEncoder).as("licensed J-08 FFmpeg encoder is running before SIGKILL").isNotNull();
+        killedEncoder.destroyForcibly();
+        HttpResponse<String> unknown = killedEnhancement.get(2, TimeUnit.MINUTES);
+        assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(503);
+        assertThat(unknown.body()).contains("VIDEO_OUTCOME_UNKNOWN").contains("\"outcome\":\"UNKNOWN\"");
+        assertThat(killedEncoder.isAlive()).as("SIGKILLed J-08 FFmpeg child exited before retry").isFalse();
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema))
+                .as("a killed authorized encode registered no output")
+                .isEqualTo(videosAfterPositive);
+        assertThat(countArtifacts(tenant, principal, "application/json", schema))
+                .as("a killed authorized encode registered no comparison report")
+                .isEqualTo(reportsAfterPositive);
+
+        JsonNode killRetry = post(port, tenant, ownerToken, "/dev/v1/video/enhancements", killRequest, 201);
+        assertThat(killRetry.path("replayed").asBoolean()).isFalse();
+        String killOutputId = killRetry.path("outputId").asString();
+        String killOutputVersion = killRetry.path("artifact").path("artifactVersionId").asString();
+        String killOutputSha = killRetry.path("artifact").path("sha256").asString();
+        assertThat(killRetry.path("lineage").path("source").path("artifactVersionId").asString())
+                .isEqualTo(sourceVersion);
+        JsonNode killOutputRights = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + killOutputId + "/versions/" + killOutputVersion + "/attestations", 200);
+        assertDerivedLicense(killOutputRights, killOutputSha, sourceRegistration,
+                sourceId, sourceVersion, "video.enhance");
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema)).isEqualTo(videosAfterPositive + 1);
+        JsonNode killReplay = post(port, tenant, ownerToken, "/dev/v1/video/enhancements", killRequest, 200);
+        assertThat(killReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(killReplay.path("outputId").asString()).isEqualTo(killOutputId);
+        assertThat(killReplay.path("artifact").path("artifactVersionId").asString()).isEqualTo(killOutputVersion);
+        assertThat(killReplay.path("artifact").path("sha256").asString()).isEqualTo(killOutputSha);
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema)).isEqualTo(videosAfterPositive + 1);
+
+        String sourceAttestationId = sourceRegistration.path("attestationId").asString();
+        JsonNode revoked = post(port, tenant, registrarToken,
+                LICENSE_REGISTRATIONS + "/" + sourceAttestationId + "/revoke",
+                Map.of("reason", "Integration test verifies a revoked local source grant denies new processing"), 200);
+        assertThat(revoked.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(revoked.path("status").asString()).isEqualTo("REVOKED");
+        JsonNode revokedSourceRights = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + sourceId + "/versions/" + sourceVersion + "/attestations", 200);
+        assertThat(revokedSourceRights.path("attestations").get(0).path("status").asString())
+                .isEqualTo("REVOKED");
+        assertThat(revokedSourceRights.path("processingAdmissionByPurpose").path("video.enhance")
+                .path("verdict").asString()).isEqualTo("REVOKED");
+        int videosBeforeRevokedAttempt = countArtifacts(tenant, principal, "video/mp4", schema);
+        Map<String, Object> revokedSourceRequest = licensedBbbEnhancementRequest(
+                "j08-revoked-source-" + run, sourceId, sourceVersion);
+        HttpResponse<String> revokedAttempt = send(port, tenant, ownerToken, "POST", "/dev/v1/video/enhancements",
+                JSON.writeValueAsString(revokedSourceRequest));
+        assertThat(revokedAttempt.statusCode()).as(revokedAttempt.body()).isEqualTo(403);
+        assertThat(JSON.readTree(revokedAttempt.body()).path("error").path("code").asString())
+                .isEqualTo("RIGHTS_REVOKED");
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema))
+                .as("revoking the exact registered source grant blocks new enhancement output")
+                .isEqualTo(videosBeforeRevokedAttempt);
+
+        HttpResponse<String> revokedEnhancementReplay = send(port, tenant, ownerToken, "POST",
+                "/dev/v1/video/enhancements", JSON.writeValueAsString(restoration.enhancementRequest()));
+        assertThat(revokedEnhancementReplay.statusCode()).as(revokedEnhancementReplay.body()).isEqualTo(403);
+        assertThat(revokedEnhancementReplay.body()).contains("RIGHTS_REVOKED");
+        HttpResponse<String> revokedComparisonReplay = send(port, tenant, ownerToken, "POST",
+                "/dev/v1/video/comparisons", JSON.writeValueAsString(restoration.comparisonRequest()));
+        assertThat(revokedComparisonReplay.statusCode()).as(revokedComparisonReplay.body()).isEqualTo(403);
+        assertThat(revokedComparisonReplay.body()).contains("RIGHTS_REVOKED");
+        assertThat(countArtifacts(tenant, principal, "video/mp4", schema))
+                .as("revoked rights block enhancement replay without duplicate outputs")
+                .isEqualTo(videosBeforeRevokedAttempt);
+        assertThat(countArtifacts(tenant, principal, "application/json", schema)).isEqualTo(reportsAfterPositive);
+    }
+
+    private static void assertDerivedLicense(JsonNode rights, String outputSha, JsonNode sourceRegistration,
+            String sourceId, String sourceVersion, String transformOperation) {
+        assertThat(rights.path("attestations")).hasSize(1);
+        JsonNode derived = rights.path("attestations").get(0);
+        assertThat(derived.path("origin").asString()).isEqualTo("DERIVED_LICENSE");
+        assertThat(derived.path("contentSha256").asString()).isEqualTo(outputSha);
+        JsonNode provenance = derived.path("derivedLicenseProvenance");
+        assertThat(provenance.path("transformOperation").asString()).isEqualTo(transformOperation);
+        assertThat(provenance.path("outputSha256").asString()).isEqualTo(outputSha);
+        assertThat(provenance.path("parents")).hasSize(1);
+        JsonNode parent = provenance.path("parents").get(0);
+        assertThat(parent.path("attestationId").asString())
+                .isEqualTo(sourceRegistration.path("attestationId").asString());
+        assertThat(parent.path("artifactId").asString()).isEqualTo(sourceId);
+        assertThat(parent.path("artifactVersionId").asString()).isEqualTo(sourceVersion);
     }
 
     private static Map<String, Object> licensedBbbEnhancementRequest(String requestId, String sourceId,
@@ -1490,6 +1914,86 @@ class MediaDevQualityOptimizationIT {
         for (JsonNode sha : provenance.path("upstreamFileSha256s")) registeredFrameShas.add(sha.asString());
         assertThat(registeredFrameShas).as("registered license provenance preserves all source frame hashes")
                 .containsExactlyInAnyOrderElementsOf(frameShas);
+    }
+
+    private static JsonNode assertBigBuckBunnyAutoIngestion(JsonNode rightsPayload, JsonNode catalogEntry,
+            String artifactId, String version, String preparedSha, String artifactOwnerPrincipalId,
+            String workspaceId, String registrarPrincipalId, Set<String> frameShas, String expectedAttribution) {
+        assertThat(rightsPayload.path("attestations")).as("upload completion auto-registers one exact license grant")
+                .hasSize(1);
+        JsonNode attestation = rightsPayload.path("attestations").get(0);
+        assertThat(attestation.path("attestationId").asString()).isNotBlank();
+        assertThat(attestation.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(attestation.path("attestingPrincipalId").asString()).isEqualTo(registrarPrincipalId);
+        assertThat(attestation.path("attestingPrincipalId").asString()).isNotEqualTo(artifactOwnerPrincipalId);
+        assertThat(attestation.path("artifactId").asString()).isEqualTo(artifactId);
+        assertThat(attestation.path("artifactVersionId").asString()).isEqualTo(version);
+        assertThat(attestation.path("contentSha256").asString()).isEqualTo(preparedSha);
+        List<String> scopes = new ArrayList<>();
+        for (JsonNode scope : attestation.path("scopes")) scopes.add(scope.asString());
+        assertThat(scopes).containsExactly("PROCESSING");
+        assertThat(attestation.path("status").asString()).isEqualTo("NOT_REQUIRED_TO_CONFIRM");
+        assertThat(attestation.path("confirmation").isNull()).isTrue();
+        assertThat(attestation.path("revocation").isNull()).isTrue();
+
+        JsonNode provenance = attestation.path("licenseProvenance");
+        assertThat(provenance.path("catalogEntryId").asString()).isEqualTo(catalogEntry.path("id").asString());
+        assertThat(provenance.path("catalogVersion").asString())
+                .isEqualTo(catalogEntry.path("catalogVersion").asString());
+        assertThat(provenance.path("artifactOwnerPrincipalId").asString()).isEqualTo(artifactOwnerPrincipalId);
+        assertThat(provenance.path("workspaceId").asString()).isEqualTo(workspaceId);
+        assertThat(provenance.path("sourceOwner").asString()).isEqualTo(catalogEntry.path("sourceOwner").asString());
+        assertThat(provenance.path("publisher").asString()).isEqualTo(catalogEntry.path("publisher").asString());
+        assertThat(provenance.path("licenseId").asString()).isEqualTo(catalogEntry.path("licenseId").asString());
+        assertThat(provenance.path("licenseVersion").asString())
+                .isEqualTo(catalogEntry.path("licenseVersion").asString());
+        assertThat(provenance.path("sourceUrl").asString()).isEqualTo(catalogEntry.path("sourceUrl").asString());
+        assertThat(provenance.path("preparedArtifactSha256").asString()).isEqualTo(preparedSha);
+        assertThat(provenance.path("verificationEvidenceRef").asString())
+                .isEqualTo(catalogEntry.path("verificationEvidenceRef").asString());
+        assertThat(provenance.path("verificationEvidenceSha256").asString())
+                .isEqualTo(catalogEntry.path("verificationEvidenceSha256").asString());
+        assertThat(provenance.path("preparationManifestRef").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestRef").asString());
+        assertThat(provenance.path("preparationManifestSha256").asString())
+                .isEqualTo(catalogEntry.path("preparationManifestSha256").asString());
+        assertThat(provenance.path("requiredAttribution").asString())
+                .isEqualTo(catalogEntry.path("requiredAttribution").asString())
+                .contains(expectedAttribution, "https://creativecommons.org/licenses/by/3.0/legalcode",
+                        "02401", "02448", "FFV1", "H.264");
+        Set<String> registeredPurposes = new LinkedHashSet<>();
+        for (JsonNode purpose : provenance.path("allowedProcessingPurposes")) {
+            registeredPurposes.add(purpose.asString());
+        }
+        Set<String> catalogPurposes = new LinkedHashSet<>();
+        for (JsonNode purpose : catalogEntry.path("allowedProcessingPurposes")) {
+            catalogPurposes.add(purpose.asString());
+        }
+        assertThat(registeredPurposes).containsExactlyInAnyOrderElementsOf(catalogPurposes);
+        Set<String> registeredFrameShas = new LinkedHashSet<>();
+        for (JsonNode sha : provenance.path("upstreamFileSha256s")) registeredFrameShas.add(sha.asString());
+        assertThat(registeredFrameShas).containsExactlyInAnyOrderElementsOf(frameShas);
+        assertThat(rightsPayload.path("processingAdmissionByPurpose").path("video.optimize")
+                .path("verdict").asString()).isEqualTo("ADMITTED");
+        return attestation;
+    }
+
+    private static void assertJ19VideoGeometry(Path ffprobe, Path video) throws Exception {
+        Process process = new ProcessBuilder(ffprobe.toString(), "-v", "error", "-count_frames",
+                "-select_streams", "v:0", "-show_entries",
+                "stream=width,height,avg_frame_rate,nb_read_frames", "-of", "json", video.toString()).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String error = new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("ffprobe geometry completes for %s", video).isTrue();
+        assertThat(process.exitValue()).as("ffprobe geometry: %s", error).isZero();
+        JsonNode streams = JSON.readTree(output).path("streams");
+        assertThat(streams).as("the exact J-19 asset exposes one video stream: %s", video).hasSize(1);
+        JsonNode stream = streams.get(0);
+        assertThat(stream.path("width").asInt()).as("J-19 video width: %s", video).isEqualTo(640);
+        assertThat(stream.path("height").asInt()).as("J-19 video height: %s", video).isEqualTo(360);
+        assertThat(stream.path("avg_frame_rate").asString()).as("J-19 video rate: %s", video).isEqualTo("24/1");
+        assertThat(stream.path("nb_read_frames").asString()).as("J-19 decoded frame count: %s", video)
+                .isEqualTo("48");
     }
 
     private static void assertCatalogPreparationManifest(JsonNode catalogEntry, Path manifestPath, Path repo)
@@ -1857,6 +2361,25 @@ class MediaDevQualityOptimizationIT {
         }
     }
 
+    private static void createQualityMediaSchema(String mediaSchema) throws Exception {
+        if (mediaSchema == null || !mediaSchema.matches("media_dev_store_j19_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid Media development schema");
+        }
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA \"" + mediaSchema + "\"");
+        }
+    }
+
+    private static String qualityMediaSchemaJdbcUrl(String mediaSchema) {
+        if (mediaSchema == null || !mediaSchema.matches("media_dev_store_j19_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid Media development schema");
+        }
+        String base = POSTGRES.getJdbcUrl();
+        return base + (base.contains("?") ? "&" : "?") + "currentSchema=" + mediaSchema;
+    }
+
     private static String qualityAuthSchemaJdbcUrl(String schema) {
         if (schema == null || !schema.matches("media_auth_[a-f0-9]{32}")) {
             throw new IllegalArgumentException("Invalid Media auth-gateway schema");
@@ -2110,8 +2633,14 @@ class MediaDevQualityOptimizationIT {
     }
 
     private static int countArtifacts(String tenant, String principal, String contentType) throws Exception {
+        return countArtifacts(tenant, principal, contentType, null);
+    }
+
+    private static int countArtifacts(String tenant, String principal, String contentType, String mediaSchema)
+            throws Exception {
+        String jdbcUrl = mediaSchema == null ? POSTGRES.getJdbcUrl() : qualityMediaSchemaJdbcUrl(mediaSchema);
         try (var connection = java.sql.DriverManager.getConnection(
-                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                     jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.prepareStatement(
                         "SELECT count(*) FROM media_artifacts WHERE tenant_id=? AND principal_id=? AND content_type=?")) {
             statement.setString(1, tenant);
@@ -2137,12 +2666,12 @@ class MediaDevQualityOptimizationIT {
                 line = lineTask.get(Math.max(1, TimeUnit.NANOSECONDS.toSeconds(deadline - System.nanoTime())), TimeUnit.SECONDS);
             } catch (java.util.concurrent.TimeoutException timeout) {
                 stopProcessTree(browser);
-                throw new AssertionError("Timed out waiting for browser event " + expectedEvent + "; log="
-                        + (Files.exists(log) ? Files.readString(log) : "<no log>"), timeout);
+                throw new AssertionError("Timed out waiting for browser event " + expectedEvent
+                        + "; diagnostics at " + log.toAbsolutePath().normalize(), timeout);
             }
             String state = browser.isAlive() ? "still-running" : "exit=" + browser.exitValue();
-            assertThat(line).as("browser event " + expectedEvent + "; process=" + state + "; log="
-                    + (Files.exists(log) ? Files.readString(log) : "<no log>")).isNotNull();
+            assertThat(line).as("browser event " + expectedEvent + "; process=" + state
+                    + "; diagnostics at " + log.toAbsolutePath().normalize()).isNotNull();
             JsonNode event = JSON.readTree(line);
             if ("browser-noise".equals(event.path("event").asString()) && !"browser-noise".equals(expectedEvent)) {
                 System.out.println("J19-BROWSER-NOISE " + event);

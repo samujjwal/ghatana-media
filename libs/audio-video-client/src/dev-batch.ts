@@ -82,8 +82,18 @@ export interface BatchItemResult {
 }
 
 export interface BatchRunReport {
-  readonly document: Record<string, unknown>;
+  readonly document: Record<string, unknown> & { readonly summary: { readonly success: boolean } };
   readonly exitCode: number;
+}
+
+/** A terminal-success report must keep a successful process exit even if a later SIGINT was observed. */
+export function batchProcessExitCode(
+  summary: { readonly success: boolean },
+  reportExitCode: number,
+  interrupted: boolean,
+): number {
+  if (summary.success) return 0;
+  return interrupted ? 130 : reportExitCode;
 }
 
 export interface BatchRunOptions {

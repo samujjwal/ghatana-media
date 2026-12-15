@@ -137,6 +137,7 @@ export function TranscriptCaptionScreen({
   onCompareVersionSelection, canonicalCaptionVersionReader,
   actions = [], nextSafeActionIds = [], actionPort, ...flow
 }: TranscriptCaptionScreenProps): React.ReactElement {
+  const versionReadStatusId = React.useId();
   const [payloadActionStatus, setPayloadActionStatus] = React.useState<string | undefined>();
   const [pendingPayloadAction, setPendingPayloadAction] = React.useState<string | undefined>();
   const readerScope: CaptionVersionReadScope | undefined = canonicalCaptionVersionReader
@@ -253,6 +254,8 @@ export function TranscriptCaptionScreen({
       ? canonicalVersionRead?.state ?? "UNKNOWN"
       : "UNKNOWN"
     : undefined;
+  const canonicalVersionChoicesUnavailable = canonicalVersionsAvailable
+    && (!readerScopeIsValid || canonicalVersionRead?.state !== "OBSERVED");
   const displayedVersions = canonicalVersionsAvailable
     ? readerScopeIsValid && canonicalVersionRead?.state === "OBSERVED"
       ? canonicalVersionRead.rows.map((version) => ({
@@ -385,7 +388,7 @@ export function TranscriptCaptionScreen({
           <p>{[segment.confidence, segment.provenance].filter(Boolean).join(" · ")}</p>
         </li>)}
       </ol> : null}
-      {transcript.view === "compare-caption-versions" && <p role="status" aria-live="polite" data-state={canonicalVersionReadDisposition?.toLowerCase() ?? "host-projected"}>
+      {transcript.view === "compare-caption-versions" && <p id={versionReadStatusId} role="status" aria-live="polite" data-state={canonicalVersionReadDisposition?.toLowerCase() ?? "host-projected"}>
         {!canonicalVersionsAvailable
           ? "No canonical caption-version reader was supplied. Listed choices are host-projected and have not been refreshed here."
           : !readerScope
@@ -407,6 +410,7 @@ export function TranscriptCaptionScreen({
       {transcript.view === "compare-caption-versions" && canonicalVersionsAvailable && <button
         type="button"
         className="media-action-button"
+        aria-describedby={versionReadStatusId}
         disabled={!readerScopeIsValid || canonicalVersionRead?.state === "LOADING"}
         onClick={() => setVersionReadRefresh((revision) => revision + 1)}
       >Refresh canonical versions</button>}
@@ -417,19 +421,22 @@ export function TranscriptCaptionScreen({
         <legend>Choose versions to compare</legend>
         <label htmlFor="caption-version-left">Earlier or source version</label>
         <select id="caption-version-left" className="media-input" value={transcript.leftCompareVersionId ?? ""}
-          disabled={!onCompareVersionSelection || !compareAction?.enabled}
+          aria-describedby={versionReadStatusId}
+          disabled={canonicalVersionChoicesUnavailable || !onCompareVersionSelection || !compareAction?.enabled}
           onChange={(event) => onCompareVersionSelection?.("left", event.currentTarget.value)}>
           <option value="">Choose a version</option>
           {displayedVersions.map((version) => <option key={version.id} value={version.id}>{version.label} — {version.id}</option>)}
         </select>
         <label htmlFor="caption-version-right">Other version</label>
         <select id="caption-version-right" className="media-input" value={transcript.rightCompareVersionId ?? ""}
-          disabled={!onCompareVersionSelection || !compareAction?.enabled}
+          aria-describedby={versionReadStatusId}
+          disabled={canonicalVersionChoicesUnavailable || !onCompareVersionSelection || !compareAction?.enabled}
           onChange={(event) => onCompareVersionSelection?.("right", event.currentTarget.value)}>
           <option value="">Choose a version</option>
           {displayedVersions.map((version) => <option key={version.id} value={version.id}>{version.label} — {version.id}</option>)}
         </select>
-        <button type="button" className="media-action-button media-action-button--primary" disabled={!compareAction?.enabled || !canCompareSelectedPair || pendingPayloadAction !== undefined}
+        <button type="button" className="media-action-button media-action-button--primary" aria-describedby={versionReadStatusId}
+          disabled={!compareAction?.enabled || !canCompareSelectedPair || pendingPayloadAction !== undefined}
           onClick={() => {
             if (canCompareSelectedPair && leftCompareVersionId && rightCompareVersionId) {
               invokePayloadAction("media.action.compare-caption-versions", {

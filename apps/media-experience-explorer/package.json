@@ -20,6 +20,7 @@
   "dependencies": {
     "@audio-video/client": "workspace:*",
     "@audio-video/ui": "workspace:*",
+    "@ghatana/ai-voice-ui-react": "workspace:*",
     "@ghatana/development-traceability": "0.1.0-SNAPSHOT",
     "@ghatana/experience-explorer-contracts": "0.1.0-SNAPSHOT",
     "@ghatana/experience-package": "0.1.0-SNAPSHOT",

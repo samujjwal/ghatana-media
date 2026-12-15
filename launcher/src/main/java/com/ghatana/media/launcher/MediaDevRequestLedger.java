@@ -174,6 +174,56 @@ final class MediaDevRequestLedger implements AutoCloseable {
     boolean durable() { return durable; }
 
     /**
+     * Durable per-Media-request identity reservation for DI's own idempotency key. The lane stores no pixels or OCR
+     * output; it binds one exact request fingerprint to a deterministic operation id/generation through the existing
+     * request ledger. A process-local ledger cannot authorize an external effect after restart and is refused.
+     */
+    com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.OperationIdentityReservation
+            sceneTextOperationIdentityReservation() {
+        return request -> {
+            if (!durable || !ledger.ready()
+                    || !com.ghatana.media.runtime.MediaRequestLedgerContracts.validFingerprint(
+                            request.requestFingerprint())
+                    || request.candidateDiOperationId() == null || request.candidateGeneration() == null) {
+                return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                        com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
+            }
+            Key key;
+            try {
+                key = new Key(request.tenantId(), request.principalId(), "scene-text-di-operation",
+                        request.mediaOperationId());
+            } catch (RuntimeException malformed) {
+                return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                        com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
+            }
+            try {
+                Claim claim = ledger.claim(key, request.requestFingerprint(), owner, lease);
+                if (claim instanceof Acquired acquired) {
+                    if (!ledger.complete(key, acquired.fence(), List.of())) {
+                        return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                                com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.UNAVAILABLE);
+                    }
+                } else if (claim instanceof Mismatch) {
+                    return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                            com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.CONFLICT);
+                } else if (claim instanceof Erased) {
+                    return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                            com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
+                } else if (claim instanceof Replay replay && !replay.outputs().isEmpty()) {
+                    return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                            com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
+                }
+                return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.reserved(
+                        new com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.DiOperationIdentity(
+                                request.candidateDiOperationId(), request.candidateGeneration()));
+            } catch (RuntimeException unavailable) {
+                return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
+                        com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.UNAVAILABLE);
+            }
+        };
+    }
+
+    /**
      * {@code MEDIA_DEV_REQUEST_LEDGER}: {@code postgresql} (durable, startup fails when unavailable), {@code memory}
      * (explicitly non-durable) or unset/{@code auto} (PostgreSQL when the canonical runtime datasource is configured,
      * otherwise a process-local ledger that is logged as non-durable).

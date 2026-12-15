@@ -20,6 +20,17 @@ const revision: DevProjectRevision = {
   tenantId: project.tenantId, projectId: project.projectId, revisionId: "revision-7", parentRevisionId: "revision-6",
   timelines: [{ semanticVersionId: "timeline-v7", graph: { timelineId: "main", scenes: [], tracks: [], clips: [] } }],
 };
+const revisionWithTimelineSource: DevProjectRevision = {
+  ...revision,
+  timelines: [{ ...revision.timelines[0]!, graph: { ...revision.timelines[0]!.graph, clips: [{
+    clipId: "clip-1", sceneId: "scene-1", trackId: "track-1",
+    source: { artifactId: "timeline-source", artifactVersionId: "timeline-version-3" },
+    sourceIn: { ticks: "0", rateNumerator: "24", rateDenominator: "1", clock: "SOURCE_PRESENTATION" },
+    sourceOut: { ticks: "24", rateNumerator: "24", rateDenominator: "1", clock: "SOURCE_PRESENTATION" },
+    storyStart: { ticks: "0", rateNumerator: "24", rateDenominator: "1", clock: "STORY" },
+    storyDuration: { ticks: "24", rateNumerator: "24", rateDenominator: "1", clock: "STORY" },
+  }] } }],
+};
 const planRef = { objectType: "media.domain.scene-plan", identity: {
   tenantId: project.tenantId, projectId: project.projectId, scenePlanId: "plan-main", semanticVersion: "v1",
 } } as const;
@@ -122,12 +133,69 @@ function fillGuidedForm(): void {
   fireEvent.click(screen.getByLabelText(/I confirm this exact ScenePlan target/));
 }
 
-function mount(saveStoryboardPlan: ReturnType<typeof vi.fn>, resolveStoryboardSceneGraphs = vi.fn(async () => sceneGraphObservation), newRequestId = () => "storyboard-request-1") {
-  return render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan, resolveStoryboardSceneGraphs } as never, project, revision,
-    locked: false, newRequestId, onRefreshHead: vi.fn(async () => undefined) }));
+function addSecondGuidedSceneAndTransition(): void {
+  fillGuidedForm();
+  fireEvent.click(screen.getByRole("button", { name: "Add scene" }));
+  fireEvent.change(screen.getByLabelText("Exact SceneGraph ID", { selector: "#storyboard-scene-1-graph-id" }), { target: { value: "scene-graph-2" } });
+  fireEvent.change(screen.getByLabelText("Exact SceneGraph semantic version", { selector: "#storyboard-scene-1-graph-version" }), { target: { value: "v2" } });
+  fireEvent.change(screen.getByLabelText("Scene ID", { selector: "#storyboard-scene-1-id" }), { target: { value: "scene-2" } });
+  fireEvent.change(screen.getByLabelText("Scene intent", { selector: "#storyboard-scene-1-intent" }), { target: { value: "Close" } });
+  fireEvent.change(screen.getByLabelText("Scene STORY start tick", { selector: "#storyboard-scene-1-start" }), { target: { value: "24" } });
+  fireEvent.change(screen.getByLabelText("Scene STORY end tick", { selector: "#storyboard-scene-1-end" }), { target: { value: "48" } });
+  fireEvent.change(screen.getByLabelText("Artifact ID 1", { selector: "#storyboard-scene-1-source-0-artifact" }), { target: { value: "owner-source-1" } });
+  fireEvent.change(screen.getByLabelText("Exact artifact version ID 1", { selector: "#storyboard-scene-1-source-0-version" }), { target: { value: "version-source-1" } });
+  fireEvent.change(screen.getByLabelText("Shot ID", { selector: "#storyboard-scene-1-shot-0-id" }), { target: { value: "shot-2" } });
+  fireEvent.change(screen.getByLabelText("Shot intent", { selector: "#storyboard-scene-1-shot-0-intent" }), { target: { value: "Resolve" } });
+  fireEvent.change(screen.getByLabelText("Shot STORY start tick", { selector: "#storyboard-scene-1-shot-0-start" }), { target: { value: "24" } });
+  fireEvent.change(screen.getByLabelText("Shot STORY end tick", { selector: "#storyboard-scene-1-shot-0-end" }), { target: { value: "48" } });
+  fireEvent.change(screen.getByLabelText("Artifact ID 1", { selector: "#storyboard-scene-1-shot-0-source-0-artifact" }), { target: { value: "owner-source-1" } });
+  fireEvent.change(screen.getByLabelText("Exact artifact version ID 1", { selector: "#storyboard-scene-1-shot-0-source-0-version" }), { target: { value: "version-source-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add transition" }));
+  fireEvent.change(screen.getByLabelText("Transition ID"), { target: { value: "transition-1" } });
+  fireEvent.change(screen.getByLabelText("Transition semantic version"), { target: { value: "v1" } });
+  fireEvent.change(screen.getByLabelText("Duration in STORY ticks"), { target: { value: "6" } });
+}
+
+function mount(saveStoryboardPlan: ReturnType<typeof vi.fn>, resolveStoryboardSceneGraphs = vi.fn(async () => sceneGraphObservation), newRequestId = () => "storyboard-request-1", onPersistedForRender = vi.fn(), selectedRevision = revision) {
+  return render(React.createElement(DevStoryboardPlanPanel, { client: { saveStoryboardPlan, resolveStoryboardSceneGraphs } as never, project, revision: selectedRevision,
+    locked: false, newRequestId, onRefreshHead: vi.fn(async () => undefined), onPersistedForRender }));
 }
 
 describe("DevStoryboardPlanPanel", () => {
+  it("exposes the exact persisted plan edition for a separate server-validated render binding", async () => {
+    const onPersistedForRender = vi.fn();
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
+    mount(save, vi.fn(async () => sceneGraphObservation), undefined, onPersistedForRender);
+    fillGuidedForm();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText(/Exact SceneGraph metadata: RESOLVED_EXACT/);
+
+    expect(onPersistedForRender).toHaveBeenCalledWith({
+      scenePlanId: "plan-main", semanticVersion: "v1", projectRevisionId: "revision-7",
+      timelineId: "main", timelineSemanticVersionId: "timeline-v7", hasTransitions: false,
+      scenes: [{ sceneId: "scene-1", shots: [{ shotId: "shot-1", exactSources: [
+        { artifactId: "owner-source-1", artifactVersionId: "version-source-1" },
+      ] }] }],
+    });
+  });
+
+  it("withholds a render plan when the durable edition readback names another ScenePlan", async () => {
+    const onPersistedForRender = vi.fn();
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => {
+      const response = acknowledged(request);
+      return { ...response, persistedEdition: { ...response.persistedEdition,
+        scenePlanRef: { ...planRef, identity: { ...planRef.identity, scenePlanId: "substituted-plan" } } } };
+    });
+    mount(save, vi.fn(async () => sceneGraphObservation), undefined, onPersistedForRender);
+    fillGuidedForm();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText(/Exact SceneGraph metadata: RESOLVED_EXACT/);
+
+    expect(onPersistedForRender).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
   it("submits an authenticated exact-version storyboard command and reports durable draft readback", async () => {
     const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
     mount(save);
@@ -164,6 +232,73 @@ describe("DevStoryboardPlanPanel", () => {
     expect(request.authoredDraft.storyTimebase).toEqual(authored.storyTimebase);
     expect(request.authoredDraft.brief).toEqual(authored.brief);
     expect(request.authoredDraft.scenes).toEqual(authored.scenes);
+  });
+
+  it("copies exact source versions from the selected timeline into brief, scene, and shot references", async () => {
+    const save = vi.fn(async (_projectId: string, request: SaveDevStoryboardPlanRequest) => acknowledged(request));
+    mount(save, vi.fn(async () => sceneGraphObservation), undefined, undefined, revisionWithTimelineSource);
+    fillGuidedForm();
+
+    const sourceSelectors = screen.getAllByLabelText("Copy exact source version from selected timeline");
+    expect(sourceSelectors).toHaveLength(3);
+    for (const selector of sourceSelectors) {
+      fireEvent.change(selector, { target: { value: JSON.stringify(["timeline-source", "timeline-version-3"]) } });
+    }
+    fireEvent.click(screen.getByLabelText(/I confirm this exact ScenePlan target/));
+    fireEvent.click(screen.getByRole("button", { name: "Save immutable storyboard draft" }));
+    await screen.findByText(/Exact SceneGraph metadata: RESOLVED_EXACT/);
+
+    const request = save.mock.calls[0]![1];
+    const exactReference = { objectType: "media.domain.artifact-version", identity: {
+      tenantId: project.tenantId, artifactId: "timeline-source", versionId: "timeline-version-3",
+    } };
+    const savedScene = request.authoredDraft.scenes[0] as {
+      readonly sourceVersionRefs: readonly unknown[];
+      readonly shots: readonly { readonly sourceVersionRefs: readonly unknown[] }[];
+    };
+    expect(request.authoredDraft.brief.exactReferences).toEqual([exactReference]);
+    expect(savedScene.sourceVersionRefs).toEqual([exactReference]);
+    expect(savedScene.shots[0]?.sourceVersionRefs).toEqual([exactReference]);
+    expect(screen.getAllByText(/Selecting one copies its reference into the draft; rights remain UNKNOWN/)).toHaveLength(3);
+  });
+
+  it("keeps explicit transition endpoints attached to the same scenes when scenes move", () => {
+    mount(vi.fn());
+    addSecondGuidedSceneAndTransition();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Move scene down" })[0]!);
+
+    const from = screen.getByLabelText("From scene") as HTMLSelectElement;
+    const to = screen.getByLabelText("To scene") as HTMLSelectElement;
+    expect(from.value).toBe("1");
+    expect(from.options[from.selectedIndex]?.textContent).toContain("scene-1");
+    expect(to.value).toBe("0");
+    expect(to.options[to.selectedIndex]?.textContent).toContain("scene-2");
+  });
+
+  it("does not remove a scene while an explicit transition references it", () => {
+    mount(vi.fn());
+    addSecondGuidedSceneAndTransition();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove scene" })[0]!);
+
+    expect(screen.getByRole("status").textContent).toContain("Remove or reassign those transitions before removing the scene");
+    expect((screen.getAllByLabelText("Scene ID") as HTMLInputElement[]).map((input) => input.value)).toEqual(["scene-1", "scene-2"]);
+    expect((screen.getByLabelText("From scene") as HTMLSelectElement).value).toBe("0");
+    expect((screen.getByLabelText("To scene") as HTMLSelectElement).value).toBe("1");
+  });
+
+  it("shifts transition indexes when removing an unreferenced earlier scene", () => {
+    mount(vi.fn());
+    addSecondGuidedSceneAndTransition();
+    fireEvent.click(screen.getByRole("button", { name: "Add scene" }));
+
+    fireEvent.change(screen.getByLabelText("From scene"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("To scene"), { target: { value: "2" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove scene" })[0]!);
+
+    expect((screen.getByLabelText("From scene") as HTMLSelectElement).value).toBe("0");
+    expect((screen.getByLabelText("To scene") as HTMLSelectElement).value).toBe("1");
   });
 
   it("retains the exact request identity and authored body across an unknown outcome retry", async () => {

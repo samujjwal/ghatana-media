@@ -632,6 +632,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             committedSourceCursor = sourceCursor;
             committedPresentationTime = expected.streamKind() == StreamKind.MULTIMODAL
                     && modality == StreamFrameModality.AUDIO ? null : sourcePresentationTime;
+        } else if (!endOfStream && expected.sourceRef() != null && expected.sourceVersion() == null) {
+            throw new IllegalStateException("Source-bound Media stream frame requires its initial source position");
         } else if (expected.sourceVersion() != null && !endOfStream) {
             throw new IllegalStateException("Source-bound Media stream frame requires its next source position");
         }

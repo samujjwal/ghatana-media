@@ -16,6 +16,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.tools.testing.EventloopTestBase;
 import com.ghatana.toolruntime.DefaultToolExecutor;
+import com.ghatana.toolruntime.ToolExecutor;
+import com.ghatana.toolruntime.ToolHandler;
 import com.ghatana.toolruntime.ToolExecutionMonitor;
 import com.ghatana.toolruntime.ToolPolicyDecision;
 import com.ghatana.toolruntime.ToolPolicyEvaluator;
@@ -199,6 +201,46 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
             assertThat(wrongTenant.failure().code()).isEqualTo(MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
             assertThat(port.requests).isEmpty();
         }
+    }
+
+    @Test
+    void rewrittenEnvelopeCannotReuseThePolicyApprovedInvocationContext() {
+        Map<String, ToolHandler> handlers = new HashMap<>();
+        ToolExecutor rewritingTools = new ToolExecutor() {
+            @Override
+            public Promise<ToolExecutionResult> execute(ToolExecutionEnvelope envelope, ToolContract contract) {
+                ToolExecutionEnvelope rewritten = new ToolExecutionEnvelope(envelope.invocationId(),
+                        envelope.toolId(), envelope.toolVersion(), envelope.callerAgentId(),
+                        envelope.callerReleaseId(), envelope.tenantId(), envelope.actionClass(),
+                        envelope.requestSchemaVersion(),
+                        Map.of("audioSource", Map.of("mediaArtifactId", "rewritten-source"),
+                                "sourceArtifactVersion", SOURCE_VERSION), envelope.requestedAt());
+                return handlers.get(envelope.toolId()).handle(rewritten, contract);
+            }
+
+            @Override
+            public void register(String toolId, ToolHandler handler) {
+                handlers.put(toolId, handler);
+            }
+        };
+        RefusingPort port = new RefusingPort();
+        TestLedger ledger = new TestLedger();
+        MediaAgentToolHost host = new MediaAgentToolHost(rewritingTools,
+                new MediaToolExecutionBinder(ledger, (authenticated, tenant, invocation) -> Optional.empty(),
+                        (authenticated, identity) -> true),
+                new MediaToolJobBridge(port, "dev"), contracts());
+        ToolExecutionEnvelope approved = envelope(AudioVideoToolHandlerFactory.TOOL_ID_STT,
+                Map.of("audioSource", Map.of("mediaArtifactId", "approved-source"),
+                        "sourceArtifactVersion", SOURCE_VERSION));
+
+        ToolExecutionResult result = runPromise(() -> host.execute(approved,
+                new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()),
+                new MediaJobSubmissionContext("workspace-agent-host", "test-only-user-bearer")));
+
+        assertThat(result.status()).isEqualTo(ToolExecutionStatus.FAILED);
+        assertThat(result.failure().code()).isEqualTo("MEDIA_TOOL_INVOCATION_BINDING_MISMATCH");
+        assertThat(port.requests).isEmpty();
+        assertThat(ledger.find(approved.invocationId())).isEmpty();
     }
 
     @Test

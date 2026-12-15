@@ -567,6 +567,22 @@ class GrpcVideoSourceCaptureTest {
     }
 
     @Test
+    void preReadAndEosLeaseChecksUseCanonicalClock() {
+        FakePort port = new FakePort();
+        port.canonicalNow = Instant.parse("2000-01-01T00:00:00Z");
+        port.canonicalLeaseExpiry = port.canonicalNow.plusSeconds(30);
+        FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(
+                List.of(frame(10, 0, "video@v3", 20)), true));
+
+        var result = new GrpcVideoSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcVideoSourceCapture.Disposition.EOS);
+        assertThat(source.batchReads).isEqualTo(1);
+        assertThat(port.offeredSequences).containsExactly(0);
+        assertThat(port.eosCalls).isEqualTo(1);
+    }
+
+    @Test
     void eosRequiresAcknowledgementOfTheExactNextMediaSequence() {
         FakePort port = new FakePort();
         port.eosResult = CanonicalVideoStreamFramePort.Result.acknowledged(1);
@@ -771,6 +787,8 @@ class GrpcVideoSourceCaptureTest {
         private String sourceVersion;
         private Long sourceCursor;
         private long sequenceStart = SEQUENCE_START;
+        private Instant canonicalNow = Instant.now();
+        private Instant canonicalLeaseExpiry = Instant.now().plusSeconds(30);
         private int offerCalls;
         private int eosCalls;
         private int bindingCalls;
@@ -788,10 +806,14 @@ class GrpcVideoSourceCaptureTest {
             long generation = bindingCalls == changeGenerationOnBindingCall ? 2 : 1;
             long acknowledged = bindingCalls == changeAckCursorOnBindingCall ? lastAck + 1 : lastAck;
             Instant leaseExpiry = bindingCalls == expireLeaseOnBindingCall
-                    ? Instant.EPOCH : Instant.now().plusSeconds(30);
+                    ? Instant.EPOCH : canonicalLeaseExpiry;
             return Optional.of(new Binding(streamId, tenantId, principalId, "purpose-1", generation, 1, acknowledged,
                     leaseExpiry, sourceVersion, sourceCursor, null,
                     SOURCE_REF, sequenceStart, CLOCK_DOMAIN_REF));
+        }
+
+        @Override public boolean isLeaseCurrent(Binding binding) {
+            return binding != null && binding.leaseExpiresAt().isAfter(canonicalNow);
         }
 
         @Override public Result offer(Binding expected, VideoStreamSession.DecodedFrame frame) {

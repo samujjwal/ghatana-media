@@ -1,7 +1,9 @@
 package com.ghatana.audio.video.vision.grpc;
 
 import com.ghatana.audio.video.common.observability.MediaProcessingMetrics;
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory;
 import com.ghatana.audio.video.vision.scenetext.MediaRuntimeSceneTextSource;
+import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -9,48 +11,27 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
-import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-/** OCR_ONLY profile composition: DI-bound scene text with no detector anywhere in the path. */
+/** OCR_ONLY uses the installed source-free client factory and never composes a Media OCR transport. */
 class ProductionVisionGrpcServiceOcrOnlyTest {
 
-    private HttpServer di;
-    private volatile String catalogJson = catalog("ACCEPTED", true, true);
-
-    @BeforeEach
-    void start() throws IOException {
-        di = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        di.createContext("/v1/providers", exchange -> {
-            byte[] body = catalogJson.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("content-type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        di.start();
-    }
-
-    @AfterEach
-    void stop() { di.stop(0); }
+    private boolean ready = true;
 
     @Test
     void ocrOnlyBindsSceneTextWithoutDetectorAndKeepsDetectorRpcsUnavailable() {
         ProductionVisionGrpcService.Composition composition = ProductionVisionGrpcService.compose(
-                environment(), new FakePort());
+                environment(), new FakePort(), List.of(factory()));
         assertThat(composition.detector()).isNull();
         assertThat(composition.profile()).isNull();
         assertThat(composition.sceneText()).isNotNull();
@@ -66,13 +47,13 @@ class ProductionVisionGrpcServiceOcrOnlyTest {
     }
 
     @Test
-    void ocrOnlyReadinessTracksLiveDiCatalogNotADummyDetector() {
+    void ocrOnlyReadinessTracksTheSupportedClientAdmissionProbe() {
         ProductionVisionGrpcService service = new ProductionVisionGrpcService(
-                ProductionVisionGrpcService.compose(environment(), new FakePort()),
+                ProductionVisionGrpcService.compose(environment(), new FakePort(), List.of(factory())),
                 MediaProcessingMetrics.create());
         try {
             assertThat(service.isProviderReady()).isTrue();
-            catalogJson = catalog("UNPROMOTED", true, true);
+            ready = false;
             assertThat(service.isProviderReady()).isFalse();
         } finally {
             service.close();
@@ -80,36 +61,31 @@ class ProductionVisionGrpcServiceOcrOnlyTest {
     }
 
     @Test
-    void ocrOnlyFailsClosedWithoutRuntimePortOrDiEndpoint() {
+    void ocrOnlyFailsClosedWithoutRuntimePortOrSupportedClientBinding() {
         Map<String, String> environment = environment();
-        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, null))
+        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, null, List.of(factory())))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("runtime port");
-        environment.remove("DI_ENDPOINT");
-        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort()))
+        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort(), List.of()))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("DI_ENDPOINT");
+                .hasMessageContaining("not installed");
     }
 
     @Test
-    void endpointMustBeIndependentlyAllowlisted() {
+    void mediaOwnedLegacyHttpEndpointIsNeverUsedAsFallback() {
         Map<String, String> environment = environment();
-        environment.remove("DI_ALLOWED_HOSTS");
-        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort()))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("independently allowlist");
-
-        environment.put("DI_ALLOWED_HOSTS", "di.owner-selected.invalid");
-        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort()))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("not in the independently configured");
+        environment.remove("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT");
+        environment.put("DI_ENDPOINT", "http://127.0.0.1:8765");
+        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort(), List.of(factory())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("DI_ENDPOINT is unsupported");
     }
 
     @Test
     void unknownCapabilityProfileIsRejected() {
         Map<String, String> environment = environment();
         environment.put("VISION_CAPABILITY_PROFILE", "SOMETHING_ELSE");
-        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort()))
+        assertThatThrownBy(() -> ProductionVisionGrpcService.compose(environment, new FakePort(), List.of(factory())))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("VISION_CAPABILITY_PROFILE");
     }
@@ -117,24 +93,16 @@ class ProductionVisionGrpcServiceOcrOnlyTest {
     private Map<String, String> environment() {
         Map<String, String> environment = new HashMap<>();
         environment.put("VISION_CAPABILITY_PROFILE", "OCR_ONLY");
-        environment.put("DI_ENDPOINT", "http://127.0.0.1:" + di.getAddress().getPort());
-        environment.put("DI_ALLOWED_HOSTS", "127.0.0.1");
-        environment.put("DI_PROVIDER_REF", "di.ocr.en");
-        environment.put("DI_PROVIDER_VERSION", "2.4.1");
-        environment.put("DI_MODEL_REF", "model.scene-text.en");
-        environment.put("DI_MODEL_VERSION", "2026.09.2");
-        environment.put("DI_ACCEPTED_MEDIA_TYPES", "image/png");
-        environment.put("DI_ACCEPTED_LANGUAGES", "en");
+        environment.put("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT", "https://shared-https:9444");
         return environment;
     }
 
-    private static String catalog(String promotion, boolean loaded, boolean ready) {
-        return "{\"protocolVersion\":\"document-intelligence.v1\","
-                + "\"workerCapabilityVersion\":\"document-intelligence-worker.v1\","
-                + "\"providers\":[{\"providerRef\":\"di.ocr.en\",\"providerVersion\":\"2.4.1\","
-                + "\"modelRef\":\"model.scene-text.en\",\"modelVersion\":\"2026.09.2\","
-                + "\"mediaTypes\":[\"image/png\"],\"supportedLanguages\":[\"en\"],"
-                + "\"promotionStatus\":\"" + promotion + "\",\"loaded\":" + loaded + ",\"ready\":" + ready + "}]}";
+    private DocumentIntelligenceSceneTextFactory factory() {
+        SceneTextRecognitionService service = mock(SceneTextRecognitionService.class);
+        when(service.providerCurrentlyAdmitted()).thenAnswer(ignored -> ready);
+        return (environment, port, reservation) -> Optional.of(
+                new DocumentIntelligenceSceneTextFactory.Binding(
+                        service, new MediaRuntimeSceneTextSource(port)));
     }
 
     private static final class FakePort implements MediaProcessingRuntimePort {

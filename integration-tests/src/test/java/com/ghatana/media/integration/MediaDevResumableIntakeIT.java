@@ -68,7 +68,7 @@ class MediaDevResumableIntakeIT {
         String tenant = "tenant-dev-intake-" + run;
         String otherTenant = "tenant-dev-intake-other-" + run;
         String owner = "test-principal-owner-" + run;
-        String peer = "test-principal-peer-" + run;
+        String peerSubject = "test-principal-peer-" + run;
         String bucket = "media-dev-intake-" + run.substring(0, 12);
         String schema = "media_dev_intake_" + run.substring(0, 12);
         int port;
@@ -77,6 +77,7 @@ class MediaDevResumableIntakeIT {
         Path work = Files.createTempDirectory("media-dev-intake-work-");
         Path log = Files.createTempFile("media-dev-intake-process-", ".log");
         Process launcher = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
@@ -85,13 +86,28 @@ class MediaDevResumableIntakeIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_INTAKE_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
-            String token = issueDevToken(tenant, owner);
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"), run, tenant,
+                    "j02-resumable-" + run, java.util.Set.of("media.operation.artifact.derive.v1"));
+            owner = auth.principal();
+            auth.configure(environment);
+            // The DEV intake lane requires its local identity mode. Keep OIDC optional in that mode so
+            // the fixture's signed OIDC tokens continue through the configured issuer verifier; the test
+            // never issues a DEV-HMAC bearer or changes the rights attestation policy.
+            environment.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
+            environment.put("MEDIA_OIDC_REQUIRED", "false");
+            environment.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
+            List<String> permissions = List.of("media:artifact:create", "media:artifact:write",
+                    "media:artifact:read", "media:job:create", "media:job:read",
+                    "media:project:dev:read", "media:project:dev:write");
+            String token = auth.token(permissions, 840);
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
 
             // The public upload route must enforce the write ceiling before it creates durable state. This exercises
             // the actual HTTP/launcher/PostgreSQL path without allocating or sending a multi-gigabyte body.
@@ -128,8 +144,9 @@ class MediaDevResumableIntakeIT {
             launcher.destroyForcibly();                       // SIGKILL: no graceful shutdown, no flush hook
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            awaitReady(launcher, port, log);
+            token = auth.token(permissions, 840);
+            auth.selectWorkspaceContext(port, token);
 
             // ================= 2. resume from the persisted offset: nothing already acknowledged is re-sent =================
             JsonNode resumed = get(port, tenant, token, "/api/v1/artifacts/uploads/" + uploadId, 200);
@@ -160,8 +177,9 @@ class MediaDevResumableIntakeIT {
             launcher.destroyForcibly();
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            awaitReady(launcher, port, log);
+            token = auth.token(permissions, 840);
+            auth.selectWorkspaceContext(port, token);
             HttpResponse<String> corruptedAfterRestart = putRaw(
                     port, tenant, token, uploadId, resumeFrom, corrupt, sha256(real));
             assertThat(corruptedAfterRestart.statusCode()).as(corruptedAfterRestart.body()).isEqualTo(422);
@@ -194,8 +212,15 @@ class MediaDevResumableIntakeIT {
             assertThat(oversizeTail).hasSize(CHUNK + 1);
             assertProgress(port, tenant, token, uploadId, resumeFrom, (long) resumeFrom * CHUNK);
             // wrong tenant and wrong principal: concealed exactly like a session that does not exist
-            String foreignToken = issueDevToken(otherTenant, owner);
-            String peerToken = issueDevToken(tenant, peer);
+            MediaDevIssuerHeadlessAuthFixture.TestMember foreignMember = auth.addMember(
+                    otherTenant, auth.subject(), java.util.Set.of());
+            String foreignToken = auth.tokenForTenant(otherTenant, auth.subject(), permissions, 840);
+            auth.selectWorkspaceContext(port, foreignToken, otherTenant, foreignMember.workspace());
+            MediaDevIssuerHeadlessAuthFixture.TestMember peerMember = auth.addMember(
+                    tenant, peerSubject, java.util.Set.of());
+            String peer = peerMember.principal();
+            String peerToken = auth.tokenForTenant(tenant, peerSubject, permissions, 840);
+            auth.selectWorkspaceContext(port, peerToken, tenant, peerMember.workspace());
             String unknown = UUID.randomUUID().toString();
             HttpResponse<String> missing = send(port, tenant, token, "GET", "/api/v1/artifacts/uploads/" + unknown, null);
             assertThat(missing.statusCode()).isEqualTo(404);
@@ -298,16 +323,26 @@ class MediaDevResumableIntakeIT {
                             "artifactVersionId", wavVersion1, "operations", ops)));
             assertThat(deniedRun.statusCode()).as(deniedRun.body()).isEqualTo(403);
             assertThat(code(deniedRun)).isEqualTo("RIGHTS_DECISION_DENIED");
-            JsonNode attested = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", wavId1,
-                    "artifactVersionId", wavVersion1, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                    "basis", "TEST: synthetic tone-plus-noise clip generated by the test; no real person or rights"), 201);
-            String attestationId = attested.path("attestationId").asString();
+            HttpResponse<String> syntheticHumanAttestation = send(port, tenant, token, "POST",
+                    "/dev/v1/rights/attestations", JSON.writeValueAsString(Map.of("artifactId", wavId1,
+                            "artifactVersionId", wavVersion1, "statementKind", "MEDIA_RIGHTS",
+                            "scopes", List.of("PROCESSING"),
+                            "basis", "TEST: synthetic tone-plus-noise clip; no real person or rights")));
+            assertThat(syntheticHumanAttestation.statusCode()).as(syntheticHumanAttestation.body()).isEqualTo(403);
+            assertThat(code(syntheticHumanAttestation)).isEqualTo("HUMAN_ATTESTER_REQUIRED");
+            JsonNode rightsAfterDeniedAttestation = get(port, tenant, token,
+                    "/dev/v1/rights/artifacts/" + wavId1 + "/versions/" + wavVersion1 + "/attestations", 200);
+            assertThat(rightsAfterDeniedAttestation.path("attestations")).isEmpty();
+            assertThat(rightsAfterDeniedAttestation.path("admission").path("PROCESSING").path("verdict").asString())
+                    .isEqualTo("DENIED");
             JsonNode lineageView = get(port, tenant, token, "/dev/v1/intakes/" + wavLineage, 200);
-            assertThat(lineageView.path("versions").get(0).path("processingAdmission").path("usableForProcessing").asBoolean()).isTrue();
-            HttpResponse<String> admittedRun = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
+            assertThat(lineageView.path("versions").get(0).path("processingAdmission")
+                    .path("usableForProcessing").asBoolean()).isFalse();
+            HttpResponse<String> stillDeniedRun = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
                     JSON.writeValueAsString(Map.of("requestId", "intake-rights-" + run, "artifactId", wavId1,
                             "artifactVersionId", wavVersion1, "operations", ops)));
-            assertThat(admittedRun.statusCode()).as(admittedRun.body()).isEqualTo(201);
+            assertThat(stillDeniedRun.statusCode()).as(stillDeniedRun.body()).isEqualTo(403);
+            assertThat(code(stillDeniedRun)).isEqualTo("RIGHTS_DECISION_DENIED");
 
             // a revised file is version 2 with lineage to version 1, and rights do NOT carry over to the new bytes
             String wavId2 = uploadChunked(port, tenant, token, "wav2-" + run, "take-revised.wav", "audio/wav", wav2);
@@ -406,12 +441,16 @@ class MediaDevResumableIntakeIT {
             launcher.destroyForcibly();
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
-            token = issueDevToken(tenant, owner);
+            awaitReady(launcher, port, log);
+            token = auth.token(permissions, 840);
+            auth.selectWorkspaceContext(port, token);
             JsonNode reread = get(port, tenant, token, "/dev/v1/intakes/" + wavLineage, 200);
             assertThat(reread.path("latestVersionNumber").asInt()).isEqualTo(2);
             assertThat(reread.path("versions").get(1).path("parentArtifactVersionId").asString()).isEqualTo(wavVersion1);
-            assertThat(reread.path("versions").get(0).path("processingAdmission").path("verdict").asString()).isEqualTo("ADMITTED");
+            assertThat(reread.path("versions").get(0).path("processingAdmission").path("verdict").asString())
+                    .isEqualTo("DENIED");
+            assertThat(reread.path("versions").get(0).path("processingAdmission")
+                    .path("usableForProcessing").asBoolean()).isFalse();
             JsonNode reopenedMp4 = get(port, tenant, token, "/dev/v1/intakes/clip-" + run, 200);
             assertThat(reopenedMp4.path("versions").get(0).path("probe")).isEqualTo(probe);
             assertThat(reopenedMp4.path("versions").get(0).path("artifactVersionId").asString()).isEqualTo(mp4Version);
@@ -421,15 +460,14 @@ class MediaDevResumableIntakeIT {
             assertThat(replayedIntake.path("artifactVersionId").asString()).isEqualTo(mp4Version);
             assertThat(replayedIntake.path("sha256").asString()).isEqualTo(mp4Sha);
             assertThat(get(port, tenant, token, "/api/v1/artifacts/uploads/" + abortedUpload, 200).path("status").asString()).isEqualTo("ABORTED");
-            JsonNode revoked = post(port, tenant, token, "/dev/v1/rights/attestations/" + attestationId + "/revoke",
-                    Map.of("reason", "TEST: statement withdrawn"), 200);
-            assertThat(revoked.path("status").asString()).isEqualTo("REVOKED");
-            JsonNode afterRevoke = get(port, tenant, token, "/dev/v1/intakes/" + wavLineage, 200);
-            assertThat(afterRevoke.path("versions").get(0).path("processingAdmission").path("usableForProcessing").asBoolean()).isFalse();
-            HttpResponse<String> revokedRun = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
-                    JSON.writeValueAsString(Map.of("requestId", "intake-revoked-" + run, "artifactId", wavId1,
+            JsonNode rightsAfterRestart = get(port, tenant, token,
+                    "/dev/v1/rights/artifacts/" + wavId1 + "/versions/" + wavVersion1 + "/attestations", 200);
+            assertThat(rightsAfterRestart.path("attestations")).isEmpty();
+            HttpResponse<String> deniedAfterRestart = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
+                    JSON.writeValueAsString(Map.of("requestId", "intake-restart-no-rights-" + run, "artifactId", wavId1,
                             "artifactVersionId", wavVersion1, "operations", ops)));
-            assertThat(revokedRun.statusCode()).isEqualTo(403);
+            assertThat(deniedAfterRestart.statusCode()).as(deniedAfterRestart.body()).isEqualTo(403);
+            assertThat(code(deniedAfterRestart)).isEqualTo("RIGHTS_DECISION_DENIED");
 
             // independent database readback of the ledger
             try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -451,11 +489,18 @@ class MediaDevResumableIntakeIT {
             }
             passed = true;
         } finally {
-            if (launcher != null) stopLauncher(launcher);
-            deleteBucket(LOCALSTACK, bucket);
-            dropSchema(POSTGRES, schema);
-            deleteTree(services);
-            deleteTree(work);
+            try {
+                if (launcher != null) stopLauncher(launcher);
+            } finally {
+                try {
+                    if (auth != null) auth.close();
+                } finally {
+                    deleteBucket(LOCALSTACK, bucket);
+                    dropSchema(POSTGRES, schema);
+                    deleteTree(services);
+                    deleteTree(work);
+                }
+            }
             if (passed) Files.deleteIfExists(log);
             else System.out.println("J02_PROCESS_LOG " + log);
         }
@@ -498,7 +543,13 @@ class MediaDevResumableIntakeIT {
 
     private static String principalOf(String token) {
         String payload = new String(java.util.Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
-        try { return JSON.readTree(payload).path("sub").asString(); } catch (Exception failure) { throw new AssertionError(failure); }
+        try {
+            JsonNode claims = JSON.readTree(payload);
+            return com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
+                    claims.path("iss").asString(), claims.path("sub").asString());
+        } catch (Exception failure) {
+            throw new AssertionError(failure);
+        }
     }
 
     private String beginRaw(int port, String tenant, String token, String key, Map<String, Object> body) throws Exception {

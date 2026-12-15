@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateManifest, formatSelection, testArgs, JOURNEY_IDS, REPO_ROOT } from '../scripts/check-journey-selectors.mjs';
+import { validateManifest, formatSelection, formatJourneyMetadata, testArgs, JOURNEY_IDS, REPO_ROOT } from '../scripts/check-journey-selectors.mjs';
 
 const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'integration-tests/journey-selectors.v1.json'), 'utf8'));
 const remaining = JSON.parse(readFileSync(join(REPO_ROOT, 'docs/development/remaining-work.json'), 'utf8'));
@@ -15,6 +15,138 @@ test('committed manifest validates against remaining-work.json and the test tree
   const { errors, journeys } = check(manifest);
   assert.deepEqual(errors, []);
   assert.equal(journeys.size, 30);
+});
+
+test('J-01 selects only its exact historical OIDC first-use and timeline methods', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const oidc = 'com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT'
+    + '.keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite';
+  const timeline = 'com.ghatana.media.integration.MediaDevProjectTimelineRestartIT'
+    + '.realExplorerBrowserCreatesReplaysAndReopensExactTimelineAcrossLauncherRestart';
+  assert.deepEqual(selectors.get('J-01'), [oidc, timeline]);
+  assert.deepEqual(testArgs(selectors.get('J-01')),
+    ['--tests', oidc, '--tests', timeline]);
+  assert.equal(manifest.journeys.find((journey) => journey.id === 'J-01').selectorCount, 2);
+});
+
+test('J-02 selects only exact, active resumable-intake methods named in task evidence', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const timeline = 'com.ghatana.media.integration.MediaDevProjectTimelineRestartIT';
+  const intake = 'com.ghatana.media.integration.MediaDevResumableIntakeIT';
+  const artifact = 'com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT';
+  const expected = [
+    `${timeline}.realExplorerResumesUploadAfterReloadAndLauncherRestart`,
+    `${intake}.chunkedMp4SurvivesKillResumesWithoutResendAndBecomesAProbedVersionedRightsGatedArtifact`,
+    `${artifact}.authenticatedUploadResumesAcknowledgedPrefixAfterLauncherProcessRestart`,
+    `${artifact}.devOnlyUploadCompletionReplaysSameArtifactVersionAcrossRestart`,
+  ];
+  assert.deepEqual(selectors.get('J-02'), expected);
+  assert.deepEqual(testArgs(selectors.get('J-02')),
+    expected.flatMap((selector) => ['--tests', selector]));
+  const j02 = manifest.journeys.find((journey) => journey.id === 'J-02');
+  assert.equal(j02.selectorCount, 4);
+  assert.equal(j02.classes.length, 5);
+  assert.equal(j02.needsChromium, true);
+  assert.equal(j02.needsNode, true);
+  assert.equal(j02.needsFfmpeg, true);
+  assert.equal(selectors.get('J-02').some((selector) => selector.endsWith('.projectRevisionRendersRegisteredArtifactThatReopensAfterLauncherRestart')), false);
+  assert.equal(selectors.get('J-02').some((selector) => selector.startsWith('com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT.')), false);
+});
+
+test('J-06 keeps the licensed DI-unavailable path and synthetic-attestation denial regression', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const grounded = 'com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT';
+  assert.deepEqual(selectors.get('J-06'), [
+    `${grounded}.missingDocumentIntelligenceFailsClosedAcrossLauncherRestart`,
+    `${grounded}.syntheticDevIdentityCannotAttestSourceAndDenialSurvivesLauncherRestart`,
+  ]);
+  const j06 = manifest.journeys.find((journey) => journey.id === 'J-06');
+  assert.equal(j06.taskState, 'OPEN');
+  assert.equal(j06.selectorCount, 2);
+  assert.equal(j06.needsLocalModel, true);
+  assert.equal(j06.requiresVerifiedLicenseCatalog, true);
+  assert.equal(j06.testMethods[1].needsLocalModel, false);
+  assert.equal(j06.testMethods[1].needsChromium, false);
+  assert.equal(j06.testMethods[1].needsNode, false);
+  assert.equal(j06.testMethods[1].needsFfmpeg, true);
+});
+
+test('J-08 selects the licensed positive, browser, and fault methods', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const quality = 'com.ghatana.media.integration.MediaDevQualityOptimizationIT';
+  const browser = `${quality}`
+    + '.licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation';
+  const positive = `${quality}`
+    + '.licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference';
+  const faults = `${quality}`
+    + '.licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg';
+  assert.deepEqual(selectors.get('J-08'), [browser, positive, faults]);
+  assert.deepEqual(testArgs(selectors.get('J-08')),
+    ['--tests', browser, '--tests', positive, '--tests', faults]);
+  assert.equal(manifest.classes[quality].needsChromium, true);
+  const j08 = manifest.journeys.find((x) => x.id === 'J-08');
+  assert.equal(j08.needsChromium, true);
+  assert.equal(j08.needsNode, true);
+  assert.equal(j08.needsFfmpeg, true);
+  assert.equal(j08.requiresVerifiedLicenseCatalog, true);
+  assert.deepEqual(j08.testMethods.map(({ needsChromium, needsNode, needsFfmpeg }) =>
+    [needsChromium ?? false, needsNode ?? false, needsFfmpeg ?? true]),
+  [[true, true, true], [false, false, true], [false, false, true]]);
+});
+
+test('J-19 selects its exact licensed runtime methods without selecting J-08 methods', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const quality = 'com.ghatana.media.integration.MediaDevQualityOptimizationIT';
+  const selectedQualityMethods = selectors.get('J-19').filter((value) => value.startsWith(`${quality}.`));
+  assert.deepEqual(selectedQualityMethods, [
+    `${quality}.licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode`,
+    `${quality}.licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3`,
+  ]);
+  assert.equal(selectors.get('J-19').some((value) => value.includes('licensedBbbRestoration')), false);
+  const j19 = manifest.journeys.find((journey) => journey.id === 'J-19');
+  assert.equal(j19.selectorCount, 7);
+  assert.equal(j19.requiresVerifiedLicenseCatalog, true);
+});
+
+test('runner metadata reports exact selectors and scoped licensed-source environment need', () => {
+  const { journeys, selectors } = check(manifest);
+  const j08 = JSON.parse(formatJourneyMetadata(journeys.get('J-08'), selectors.get('J-08')).stdout);
+  assert.equal(j08.journeyId, 'J-08');
+  assert.equal(j08.testSelectors.length, 3);
+  assert.equal(j08.requirements.requiresVerifiedLicenseCatalog, true);
+  const j20 = JSON.parse(formatJourneyMetadata(journeys.get('J-20'), selectors.get('J-20')).stdout);
+  assert.equal(j20.requirements.requiresVerifiedLicenseCatalog, false);
+});
+
+test('J-20 selects only the durable restart recovery journey method', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(selectors.get('J-20'), [
+    'com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem',
+  ]);
+});
+
+test('verified-license environment requirement must be boolean', () => {
+  const m = clone(manifest);
+  m.journeys.find((journey) => journey.id === 'J-08').requiresVerifiedLicenseCatalog = 'true';
+  assert.ok(check(m).errors.some((e) => e.includes('requiresVerifiedLicenseCatalog must be boolean')));
+});
+
+test('a method selector must identify an active JUnit method in its selected class', () => {
+  const m = clone(manifest);
+  m.journeys.find((x) => x.id === 'J-08').testMethods[0].method = 'notAnActiveTest';
+  assert.ok(check(m).errors.some((e) => e.includes('not an active JUnit test')));
+});
+
+test('malformed method selector entries fail validation without throwing', () => {
+  const m = clone(manifest);
+  m.journeys.find((x) => x.id === 'J-08').testMethods[0] = null;
+  assert.ok(check(m).errors.some((e) => e.includes('testMethods entries require class and method strings')));
 });
 
 test('all 30 journey ids J-01..J-30 are present', () => {
@@ -220,10 +352,13 @@ test('a listed selector must contain an active JUnit test method', () => {
   }
 });
 
-test('journey flags must match the flags of their classes', () => {
+test('journey flags must match the selected method requirements', () => {
   const m = clone(manifest);
-  const j = m.journeys.find((x) => x.id === 'J-24');
-  j.needsChromium = true;
+  const j = m.journeys.find((x) => x.id === 'J-08');
+  j.needsChromium = false;
+  assert.ok(check(m).errors.some((e) => e.startsWith('J-08: needsChromium')));
+  const j24 = m.journeys.find((x) => x.id === 'J-24');
+  j24.needsChromium = true;
   assert.ok(check(m).errors.some((e) => e.startsWith('J-24: needsChromium')));
 });
 
@@ -231,7 +366,10 @@ test('cpu-only selection contains no class that needs a local model', () => {
   const { selectors, journeys } = check(manifest);
   const cpu = selectors.get('cpu-only');
   assert.ok(cpu.length > 0);
-  for (const c of cpu) assert.equal(manifest.classes[c].needsLocalModel, false, c);
+  for (const selector of cpu) {
+    const className = manifest.classes[selector] ? selector : selector.slice(0, selector.lastIndexOf('.'));
+    assert.equal(manifest.classes[className].needsLocalModel, false, selector);
+  }
   for (const j of journeys.values()) if (j.cpuOnly) assert.equal(j.needsLocalModel, false, j.id);
 });
 
@@ -283,5 +421,5 @@ test('selection formatter reports unknown and empty selections without starting 
   assert.equal(unknown.stderr, 'unknown selection J-31; use J-01..J-30, cpu-only or all');
   const empty = formatSelection(new Map([['J-18', []]]), 'J-18');
   assert.equal(empty.exitCode, 3);
-  assert.equal(empty.stderr, 'J-18 has no integration classes named in its evidence; nothing to run');
+  assert.equal(empty.stderr, 'J-18 has no integration test selectors named in its evidence; nothing to run');
 });

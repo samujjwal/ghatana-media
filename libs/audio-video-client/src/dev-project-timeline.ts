@@ -210,6 +210,10 @@ export type DevTimelineEditReceipt =
   | { readonly outcome: "APPLIED"; readonly requestId: string; readonly revisionId: string }
   | { readonly outcome: "OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT"; readonly requestId: string };
 
+export type DevTimelineCreateReceipt =
+  | { readonly outcome: "APPLIED"; readonly requestId: string; readonly revisionId: string }
+  | { readonly outcome: "OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT"; readonly requestId: string };
+
 export interface EditDevTimelineRequest {
   readonly expectedHeadRevisionId: string;
   readonly edits: readonly DevTimelineEdit[];
@@ -479,6 +483,33 @@ export class MediaDevProjectTimelineClient {
       throw invalidResponse("Timeline creation response does not match the requested project head and empty timeline graph.");
     }
     return result as unknown as DevRevisionRead;
+  }
+
+  async readTimelineCreateReceipt(projectId: string, request: CreateDevTimelineRequest,
+                                  signal?: AbortSignal): Promise<DevTimelineCreateReceipt> {
+    const project = validateOpaqueId(projectId, "projectId");
+    validateOpaqueId(request.expectedHeadRevisionId, "expectedHeadRevisionId");
+    validateOpaqueId(request.timelineId, "timelineId");
+    validateRequestId(request.requestId);
+    if (!exactKeys(request, ["expectedHeadRevisionId", "timelineId", "requestId"])) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Timeline create receipt request fields are invalid.");
+    }
+    const result = record(await this.request("POST",
+      `/dev/v1/projects/${project}/timelines/receipt`, request, signal, false), "timeline create receipt");
+    if (result.scope !== "DEV_ONLY" || result.requestId !== request.requestId) {
+      throw invalidResponse("Timeline create receipt does not match the original request identity.");
+    }
+    if (result.outcome === "APPLIED"
+      && exactKeys(result, ["scope", "outcome", "requestId", "revisionId"])
+      && typeof result.revisionId === "string" && result.revisionId !== request.expectedHeadRevisionId) {
+      validateOpaqueId(result.revisionId, "revisionId");
+      return { outcome: result.outcome, requestId: request.requestId, revisionId: result.revisionId };
+    }
+    if ((result.outcome === "OUTCOME_UNKNOWN" || result.outcome === "IDEMPOTENCY_CONFLICT")
+      && exactKeys(result, ["scope", "outcome", "requestId"])) {
+      return { outcome: result.outcome, requestId: request.requestId };
+    }
+    throw invalidResponse("Timeline create receipt does not match the original request.");
   }
 
   async editTimeline(projectId: string, timelineId: string, request: EditDevTimelineRequest,

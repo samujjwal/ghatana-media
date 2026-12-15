@@ -863,6 +863,21 @@ public final class MediaHttpHandler implements HttpHandler {
                 return;
             }
 
+            if (MediaProductVerifiedLicenseRoutes.handles(path)) {
+                rejectQuery(exchange);
+                new MediaProductVerifiedLicenseRoutes(runtime).handle(exchange, path, method,
+                        runtime.config().maximumBodyBytes(), new MediaDevCreativeOutputRoutes.Responder() {
+                            @Override public void json(HttpExchange e, int status, Object body) throws IOException {
+                                MediaHttpHandler.this.json(e, status, body);
+                            }
+                            @Override public void error(HttpExchange e, int status, String code, String message,
+                                                        Map<String, ?> details) throws IOException {
+                                MediaHttpHandler.this.error(e, status, code, message, details);
+                            }
+                        });
+                return;
+            }
+
             if ("/api/v1/consents".equals(path)) {
                 if ("POST".equals(method)) grantConsent(exchange, authenticated);
                 else if ("GET".equals(method)) listConsents(exchange, tenantId, principalId);
@@ -4361,7 +4376,7 @@ public final class MediaHttpHandler implements HttpHandler {
         return new WorkspaceRequestIdentity(identity, credential.identityEpoch());
     }
 
-    private static void requireJsonRequest(HttpExchange exchange) {
+    static void requireJsonRequest(HttpExchange exchange) {
         List<String> contentTypes = exchange.getRequestHeaders().get("Content-Type");
         if (contentTypes == null || contentTypes.size() != 1 || contentTypes.getFirst() == null) {
             throw new IllegalArgumentException("Content-Type must be application/json");

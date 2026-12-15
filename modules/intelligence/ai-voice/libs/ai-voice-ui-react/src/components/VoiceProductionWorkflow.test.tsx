@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DevRightsPort } from "@audio-video/ui/screens";
 import { TrainingProgress } from "./TrainingProgress";
 import { VoiceProductionWorkflow } from "./VoiceProductionWorkflow";
 
@@ -21,6 +22,27 @@ const exactSourceVersion = {
   artifactId: "source-1",
   versionId: "version-7",
 } as const;
+
+afterEach(cleanup);
+
+function emptyRightsListing(artifactId: string, artifactVersionId: string) {
+  return {
+    status: 200,
+    body: {
+      scope: "DEV_ONLY",
+      establishesApproval: false,
+      artifactId,
+      artifactVersionId,
+      attestations: [],
+      admission: Object.fromEntries(["PROCESSING", "VOICE_OR_LIKENESS_USE", "EXTERNAL_DELIVERY"].map((scope) => [scope, {
+        scope,
+        verdict: "DENIED",
+        reasons: [],
+      }])),
+      processingAdmissionByPurpose: {},
+    },
+  };
+}
 
 describe("VoiceProductionWorkflow", () => {
   it("reuses the CSP-safe Media progress primitive for voice training", () => {
@@ -124,6 +146,24 @@ describe("VoiceProductionWorkflow", () => {
     expect(html).toContain("Create a governed voice output");
   });
 
+  it("does not claim refinement controls exist when the host supplied no authorized source-bound media", () => {
+    render(
+      <VoiceProductionWorkflow
+        projectName="Voice campaign"
+        currentStep="refine"
+        source={{ artifactVersionRef: exactSourceVersion, artifactId: "source-1", fileName: "source.wav" }}
+        consent={{ rightsAttested: true, consentReference: "consent-1" }}
+        hostConsentValidity="active"
+        capabilities={activeCapabilities}
+      />,
+    );
+
+    const refinementStatus = screen.getByText(/Refinement controls are unavailable/);
+    expect(refinementStatus.getAttribute("role")).toBe("status");
+    expect(refinementStatus.textContent).toContain("No refinement has been applied.");
+    expect(screen.queryByRole("slider")).toBeNull();
+  });
+
   it("keeps approval blocked when source authority and rights attestation are missing", () => {
     const html = renderToStaticMarkup(
       <VoiceProductionWorkflow
@@ -171,6 +211,46 @@ describe("VoiceProductionWorkflow", () => {
     expect(approvalButtons.length).toBeGreaterThan(0);
     expect(approvalButtons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
     expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["process", "Start processing", []],
+    ["approve", "Approve output", ["process", "review"]],
+    ["export", "Export governed artifact", ["process", "review", "approve"]],
+  ] as const)("updates the %s action description when host consent is revoked", (currentStep, label, completedSteps) => {
+    const onAction = vi.fn();
+    const actionProps = {
+      onProcess: currentStep === "process" ? onAction : undefined,
+      onApprove: currentStep === "approve" ? onAction : undefined,
+      onExport: currentStep === "export" ? onAction : undefined,
+    };
+    const workflow = (hostConsentValidity: "active" | "revoked") => (
+      <VoiceProductionWorkflow
+        projectName="Voice campaign"
+        currentStep={currentStep}
+        completedSteps={completedSteps}
+        source={{ artifactVersionRef: exactSourceVersion, artifactId: "source-1", fileName: "source.wav" }}
+        consent={{ rightsAttested: true, consentReference: "consent-1" }}
+        hostConsentValidity={hostConsentValidity}
+        capabilities={activeCapabilities}
+        {...actionProps}
+      />
+    );
+    const { container, rerender } = render(workflow("active"));
+    const actionBeforeRevocation = within(container).getByRole("button", { name: label });
+    const descriptionBeforeRevocation = actionBeforeRevocation.getAttribute("aria-describedby");
+    expect(descriptionBeforeRevocation).toBeTruthy();
+    expect(container.querySelector(`[id="${descriptionBeforeRevocation}"]`)?.textContent)
+      .not.toContain("consent as revoked");
+
+    rerender(workflow("revoked"));
+
+    const actionAfterRevocation = within(container).getByRole("button", { name: label }) as HTMLButtonElement;
+    expect(actionAfterRevocation.disabled).toBe(true);
+    const descriptionAfterRevocation = actionAfterRevocation.getAttribute("aria-describedby");
+    expect(container.querySelector(`[id="${descriptionAfterRevocation}"]`)?.textContent)
+      .toContain("The host reports consent as revoked");
+    expect(onAction).not.toHaveBeenCalled();
   });
 
   it("does not admit export from approval and a supplied source tuple alone", () => {
@@ -418,5 +498,53 @@ describe("VoiceProductionWorkflow", () => {
     expect(html).toContain("User assertion recorded; authority unverified");
     expect(html).toContain("This checkbox records a user assertion for review.");
     expect(html).toContain("does not verify current voice rights or consent");
+  });
+
+  it("reads DEV_ONLY voice consent for the exact selected source version and keeps the human decision explicit", async () => {
+    const rightsPort: DevRightsPort & { readonly principalId: string } = {
+      principalId: "voice-uploader",
+      listRightsAttestations: vi.fn(async (artifactId, artifactVersionId) => emptyRightsListing(artifactId, artifactVersionId)),
+      createRightsAttestation: vi.fn(),
+      getRightsAttestation: vi.fn(),
+      confirmRightsAttestation: vi.fn(),
+      revokeRightsAttestation: vi.fn(),
+    };
+
+    render(
+      <VoiceProductionWorkflow
+        projectName="Voice campaign"
+        currentStep="capture"
+        source={{ fileName: "speaker.wav", artifactVersionRef: exactSourceVersion }}
+        sourceRightsPort={rightsPort}
+        consent={{ rightsAttested: false }}
+        capabilities={activeCapabilities}
+      />,
+    );
+
+    await waitFor(() => expect(rightsPort.listRightsAttestations).toHaveBeenCalledWith("source-1", "version-7"));
+    expect(screen.getByText(/These DEV_ONLY statements are bound to the exact source version/u)).toBeTruthy();
+    expect(screen.getByText(/do not bind an operation-specific purpose/u)).toBeTruthy();
+    expect(screen.getByText(/not a legal determination or production authorization/u)).toBeTruthy();
+    expect(screen.getByText(/No rights statement exists for this exact version/u)).toBeTruthy();
+    expect(screen.getByLabelText("VOICE_OR_LIKENESS_USE (needs a second person)")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Record my statement" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(rightsPort.createRightsAttestation).not.toHaveBeenCalled();
+    expect(rightsPort.confirmRightsAttestation).not.toHaveBeenCalled();
+  });
+
+  it("keeps exact-source consent UNKNOWN when the host rights lane is not connected", () => {
+    render(
+      <VoiceProductionWorkflow
+        projectName="Voice campaign"
+        currentStep="capture"
+        source={{ fileName: "speaker.wav", artifactVersionRef: exactSourceVersion }}
+        consent={{ rightsAttested: false }}
+        capabilities={activeCapabilities}
+      />,
+    );
+
+    expect(screen.getByText(/host has not connected its source rights lane/u).getAttribute("data-source-rights-state")).toBe("unknown");
+    expect(screen.getByText(/No voice or likeness use is admitted here, and purpose-specific authorization is unavailable/u)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Record my statement" })).toBeNull();
   });
 });

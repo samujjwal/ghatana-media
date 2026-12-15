@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readFile, realpath } from "node:fs/promises";
@@ -12,6 +13,7 @@ const appRoot = resolve(repoRoot, "apps/media-experience-explorer");
 const token = requiredEnv("MEDIA_DEV_RECOVERY_BROWSER_TOKEN");
 const expectedTenant = requiredEnv("MEDIA_DEV_RECOVERY_BROWSER_TENANT");
 const expectedPrincipal = requiredEnv("MEDIA_DEV_RECOVERY_BROWSER_PRINCIPAL");
+const oidcIssuer = requiredEnv("MEDIA_DEV_RECOVERY_BROWSER_OIDC_ISSUER");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_RECOVERY_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -23,6 +25,7 @@ const expectedSha256 = requiredEnv("MEDIA_DEV_RECOVERY_EXPECTED_SHA256");
 const expectedPlaywrightVersion = "1.63.0";
 const expectedChromiumRevision = "1243";
 const expectedChromiumVersion = "153.0.8010.12";
+const oidcClientId = "media-dev-artifact-recovery-browser-test";
 
 const vitePackageRoot = dirname(dirname(await realpath(viteBinary)));
 const vitePackage = JSON.parse(await readFile(resolve(vitePackageRoot, "package.json"), "utf8"));
@@ -105,6 +108,8 @@ const viteEnvironment = {
   ...process.env,
   MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort),
   MEDIA_ARTIFACT_PROXY_PORT: String(proxyPort),
+  VITE_MEDIA_OIDC_ISSUER: oidcIssuer,
+  VITE_MEDIA_OIDC_CLIENT_ID: oidcClientId,
 };
 delete viteEnvironment.MEDIA_DEV_RECOVERY_BROWSER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
@@ -131,14 +136,55 @@ const apiPath = (request) => {
   try { return new URL(request.url()).pathname; } catch { return ""; }
 };
 
+async function installOidcMock(appOrigin) {
+  let expectedCodeChallenge = "";
+  await page.route(`${oidcIssuer}/.well-known/openid-configuration`, (route) => route.fulfill({
+    headers: { "access-control-allow-origin": appOrigin },
+    contentType: "application/json",
+    json: {
+      issuer: oidcIssuer,
+      authorization_endpoint: `${oidcIssuer}/authorize`,
+      token_endpoint: `${oidcIssuer}/token`,
+    },
+  }));
+  await page.route(`${oidcIssuer}/authorize**`, (route) => {
+    const authorization = new URL(route.request().url());
+    assert.equal(authorization.searchParams.get("response_type"), "code");
+    assert.equal(authorization.searchParams.get("client_id"), oidcClientId);
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    expectedCodeChallenge = authorization.searchParams.get("code_challenge") ?? "";
+    assert.match(expectedCodeChallenge, /^[A-Za-z0-9_-]{43}$/u);
+    assert.ok(authorization.searchParams.get("state"), "authorization request carries state");
+    const callback = new URL(authorization.searchParams.get("redirect_uri"));
+    assert.equal(callback.pathname, "/dev-artifact-intake.html");
+    callback.searchParams.set("code", "browser-test-code");
+    callback.searchParams.set("state", authorization.searchParams.get("state"));
+    return route.fulfill({ status: 302, headers: { location: callback.toString() } });
+  });
+  await page.route(`${oidcIssuer}/token`, (route) => {
+    const form = new URLSearchParams(route.request().postData() ?? "");
+    const verifier = form.get("code_verifier") ?? "";
+    assert.equal(form.get("grant_type"), "authorization_code");
+    assert.equal(form.get("client_id"), oidcClientId);
+    assert.equal(form.get("code"), "browser-test-code");
+    assert.match(verifier, /^[A-Za-z0-9_-]{43}$/u);
+    assert.equal(createHash("sha256").update(verifier).digest("base64url"), expectedCodeChallenge,
+      "authorization challenge matches token exchange verifier");
+    assert.equal(form.has("client_secret"), false, "public client never sends a client secret");
+    return route.fulfill({
+      headers: { "access-control-allow-origin": appOrigin },
+      json: { access_token: token, token_type: "Bearer", expires_in: 300 },
+    });
+  });
+}
+
 async function connectAndAdmit() {
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Read host context" }).click();
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)" }).click();
+  await page.getByText("Connected to the local host. Scope: DEV_ONLY.", { exact: true }).waitFor();
   await page.getByText(expectedTenant, { exact: true }).waitFor();
   await page.getByText(expectedPrincipal, { exact: true }).waitFor();
   await page.getByText("Verified host context admits artifact upload for this DEV_ONLY principal.", { exact: true }).waitFor();
-  await page.getByText("The DEV_ONLY token carries artifactRead scope; artifact inspection remains NOT_ADMITTED without a reviewed operation binding.", { exact: true }).waitFor();
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after context verification");
+  await page.getByText("The signed-in DEV_ONLY identity has artifactRead scope; artifact inspection remains NOT_ADMITTED without a reviewed operation binding.", { exact: true }).waitFor();
   await page.getByLabel("Source classification").selectOption("INTERNAL");
   await page.getByLabel("Storage retention").selectOption("P30D");
 }
@@ -183,6 +229,7 @@ try {
     await route.abort("failed");
   });
   page.on("dialog", async (dialog) => { await dialog.accept(); });
+  await installOidcMock(baseUrl);
 
   const pageModule = page.waitForResponse((response) => {
     try { return new URL(response.url()).pathname === "/src/dev-artifact-intake.tsx"; }
@@ -192,16 +239,30 @@ try {
   assert.ok((await pageModule).status() < 300);
   await connectAndAdmit();
   await page.getByLabel("Choose source media").setInputFiles({ name: fileName, mimeType: "audio/wav", buffer: bytes });
-  const beginResponsePromise = page.waitForResponse((response) =>
+  await page.getByText("1 source file is selected locally.", { exact: true }).waitFor();
+  const uploadButton = page.getByRole("button", { name: "Upload selected source" });
+  assert.equal(await uploadButton.isEnabled(), true, `upload must be enabled after selecting one file. ${diagnostics()}`);
+  const captureResponse = (predicate) => page.waitForResponse(predicate).then(
+    (response) => ({ response }),
+    (error) => ({ error }),
+  );
+  const beginResponsePromise = captureResponse((response) =>
     response.request().method() === "POST" && new URL(response.url()).pathname === "/api/v1/artifacts/uploads");
-  const firstChunkResponsePromise = page.waitForResponse((response) =>
+  const firstChunkResponsePromise = captureResponse((response) =>
     response.request().method() === "PUT" && new URL(response.url()).pathname.endsWith("/chunks/0"));
-  await page.getByRole("button", { name: "Upload selected source" }).click();
-  const beginResponse = await beginResponsePromise;
+  await uploadButton.click();
+  const beginOutcome = await beginResponsePromise;
+  if (beginOutcome.error) {
+    const intakeState = await page.locator("#intake-mount").innerText().catch(() => "<intake state unavailable>");
+    throw new Error(`No begin-upload response; intake=${safeDiagnostic(intakeState)}; ${diagnostics()}`);
+  }
+  const beginResponse = beginOutcome.response;
   assert.equal(beginResponse.status(), 201);
   const beginReceipt = await beginResponse.json();
   uploadId = beginReceipt.uploadId;
-  const firstChunkResponse = await firstChunkResponsePromise;
+  const firstChunkOutcome = await firstChunkResponsePromise;
+  if (firstChunkOutcome.error) throw new Error(`No first-chunk response after begin upload. ${diagnostics()}`);
+  const firstChunkResponse = firstChunkOutcome.response;
   assert.equal(firstChunkResponse.status(), 200);
   const firstChunkReceipt = await firstChunkResponse.json();
   await page.waitForFunction(() => {
@@ -221,13 +282,12 @@ try {
     "only chunk zero and the deliberately aborted chunk one request may occur before reload");
 
   await page.reload();
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").waitFor();
+  await page.getByRole("button", { name: "Sign in with identity provider (OIDC)" }).waitFor();
   assert.deepEqual(await page.locator('input[type="file"]').evaluateAll((inputs) =>
     Object.fromEntries(inputs.map((input) => [input.id, input.files?.length ?? 0]))), {
     "media-source-files": 0,
     "existing-upload-source": 0,
   }, "reload must discard both browser file selections");
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "reload must discard the token from React/page memory");
   process.stdout.write(`${JSON.stringify({
     event: "partial", uploadId, firstAcknowledgedBytes: firstChunkReceipt.bytesReceived,
     bytesReceived: lostAcknowledgement.payload.bytesReceived,

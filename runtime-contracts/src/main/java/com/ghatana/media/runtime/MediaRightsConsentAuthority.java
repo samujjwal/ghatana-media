@@ -1027,6 +1027,7 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                     ResolutionRequest rightsRequest,
                     Resolution resolution,
                     MediaSourceAuthorizationContracts.Evidence evidence) {
+                if (!evidence.matches(request)) return false;
                 if (evidence.sourceKind() != MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN) {
                     return evidence.licenseAttestationId().isBlank();
                 }
@@ -1045,16 +1046,24 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                 }
                 if (provenance.isEmpty()) return false;
                 VerifiedLicenseProvenance source = provenance.orElseThrow();
-                String sourceWorkspace = switch (request.useMode()) {
-                    case LOCAL_METADATA_REFERENCE -> request.projectReferenceBinding().sourceWorkspaceId();
-                    case WORKSPACE_BOUND_PROCESSING -> request.workspaceProcessingBinding().sourceWorkspaceId();
-                    case PROCESSING -> "";
+                boolean workspaceMatches = switch (request.useMode()) {
+                    case LOCAL_METADATA_REFERENCE -> source.workspaceId().equals(
+                            request.projectReferenceBinding().sourceWorkspaceId());
+                    case WORKSPACE_BOUND_PROCESSING -> source.workspaceId().equals(
+                            request.workspaceProcessingBinding().sourceWorkspaceId());
+                    // Generic source processing has no project workspace field. Its trusted delegate
+                    // resolves this exact artifact/license record and evaluates source policy in the
+                    // workspace persisted on that record; require the license workspace itself to exist.
+                    case PROCESSING -> !source.workspaceId().isBlank()
+                            && request.operation().equalsIgnoreCase(
+                                    MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION)
+                            && request.purpose().equals(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE);
                 };
                 return source.preparedArtifactSha256().equals(rightsRequest.contentSha256())
                         && source.artifactOwnerPrincipalId().equals(request.principalId())
                         && source.sourceOwner().equals(evidence.sourceOwnerId())
                         && source.allowedProcessingPurposes().contains(request.purpose())
-                        && !sourceWorkspace.isBlank() && source.workspaceId().equals(sourceWorkspace);
+                        && workspaceMatches;
             }
         };
     }

@@ -1231,6 +1231,19 @@ class MediaDevOidcFirstUseJourneyIT {
         String diagnostic = studioEnv.get("MEDIA_STUDIO_VISUAL_DIAGNOSTIC");
         String candidateDirectory = studioEnv.get("MEDIA_STUDIO_VISUAL_CANDIDATE_DIR");
         String baselineUpdate = studioEnv.get("MEDIA_STUDIO_UPDATE_VISUAL_BASELINE");
+        if ("off".equals(studioEnv.get("MEDIA_STUDIO_VISUAL_MODE"))) {
+            if ("true".equals(diagnostic)
+                    || (candidateDirectory != null && !candidateDirectory.isBlank())
+                    || (baselineUpdate != null && !"false".equals(baselineUpdate))) {
+                throw new IllegalStateException(
+                        "MEDIA_STUDIO_VISUAL_MODE=off cannot be combined with visual diagnostics or baseline updates.");
+            }
+            studioEnv.put("MEDIA_STUDIO_VISUAL_MODE", "off");
+            studioEnv.remove("MEDIA_STUDIO_VISUAL_CANDIDATE_DIR");
+            studioEnv.remove("MEDIA_STUDIO_VISUAL_DIAGNOSTIC");
+            System.err.println("MEDIA_STUDIO_VISUAL_MODE=off: functional browser checks only; visual acceptance is not run.");
+            return;
+        }
         if ("true".equals(diagnostic)) {
             if (candidateDirectory == null || candidateDirectory.isBlank()) {
                 throw new IllegalStateException(

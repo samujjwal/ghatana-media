@@ -7,6 +7,13 @@ import os
 from typing import Any
 
 from .config import WorkerSettings
+from .auth import (
+    AuthenticationUnavailable,
+    CATALOG_PERMISSION,
+    InvalidWorkloadToken,
+    OidcWorkloadAuthenticator,
+    PARSE_PERMISSION,
+)
 from .contracts import PROTOCOL_VERSION, RequestMetadata, parse_operation_generation, response, validate_provider_output
 from .errors import WorkerError, sanitized_error
 from .lifecycle import WorkerRuntime
@@ -110,10 +117,13 @@ def _embed_payload(value: Any) -> dict[str, Any]:
     return value["projection"]
 
 
-def create_app(settings: WorkerSettings | None = None, runtime: WorkerRuntime | None = None) -> Any:
+def create_app(settings: WorkerSettings | None = None, runtime: WorkerRuntime | None = None,
+               *, authenticator: Any | None = None) -> Any:
     if FastAPI is None:
         raise RuntimeError("FastAPI is required to create the worker app")
     settings = settings or WorkerSettings.from_env()
+    if authenticator is None and settings.workload_auth is not None:
+        authenticator = OidcWorkloadAuthenticator(settings.workload_auth)
     # OCR-RUN-21/25: process-global controls must be applied before provider
     # instances and their native model runtimes are initialized.
     apply_process_determinism(settings.determinism_envelope)
@@ -138,6 +148,44 @@ def create_app(settings: WorkerSettings | None = None, runtime: WorkerRuntime | 
 
     app = FastAPI(title="ghatana-document-intelligence", version="0.1.0", docs_url=None, redoc_url=None)
     app.state.runtime = runtime
+
+    @app.middleware("http")
+    async def authenticate_workload_request(request: Any, call_next: Any) -> Any:
+        path = request.url.path
+        method = request.method.upper()
+        if path in {"/healthz", "/readyz"}:
+            return await call_next(request)
+        protected_permission = None
+        if path == "/v1/providers" and method == "GET":
+            protected_permission = CATALOG_PERMISSION
+        elif path == "/v1/runtime-assets" and method == "GET":
+            protected_permission = CATALOG_PERMISSION
+        elif path == "/v1/parse" and method == "POST":
+            protected_permission = PARSE_PERMISSION
+        elif path.startswith("/v1/operations/") and method == "DELETE":
+            protected_permission = PARSE_PERMISSION
+        elif path.startswith("/v1/"):
+            return JSONResponse({"code": "INSUFFICIENT_PERMISSION"}, status_code=403)
+        if protected_permission is None:
+            return await call_next(request)
+        if authenticator is None:
+            return JSONResponse({"code": "AUTHENTICATION_NOT_CONFIGURED"}, status_code=503)
+        authorization = request.headers.get("authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            return JSONResponse({"code": "AUTHENTICATION_REQUIRED"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        try:
+            identity = authenticator.authenticate(token.strip())
+        except AuthenticationUnavailable:
+            return JSONResponse({"code": "AUTHENTICATION_UNAVAILABLE"}, status_code=503)
+        except InvalidWorkloadToken:
+            return JSONResponse({"code": "INVALID_WORKLOAD_TOKEN"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        if protected_permission not in identity.permissions:
+            return JSONResponse({"code": "INSUFFICIENT_PERMISSION"}, status_code=403)
+        request.state.workload_identity = identity
+        return await call_next(request)
 
     @app.on_event("startup")
     async def startup() -> None:
@@ -363,6 +411,8 @@ def main() -> None:
     import uvicorn
 
     settings = WorkerSettings.from_env()
+    if settings.workload_auth is None:
+        raise RuntimeError("Document Intelligence OIDC ingress settings are required to serve requests")
     uvicorn.run("document_intelligence.app:app", host=settings.host, port=settings.port, log_level="info")
 
 

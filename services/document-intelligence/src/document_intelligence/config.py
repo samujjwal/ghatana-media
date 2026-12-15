@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .limits import Limits
+from .auth import WorkloadAuthConfig
 from .profile import WorkerProfile, load_worker_profile
 from .runtime.provider_authority import (
     FROZEN_INCREMENT3_PROVIDER_AUTHORITY_SHA256,
@@ -57,6 +58,7 @@ class WorkerSettings:
     profile_identity_explicit: bool = False
     determinism_envelope: DeterminismEnvelope = field(default_factory=DeterminismEnvelope.from_environment)
     limits: Limits = field(default_factory=Limits)
+    workload_auth: WorkloadAuthConfig | None = None
 
     @property
     def request_languages(self) -> tuple[str, ...]:
@@ -64,6 +66,29 @@ class WorkerSettings:
 
     @classmethod
     def from_env(cls) -> "WorkerSettings":
+        auth_names = (
+            "DOCUMENT_INTELLIGENCE_OIDC_ISSUER", "DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI",
+            "DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE", "DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID",
+            "DOCUMENT_INTELLIGENCE_OIDC_SUBJECT", "DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID",
+            "DOCUMENT_INTELLIGENCE_OIDC_PURPOSE",
+        )
+        configured_auth = [os.getenv(name) for name in auth_names]
+        if any(configured_auth) and not all(configured_auth):
+            raise ValueError("Document Intelligence OIDC settings must be configured as a complete set")
+        auth_config = None
+        if all(configured_auth):
+            auth_config = WorkloadAuthConfig(
+                issuer=configured_auth[0] or "",
+                jwks_uri=configured_auth[1] or "",
+                audience=configured_auth[2] or "",
+                client_id=configured_auth[3] or "",
+                subject=configured_auth[4] or "",
+                tenant_id=configured_auth[5] or "",
+                purpose=configured_auth[6] or "",
+                max_lifetime_seconds=_int_env("DOCUMENT_INTELLIGENCE_OIDC_MAX_LIFETIME_SECONDS", 300),
+                clock_skew_seconds=_int_env("DOCUMENT_INTELLIGENCE_OIDC_CLOCK_SKEW_SECONDS", 30),
+            )
+            auth_config.validate()
         profile_path = os.getenv("DOCUMENT_INTELLIGENCE_PROFILE_PATH")
         requested_profile_id = os.getenv("DOCUMENT_INTELLIGENCE_PROFILE_ID")
         profile = load_worker_profile(Path(profile_path)) if profile_path else None
@@ -151,6 +176,7 @@ class WorkerSettings:
                 max_image_frames=_int_env("DOCUMENT_INTELLIGENCE_MAX_IMAGE_FRAMES", 4),
                 max_decoded_image_bytes=_int_env("DOCUMENT_INTELLIGENCE_MAX_DECODED_IMAGE_BYTES", 512 * 1024 * 1024),
             ),
+            workload_auth=auth_config,
         )
         settings.validate()
         return settings
@@ -160,6 +186,8 @@ class WorkerSettings:
             raise ValueError("bind host/port are invalid")
         if self.allow_remote:
             raise ValueError("remote provider access is forbidden in Increment 3")
+        if self.workload_auth is not None:
+            self.workload_auth.validate()
         if self.temp_retention_seconds < 0 or self.shutdown_timeout_seconds <= 0:
             raise ValueError("runtime retention/shutdown settings are invalid")
         if not self.enabled_providers:

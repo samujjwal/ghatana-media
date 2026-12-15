@@ -4,7 +4,7 @@
   "testRoot": "integration-tests/src/test/java",
   "gradleProject": ":services:media:integration-tests",
   "gradleTag": "integration",
-  "note": "Derived from verificationEvidence of each media.dev.outcome-* task in docs/development/remaining-work.json. A class is listed for a journey only when its simple name appears in that journey's evidence text and the class exists under integration-tests/src/test/java. classes[] maps each FQCN to its source flags: needsLocalModel = direct reference to MEDIA_LOCAL_MODEL_ROOT / MEDIA_LOCAL_VISION_MODELS_ROOT / MEDIA_LOCAL_MODEL_DIGEST_CACHE / MEDIA_LOCAL_MODEL_PRELOAD / GHATANA_MEDIA_WHISPER_* (GPU use itself is not determinable from these sources); needsChromium = Playwright or Chromium reference; needsNode = node or .mjs helper; needsFfmpeg = FFmpeg env reference. Flags are direct references only, not transitive through support classes. faultKinds are keyword matches in the journey evidence text. cpuOnly = runnable and no class needs a local model (Chromium/Node/FFmpeg still allowed). Journeys with evidenceEmpty or runnable=false name no integration class in evidence and must not be run through this manifest until evidence names one. MediaTestHarnessCatalogTest is excluded as a catalog meta-test. Gradle selection needs @Tag(\"integration\") and no @Disabled; the validator enforces both.",
+  "note": "Derived from verificationEvidence of each media.dev.outcome-* task in docs/development/remaining-work.json. A class is listed for a journey only when its simple name appears in that journey's evidence text and the class exists under integration-tests/src/test/java. classes[] maps each FQCN to source flags: needsLocalModel = direct reference to MEDIA_LOCAL_MODEL_ROOT / MEDIA_LOCAL_VISION_MODELS_ROOT / MEDIA_LOCAL_MODEL_DIGEST_CACHE / MEDIA_LOCAL_MODEL_PRELOAD / GHATANA_MEDIA_WHISPER_* (GPU use itself is not determinable from these sources); needsChromium = Playwright or Chromium reference; needsNode = node or .mjs helper; needsFfmpeg = FFmpeg env reference. Flags are direct references only, not transitive through support classes. Exact testMethods[] entries may override these class flags for method-specific runtime requirements; journey flags are recomputed from the exact selected methods. faultKinds are keyword matches in the journey evidence text. cpuOnly = runnable and no selected class or method needs a local model (Chromium/Node/FFmpeg still allowed). Journeys with evidenceEmpty or runnable=false name no integration class in evidence and must not be run through this manifest until evidence names one. MediaTestHarnessCatalogTest is excluded as a catalog meta-test. Gradle selection needs @Tag(\"integration\") and no @Disabled; the validator enforces both.",
   "classes": {
     "com.ghatana.media.integration.MediaDevAgentDelegationIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAgentDelegationIT.java",
@@ -476,16 +476,6 @@
       "needsNode": false,
       "needsFfmpeg": true
     },
-    "com.ghatana.media.integration.MediaDevVideoEnhancementIT": {
-      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVideoEnhancementIT.java",
-      "tagIntegration": true,
-      "disabled": false,
-      "hasTestMethod": true,
-      "needsLocalModel": false,
-      "needsChromium": true,
-      "needsNode": true,
-      "needsFfmpeg": true
-    },
     "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionTrackingLiveIT.java",
       "tagIntegration": true,
@@ -515,6 +505,16 @@
       "needsChromium": false,
       "needsNode": false,
       "needsFfmpeg": false
+    },
+    "com.ghatana.media.integration.MediaStudioJ18PreparationIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaStudioJ18PreparationIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": false
     }
   },
   "journeys": [
@@ -527,6 +527,16 @@
       "classes": [
         "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT"
+      ],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
+          "method": "keycloakSignInCreatesProjectAndResumableUploadResumesAfterLauncherRestartWithFaultSuite"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT",
+          "method": "realExplorerBrowserCreatesReplaysAndReopensExactTimelineAcrossLauncherRestart"
+        }
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -547,13 +557,31 @@
       "taskId": "media.dev.outcome-resumable-artifact-intake",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 4,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT",
         "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT",
         "com.ghatana.media.integration.MediaDevResumableIntakeIT",
         "com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT"
+      ],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT",
+          "method": "realExplorerResumesUploadAfterReloadAndLauncherRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevResumableIntakeIT",
+          "method": "chunkedMp4SurvivesKillResumesWithoutResendAndBecomesAProbedVersionedRightsGatedArtifact"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT",
+          "method": "authenticatedUploadResumesAcknowledgedPrefixAfterLauncherProcessRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT",
+          "method": "devOnlyUploadCompletionReplaysSameArtifactVersionAcrossRestart"
+        }
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -649,9 +677,23 @@
       "taskId": "media.dev.outcome-grounded-cross-modal-result",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 1,
+      "selectorCount": 2,
       "classes": [
         "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT"
+      ],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT",
+          "method": "missingDocumentIntelligenceFailsClosedAcrossLauncherRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT",
+          "method": "syntheticDevIdentityCannotAttestSourceAndDenialSurvivesLauncherRestart",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        }
       ],
       "cpuOnly": false,
       "needsLocalModel": true,
@@ -663,7 +705,8 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "requiresVerifiedLicenseCatalog": true
     },
     {
       "id": "J-07",
@@ -689,21 +732,53 @@
     {
       "id": "J-08",
       "taskId": "media.dev.outcome-video-enhancement",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 1,
+      "selectorCount": 3,
       "classes": [
-        "com.ghatana.media.integration.MediaDevVideoEnhancementIT"
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT"
+      ],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+          "method": "licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation",
+          "needsLocalModel": false,
+          "needsChromium": true,
+          "needsNode": true,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+          "method": "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+          "method": "licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        }
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true,
-      "faultKinds": [],
+      "faultKinds": [
+        "denial",
+        "unknownAmbiguity",
+        "restartKill",
+        "revocation"
+      ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "requiresVerifiedLicenseCatalog": true
     },
     {
       "id": "J-09",
@@ -948,12 +1023,13 @@
       "taskId": "media.dev.outcome-multitrack-finished-master",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 4,
+      "selectorCount": 5,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
         "com.ghatana.media.integration.MediaDevMasterIT",
-        "com.ghatana.media.integration.MediaDevMultitrackCompositeIT"
+        "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
+        "com.ghatana.media.integration.MediaStudioJ18PreparationIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -977,7 +1053,7 @@
       "taskId": "media.dev.outcome-bounded-quality-improvement",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 7,
       "classes": [
         "com.ghatana.media.integration.MediaDevAnimationIT",
         "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
@@ -996,7 +1072,46 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevAnimationIT",
+          "method": "canonicalCompositedVideoJobPersistsExactResultAndOutputAcrossLauncherRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevAnimationIT",
+          "method": "realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
+          "method": "explorerEditsATrackedRegionUndoesItAndShowsStaleRestartAndRevocationInRealChromium"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+          "method": "licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+          "method": "licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevRegionEditIT",
+          "method": "realLauncherEditsATrackedRegionAsNewVersionsWithMeasuredPixelsCasUndoAndFaults"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevSimulationIT",
+          "method": "realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite"
+        }
+      ],
+      "requiresVerifiedLicenseCatalog": true
     },
     {
       "id": "J-20",
@@ -1023,7 +1138,17 @@
       "evidenceNamesNotInIntegrationTree": [
         "MediaDevRequestLedgerRetentionTest"
       ],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT",
+          "method": "killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem",
+          "needsLocalModel": false,
+          "needsChromium": true,
+          "needsNode": true,
+          "needsFfmpeg": true
+        }
+      ]
     },
     {
       "id": "J-21",

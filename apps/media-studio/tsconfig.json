@@ -14,6 +14,9 @@
       "@audio-video/client/dev-project-timeline": [
         "../../libs/audio-video-client/src/dev-project-timeline.ts"
       ],
+      "@audio-video/client/dev-project-render": [
+        "../../libs/audio-video-client/src/dev-project-render.ts"
+      ],
       "@audio-video/client/dev-artifact-metadata": [
         "../../libs/audio-video-client/src/dev-artifact-metadata.ts"
       ],
@@ -22,6 +25,9 @@
       ],
       "@audio-video/client/canonical-operations": [
         "../../libs/audio-video-client/src/canonical-operations.ts"
+      ],
+      "@audio-video/client/http-core": [
+        "../../libs/audio-video-client/src/http-core.ts"
       ],
       "@audio-video/client/workspace-context": [
         "../../libs/audio-video-client/src/workspace-context.ts"

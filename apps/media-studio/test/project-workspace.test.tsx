@@ -3,6 +3,7 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
+import type { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import type { DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
 import { MediaStudioProjectWorkspace } from "../src/project-workspace";
@@ -61,8 +62,10 @@ describe("Media Studio selected project workspace", () => {
       editTimeline: vi.fn(),
       restoreRevision: vi.fn(),
     };
+    const canonicalClient = { prepareJ18FinalRenderJob: vi.fn() } as unknown as Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob">;
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      canonicalClient={canonicalClient}
       projectReadbackBinding={bindProjectReadback(client)}
       project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
 
@@ -71,11 +74,53 @@ describe("Media Studio selected project workspace", () => {
     expect(screen.getByText("Read back exact revision:")).toBeTruthy();
     expect(screen.getByTestId("readback-revision-id").textContent).toBe("revision-1");
     expect(screen.getByRole("heading", { name: "Project timeline workspace" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "J18 render preparation inspection" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inspect exact revision preparation" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("Timeline ID")).toBeTruthy();
-    expect(screen.getByText(/DEV_ONLY · NOT_ADMITTED/)).toBeTruthy();
+    expect(screen.getAllByText(/DEV_ONLY · NOT_ADMITTED/).length).toBeGreaterThan(0);
     expect(screen.getByText("Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Render and review · DEV_ONLY" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open review case" })).toBeTruthy();
+  });
+
+  it("exposes the accessible storyboard composer on the selected host revision without implying rights or approval", () => {
+    const storyboardRevision: DevProjectRevision = {
+      ...revision,
+      timelines: [{ semanticVersionId: "timeline-version-1", graph: {
+        timelineId: "main-cut", scenes: [], tracks: [], clips: [],
+      } }],
+    };
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(),
+      getRevision: vi.fn(),
+      createTimeline: vi.fn(),
+      editTimeline: vi.fn(),
+      restoreRevision: vi.fn(),
+      saveStoryboardPlan: vi.fn(),
+      resolveStoryboardSceneGraphs: vi.fn(),
+    };
+
+    render(<MediaStudioProjectWorkspace client={client} accessToken="host-token" tenantId={project.tenantId}
+      principalId={project.ownerPrincipalId}
+      projectReadbackBinding={bindProjectReadback(client, project, {
+        accessToken: "host-token", tenantId: project.tenantId, principalId: project.ownerPrincipalId,
+      })}
+      project={project} revision={storyboardRevision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+
+    const storyboard = screen.getByRole("region", { name: "Storyboard and shot plan" });
+    expect(within(storyboard).getByRole("form", { name: "Save storyboard plan" })).toBeTruthy();
+    expect(within(storyboard).getByLabelText("ScenePlan ID")).toBeTruthy();
+    expect(within(storyboard).getByLabelText("New semantic version")).toBeTruthy();
+    const save = within(storyboard).getByRole("button", { name: "Save immutable storyboard draft" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(within(storyboard).getByLabelText(/I confirm this exact ScenePlan target/));
+    expect(save.hasAttribute("disabled")).toBe(false);
+    expect(within(storyboard).getByText("UNKNOWN", { selector: '[data-storyboard-rights="UNKNOWN"]' })).toBeTruthy();
+    expect(within(storyboard).getByText("UNKNOWN", { selector: '[data-storyboard-review="UNKNOWN"]' })).toBeTruthy();
+    expect(within(storyboard).getByText("NOT_ADMITTED", { selector: '[data-storyboard-render-admission="NOT_ADMITTED"]' })).toBeTruthy();
+    expect(client.saveStoryboardPlan).not.toHaveBeenCalled();
+    expect(client.resolveStoryboardSceneGraphs).not.toHaveBeenCalled();
   });
 
   it("refreshes and verifies the exact current project head through a keyboard-focusable action", async () => {
@@ -124,8 +169,8 @@ describe("Media Studio selected project workspace", () => {
     expect(screen.getByText("Current head: revision-2")).toBeTruthy();
     expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-2");
     expect(screen.getByLabelText("Displayed project revision").textContent).toBe("revision-2");
-    expect(screen.getByText("Current project head refreshed at revision revision-2.", { exact: true })
-      .closest('[role="status"]')).not.toBeNull();
+    const refreshAnnouncement = await screen.findByText("Current project head refreshed at revision revision-2.", { exact: true });
+    expect(refreshAnnouncement.closest('[role="status"]')).not.toBeNull();
   });
 
   it("ignores a late access denial after the selected project and workspace change", async () => {

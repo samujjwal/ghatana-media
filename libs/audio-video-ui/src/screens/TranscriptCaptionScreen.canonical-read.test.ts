@@ -74,13 +74,32 @@ describe("canonical caption version listing", () => {
     expect(readVersions).toHaveBeenCalledWith("tenant-1", "principal-1", "artifact-1", "artifact-version-2", expect.any(AbortSignal));
   });
 
-  it("hides projected versions after denial", async () => {
+  it("hides stale projected versions and disables described comparison controls after denial", async () => {
     const readVersions = vi.fn(async () => { throw Object.assign(new Error("private detail"), { status: 403 }); });
-    render(React.createElement(TranscriptCaptionScreen, props(projection(), readVersions)));
+    const deniedProjection = {
+      ...projection(),
+      leftCompareVersionId: "host-stale-version",
+      rightCompareVersionId: "host-stale-version-2",
+    };
+    const screenProps = props(deniedProjection, readVersions);
+    render(React.createElement(TranscriptCaptionScreen, {
+      ...screenProps,
+      actions: [{ id: "media.action.compare-caption-versions", label: "Compare selected versions", enabled: true }],
+      onCompareVersionSelection: vi.fn(),
+    }));
 
     expect(await screen.findByText(/read was denied/)).toBeTruthy();
     expect(screen.queryByText("host-stale-version")).toBeNull();
     expect(screen.queryByText("private detail")).toBeNull();
+    const readStatus = screen.getByText(/Canonical caption-version read was denied/u);
+    const selectors = [screen.getByLabelText("Earlier or source version"), screen.getByLabelText("Other version")];
+    for (const selector of selectors) {
+      expect((selector as HTMLSelectElement).disabled).toBe(true);
+      expect(selector.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(readStatus.id);
+    }
+    const compare = screen.getByRole("button", { name: "Compare selected versions" });
+    expect((compare as HTMLButtonElement).disabled).toBe(true);
+    expect(compare.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(readStatus.id);
   });
 
   it("refreshes only through the injected canonical reader on explicit user action", async () => {

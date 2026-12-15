@@ -26,6 +26,37 @@ if (mediaDependencyProfile !in setOf(
             "use DEV_SOURCE_COMPOSITE, DEV_ARTIFACT_ONLY, or RELEASE_ARTIFACT_ONLY"
     )
 }
+val mediaDocumentIntelligenceClientEnabled = when (
+    providers.gradleProperty("ghatana.media.documentIntelligenceClient").orNull
+) {
+    null, "false" -> false
+    "true" -> true
+    else -> throw GradleException("ghatana.media.documentIntelligenceClient must be true or false")
+}
+val mediaDocumentIntelligenceClientRepositoryUri = if (mediaDocumentIntelligenceClientEnabled) {
+    val configuredRepository = providers.gradleProperty("ghatana.media.documentIntelligenceClientRepository").orNull
+        ?: throw GradleException(
+            "Document Intelligence client profile requires ghatana.media.documentIntelligenceClientRepository")
+    val repositoryUri = try {
+        java.net.URI(configuredRepository)
+    } catch (invalid: IllegalArgumentException) {
+        throw GradleException("Document Intelligence client repository must be an absolute file: URI", invalid)
+    }
+    if (repositoryUri.scheme != "file" || !repositoryUri.isAbsolute || repositoryUri.rawQuery != null
+        || repositoryUri.rawFragment != null || repositoryUri.rawAuthority != null) {
+        throw GradleException("Document Intelligence client repository must be an absolute local file: URI")
+    }
+    val repositoryPath = try {
+        java.nio.file.Paths.get(repositoryUri).toAbsolutePath().normalize()
+    } catch (invalid: IllegalArgumentException) {
+        throw GradleException("Document Intelligence client repository URI is not a local filesystem path", invalid)
+    }
+    val repositoryRoot = repositoryPath.toFile().canonicalFile
+    if (!repositoryRoot.isDirectory || repositoryRoot.toPath() != repositoryPath) {
+        throw GradleException("Document Intelligence client repository must be an existing non-symlink directory")
+    }
+    repositoryUri
+} else null
 val sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"
 // These optional Media integration projects are source-bound to Ghatana services
 // that are outside the DEV_ARTIFACT_ONLY dependency set. Keep them in the normal
@@ -982,6 +1013,21 @@ pluginManagement {
 // Dependency resolution
 dependencyResolutionManagement {
     repositories {
+        if (mediaDocumentIntelligenceClientEnabled) {
+            val repositoryUri = mediaDocumentIntelligenceClientRepositoryUri
+                ?: throw GradleException("Document Intelligence repository validation did not complete")
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        name = "MediaOptionalDocumentIntelligenceClient"
+                        url = uri(repositoryUri)
+                    }
+                }
+                filter {
+                    includeModule("dev.ghatana.documentintelligence", "document-intelligence-java-client")
+                }
+            }
+        }
         if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
             val artifactRepositoryUri = mediaDevArtifactRepositoryUri
                 ?: throw GradleException("DEV_ARTIFACT_ONLY artifact repository validation did not complete")

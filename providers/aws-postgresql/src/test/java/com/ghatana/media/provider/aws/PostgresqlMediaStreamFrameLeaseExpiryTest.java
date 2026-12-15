@@ -297,7 +297,7 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     "provider-source-binding", StreamState.OPEN, sequenceStart - 1, 0, 1024, 0,
                     createdAt.plusSeconds(120), createdAt, createdAt, null, Map.of(), 1,
                     "", 0, StreamFinality.NONE,
-                    null, "", null, null, null, null, sourceRef, sequenceStart), TOKEN_HASH);
+                    null, "", null, null, null, "microphone-clock-v4", sourceRef, sequenceStart), TOKEN_HASH);
 
             assertThat(opened.sourceRef()).isEqualTo(sourceRef);
             assertThat(opened.sequenceStart()).isEqualTo(sequenceStart);
@@ -306,7 +306,12 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("not contiguous");
             StreamSession pending = streams.beginFrame(connected, sequenceStart, "first-bound-frame");
-            StreamSession accepted = streams.recordFrame(pending, sequenceStart, 64, false);
+            assertThatThrownBy(() -> streams.recordFrame(pending, sequenceStart, 64, false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Source-bound Media stream frame requires its initial source position");
+            assertThat(streams.find(tenantId, sessionId)).contains(pending);
+            StreamSession accepted = streams.recordFrame(
+                    pending, sequenceStart, 64, false, "microphone-audio@v4", 0L);
             StreamSession reconnected = streams.connect(accepted, TOKEN_HASH, Instant.now().plusSeconds(60));
 
             try (PostgresqlMediaStreamSessionStore restarted = new PostgresqlMediaStreamSessionStore()) {
@@ -315,8 +320,42 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                 assertThat(readback.sourceRef()).isEqualTo(sourceRef);
                 assertThat(readback.sequenceStart()).isEqualTo(sequenceStart);
                 assertThat(readback.lastSequence()).isEqualTo(sequenceStart);
-                assertThat(readback.clockDomainRef()).isNull();
+                assertThat(readback.clockDomainRef()).isEqualTo("microphone-clock-v4");
+                assertThat(readback.sourceVersion()).isEqualTo("microphone-audio@v4");
+                assertThat(readback.sourceCursor()).isEqualTo(0L);
             }
+        }
+    }
+
+    @Test
+    void mismatchedKnownSourceClockCannotCommitTheReservedFrame() throws Exception {
+        String bucket = "media-stream-clock-mismatch-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        Instant createdAt = Instant.now();
+        String tenantId = "tenant-stream-clock-mismatch";
+        String sessionId = "stream-clock-mismatch-" + UUID.randomUUID();
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
+            StreamSession opened = streams.create(new StreamSession(
+                    tenantId, sessionId, "principal-stream-clock-mismatch", StreamKind.VIDEO,
+                    "provider-stream-clock-mismatch", StreamState.OPEN, -1, 0, 1024, 0,
+                    createdAt.plusSeconds(120), createdAt, createdAt, null, Map.of(), 1,
+                    "", 0, StreamFinality.NONE, null, "", null, null, null,
+                    "camera-clock-v5", "capture://camera-15/stream@v5", 0), TOKEN_HASH);
+            StreamSession connected = streams.connect(opened, TOKEN_HASH, createdAt.plusSeconds(60));
+            StreamSession pending = streams.beginFrame(connected, 0, "camera-frame-attempt-v1");
+
+            assertThatThrownBy(() -> streams.recordFrame(
+                    pending, 0, 64, false, "camera-video@v5", 0L,
+                    SourcePresentationTime.known(10, 1, 30, "camera-clock-v4")))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Source presentation-time clockId does not match the session clockDomainRef");
+
+            assertThat(streams.find(tenantId, sessionId)).contains(pending);
+            assertThat(pending.lastSequence()).isEqualTo(-1);
+            assertThat(pending.sourceVersion()).isNull();
+            assertThat(pending.sourceCursor()).isNull();
+            assertThat(pending.sourcePresentationTime()).isNull();
         }
     }
 

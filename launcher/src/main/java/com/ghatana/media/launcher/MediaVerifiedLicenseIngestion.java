@@ -2,9 +2,11 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseRegistration;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
@@ -55,6 +57,24 @@ final class MediaVerifiedLicenseIngestion {
     }
 
     record Result(AttestationRecord record, boolean replayed) { }
+
+    enum RevocationCode {
+        UNAUTHORIZED_REGISTRAR, LICENSE_RECORD_NOT_FOUND, LICENSE_SCOPE_MISMATCH,
+        REVOCATION_CONFLICT, REVOCATION_INVALID, RIGHTS_AUTHORITY_UNAVAILABLE
+    }
+
+    static final class RevocationException extends RuntimeException {
+        private final RevocationCode code;
+
+        RevocationException(RevocationCode code) {
+            super(code.name());
+            this.code = code;
+        }
+
+        RevocationCode code() { return code; }
+    }
+
+    record RevocationResult(AttestationRecord record, boolean replayed) { }
 
     private static final String J18_CANONICAL_RENDER_PURPOSE = MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE;
 
@@ -145,6 +165,126 @@ final class MediaVerifiedLicenseIngestion {
                 completedArtifact.tenantId(), completedArtifact.artifactId(), completedArtifact.versionId());
     }
 
+    /** Revokes only this product registrar's exact catalog-backed artifact version. */
+    RevocationResult revokeProductLicense(
+            VerifiedIdentity revoker, String attestationId, String catalogEntryId,
+            String artifactId, String artifactVersionId, String reason) {
+        if (revoker == null || !revoker.idpVerified() || revoker.assurance() != AssuranceSource.OIDC_VERIFIED
+                || !revoker.subject().equals(registrarSubject)) {
+            throw new RevocationException(RevocationCode.UNAUTHORIZED_REGISTRAR);
+        }
+        try {
+            if (!authority.ready()) throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        } catch (RevocationException failure) {
+            throw failure;
+        } catch (RuntimeException unavailable) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        final MediaDevVerifiedLicenseCatalog.Entry entry = catalog.entry(catalogEntryId);
+        if (entry == null) throw new RevocationException(RevocationCode.LICENSE_RECORD_NOT_FOUND);
+
+        final AttestationRecord current;
+        final MediaRuntime.VerifiedLicenseArtifactBinding binding;
+        try {
+            current = authority.find(revoker.tenantId(), attestationId)
+                    .orElseThrow(() -> new RevocationException(RevocationCode.LICENSE_RECORD_NOT_FOUND));
+            binding = runtime.verifiedLicenseArtifact(revoker.tenantId(), artifactId, artifactVersionId)
+                    .orElseThrow(() -> new RevocationException(RevocationCode.LICENSE_SCOPE_MISMATCH));
+        } catch (RevocationException failure) {
+            throw failure;
+        } catch (RuntimeException unavailable) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        if (!matchesProductLicenseBinding(current, binding, entry, revoker, attestationId,
+                artifactId, artifactVersionId)) {
+            throw new RevocationException(RevocationCode.LICENSE_SCOPE_MISMATCH);
+        }
+        String registrarPrincipal = revoker.principalId();
+        if (current.revocation() != null) {
+            if (current.revocation().revokedByPrincipalId().equals(registrarPrincipal)
+                    && current.revocation().reason().equals(reason)) {
+                return new RevocationResult(current, true);
+            }
+            throw new RevocationException(RevocationCode.REVOCATION_CONFLICT);
+        }
+
+        try {
+            authority.revoke(revoker.toAuthenticatedPrincipal(), attestationId, reason);
+        } catch (MediaRightsConsentAuthority.RightsConsentException failure) {
+            if (failure.code() == MediaRightsConsentAuthority.Code.ALREADY_REVOKED) {
+                return readBackProductRevocation(revoker, attestationId, registrarPrincipal, reason,
+                        binding, entry, artifactId, artifactVersionId, true);
+            }
+            if (failure.code() == MediaRightsConsentAuthority.Code.AUTHORITY_UNAVAILABLE) {
+                throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+            }
+            if (failure.code() == MediaRightsConsentAuthority.Code.NOT_PERMITTED_TO_REVOKE) {
+                throw new RevocationException(RevocationCode.UNAUTHORIZED_REGISTRAR);
+            }
+            if (failure.code() == MediaRightsConsentAuthority.Code.INVALID) {
+                throw new RevocationException(RevocationCode.REVOCATION_INVALID);
+            }
+            throw new RevocationException(RevocationCode.LICENSE_RECORD_NOT_FOUND);
+        } catch (RuntimeException unavailable) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        return readBackProductRevocation(revoker, attestationId, registrarPrincipal, reason,
+                binding, entry, artifactId, artifactVersionId, false);
+    }
+
+    private RevocationResult readBackProductRevocation(
+            VerifiedIdentity revoker, String attestationId, String registrarPrincipal, String reason,
+            MediaRuntime.VerifiedLicenseArtifactBinding binding, MediaDevVerifiedLicenseCatalog.Entry entry,
+            String artifactId, String artifactVersionId, boolean replayed) {
+        final AttestationRecord persisted;
+        try {
+            persisted = authority.find(revoker.tenantId(), attestationId)
+                    .orElseThrow(() -> new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE));
+        } catch (RevocationException failure) {
+            throw failure;
+        } catch (RuntimeException unavailable) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        if (!matchesProductLicenseBinding(persisted, binding, entry, revoker, attestationId,
+                artifactId, artifactVersionId)) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        if (persisted.revocation() == null) {
+            throw new RevocationException(RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE);
+        }
+        if (!persisted.revocation().revokedByPrincipalId().equals(registrarPrincipal)
+                || !persisted.revocation().reason().equals(reason)) {
+            throw new RevocationException(RevocationCode.REVOCATION_CONFLICT);
+        }
+        return new RevocationResult(persisted, replayed);
+    }
+
+    private static boolean matchesProductLicenseBinding(
+            AttestationRecord record, MediaRuntime.VerifiedLicenseArtifactBinding binding,
+            MediaDevVerifiedLicenseCatalog.Entry entry, VerifiedIdentity revoker,
+            String attestationId, String artifactId, String artifactVersionId) {
+        var attestation = record.attestation();
+        MediaArtifact artifact = binding.artifact();
+        if (attestation.verifiedLicenseProvenance() == null) return false;
+        return attestation.origin() == AttestationOrigin.VERIFIED_LICENSE
+                && attestation.derivedLicenseProvenance() == null
+                && attestation.scopes().equals(Set.of(Scope.PROCESSING))
+                && attestation.attestationId().equals(attestationId)
+                && attestation.tenantId().equals(revoker.tenantId())
+                && attestation.artifactId().equals(artifactId)
+                && attestation.artifactVersion().equals(artifactVersionId)
+                && attestation.contentSha256().equals(artifact.sha256())
+                && attestation.attestingPrincipalId().equals(revoker.principalId())
+                && artifact.tenantId().equals(revoker.tenantId())
+                && artifact.artifactId().equals(artifactId)
+                && artifact.versionId().equals(artifactVersionId)
+                && artifact.sha256().equals(entry.preparedArtifactSha256())
+                && (entry.tenantId().isEmpty() || entry.tenantId().equals(revoker.tenantId()))
+                && (entry.workspaceId().isEmpty() || entry.workspaceId().equals(binding.workspaceId()))
+                && attestation.verifiedLicenseProvenance().equals(
+                        entry.provenance(artifact.principalId(), binding.workspaceId()));
+    }
+
     private static VerifiedIdentity verifyRegistrar(
             MediaJobWorkloadAccessTokenSource tokenSource, OidcAccessTokenVerifier identityVerifier,
             String registrarSubject, String tenantId) {
@@ -229,7 +369,7 @@ final class MediaVerifiedLicenseIngestion {
             VerifiedLicenseProvenance provenance) {
         Instant sourceExpiresAt = sourceRightsExpiry(attestation.attestation().expiresAt(), clock);
         String attestationId = attestation.attestation().attestationId();
-        Set<OperationPurposePair> pairs = licensedProjectSourceUsePairs(entry.allowedProcessingPurposes());
+        Set<OperationPurposePair> pairs = licensedSourceUsePairs(entry.allowedProcessingPurposes());
         if (pairs.isEmpty()) return;
         Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -297,7 +437,7 @@ final class MediaVerifiedLicenseIngestion {
         return sourceExpiresAt;
     }
 
-    static Set<OperationPurposePair> licensedProjectSourceUsePairs(Set<String> allowedProcessingPurposes) {
+    static Set<OperationPurposePair> licensedSourceUsePairs(Set<String> allowedProcessingPurposes) {
         Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes");
         java.util.LinkedHashSet<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
         if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
@@ -311,6 +451,10 @@ final class MediaVerifiedLicenseIngestion {
         if (allowedProcessingPurposes.contains(J18_CANONICAL_RENDER_PURPOSE)) {
             pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
                     J18_CANONICAL_RENDER_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                    MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
         }
         return Set.copyOf(pairs);
     }

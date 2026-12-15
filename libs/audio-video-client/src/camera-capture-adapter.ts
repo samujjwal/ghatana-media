@@ -262,7 +262,10 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
           }
           if (hostPermissionFailure) throw hostPermissionFailure;
           if (raw === null) return null;
-          if (!(raw instanceof Uint8Array) || raw.byteLength === 0 || raw.byteLength > MAX_CAPTURED_FRAME_BYTES) {
+          let detachedRaw: Uint8Array;
+          try {
+            detachedRaw = snapshotCameraBytes(raw, MAX_CAPTURED_FRAME_BYTES);
+          } catch {
             // Enforce the host frame ceiling before codec work can duplicate or
             // expand an untrusted device buffer. The session applies its
             // configured (possibly tighter) bound to the encoded result too.
@@ -270,7 +273,7 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
           }
           let encoded: CameraFrameRead;
           try {
-            encoded = await awaitHostOrAbort(boundCodec.encode(raw, hostController.signal), hostController.signal);
+            encoded = await awaitHostOrAbort(boundCodec.encode(detachedRaw, hostController.signal), hostController.signal);
           } catch (error) {
             if (frameSignal.aborted) throw fail("SESSION_CLOSED", "browser camera encoding was cancelled");
             if (hostPermissionFailure) throw hostPermissionFailure;
@@ -372,6 +375,35 @@ export interface CameraCapturedFrame extends CapturedFrame {
 
 function fail(code: CameraCaptureErrorCode, message: string): CameraCaptureError {
   return new CameraCaptureError(code, message);
+}
+
+const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype), "byteLength",
+)?.get;
+
+/** Snapshot bytes using typed-array internals rather than provider-overridable properties/iteration. */
+function snapshotCameraBytes(value: unknown, maximumBytes: number): Uint8Array {
+  if (!(value instanceof Uint8Array) || typedArrayByteLengthGetter === undefined) {
+    throw fail("FRAME_INVALID", "camera frame is not a supported byte array");
+  }
+  let byteLength: number;
+  try {
+    byteLength = typedArrayByteLengthGetter.call(value) as number;
+  } catch {
+    throw fail("FRAME_INVALID", "camera frame byte storage is unavailable");
+  }
+  if (!Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > maximumBytes) {
+    throw fail("FRAME_INVALID", "camera frame is empty or exceeds its byte bound");
+  }
+  const snapshot = new Uint8Array(byteLength);
+  try {
+    // TypedArray#set reads provider indexed storage directly and does not
+    // dispatch through an overridden byteLength property or Symbol.iterator.
+    Uint8Array.prototype.set.call(snapshot, value);
+  } catch {
+    throw fail("FRAME_INVALID", "camera frame byte storage could not be copied");
+  }
+  return snapshot;
 }
 
 function snapshotRequest(request: CaptureRequest): CaptureRequest {
@@ -692,15 +724,17 @@ export class CameraCaptureSession {
       return this.closePreservingFailure(fail("DEVICE_UNAVAILABLE", "camera source ended before a frame was produced"));
     }
     const suppliedFrameRead = raw instanceof Uint8Array ? { bytes: raw } : raw;
-    if (!suppliedFrameRead || !(suppliedFrameRead.bytes instanceof Uint8Array)
-      || suppliedFrameRead.bytes.byteLength < 1 || suppliedFrameRead.bytes.byteLength > this.limits.maxFrameBytes) {
+    let frameBytes: Uint8Array;
+    try {
+      frameBytes = snapshotCameraBytes(suppliedFrameRead?.bytes, this.limits.maxFrameBytes);
+    } catch {
       return this.closePreservingFailure(fail("FRAME_INVALID", "camera frame is empty or exceeds its byte bound"));
     }
     // Host ports may reuse mutable buffers and metadata while a fresh permission
     // read is pending. Detach the complete observation before that await so one
     // admitted frame cannot be relabeled or have its bytes replaced afterward.
     const frameRead: CameraFrameRead = {
-      bytes: Uint8Array.from(suppliedFrameRead.bytes),
+      bytes: frameBytes,
       ...(suppliedFrameRead.presentationTicks === undefined
         ? {} : { presentationTicks: suppliedFrameRead.presentationTicks }),
       ...(suppliedFrameRead.discontinuity === undefined
@@ -762,7 +796,9 @@ export class CameraCaptureSession {
     if (capturedAtEpochMillis - this.startedAt >= this.limits.maxSessionMillis) {
       return this.closePreservingFailure(fail("FRAME_LIMIT", "camera session exceeded its bounded frame or duration limit"));
     }
-    const detached = Uint8Array.from(frameRead.bytes);
+    // frameRead.bytes was detached before the permission await and has no
+    // provider-owned alias, so returning it preserves the exact bounded bytes.
+    const detached = frameRead.bytes;
     this.lastPts = ptsNanos;
     this.frames += 1;
     this.bytes += detached.byteLength;

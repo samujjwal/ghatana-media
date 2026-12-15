@@ -60,12 +60,22 @@ class MediaTestHarnessCatalogTest {
                         "journey-j13-spatial-local-slice",
                         "journey-j16-dubbing-capability-slice",
                         "journey-j17-music-effects-local-dsp",
+                        "licensed-audio-source-runtime",
+                        "source-rights-provisioning-runtime",
+                        "product-verified-license-ingestion-runtime",
+                        "native-lifecycle-subscriber-lost-ack-runtime",
+                        "postgresql-transcode-profile-authority-runtime",
+                        "workload-delegation-authority-restart-runtime",
+                        "shared-lifecycle-membership-rotation-runtime",
                         "journey-outcome-j01", "journey-outcome-j02", "journey-outcome-j05",
                         "journey-outcome-j02-corrupt-chunk-restart",
                         "journey-outcome-j03-caption-rights-ambiguity",
                         "journey-outcome-j03-caption-unknown-revocation-fixture",
                         "journey-outcome-j06-service-ambiguous-rights",
                         "journey-outcome-j08-timebase-bound",
+                        "journey-outcome-j08-licensed-runtime",
+                        "journey-outcome-j08-browser-runtime",
+                        "journey-outcome-j19-licensed-runtime",
                         "journey-outcome-j04-voice-consent-negative",
                         "journey-outcome-j04-profile-binding-negative",
                         "journey-outcome-j06", "journey-outcome-j07", "journey-outcome-j08",
@@ -174,6 +184,188 @@ class MediaTestHarnessCatalogTest {
                 "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
                 "do not prove source-use authority",
                 "do not establish production behavior or J-12/J-14/J-15 journey completion");
+    }
+
+    @Test
+    void licensedAudioSourceProfileMatchesCurrentStackSelectorsAndBoundaries() throws Exception {
+        Path root = repositoryRoot();
+        var profile = MediaTestHarness.testProfiles(root).stream()
+                .filter(candidate -> candidate.id().equals("licensed-audio-source-runtime"))
+                .findFirst().orElseThrow();
+
+        assertThat(profile.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(profile.gradleTestTask()).isEqualTo(":services:media:integration-tests:test");
+        assertThat(profile.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT"
+                        + ".kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT"
+                        + ".kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT"
+                        + ".blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart",
+                "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT"
+                        + ".j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart");
+        assertThat(profile.sources()).contains(
+                "deploy/local-dev/stack.py",
+                "config/development/verified-source-license-catalog.json",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLicensedAudioJourneyIT.java",
+                "examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+                "examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+                "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+                "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json");
+        assertThat(String.join(" ", profile.prerequisites())).contains(
+                "Docker daemon",
+                "root-provisioned verified source-license catalog",
+                "Authorized local license registrar and input workload identities",
+                "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE",
+                "Playwright 1.63.0 Chromium");
+        assertThat(profile.assets()).contains(
+                "Kenney Music Jingles CC0", "Kenney Impact Sounds and Digital Audio CC0",
+                "Big Buck Bunny frame 02401", "CC BY 3.0", "five prepared video, audio, and caption candidates");
+        assertThat(profile.safety()).contains(
+                "randomized PostgreSQL/auth schemas", "unique disposable LocalStack bucket",
+                "loopback-only launcher and Keycloak token endpoints", "do not use production credentials");
+        assertThat(profile.evidenceLimit()).contains(
+                "processing-purpose admission", "restart persistence", "idempotent replay",
+                "J-18 verifies source rights registration only and does not attach or render a project",
+                "do not establish production provider/host qualification");
+
+        String stackSource = Files.readString(root.resolve("deploy/local-dev/stack.py"));
+        assertThat(stackSource).contains(
+                "\"j07-licensed\": \"kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart\"",
+                "\"j17-licensed\": \"kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart\"",
+                "\"j10-licensed\": \"blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart\"",
+                "\"j18-licensed-rights\": \"j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart\"");
+    }
+
+    @Test
+    void videoEnhancementProfilesKeepBrowserAndLicensedRuntimeBoundariesSeparate() throws Exception {
+        Path root = repositoryRoot();
+        var profiles = MediaTestHarness.testProfiles(root);
+        var browser = profiles.stream().filter(candidate -> candidate.id().equals("journey-outcome-j08-browser-runtime"))
+                .findFirst().orElseThrow();
+        assertThat(browser.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(browser.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevVideoEnhancementIT"
+                        + ".realLauncherEnhancesVideoWithVerifiedTimelineAndMeasuresItIndependentlyThroughBrowserRestartRevocationAndKilledFfmpeg");
+        assertThat(browser.prerequisites()).contains(
+                "Docker daemon",
+                "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries",
+                "Playwright 1.63.0 and its pinned Chromium revision 1243");
+        assertThat(browser.safety()).contains(
+                "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION=true selects CORE_EXECUTION",
+                "does not assert full-product readiness");
+        assertThat(browser.evidenceLimit()).contains(
+                "real local launcher", "Explorer comparison UI", "does not establish source-holder rights");
+        assertThat(browser.assets()).contains("FFmpeg-generated", "no customer or publisher footage");
+
+        var licensed = profiles.stream()
+                .filter(candidate -> candidate.id().equals("journey-outcome-j19-licensed-runtime"))
+                .findFirst().orElseThrow();
+        assertThat(licensed.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevQualityOptimizationIT"
+                        + ".licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",
+                "com.ghatana.media.integration.MediaDevQualityOptimizationIT"
+                        + ".licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode");
+        assertThat(licensed.prerequisites()).contains(
+                "Registered CC BY 3.0 source and calibration catalog entries",
+                "Authorized input and registrar workload identities with protected secret files",
+                "Reachable OIDC client-credentials token endpoints");
+        assertThat(licensed.assets()).contains("Blender Foundation/Xiph Big Buck Bunny", "CC BY 3.0");
+        assertThat(licensed.evidenceLimit()).contains(
+                "ABSTAINED/DECLINE_SUCCESSOR", "not a quality-improvement claim");
+    }
+
+    @Test
+    void sourceRightsProvisioningProfileMatchesCurrentStackSelectorAndBoundaries() throws Exception {
+        Path root = repositoryRoot();
+        var profile = MediaTestHarness.testProfiles(root).stream()
+                .filter(candidate -> candidate.id().equals("source-rights-provisioning-runtime"))
+                .findFirst().orElseThrow();
+
+        assertThat(profile.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(profile.gradleTestTask()).isEqualTo(":services:media:integration-tests:test");
+        assertThat(profile.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT"
+                        + ".sourceRightsJourneyPlansAppliesReplaysAndReadsBackExactOwnedProceduralMaster");
+        assertThat(profile.sources()).contains(
+                "deploy/local-dev/stack.py",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSourceRightsProvisioningIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevSourceRightsProvisioningIntegrationHarness.java");
+        assertThat(String.join(" ", profile.prerequisites())).contains(
+                "Docker daemon", "JDK/Gradle runtime", "Host FFmpeg");
+        assertThat(profile.assets()).contains("Procedurally generated audio master/report", "generated PNG image",
+                "no customer media");
+        assertThat(profile.safety()).contains("per-run PostgreSQL schema", "unique LocalStack bucket",
+                "ephemeral loopback OIDC issuer", "does not create a real human consent");
+        assertThat(profile.evidenceLimit()).contains("default selector path", "ephemeral PostgreSQL/LocalStack",
+                "exact durable record readback", "idempotent replay", "changed-scope conflict",
+                "wrong-principal/operator denials", "installedScript mode is a separate host-provisioned path",
+                "does not install or qualify the protected production allowlist");
+
+        String stackSource = Files.readString(root.resolve("deploy/local-dev/stack.py"));
+        assertThat(stackSource).contains(
+                "\"source-rights\": \"com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT\"");
+    }
+
+    @Test
+    void newlyAccountedIntegrationProfilesBindExactCurrentConsumersAndLimits() throws Exception {
+        Path root = repositoryRoot();
+        var profiles = MediaTestHarness.testProfiles(root).stream()
+                .collect(Collectors.toMap(MediaTestHarness.TestProfile::id, profile -> profile));
+
+        var productLicense = profiles.get("product-verified-license-ingestion-runtime");
+        assertThat(productLicense.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(productLicense.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaProductVerifiedLicenseIngestionIT"
+                        + ".exactLicensedUploadAutomaticallyRegistersPostgresqlRightsAndReplaysAfterRestart");
+        assertThat(productLicense.sources()).contains(
+                "deploy/local-dev/stack.py",
+                "config/development/verified-source-license-catalog.json",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaProductVerifiedLicenseIngestionIT.java",
+                "examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+                "examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+                "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json");
+        assertThat(productLicense.safety()).contains("unique disposable LocalStack bucket", "TEST-only OIDC identities");
+        assertThat(productLicense.evidenceLimit()).contains("J-07 restoration", "J-17 master", "isolated TEST results");
+
+        var subscriber = profiles.get("native-lifecycle-subscriber-lost-ack-runtime");
+        assertThat(subscriber.selectors()).containsExactly(
+                "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT"
+                        + ".committedPostgresqlAckWithLostResponseIsNotRepeatedAfterSubscriberReconstruction",
+                "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT"
+                        + ".twoSubscriberInstancesConcurrentlyApplyAndAckTheSamePageOnce");
+        assertThat(subscriber.resources()).contains("pinned Silo S3-compatible Testcontainer");
+        assertThat(subscriber.evidenceLimit()).contains("response is lost", "concurrent local subscriber");
+
+        var transcodeProfile = profiles.get("postgresql-transcode-profile-authority-runtime");
+        assertThat(transcodeProfile.selectors()).containsExactly(
+                "com.ghatana.media.launcher.MediaRuntimePostgresqlTranscodeProfileAuthorityIT"
+                        + ".runtimeCompositionResolvesOnlyOneCurrentExactPersistedDecision");
+        assertThat(transcodeProfile.evidenceLimit()).contains("exact active decision", "subsequent revocation",
+                "does not qualify an encoder/provider");
+
+        var delegation = profiles.get("workload-delegation-authority-restart-runtime");
+        assertThat(delegation.selectors()).containsExactly(
+                "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT"
+                        + ".rechecksPinnedWorkerAgainstRevokedMembershipAfterDurableAttemptReferenceRestart",
+                "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT"
+                        + ".mediaRuntimeFailsDurablyWithoutProviderDispatchWhenSharedRevokesBeforeDispatch",
+                "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT"
+                        + ".replaysAcceptedCanonicalTranscodeAfterDelegationReferenceWriteInterruptedAcrossPostgresRestart");
+        assertThat(delegation.sources()).contains(
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaSharedAuthGatewayFixture.java");
+        assertThat(delegation.safety()).contains("no production Auth Gateway");
+        assertThat(delegation.evidenceLimit()).contains("local Shared delegation",
+                "does not prove production identity-provider admission");
+
+        var membership = profiles.get("shared-lifecycle-membership-rotation-runtime");
+        assertThat(membership.selectors()).containsExactly(
+                "com.ghatana.media.provider.aws.MediaSharedLifecycleMembershipIntegrationIT"
+                        + ".realOidcMembershipScopesLifecycleFeedAndStreamRemainBoundAcrossKeyAndMembershipRotation",
+                "com.ghatana.media.provider.aws.MediaSharedLifecycleMembershipIntegrationIT"
+                        + ".realSubscriberRefreshesMembershipAtAckAndReplaysCommittedProjectionAfterRevisionRestore");
+        assertThat(membership.resources()).contains("Testcontainers Keycloak 26.8.2 behind a loopback proxy");
+        assertThat(membership.evidenceLimit()).contains("local Keycloak", "does not establish production identity keys");
     }
 
     @Test
@@ -311,6 +503,7 @@ class MediaTestHarnessCatalogTest {
                 "integration-tests/src/test/resources/media-dev-artifact-upload-recovery-live-browser.mjs",
                 "apps/media-experience-explorer/test/dev-project-timeline-live-browser.mjs",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java",
@@ -341,12 +534,11 @@ class MediaTestHarnessCatalogTest {
                 "J-01 or J-02 completion");
         String j02SdkSource = Files.readString(root.resolve(
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java"));
-        assertThat(j02SdkSource).contains("issueArtifactReadOnlyDevToken(tenant, principal)",
+        assertThat(j02SdkSource).contains("auth.token(List.of(\"media:artifact:read\"))",
                 "media:artifact:read", "runHeadlessSdkExampleExpectingFailure(",
                 "doesNotContain(readOnlyArtifactToken)", "assertUploadSessionAndChunks(",
-                "issueJobReadOnlyDevToken(tenant, principal)", "assertJobReadOnlyToken(",
-                "assertRealHostCliJobGet(", "GHATANA_MEDIA_BEARER_TOKEN",
-                "media.cli-result.v1", "media.cli.local-development.job.get");
+                "auth.token(List.of(\"media:job:read\"))", "assertJobReadOnlyToken(",
+                "assertRealHostCliJobGet(");
         var j20 = profiles.get("journey-outcome-j20");
         assertThat(j20.selectors()).containsExactly(
                 "com.ghatana.media.integration.MediaLauncherSttProcessIT"
@@ -379,6 +571,7 @@ class MediaTestHarnessCatalogTest {
                 "libs/audio-video-client/src/cli.ts",
                 "libs/audio-video-client/src/canonical-operations.ts",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
                 "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationFinalityPostgresIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
@@ -391,6 +584,13 @@ class MediaTestHarnessCatalogTest {
                 "after a test-owned LOCAL cancellation callback begins",
                 "persisted cancellation fingerprint", "no second provider call",
                 "does not establish journey completion");
+        var recorderRender = profiles.get("recorder-canonical-render-restart");
+        assertThat(recorderRender.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT"
+                        + ".canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart");
+        assertThat(recorderRender.sources()).contains(
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
+                "integration-tests/src/test/java/com/ghatana/media/launcher/MediaCanonicalRenderRequestFixture.java");
         var j26 = profiles.get("journey-outcome-j26");
         assertThat(j26.selectors()).containsExactly(
                 "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest"
@@ -707,7 +907,10 @@ class MediaTestHarnessCatalogTest {
     @Test
     void malformedCatalogEntriesFailClosed() throws Exception {
         writeCatalog("""
-                {"profiles":[{"id":"local","tier":"LOCAL_FIXTURE","selectors":[],
+                {
+                  "schemaVersion":"1.0.0",
+                  "module":"services:media:integration-tests",
+                  "profiles":[{"id":"local","tier":"LOCAL_FIXTURE","selectors":[],
                  "sources":["test.java"],"resources":["JUnit"],"prerequisites":["JDK"],
                  "assets":"synthetic","safety":"isolated","evidenceLimit":"fixture only"}]}
                 """);
@@ -716,6 +919,29 @@ class MediaTestHarnessCatalogTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("selectors")
                 .hasMessageContaining("non-empty string array");
+    }
+
+    @Test
+    void unsupportedCatalogSchemaVersionFailsClosed() throws Exception {
+        writeCatalog("""
+                {"schemaVersion":"2.0.0","module":"services:media:integration-tests","profiles":[]}
+                """);
+
+        assertThatThrownBy(() -> MediaTestHarness.testProfiles(temporaryDirectory))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("unsupported test census schema version 2.0.0");
+    }
+
+    @Test
+    void catalogForAnotherModuleFailsClosed() throws Exception {
+        writeCatalog("""
+                {"schemaVersion":"1.0.0","module":"services:other:integration-tests","profiles":[]}
+                """);
+
+        assertThatThrownBy(() -> MediaTestHarness.testProfiles(temporaryDirectory))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("test census module must be services:media:integration-tests")
+                .hasMessageContaining("services:other:integration-tests");
     }
 
     @Test
@@ -756,7 +982,10 @@ class MediaTestHarnessCatalogTest {
     @Test
     void unknownCatalogTierIsRejected() throws Exception {
         writeCatalog("""
-                {"profiles":[{"id":"local","tier":"PRODUCTION","selectors":["Test"],
+                {
+                  "schemaVersion":"1.0.0",
+                  "module":"services:media:integration-tests",
+                  "profiles":[{"id":"local","tier":"PRODUCTION","selectors":["Test"],
                  "sources":["test.java"],"resources":["JUnit"],"prerequisites":["JDK"],
                  "assets":"synthetic","safety":"isolated","evidenceLimit":"fixture only"}]}
                 """);

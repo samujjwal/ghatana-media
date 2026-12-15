@@ -1,6 +1,5 @@
 package com.ghatana.audio.streaming;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -15,9 +14,12 @@ import java.util.Set;
  *
  * <p>The source readback is a trusted transport/rights boundary and is re-read immediately before
  * each canonical offer. Missing, unknown, denied, or stale readback produces no frame offer. A
- * source frame's cursor/version are sent with its offer so the canonical Media session can commit
- * the source ordinal atomically with its Media sequence ACK. This record alone does not prove that
- * the source adapter was authenticated or qualified.</p>
+ * source-bound readback and every returned frame must echo the exact capture session, sourceRef,
+ * source version, sequence start, and clock-domain identity requested by the canonical session.
+ * A mismatch produces no new frame offer. A source frame's cursor/version are sent with its offer
+ * so the canonical Media session can commit the source ordinal atomically with its Media sequence
+ * ACK. Matching a declared clock ID is a consistency check only; it does not qualify the clock or
+ * prove that the source adapter was authenticated or qualified.</p>
  */
 public final class GrpcAudioSourceCapture {
 
@@ -49,9 +51,10 @@ public final class GrpcAudioSourceCapture {
         }
     }
 
-    /** Exact authorized source version and source cursor returned by the trusted readback. */
+    /** Exact authorized source version, session tuple, and cursor from trusted readback. */
     public record Readback(
-            Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence) {
+            Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence,
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
         public Readback {
             Objects.requireNonNull(authorization, "authorization");
             if (sourceCursor < 0 || mediaSequence < 0
@@ -60,15 +63,32 @@ public final class GrpcAudioSourceCapture {
             }
             if (authorization == Authorization.AUTHORIZED) {
                 sourceVersion = versionRef(sourceVersion, "sourceVersion");
+                validateSourceAuthorityTuple(streamId, sourceRef, sequenceStart, clockDomainRef);
             } else if (sourceVersion != null) {
                 throw new IllegalArgumentException("non-authorized readback cannot disclose a source version");
+            } else if (streamId != null || sourceRef != null || sequenceStart != 0 || clockDomainRef != null) {
+                throw new IllegalArgumentException("non-authorized readback cannot disclose source binding");
             }
+        }
+
+        /** Legacy readback shape remains available only for unbound source sessions. */
+        public Readback(Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence) {
+            this(authorization, sourceVersion, sourceCursor, mediaSequence, null, null, 0, null);
+        }
+
+        private boolean matches(Request request) {
+            return Objects.equals(streamId, request.sourceRef() == null ? null : request.streamId())
+                    && Objects.equals(sourceRef, request.sourceRef())
+                    && sourceVersion != null && sourceVersion.equals(request.sourceVersion())
+                    && sequenceStart == request.sequenceStart()
+                    && Objects.equals(clockDomainRef, request.clockDomainRef());
         }
     }
 
-    /** A source frame keeps transport cursor, source version, and Media sequence distinct. */
+    /** A source frame echoes its exact source/session tuple; transport time is not source PTS. */
     public record SourceFrame(
-            String sourceVersion, long sourceCursor, int mediaSequence, long transportTimestampMillis, byte[] payload) {
+            String sourceVersion, long sourceCursor, int mediaSequence, long transportTimestampMillis, byte[] payload,
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
         public SourceFrame {
             sourceVersion = versionRef(sourceVersion, "sourceVersion");
             if (sourceCursor < 0 || mediaSequence < 0
@@ -79,9 +99,24 @@ public final class GrpcAudioSourceCapture {
                 throw new IllegalArgumentException("audio source frame payload is outside the supported size");
             }
             payload = payload.clone();
+            validateSourceAuthorityTuple(streamId, sourceRef, sequenceStart, clockDomainRef);
+        }
+
+        /** Legacy frame shape remains available only for unbound source sessions. */
+        public SourceFrame(String sourceVersion, long sourceCursor, int mediaSequence,
+                long transportTimestampMillis, byte[] payload) {
+            this(sourceVersion, sourceCursor, mediaSequence, transportTimestampMillis, payload, null, null, 0, null);
         }
 
         @Override public byte[] payload() { return payload.clone(); }
+
+        private boolean matches(Request request) {
+            return Objects.equals(streamId, request.sourceRef() == null ? null : request.streamId())
+                    && Objects.equals(sourceRef, request.sourceRef())
+                    && sourceVersion.equals(request.sourceVersion())
+                    && sequenceStart == request.sequenceStart()
+                    && Objects.equals(clockDomainRef, request.clockDomainRef());
+        }
     }
 
     public record Batch(List<SourceFrame> frames, boolean endOfStream) {
@@ -112,7 +147,7 @@ public final class GrpcAudioSourceCapture {
         return List.copyOf(copy);
     }
 
-    /** Implemented by the authenticated source client; methods must not return unverified claims. */
+    /** Implemented by the authenticated source client; methods must return the exact bound tuple. */
     public interface AuthenticatedGrpcSource {
         Readback readback(Request request, long requestedSourceCursor, long requestedMediaSequence);
         Batch readBatch(Request request, Readback admittedReadback, int maxFrames, long maxBytes);
@@ -160,7 +195,7 @@ public final class GrpcAudioSourceCapture {
                 || !Objects.equals(beforeRead.get().sourceCursor(), binding.sourceCursor())) {
             return new Result(Disposition.UNKNOWN, 0, -1, "canonical cursor changed before source read");
         }
-        if (!beforeRead.get().leaseExpiresAt().isAfter(Instant.now())) {
+        if (!canonical.isLeaseCurrent(beforeRead.get())) {
             return new Result(Disposition.LEASE_EXPIRED, 0, -1, "canonical stream lease expired before source read");
         }
 
@@ -174,8 +209,10 @@ public final class GrpcAudioSourceCapture {
         Set<Integer> sequences = new HashSet<>();
         Set<Long> cursors = new HashSet<>();
         if (batch.frames().stream().anyMatch(frame -> !request.sourceVersion().equals(frame.sourceVersion())
+                || !frame.matches(request)
                 || !sequences.add(frame.mediaSequence()) || !cursors.add(frame.sourceCursor()))) {
-            return new Result(Disposition.UNKNOWN, 0, -1, "source batch version or cursor identity is inconsistent");
+            return new Result(Disposition.UNKNOWN, 0, -1,
+                    "source batch version, session, source or clock identity is inconsistent");
         }
 
         List<SourceFrame> ordered = new ArrayList<>(batch.frames());
@@ -263,7 +300,7 @@ public final class GrpcAudioSourceCapture {
                 || eosBinding.get().lastAcknowledgedSequence() != eosMediaSequence - 1) {
             return new Result(Disposition.UNKNOWN, accepted, lastCursor, "canonical cursor changed before EOS");
         }
-        if (!eosBinding.get().leaseExpiresAt().isAfter(Instant.now())) {
+        if (!canonical.isLeaseCurrent(eosBinding.get())) {
             return new Result(Disposition.LEASE_EXPIRED, accepted, lastCursor,
                     "canonical stream lease expired before EOS");
         }
@@ -320,7 +357,7 @@ public final class GrpcAudioSourceCapture {
 
     private static boolean admitted(Readback readback, Request request, long sourceCursor, long mediaSequence) {
         return readback.authorization() == Authorization.AUTHORIZED
-                && request.sourceVersion().equals(readback.sourceVersion())
+                && readback.matches(request)
                 && (sourceCursor < 0 || readback.sourceCursor() == sourceCursor)
                 && readback.mediaSequence() == mediaSequence;
     }
@@ -355,6 +392,18 @@ public final class GrpcAudioSourceCapture {
                         || !clockDomainRef.matches("[A-Za-z0-9][A-Za-z0-9._:-]*")))) {
             throw new IllegalArgumentException("source identity, sequence start or clock binding is invalid");
         }
+    }
+
+    private static void validateSourceAuthorityTuple(
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
+        if (streamId == null && sourceRef == null) {
+            if (sequenceStart != 0 || clockDomainRef != null) {
+                throw new IllegalArgumentException("unbound source identity cannot carry a sequence or clock");
+            }
+            return;
+        }
+        opaqueId(streamId, "streamId");
+        validateSourceBinding(sourceRef, sequenceStart, clockDomainRef);
     }
 
     private static boolean validOpaqueVersionedReference(String value) {

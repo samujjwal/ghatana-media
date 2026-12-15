@@ -6,3 +6,5 @@ docs/implementation/verification/pdp-38/*.log -whitespace
 # text hashes, so Git should not normalize or flag that upstream formatting.
 examples/media-reference-pack/j07-licensed-kenney-v1/sources/*-LICENSE.txt -text whitespace=cr-at-eol,-blank-at-eol
 examples/media-reference-pack/j17-licensed-kenney-v1/sources/*-LICENSE.txt -text whitespace=cr-at-eol,-blank-at-eol
+# Preserve the publisher-supplied subtitle bytes used by the J-06 provenance hash.
+test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/TOS-en.srt -text whitespace=cr-at-eol,-blank-at-eol,-blank-at-eof

@@ -43,8 +43,9 @@ test("speech routes are allow-listed for synthesis only, with exact methods and 
 });
 
 test("the voice synthesis page is DEV_ONLY, memory-token only and same-origin", async () => {
-  const [html, source, adapter] = await Promise.all([
+  const [html, source, adapter, rightsAdapter] = await Promise.all([
     read("dev-voice-synthesis.html"), read("src/dev-voice-synthesis.tsx"), read("src/dev-voice-synthesis-client.ts"),
+    read("src/dev-project-outputs-client.ts"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
@@ -62,6 +63,21 @@ test("the voice synthesis page is DEV_ONLY, memory-token only and same-origin", 
   assert.match(source, /auth\.accessTokenFor\(session\)/u);
   assert.match(source, /auth\.clear\(\)/u);
   assert.match(source, /onExpired:/u);
+  assert.match(source, /VoiceProductionWorkflow/u);
+  assert.match(source, /createDevProjectOutputsClient/u);
+  assert.match(source, /tenantId: hostContext\.tenantId, artifactId, versionId/u,
+    "the host tenant comes from authenticated context while artifact/version remain the exact user-selected source");
+  assert.match(source, /sourceRightsPort=\{rightsClient\}/u);
+  assert.match(html, /This DEV_ONLY rights lane is separate from stock synthesis above/u);
+  assert.match(html, /This does not authorize synthesis, training, or any other operation/u);
+  assert.match(source, /capabilities=\{\{ capture: "ACTIVE" \}\}/u,
+    "the hosted voice flow supplies capture readiness only; it does not admit training, synthesis, or export");
+  assert.match(source, /sourceRightsPort=\{rightsClient\}[\s\S]*?consent=\{\{ rightsAttested: false \}\}/u,
+    "the hosted workflow receives the DEV_ONLY rights port and no caller-asserted consent grant");
+  assert.match(rightsAdapter, /listRightsAttestations: \(artifactId, artifactVersionId\)/u);
+  assert.match(rightsAdapter, /createRightsAttestation: \(request\)/u);
+  assert.match(rightsAdapter, /confirmRightsAttestation: \(attestationId, request\)/u);
+  assert.match(rightsAdapter, /revokeRightsAttestation: \(attestationId, request\)/u);
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);
   assert.match(adapter, /OUTCOME_UNKNOWN/u);

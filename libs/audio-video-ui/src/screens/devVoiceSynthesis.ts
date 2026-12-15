@@ -76,6 +76,8 @@ export interface VoiceCapabilities {
   readonly installState: string;
   readonly modelId: string | null;
   readonly revision: string | null;
+  /** Exact manifest identity of the currently installed engine, when the host reports it. */
+  readonly manifestSha256: string | null;
   readonly licenseSpdx: string | null;
   readonly noticeRequired: boolean;
   readonly attributionNotice: string | null;
@@ -87,6 +89,18 @@ export interface VoiceCapabilities {
   readonly voiceCloning: string | null;
   readonly maxTextChars: number;
 }
+
+/** Model identity reported by the host for one registered stock-voice output. */
+export interface VoiceEngineIdentity {
+  readonly modelId: string;
+  readonly revision: string;
+  readonly weightsSha256: string;
+  readonly manifestSha256: string;
+  readonly licenseSpdx: string;
+}
+
+export type VoiceEngineCapabilityIdentity = Pick<VoiceCapabilities,
+  "modelId" | "revision" | "manifestSha256" | "licenseSpdx">;
 
 function voiceLanguages(value: unknown): Record<string, string> | null {
   if (!isRecord(value)) return null;
@@ -112,12 +126,22 @@ export function parseVoiceCapabilities(body: unknown): VoiceCapabilities {
   const languages = strings(section.verifiedLanguages) ?? [];
   const attribution = isRecord(section.attribution) ? section.attribution : null;
   const maxText = finite(section.maxTextChars);
+  const modelId = str(section.modelId);
+  const revision = str(section.revision);
+  const manifestSha256 = str(section.manifestSha256);
+  const licenseSpdx = str(section.licenseSpdx);
+  if (section.ready && (!modelId || !revision || !manifestSha256 || !/^[0-9a-f]{64}$/u.test(manifestSha256)
+    || !licenseSpdx)) {
+    throw new DevVoiceHostError("INVALID_RESPONSE", 200,
+      "The host reports a ready model without an exact installed model identity.");
+  }
   return {
     ready: section.ready,
     installState: str(section.installState) ?? "UNKNOWN",
-    modelId: str(section.modelId),
-    revision: str(section.revision),
-    licenseSpdx: str(section.licenseSpdx),
+    modelId,
+    revision,
+    manifestSha256,
+    licenseSpdx,
     noticeRequired: attribution?.noticeRequired === true,
     attributionNotice: attribution ? str(attribution.notice) : null,
     voices,
@@ -135,6 +159,7 @@ export interface VoiceSynthesisView {
   readonly artifact: RegisteredArtifact;
   readonly voice: string;
   readonly locale: string | null;
+  readonly model: VoiceEngineIdentity;
   readonly sampleRate: number;
   readonly durationMillis: number;
   readonly voiceCloning: string | null;
@@ -157,11 +182,19 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expected
   const voice = str(lineage.voice);
   const locale = str(lineage.locale);
   const requestId = str(lineage.requestId);
+  const rawModel = isRecord(lineage.model) ? lineage.model : null;
+  const modelId = rawModel ? str(rawModel.modelId) : null;
+  const revision = rawModel ? str(rawModel.revision) : null;
+  const weightsSha256 = rawModel ? str(rawModel.weightsSha256) : null;
+  const manifestSha256 = rawModel ? str(rawModel.manifestSha256) : null;
+  const licenseSpdx = rawModel ? str(rawModel.licenseSpdx) : null;
   const sizeBytes = finite(artifact.sizeBytes);
   const durationMillis = audio ? finite(audio.durationMillis) : null;
   const sampleRate = audio ? finite(audio.sampleRate) : null;
   if (!artifactId || !version || !sha || !contentType || !voice || !locale || locale.trim().length === 0
     || !requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(requestId)
+    || !modelId || !revision || !weightsSha256 || !/^[0-9a-f]{64}$/u.test(weightsSha256)
+    || !manifestSha256 || !/^[0-9a-f]{64}$/u.test(manifestSha256) || !licenseSpdx
     || sizeBytes === null || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0
     || durationMillis === null || durationMillis <= 0
     || sampleRate !== 24_000 || !audio || audio.channels !== 1 || audio.bitsPerSample !== 16
@@ -176,6 +209,7 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expected
     artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes, sha256: sha },
     voice,
     locale,
+    model: { modelId, revision, weightsSha256, manifestSha256, licenseSpdx },
     sampleRate,
     durationMillis,
     voiceCloning: audio ? str(audio.voiceCloning) : null,
@@ -186,7 +220,9 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expected
 
 /** Verifies the exact submitted synthesis before exposing the returned artifact to the panel. */
 export async function verifyVoiceSynthesisResponse(
-  response: DevVoiceHostResponse, request: DevVoiceSynthesisRequest,
+  response: DevVoiceHostResponse,
+  request: DevVoiceSynthesisRequest,
+  expectedEngine: VoiceEngineCapabilityIdentity,
 ): Promise<VoiceSynthesisView> {
   try {
     const view = parseVoiceSynthesisView(response);
@@ -194,7 +230,14 @@ export async function verifyVoiceSynthesisResponse(
     const registered = isRecord(body) && ((response.status === 201 && body.replayed === false)
       || (response.status === 200 && body.replayed === true));
     const lineage = isRecord(body) && isRecord(body.lineage) ? body.lineage : null;
-    if (registered && lineage && view.requestId === request.requestId && view.voice === request.voice
+    const expectedEngineIsExact = Boolean(expectedEngine.modelId && expectedEngine.revision
+      && expectedEngine.manifestSha256 && /^[0-9a-f]{64}$/u.test(expectedEngine.manifestSha256)
+      && expectedEngine.licenseSpdx);
+    const engineMatches = expectedEngineIsExact && view.model.modelId === expectedEngine.modelId
+      && view.model.revision === expectedEngine.revision
+      && view.model.manifestSha256 === expectedEngine.manifestSha256
+      && view.model.licenseSpdx === expectedEngine.licenseSpdx;
+    if (registered && lineage && engineMatches && view.requestId === request.requestId && view.voice === request.voice
       && view.locale === request.locale && lineage.speakingRate === request.speakingRate
       && lineage.inputTextSha256 === await sha256Hex(new TextEncoder().encode(request.text))) {
       return view;

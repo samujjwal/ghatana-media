@@ -178,9 +178,27 @@ final class MediaDevLiveFixtures {
     }
 
     static void awaitReady(Process process, int port) throws Exception {
+        awaitReady(process, port, null);
+    }
+
+    static void awaitReady(Process process, int port, Path log) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) {
+                String details = "";
+                if (log != null && Files.isRegularFile(log)) {
+                    List<String> lines = Files.readAllLines(log);
+                    List<String> diagnostics = lines.stream()
+                            .filter(line -> line.matches(".*(?i)(\\bERROR\\b|\\bFATAL\\b|Exception|Caused by:|\\bfailed\\b).*"))
+                            .map(line -> line.replaceAll(
+                                    "\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\b",
+                                    "[REDACTED-JWT]"))
+                            .toList();
+                    if (diagnostics.isEmpty()) diagnostics = lines.subList(Math.max(0, lines.size() - 8), lines.size());
+                    details = "; startup log=" + String.join(System.lineSeparator(), diagnostics);
+                }
+                throw new AssertionError("MediaLauncher exited: " + process.exitValue() + details);
+            }
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))
@@ -227,6 +245,12 @@ final class MediaDevLiveFixtures {
     /** Uploads one chunk-sized object over the canonical intake routes and returns the artifactId. */
     static String upload(int port, String tenant, String principal, String token, String key, String fileName,
             String contentType, byte[] bytes) throws Exception {
+        return upload(port, tenant, principal, token, key, fileName, contentType, bytes, null, null);
+    }
+
+    /** J-08 diagnostic overload: captures the exact durable upload/finalization state when completion fails. */
+    static String upload(int port, String tenant, String principal, String token, String key, String fileName,
+            String contentType, byte[] bytes, PostgreSQLContainer<?> postgres, String mediaSchema) throws Exception {
         Map<String, Object> requestBody = Map.of(
                 "tenantId", tenant, "principalId", principal, "fileName", fileName,
                 "contentType", contentType, "expectedSizeBytes", bytes.length, "expectedSha256", sha256(bytes),
@@ -248,8 +272,67 @@ final class MediaDevLiveFixtures {
         assertThat(chunk.statusCode()).as(chunk.body()).isEqualTo(200);
         HttpResponse<String> completed = send(port, tenant, token, "POST",
                 "/api/v1/artifacts/uploads/" + uploadId + "/complete", "");
-        assertThat(completed.statusCode()).as(completed.body()).isEqualTo(201);
+        if (completed.statusCode() != 201) {
+            String stateReadback;
+            try {
+                HttpResponse<String> observed = send(port, tenant, token, "GET",
+                        "/api/v1/artifacts/uploads/" + uploadId, null);
+                if (observed.statusCode() == 200) {
+                    JsonNode session = JSON.readTree(observed.body());
+                    stateReadback = "HTTP 200 status=" + session.path("status").asText()
+                            + " bytesReceived=" + session.path("bytesReceived").asLong(-1)
+                            + " nextChunkIndex=" + session.path("nextChunkIndex").asInt(-1)
+                            + " expectedSizeBytes=" + session.path("expectedSizeBytes").asLong(-1)
+                            + " expectedSha256=" + session.path("expectedSha256").asText("");
+                } else {
+                    stateReadback = "HTTP " + observed.statusCode() + " " + observed.body();
+                }
+            } catch (Exception readFailure) {
+                stateReadback = "readback failed: " + readFailure.getClass().getSimpleName();
+            }
+            String databaseState = postgres == null || mediaSchema == null
+                    ? "not requested" : uploadFinalizationState(postgres, mediaSchema, tenant, principal, uploadId);
+            throw new AssertionError("Upload completion returned HTTP " + completed.statusCode()
+                    + " for uploadId=" + uploadId + " idempotencyKey=journey-source-" + key
+                    + ": " + completed.body() + "; exact owner upload state: " + stateReadback
+                    + "; exact PostgreSQL finalization state: " + databaseState);
+        }
         return JSON.readTree(completed.body()).path("artifactId").asString();
+    }
+
+    private static String uploadFinalizationState(PostgreSQLContainer<?> postgres, String mediaSchema,
+            String tenant, String principal, String uploadId) {
+        if (!mediaSchema.matches("media_dev_store_j19_[a-f0-9]{32}")) return "invalid diagnostic schema";
+        String jdbcUrl = postgres.getJdbcUrl() + (postgres.getJdbcUrl().contains("?") ? "&" : "?")
+                + "currentSchema=" + mediaSchema;
+        try (var connection = DriverManager.getConnection(
+                jdbcUrl, postgres.getUsername(), postgres.getPassword());
+                var query = connection.prepareStatement("SELECT status,scan_status,bytes_received,next_chunk_index,"
+                        + "expected_size_bytes,expected_sha256,artifact_id,(finalization_token IS NOT NULL) "
+                        + "AS has_finalization_token,finalization_started_at FROM media_upload_sessions "
+                        + "WHERE tenant_id=? AND principal_id=? AND upload_id=?")) {
+            query.setString(1, tenant);
+            query.setString(2, principal);
+            query.setString(3, uploadId);
+            try (var row = query.executeQuery()) {
+                if (!row.next()) return "no matching upload row";
+                long finalizationStartedAt = row.getLong("finalization_started_at");
+                boolean hasStartedAt = !row.wasNull();
+                String summary = "status=" + row.getString("status")
+                        + " scanStatus=" + row.getString("scan_status")
+                        + " bytesReceived=" + row.getLong("bytes_received")
+                        + " nextChunkIndex=" + row.getInt("next_chunk_index")
+                        + " expectedSizeBytes=" + row.getLong("expected_size_bytes")
+                        + " expectedSha256=" + row.getString("expected_sha256")
+                        + " artifactId=" + row.getString("artifact_id")
+                        + " hasFinalizationToken=" + row.getBoolean("has_finalization_token")
+                        + " finalizationStartedAt=" + (hasStartedAt ? finalizationStartedAt : "null");
+                if (row.next()) return "ambiguous upload rows; first row: " + summary;
+                return summary;
+            }
+        } catch (Exception readFailure) {
+            return "readback failed: " + readFailure.getClass().getSimpleName();
+        }
     }
 
     /** Durable media_artifacts row (owner version, content type, sha, S3 key) for an artifact the principal owns. */
@@ -257,8 +340,20 @@ final class MediaDevLiveFixtures {
 
     static StoredArtifact storedArtifact(PostgreSQLContainer<?> postgres, String tenant, String principal,
             String artifactId) throws Exception {
+        return storedArtifact(postgres, tenant, principal, artifactId, null);
+    }
+
+    static StoredArtifact storedArtifact(PostgreSQLContainer<?> postgres, String tenant, String principal,
+            String artifactId, String mediaSchema) throws Exception {
+        String jdbcUrl = postgres.getJdbcUrl();
+        if (mediaSchema != null) {
+            if (!mediaSchema.matches("media_dev_store_j19_[a-f0-9]{32}")) {
+                throw new IllegalArgumentException("invalid Media schema");
+            }
+            jdbcUrl += (jdbcUrl.contains("?") ? "&" : "?") + "currentSchema=" + mediaSchema;
+        }
         try (var connection = DriverManager.getConnection(
-                     postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                     jdbcUrl, postgres.getUsername(), postgres.getPassword());
                 var statement = connection.prepareStatement(
                         "SELECT version_id, object_reference, content_type, sha256 FROM media_artifacts "
                                 + "WHERE tenant_id=? AND artifact_id=? AND principal_id=?")) {

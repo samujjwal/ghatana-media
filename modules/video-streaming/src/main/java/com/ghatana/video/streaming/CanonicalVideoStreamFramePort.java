@@ -184,6 +184,9 @@ public interface CanonicalVideoStreamFramePort {
     /** Reads the trusted current binding; absent purpose binding remains absent. */
     Optional<Binding> currentBinding(String tenantId, String streamId, String principalId);
 
+    /** Checks a fresh binding against the canonical session owner's clock; ports without that clock fail closed. */
+    default boolean isLeaseCurrent(Binding binding) { return false; }
+
     /** Atomically offers one frame against the supplied canonical revision, version and lease. */
     Result offer(Binding expected, VideoStreamSession.DecodedFrame frame);
 

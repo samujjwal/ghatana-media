@@ -47,7 +47,7 @@ export type { CaptionCorrectionEditorProps } from "./CaptionCorrectionEditor";
 export { buildCorrectionRequest, describeCaptionFailure, draftFrom, draftToCues, formatTimecode, parseCaptionVersion, parseTimecode, sameCues, validateDraft } from "./devCaptions";
 export type { DevCaptionCorrectionRequest, DevCaptionCue, DevCaptionPort, DevCaptionReview, DevCaptionVersion, DraftCue, DraftCueErrors } from "./devCaptions";
 export { DevOutputsHostError, parseExportView, parseRenderView, parseReviewView } from "./devProjectOutputs";
-export type { DevProjectOutputsPort, DevHostResponse, DevExportRequest, ExportView, DevRenderRequest, DevReviewSubject, DevReviewScope, DevReviewAssignRequest, DevReviewRevokeRequest } from "./devProjectOutputs";
+export type { DevProjectOutputsPort, DevHostResponse, DevExportRequest, ExportView, DevRenderRequest, DevStoryboardRenderBinding, DevStoryboardShotClipBinding, DevStoryboardRenderPlan, DevReviewSubject, DevReviewScope, DevReviewAssignRequest, DevReviewRevokeRequest } from "./devProjectOutputs";
 export { DevVerifiedContent } from "./DevVerifiedContent";
 export type { DevVerifiedContentProps, DevContentKind } from "./DevVerifiedContent";
 export { DEV_CONTENT_MAX_BYTES, DevContentError, describeContentFailure, readVerifiedContent, sha256Hex } from "./devArtifactContent";

@@ -4,32 +4,27 @@ import com.ghatana.audio.video.common.observability.MediaProcessingMetrics;
 import com.ghatana.audio.video.vision.model.VisionCapabilityProfile;
 import com.ghatana.audio.video.vision.model.VisionModelProfile;
 import com.ghatana.audio.video.vision.model.VisionProviderAdmission;
-import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceHttpClient;
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory;
 import com.ghatana.audio.video.vision.scenetext.MediaRuntimeSceneTextSource;
 import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService;
 import com.ghatana.audio.video.vision.video.VideoFrameExtractor;
 import com.ghatana.audio.video.vision.yolo.YoloV8Adapter;
-import com.ghatana.media.runtime.MediaDeploymentProfiles;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.time.Duration;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
+import java.util.ServiceLoader;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 /**
  * Production composition gated by trusted model/license provider admission.
@@ -85,9 +80,6 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
         this.capabilityProfile = composition.capabilityProfile();
         this.sceneText = composition.sceneText();
         this.mediaRuntimePort = mediaRuntimePort;
-        if (mediaRuntimePort != null) {
-            bindMediaRuntimeSceneTextSource(new MediaRuntimeSceneTextSource(mediaRuntimePort));
-        }
         int inferenceConcurrency = (int) boundedLong(System.getenv(),
                 "VISION_INFERENCE_MAX_CONCURRENT", 2L, 1L, 16L);
         int inferenceQueueCapacity = (int) boundedLong(System.getenv(),
@@ -100,6 +92,7 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
                 }, new ThreadPoolExecutor.AbortPolicy());
         bindProviderExecutor(inferenceWorkers);
         if (sceneText != null) {
+            bindMediaRuntimeSceneTextSource(sceneText.sourceResolver());
             bindSceneTextService(sceneText.service(), sceneText.workers());
         }
     }
@@ -134,9 +127,15 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
     }
 
     static Composition compose(Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort) {
+        return compose(environment, mediaRuntimePort, ServiceLoader.load(DocumentIntelligenceSceneTextFactory.class));
+    }
+
+    static Composition compose(Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort,
+                               Iterable<DocumentIntelligenceSceneTextFactory> discoveredFactories) {
         Objects.requireNonNull(environment, "environment");
+        Objects.requireNonNull(discoveredFactories, "discoveredFactories");
         VisionCapabilityProfile capability = VisionCapabilityProfile.fromEnvironment(environment);
-        boolean productionLike = MediaDeploymentProfiles.productionLike(environment.getOrDefault(
+        boolean productionLike = com.ghatana.media.runtime.MediaDeploymentProfiles.productionLike(environment.getOrDefault(
                 "MEDIA_RUNTIME_ENVIRONMENT", environment.getOrDefault("MEDIA_PROFILE", "local")));
         if (capability == VisionCapabilityProfile.OCR_ONLY) {
             if (mediaRuntimePort == null) {
@@ -144,7 +143,7 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
                         "OCR_ONLY requires the canonical Media runtime port for source authority and trusted frame access");
             }
             return new Composition(null, new VideoFrameExtractor(productionLike), null, capability,
-                    composeSceneText(environment, mediaRuntimePort, true));
+                    composeSceneText(environment, mediaRuntimePort, true, discoveredFactories));
         }
         VisionModelProfile profile = VisionModelProfile.fromEnvironment(environment);
         YoloV8Adapter.validateProfileMetadata(profile, profile.modelDirectory());
@@ -160,7 +159,7 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
                         VisionModelProfile.UnavailableReason.NATIVE_INITIALIZATION_FAILED,
                         "Vision detector did not become initialized");
             }
-            sceneText = composeSceneText(environment, mediaRuntimePort, false);
+            sceneText = composeSceneText(environment, mediaRuntimePort, false, discoveredFactories);
             return new Composition(detector, new VideoFrameExtractor(productionLike), profile, capability, sceneText);
         } catch (LinkageError | RuntimeException failure) {
             if (sceneText != null) sceneText.close();
@@ -174,72 +173,46 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
         }
     }
 
-    /**
-     * DI-only scene-text binding. When {@code required} is set a missing or malformed
-     * {@code DI_*} configuration fails startup; otherwise an absent endpoint leaves the RPC
-     * fail-closed while a malformed endpoint still fails loudly. Without a runtime port the
-     * binding rejects every request through the unavailable source authority.
-     */
+    /** Compose only the installed source-free public client; a missing binding never falls back to Media HTTP. */
     private static SceneTextBinding composeSceneText(
-            Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort, boolean required) {
-        String endpoint = environment.getOrDefault("DI_ENDPOINT", "").trim();
+            Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort, boolean required,
+            Iterable<DocumentIntelligenceSceneTextFactory> discoveredFactories) {
+        String endpoint = environment.getOrDefault("MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT", "").trim();
         if (endpoint.isEmpty()) {
+            if (!environment.getOrDefault("DI_ENDPOINT", "").isBlank()) {
+                throw new IllegalStateException(
+                        "DI_ENDPOINT is unsupported; install and configure the source-free Media Document Intelligence client");
+            }
             if (required) {
-                throw new IllegalStateException("OCR_ONLY requires DI_ENDPOINT for the Document Intelligence binding");
+                throw new IllegalStateException(
+                        "OCR_ONLY requires MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT for the supported client binding");
             }
             return null;
         }
-        boolean productionLike = MediaDeploymentProfiles.productionLike(environment.getOrDefault(
-                "MEDIA_RUNTIME_ENVIRONMENT", environment.getOrDefault("MEDIA_PROFILE", "local")));
-        URI baseUri = URI.create(endpoint);
-        String host = baseUri.getHost() == null ? "" : baseUri.getHost().toLowerCase(java.util.Locale.ROOT);
-        Set<String> allowedHosts = csv(environment.get("DI_ALLOWED_HOSTS")).stream()
-                .map(value -> value.toLowerCase(java.util.Locale.ROOT))
-                .collect(Collectors.toUnmodifiableSet());
-        if (allowedHosts.isEmpty()) {
-            throw new IllegalArgumentException("DI_ALLOWED_HOSTS must independently allowlist the DI_ENDPOINT host");
+        if (mediaRuntimePort == null) {
+            throw new IllegalStateException("Document Intelligence requires the canonical Media runtime port");
         }
-        if (host.isEmpty() || !allowedHosts.contains(host)) {
-            throw new IllegalArgumentException("DI_ENDPOINT host is not in the independently configured DI_ALLOWED_HOSTS");
+        List<DocumentIntelligenceSceneTextFactory> factories = new ArrayList<>();
+        discoveredFactories.forEach(factories::add);
+        if (factories.size() != 1) {
+            throw new IllegalStateException(factories.isEmpty()
+                    ? "The source-free Document Intelligence client is not installed"
+                    : "Exactly one source-free Document Intelligence client factory must be installed");
         }
-        DocumentIntelligenceHttpClient.EndpointPolicy endpointPolicy =
-                new DocumentIntelligenceHttpClient.EndpointPolicy(
-                        allowedHosts, productionLike, Set.copyOf(csv(environment.get("DI_PLAINTEXT_HOSTS"))));
-        Duration catalogTimeout = boundedDuration(environment, "DI_CATALOG_TIMEOUT_MS", 5_000L);
-        long maxUploadBytes = boundedLong(environment, "DI_MAX_UPLOAD_BYTES", 20L * 1024 * 1024, 1L, 32L * 1024 * 1024);
-        int maxConcurrent = (int) boundedLong(environment, "DI_MAX_CONCURRENT", 4L, 1L, 64L);
-        HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(boundedDuration(environment, "DI_CONNECT_TIMEOUT_MS", 5_000L))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        var binding = factories.getFirst().compose(environment, mediaRuntimePort, Optional.empty())
+                .orElseThrow(() -> new IllegalStateException("Document Intelligence client factory declined composition"));
+        int maxConcurrent = (int) boundedLong(environment,
+                "MEDIA_DOCUMENT_INTELLIGENCE_MAX_CONCURRENT", 4L, 1L, 64L);
         ExecutorService workers = new ThreadPoolExecutor(maxConcurrent, maxConcurrent, 0L, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(maxConcurrent * 8), runnable -> {
                     Thread thread = new Thread(runnable, "vision-scene-text-worker");
                     thread.setDaemon(true);
                     return thread;
                 });
-        SceneTextRecognitionService service = null;
         try {
-            DocumentIntelligenceHttpClient client = new DocumentIntelligenceHttpClient(
-                    baseUri, http, catalogTimeout, maxUploadBytes, endpointPolicy, maxConcurrent);
-            SceneTextRecognitionService.Policy policy = new SceneTextRecognitionService.Policy(
-                    requiredEnv(environment, "DI_PROVIDER_REF"), requiredEnv(environment, "DI_PROVIDER_VERSION"),
-                    requiredEnv(environment, "DI_MODEL_REF"), requiredEnv(environment, "DI_MODEL_VERSION"),
-                    Set.copyOf(csv(environment.get("DI_ACCEPTED_MEDIA_TYPES"))),
-                    Set.copyOf(csv(environment.get("DI_ACCEPTED_LANGUAGES"))),
-                    boundedLong(environment, "DI_TIMEOUT_MS", 30_000L, 1L, 300_000L),
-                    workerLimits(environment.get("DI_WORKER_LIMITS")));
-            MediaRuntimeSceneTextSource runtimeSource = mediaRuntimePort == null
-                    ? null : new MediaRuntimeSceneTextSource(mediaRuntimePort);
-            SceneTextRecognitionService.SourceAuthority authority = runtimeSource != null
-                    ? runtimeSource : check -> SceneTextRecognitionService.Decision.of(
-                            SceneTextRecognitionService.SourceStatus.UNAVAILABLE);
-            service = new SceneTextRecognitionService(Optional.of(client), authority, policy,
-                    Optional.ofNullable(runtimeSource));
-            return new SceneTextBinding(service, workers, http);
+            return new SceneTextBinding(binding.recognitionService(), binding.sourceResolver(), workers);
         } catch (RuntimeException failure) {
             workers.shutdown();
-            http.close();
             throw failure;
         }
     }
@@ -317,48 +290,18 @@ public final class ProductionVisionGrpcService extends VisionGrpcService impleme
         return value;
     }
 
-    private static Duration boundedDuration(Map<String, String> environment, String key, long fallbackMs) {
-        return Duration.ofMillis(boundedLong(environment, key, fallbackMs, 1L, 300_000L));
-    }
-
-    private static String requiredEnv(Map<String, String> environment, String key) {
-        String value = environment.getOrDefault(key, "").trim();
-        if (value.isEmpty()) throw new IllegalArgumentException(key + " is required for the DI scene-text binding");
-        return value;
-    }
-
-    private static java.util.List<String> csv(String raw) {
-        if (raw == null || raw.isBlank()) return java.util.List.of();
-        return Arrays.stream(raw.split(",")).map(String::trim).filter(value -> !value.isEmpty())
-                .collect(Collectors.toList());
-    }
-
-    private static Map<String, Integer> workerLimits(String raw) {
-        Map<String, Integer> limits = new LinkedHashMap<>();
-        for (String pair : csv(raw)) {
-            String[] parts = pair.split("=", 2);
-            if (parts.length != 2) throw new IllegalArgumentException("DI_WORKER_LIMITS entries must be name=value");
-            try {
-                limits.put(parts[0], Integer.parseInt(parts[1]));
-            } catch (NumberFormatException failure) {
-                throw new IllegalArgumentException("DI_WORKER_LIMITS values must be integers", failure);
-            }
-        }
-        return limits;
-    }
-
-    /** Bound DI scene-text worker pool and transport owned by this composition. */
-    record SceneTextBinding(SceneTextRecognitionService service, ExecutorService workers, HttpClient http)
+    /** Bounded DI scene-text workers and the trusted runtime source resolver. */
+    record SceneTextBinding(SceneTextRecognitionService service, MediaRuntimeSceneTextSource sourceResolver,
+                            ExecutorService workers)
             implements AutoCloseable {
         SceneTextBinding {
             Objects.requireNonNull(service, "service");
+            Objects.requireNonNull(sourceResolver, "sourceResolver");
             Objects.requireNonNull(workers, "workers");
-            Objects.requireNonNull(http, "http");
         }
 
         @Override public void close() {
             workers.shutdown();
-            http.close();
         }
     }
 

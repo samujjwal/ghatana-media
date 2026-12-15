@@ -27,6 +27,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceip
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import javax.imageio.ImageIO;
@@ -85,14 +87,34 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
 
     private final MediaProcessingRuntimePort port;
     private final VideoFrameExtractor videoFrameExtractor;
+    private final LocalProcessingProfile localProcessingProfile;
+
+    /** Exact provider boundary for the offline DI worker inside Media's controlled local trust zone. */
+    public record LocalProcessingProfile(String providerId, String providerVersion) {
+        public LocalProcessingProfile {
+            if (providerId == null || providerId.isBlank() || providerVersion == null || providerVersion.isBlank()) {
+                throw new IllegalArgumentException("local DI provider identity is required");
+            }
+        }
+    }
 
     public MediaRuntimeSceneTextSource(MediaProcessingRuntimePort port) {
-        this(port, new VideoFrameExtractor());
+        this(port, new VideoFrameExtractor(), null);
     }
 
     public MediaRuntimeSceneTextSource(MediaProcessingRuntimePort port, VideoFrameExtractor videoFrameExtractor) {
+        this(port, videoFrameExtractor, null);
+    }
+
+    public MediaRuntimeSceneTextSource(MediaProcessingRuntimePort port, LocalProcessingProfile localProcessingProfile) {
+        this(port, new VideoFrameExtractor(), Objects.requireNonNull(localProcessingProfile, "localProcessingProfile"));
+    }
+
+    public MediaRuntimeSceneTextSource(MediaProcessingRuntimePort port, VideoFrameExtractor videoFrameExtractor,
+                                       LocalProcessingProfile localProcessingProfile) {
         this.port = Objects.requireNonNull(port, "port");
         this.videoFrameExtractor = Objects.requireNonNull(videoFrameExtractor, "videoFrameExtractor");
+        this.localProcessingProfile = localProcessingProfile;
     }
 
     @Override
@@ -106,6 +128,14 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
         }
         if (!trustedPrincipalMatches(check.authenticatedPrincipal(), check.tenantId(), check.principalId())) {
             return Decision.of(SourceStatus.DENIED);
+        }
+        if (localProcessingProfile != null) {
+            if (!Objects.equals(localProcessingProfile.providerId(), check.dispatchProviderRef())
+                    || !Objects.equals(localProcessingProfile.providerVersion(), check.dispatchProviderVersion())) {
+                return Decision.of(SourceStatus.DENIED);
+            }
+            return resolveLocalAuthorization(check.tenantId(), check.principalId(), check.sourceArtifactId(),
+                    sourceVersion, check.purposeRef(), check.authenticatedPrincipal());
         }
         final com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision decision;
         try {
@@ -386,6 +416,10 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
         if (!trustedPrincipalMatches(principal, request.tenantId(), request.principalId())) {
             return SourceStatus.NOT_ADMITTED;
         }
+        if (localProcessingProfile != null) {
+            return resolveLocalAuthorization(request.tenantId(), request.principalId(),
+                    request.sourceArtifactId(), sourceVersion, request.purposeRef(), principal).status();
+        }
         final com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision decision;
         try {
             decision = port.resolveSourceAuthorization(request.tenantId(), request.principalId(),
@@ -411,6 +445,61 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
             return SourceStatus.NOT_ADMITTED;
         }
         return SourceStatus.ADMITTED;
+    }
+
+    private Decision resolveLocalAuthorization(String tenantId, String principalId, String artifactId,
+                                               ArtifactVersion sourceVersion, String purpose,
+                                               AuthenticatedPrincipal principal) {
+        if (localProcessingProfile == null
+                || !com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE
+                        .equals(purpose)) {
+            return Decision.of(SourceStatus.NOT_ADMITTED);
+        }
+        final com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Request request;
+        try {
+            request = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Request(
+                    tenantId, principalId, artifactId, sourceVersion,
+                    sourceVersion.value().substring("sha256:".length()),
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                    purpose, localProcessingProfile.providerId(), localProcessingProfile.providerVersion(),
+                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, "",
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.UseMode.PROCESSING, null, null);
+        } catch (RuntimeException malformed) {
+            return Decision.of(SourceStatus.DENIED);
+        }
+        final com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision decision;
+        try {
+            decision = port.resolveLocalSourceAuthorization(request, principal);
+        } catch (RuntimeException unavailable) {
+            return Decision.of(SourceStatus.UNAVAILABLE);
+        }
+        if (decision == null || decision.status() == null) return Decision.of(SourceStatus.UNAVAILABLE);
+        if (decision.status() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.ALLOWED) {
+            return decision.status() == com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.UNAVAILABLE
+                    ? Decision.of(SourceStatus.UNAVAILABLE) : Decision.of(SourceStatus.DENIED);
+        }
+        var evidence = decision.evidence();
+        if (!evidence.tenantId().equals(tenantId)
+                || !evidence.principalId().equals(principalId)
+                || !evidence.artifactId().equals(artifactId)
+                || !evidence.sourceVersion().equals(sourceVersion)
+                || !evidence.sourceSha256().equals(request.sourceSha256())
+                || !evidence.operation().equals(request.operation())
+                || !evidence.purpose().equals(request.purpose())
+                || !evidence.providerId().equals(request.providerId())
+                || !evidence.providerVersion().equals(request.providerVersion())
+                || evidence.processingBoundary() != ProcessingBoundary.LOCAL
+                || !"local".equals(evidence.processingRegion())
+                || evidence.providerRetention() != ProviderDataRetention.NONE
+                || evidence.useMode() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.UseMode.PROCESSING
+                || evidence.sourceKind() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN
+                        && evidence.sourceKind() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN
+                || evidence.humanConsentDisposition()
+                        != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                || !evidence.currentAt(Clock.systemUTC())) {
+            return Decision.of(SourceStatus.DENIED);
+        }
+        return new Decision(SourceStatus.ADMITTED, sourceVersion.value(), request.sourceSha256(), evidence.decisionId());
     }
 
     private static boolean trustedPrincipalMatches(AuthenticatedPrincipal principal,

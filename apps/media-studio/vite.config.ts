@@ -11,9 +11,11 @@ function routeGuard() { return { name: "media-studio-route-guard", configureServ
 }); } }; }
 export default defineConfig({ root, plugins: [routeGuard()], resolve: { alias: {
   "@audio-video/client/dev-project-timeline": resolve(root, "../../libs/audio-video-client/src/dev-project-timeline.ts"),
+  "@audio-video/client/dev-project-render": resolve(root, "../../libs/audio-video-client/src/dev-project-render.ts"),
   "@audio-video/client/dev-artifact-metadata": resolve(root, "../../libs/audio-video-client/src/dev-artifact-metadata.ts"),
   "@audio-video/client/operations": resolve(root, "../../libs/audio-video-client/src/operations.ts"),
   "@audio-video/client/canonical-operations": resolve(root, "../../libs/audio-video-client/src/canonical-operations.ts"),
+  "@audio-video/client/http-core": resolve(root, "../../libs/audio-video-client/src/http-core.ts"),
   "@audio-video/client/workspace-context": resolve(root, "../../libs/audio-video-client/src/workspace-context.ts"),
   "@audio-video/client/oidc-login": resolve(root, "../../libs/audio-video-client/src/oidc-login.ts"),
   "@audio-video/ui/screens": resolve(root, "../../libs/audio-video-ui/src/screens/index.ts"),

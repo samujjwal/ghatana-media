@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import unittest
 from unittest import mock
 
@@ -276,6 +277,7 @@ class LocalStackTest(unittest.TestCase):
                          state / "secrets/media-license-source-registrar-client-secret",
                          state / "secrets/media-licensed-source-ingester-client-secret",
                          state / "secrets/media-product-license-registrar-client-secret",
+                         state / "secrets/media-document-intelligence-client-secret",
                          state / "secrets/keycloak-admin-password", state / "certs/db.key",
                          state / "certs/shared-https.key", state / "certs/trust.p12",
                          state / "realm-import/ghatana-media-realm.json"):
@@ -284,7 +286,8 @@ class LocalStackTest(unittest.TestCase):
             env = stack._env_values(state)
             for secret_name in ("media-license-source-registrar-client-secret",
                                 "media-licensed-source-ingester-client-secret",
-                                "media-product-license-registrar-client-secret"):
+                                "media-product-license-registrar-client-secret",
+                                "media-document-intelligence-client-secret"):
                 secret = stack._read_private(state / "secrets" / secret_name).decode().strip()
                 self.assertNotIn(secret, output)
             self.assertEqual(
@@ -295,6 +298,17 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual("ghatana-media-workloads", env["WORKLOAD_OIDC_AUDIENCE"])
             self.assertEqual("media-job-worker", env["WORKLOAD_OIDC_PURPOSE"])
             self.assertEqual("media-job-worker", env["WORKLOAD_OIDC_CLIENT_ID"])
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_AUDIENCE,
+                             env["DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE"])
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_CLIENT,
+                             env["DOCUMENT_INTELLIGENCE_OIDC_CLIENT_ID"])
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_PURPOSE,
+                             env["DOCUMENT_INTELLIGENCE_OIDC_PURPOSE"])
+            self.assertEqual("media-local", env["DOCUMENT_INTELLIGENCE_OIDC_TENANT_ID"])
+            self.assertEqual(
+                "http://keycloak:8080/realms/ghatana-media/protocol/openid-connect/certs",
+                env["DOCUMENT_INTELLIGENCE_OIDC_JWKS_URI"],
+            )
             self.assertEqual("false", env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_ENABLED"])
             self.assertEqual("", env["MEDIA_NATIVE_LIFECYCLE_SUBSCRIBER_WORKSPACE_ID"])
             self.assertNotIn("MEDIA_POLICY_SNAPSHOT_HOST_PATH", env)
@@ -323,6 +337,7 @@ class LocalStackTest(unittest.TestCase):
             self.assertNotEqual(env["MEDIA_DB_PASSWORD"], env["MEDIA_TIMELINE_DB_PASSWORD"])
             self.assertIn("media.operation-slice.submit-job.v1", stack.OWNER_SCOPES)
             self.assertIn("media.operation.job.submit.v1", stack.OWNER_SCOPES)
+            self.assertIn("media.operation.multimodal-analysis.v1", stack.OWNER_SCOPES)
             self.assertNotEqual(env["MEDIA_S3_SECRET_KEY"], env["MEDIA_LIFECYCLE_FEED_TOKEN_KEY"])
             self.assertNotEqual(env["MEDIA_LIFECYCLE_FEED_TOKEN_KEY"], env["MEDIA_LIFECYCLE_REDACTION_KEY"])
             realm = json.loads((state / "realm-import/ghatana-media-realm.json").read_text())
@@ -611,26 +626,130 @@ class LocalStackTest(unittest.TestCase):
         self.assertFalse(stack._license_registrar_claims_valid(
             broad, "license-registrar-service-account-sub", 1_796_721_000))
 
+    def test_generate_realm_includes_the_separate_document_intelligence_client_and_permissions(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
             stack._generate_realm(state, "worker-secret", "subscriber-secret", "registrar-secret", "ingester-secret",
-                                  "product-registrar-secret")
+                                  "product-registrar-secret", "document-intelligence-secret")
             realm = json.loads((state / "realm-import/ghatana-media-realm.json").read_text())
             roles = realm["roles"]["realm"]
             self.assertIn(stack.LICENSE_REGISTRAR_ROLE, {role["name"] for role in roles})
+            self.assertIn(stack.PRODUCT_LICENSE_REVOKE_ROLE, {role["name"] for role in roles})
+            self.assertIn(stack.DOCUMENT_INTELLIGENCE_CATALOG_ROLE, {role["name"] for role in roles})
+            self.assertIn(stack.DOCUMENT_INTELLIGENCE_PARSE_ROLE, {role["name"] for role in roles})
             clients = [client for client in realm["clients"]
-                       if client.get("clientId") == stack.LICENSE_REGISTRAR_CLIENT]
+                       if client.get("clientId") == stack.DOCUMENT_INTELLIGENCE_CLIENT]
             self.assertEqual(1, len(clients))
-            self.assertEqual("registrar-secret", clients[0]["secret"])
+            self.assertEqual("document-intelligence-secret", clients[0]["secret"])
+            self.assertEqual(["service_account"], clients[0]["defaultClientScopes"])
+            self.assertTrue(clients[0]["serviceAccountsEnabled"])
+            self.assertFalse(clients[0]["standardFlowEnabled"])
+            self.assertFalse(clients[0]["directAccessGrantsEnabled"])
+            maps = {mapper["name"]: mapper["config"] for mapper in clients[0]["protocolMappers"]}
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_AUDIENCE,
+                             maps["media-document-intelligence-audience"]["included.custom.audience"])
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_PURPOSE,
+                             maps["media-document-intelligence-purpose"]["claim.value"])
+            self.assertEqual("realm_access.roles", maps["media-document-intelligence-realm-roles"]["claim.name"])
 
-            ingester_clients = [client for client in realm["clients"]
-                                if client.get("clientId") == stack.LICENSE_INGESTER_CLIENT]
-            self.assertEqual(1, len(ingester_clients))
-            self.assertEqual("ingester-secret", ingester_clients[0]["secret"])
-            product_clients = [client for client in realm["clients"]
-                               if client.get("clientId") == stack.PRODUCT_LICENSE_REGISTRAR_CLIENT]
-            self.assertEqual(1, len(product_clients))
-            self.assertEqual("product-registrar-secret", product_clients[0]["secret"])
+    def test_document_intelligence_claims_are_target_pinned_and_narrow(self):
+        now = 1_796_721_000
+        claims = {
+            "iss": stack.ISSUER, "azp": stack.DOCUMENT_INTELLIGENCE_CLIENT,
+            "sub": "document-intelligence-service-account-sub",
+            "aud": [stack.DOCUMENT_INTELLIGENCE_AUDIENCE],
+            "purpose": stack.DOCUMENT_INTELLIGENCE_PURPOSE, "typ": "Bearer",
+            "tenant_id": "media-local", "tenantId": "media-local", "jti": "token-id",
+            "iat": now - 10, "nbf": now - 10, "exp": now + 290,
+            "realm_access": {"roles": sorted(stack.DOCUMENT_INTELLIGENCE_ROLES)
+                                      + ["default-roles-ghatana-media"]},
+        }
+        self.assertTrue(stack._document_intelligence_claims_valid(
+            claims, "document-intelligence-service-account-sub", now))
+        invalid_claims = (
+            {**claims, "iss": "https://wrong.example/realm"},
+            {**claims, "azp": stack.WORKLOAD_CLIENT},
+            {**claims, "sub": "other-subject"},
+            {**claims, "aud": [stack.DOCUMENT_INTELLIGENCE_AUDIENCE, "other-audience"]},
+            {**claims, "purpose": stack.WORKLOAD_PURPOSE},
+            {**claims, "typ": "Refresh"},
+            {**claims, "tenant_id": "other-tenant"},
+            {**claims, "tenantId": "other-tenant"},
+            {**claims, "realm_access": {"roles": [stack.DOCUMENT_INTELLIGENCE_CATALOG_ROLE]}},
+            {**claims, "realm_access": {"roles": sorted(stack.DOCUMENT_INTELLIGENCE_ROLES)
+                                            + [stack.WORKLOAD_ROLE]}},
+            {**claims, "exp": claims["iat"] + 301},
+            {**claims, "exp": now - 1},
+        )
+        for changed in invalid_claims:
+            with self.subTest(claims=changed):
+                self.assertFalse(stack._document_intelligence_claims_valid(
+                    changed, "document-intelligence-service-account-sub", now))
+
+    def test_document_intelligence_bootstrap_is_idempotent_and_does_not_store_the_secret_in_env(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            secrets_dir = state / "secrets"
+            secrets_dir.mkdir()
+            secret = "private-document-intelligence-test-secret"
+            secret_path = secrets_dir / "media-document-intelligence-client-secret"
+            secret_path.write_text(secret)
+            secret_path.chmod(0o400)
+            target = {"tenant": "media-local"}
+            stack._write_private(state / "target.json", json.dumps(target))
+
+            expected_client = stack._document_intelligence_client(secret)
+            actual_client = {key: value for key, value in expected_client.items()
+                             if key not in {"secret", "protocolMappers", "name", "description"}}
+            actual_client["id"] = "document-intelligence-client-internal-id"
+            service_account = {
+                "id": "document-intelligence-service-account-sub",
+                "attributes": {"tenant_id": ["media-local"]},
+            }
+            roles = [
+                {"id": f"role-{index}", "name": name}
+                for index, name in enumerate(sorted(stack.DOCUMENT_INTELLIGENCE_ROLES))
+            ]
+            api_calls = []
+
+            def api_json(method, path, token, body=None):
+                api_calls.append((method, path, body))
+                if path.endswith(f"clients?clientId={stack.DOCUMENT_INTELLIGENCE_CLIENT}"):
+                    return 200, [actual_client]
+                if path.endswith("/protocol-mappers/models"):
+                    return 200, stack._document_intelligence_mappers()
+                if path.endswith("/service-account-user"):
+                    return 200, service_account
+                if "/roles/" in path and method == "GET":
+                    role_name = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+                    return 200, next(role for role in roles if role["name"] == role_name)
+                if path.endswith("/role-mappings/realm") and method == "GET":
+                    return 200, roles
+                raise AssertionError(f"unexpected Keycloak request: {method} {path}")
+
+            env = {}
+            with mock.patch.object(stack, "_keycloak_admin_token", return_value="opaque-admin-token"), \
+                 mock.patch.object(stack, "_api_json", side_effect=api_json), \
+                 mock.patch.object(stack, "_assert_document_intelligence_token") as assert_token:
+                first_subject = stack._ensure_document_intelligence_identity(state, env)
+                first_env = (state / ".env").read_bytes()
+                first_target = (state / "target.json").read_bytes()
+                second_subject = stack._ensure_document_intelligence_identity(state, env)
+
+            self.assertEqual(first_subject, second_subject)
+            self.assertEqual("document-intelligence-service-account-sub", first_subject)
+            self.assertEqual(2, assert_token.call_count)
+            self.assertEqual(first_env, (state / ".env").read_bytes())
+            self.assertEqual(first_target, (state / "target.json").read_bytes())
+            self.assertEqual(0o400, secret_path.stat().st_mode & 0o777)
+            self.assertNotIn(secret, (state / ".env").read_text())
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_AUDIENCE,
+                             env["DOCUMENT_INTELLIGENCE_OIDC_AUDIENCE"])
+            self.assertEqual(stack.DOCUMENT_INTELLIGENCE_CLIENT,
+                             env["MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID"])
+            self.assertEqual("media-local", env["MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID"])
+            self.assertEqual(first_subject, env["MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT"])
+            self.assertFalse(any(method in {"POST", "PUT"} for method, _, _ in api_calls))
 
     def test_licensed_source_ingester_claims_require_exact_identity_and_narrow_roles(self):
         now = 1_796_721_000
@@ -659,7 +778,8 @@ class LocalStackTest(unittest.TestCase):
             "purpose": stack.PRODUCT_LICENSE_REGISTRAR_PURPOSE, "typ": "Bearer",
             "tenant_id": "media-local", "tenantId": "media-local", "jti": "token-id",
             "iat": now - 10, "nbf": now - 10, "exp": now + 290,
-            "realm_access": {"roles": [stack.PRODUCT_LICENSE_REGISTRAR_ROLE, "default-roles-ghatana-media"]},
+            "realm_access": {"roles": [*sorted(stack.PRODUCT_LICENSE_REGISTRAR_ROLES),
+                                        "default-roles-ghatana-media"]},
         }
         self.assertTrue(stack._product_license_registrar_claims_valid(claims, claims["sub"], now))
         invalid = (
@@ -668,6 +788,10 @@ class LocalStackTest(unittest.TestCase):
             {**claims, "tenantId": "other-tenant"},
             {**claims, "realm_access": {"roles": [stack.PRODUCT_LICENSE_REGISTRAR_ROLE,
                                                        "media:artifact:create"]}},
+            {**claims, "realm_access": {"roles": [stack.PRODUCT_LICENSE_REGISTRAR_ROLE,
+                                                       "default-roles-ghatana-media"]}},
+            {**claims, "realm_access": {"roles": [stack.PRODUCT_LICENSE_REVOKE_ROLE,
+                                                       "default-roles-ghatana-media"]}},
         )
         for changed in invalid:
             with self.subTest(claims=changed):
@@ -733,10 +857,13 @@ class LocalStackTest(unittest.TestCase):
             secrets.mkdir()
             registrar_secret = secrets / "media-license-source-registrar-client-secret"
             ingester_secret = secrets / "media-licensed-source-ingester-client-secret"
+            product_registrar_secret = secrets / "media-product-license-registrar-client-secret"
             registrar_secret.write_text("test-registrar-secret")
             ingester_secret.write_text("test-ingester-secret")
+            product_registrar_secret.write_text("test-product-registrar-secret")
             registrar_secret.chmod(0o400)
             ingester_secret.chmod(0o400)
+            product_registrar_secret.chmod(0o400)
             env = {}
             with (
                 mock.patch.object(stack, "_env_values", return_value={}),
@@ -745,10 +872,35 @@ class LocalStackTest(unittest.TestCase):
                 mock.patch.object(stack, "_read_private"),
             ):
                 stack._licensed_source_test_environment(state, env)
+            product_env = {}
+            with (
+                mock.patch.object(stack, "_env_values", return_value={}),
+                mock.patch.object(stack, "_ensure_license_registrar_identity", return_value="registrar-subject"),
+                mock.patch.object(stack, "_ensure_license_ingester_identity", return_value="ingester-subject"),
+                mock.patch.object(stack, "_ensure_product_license_registrar_identity",
+                                  return_value="product-registrar-subject") as ensure_product,
+                mock.patch.object(stack, "_read_private"),
+            ):
+                stack._licensed_source_test_environment(state, product_env, include_product_license_registrar=True)
+            product_registrar_secret_path = str(product_registrar_secret.resolve(strict=True))
+            ensure_product.assert_called_once_with(state, {})
 
         self.assertEqual(str(stack.MEDIA_ROOT.resolve()), env["MEDIA_DEV_LICENSE_EVIDENCE_ROOT"])
         self.assertEqual(str(stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"),
                          env["MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE"])
+        self.assertNotIn("MEDIA_LICENSE_REGISTRAR_SUBJECT", env)
+        self.assertEqual("product-registrar-subject", product_env["MEDIA_LICENSE_REGISTRAR_SUBJECT"])
+        self.assertEqual(stack.PRODUCT_LICENSE_REGISTRAR_CLIENT,
+                         product_env["MEDIA_LICENSE_REGISTRAR_CLIENT_ID"])
+        self.assertEqual(
+            "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+            product_env["MEDIA_LICENSE_REGISTRAR_TOKEN_URL"],
+        )
+        self.assertEqual(product_registrar_secret_path,
+                         product_env["MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE"])
+        self.assertEqual(str(stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"),
+                         product_env["MEDIA_LICENSE_SOURCE_CATALOG_FILE"])
+        self.assertEqual(str(stack.MEDIA_ROOT.resolve()), product_env["MEDIA_LICENSE_EVIDENCE_ROOT"])
 
     def test_compose_process_uses_target_subjects_instead_of_ambient_workload_overrides(self):
         with mock.patch.dict(os.environ, {
@@ -1386,6 +1538,40 @@ class LocalStackTest(unittest.TestCase):
             compose.assert_called_once()
             self.assertEqual(request, json.loads(compose.call_args.kwargs["input_bytes"]))
 
+    def test_existing_pre_multimodal_owner_membership_upgrades_with_exact_durable_readback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, shared, owner_file, subject, original, target = self._owner_target_fixture(pathlib.Path(temp))
+            original = {**original, "scopes": stack.PRE_MULTIMODAL_OWNER_SCOPES}
+            original_path = owner_file.with_name(owner_file.stem + "-membership-request.json")
+            stack._write_private(original_path, json.dumps(original), 0o400)
+            prior = {
+                **original,
+                "requestId": "01a4d470-f9e6-41f5-896b-31d52905f477",
+                "expectedRevision": "1",
+                "scopes": stack.PRE_MULTIMODAL_OWNER_SCOPES,
+            }
+            prior_path = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
+            stack._write_private(prior_path, json.dumps(prior), 0o400, exclusive=True)
+
+            request = stack._owner_scope_update_request(state, "media-owner", original)
+            self.assertEqual("2", request["expectedRevision"])
+            self.assertEqual(stack.OWNER_SCOPES, request["scopes"])
+            self.assertEqual(original["expiresAt"], request["expiresAt"])
+            self.assertNotEqual(prior["requestId"], request["requestId"])
+            update_path = owner_file.with_name(owner_file.stem + "-membership-request-r3.json")
+            self.assertEqual(0o400, update_path.stat().st_mode & 0o777)
+            self.assertEqual(request, stack._owner_workspace_request(state, "media-owner"))
+
+            applied = self._membership_result(request, target)
+            with mock.patch.object(stack, "_env_values", return_value={}), \
+                 mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)), \
+                 mock.patch.object(stack, "_compose", return_value=applied) as compose, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                stack.owner_target(state, shared, "media-owner", "media-local", update_shared_scopes=True)
+            compose.assert_called_once()
+            self.assertEqual(request, json.loads(compose.call_args.kwargs["input_bytes"]))
+
             replayed = self._membership_result(request, target, status="REPLAYED")
             with mock.patch.object(stack, "_env_values", return_value={}), \
                  mock.patch.object(stack, "_verify_compose_paths"), \
@@ -1492,6 +1678,158 @@ class LocalStackTest(unittest.TestCase):
             with self.assertRaises(stack.StackError):
                 stack.run_test("; rm -rf /")
             run.assert_not_called()
+
+    def test_journey_selectors_come_only_from_the_validated_manifest(self):
+        output = json.dumps({
+            "journeyId": "J-03",
+            "testSelectors": ["com.ghatana.media.integration.SampleIT.exactMethod"],
+            "requirements": {
+                "needsLocalModel": False, "needsChromium": False, "needsNode": False,
+                "needsFfmpeg": True, "requiresVerifiedLicenseCatalog": True,
+            },
+        })
+        with mock.patch.object(stack.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["node"], 0, output, "")) as run:
+            selectors, requires_license = stack._journey_test_selectors("J-03")
+            self.assertEqual((("com.ghatana.media.integration.SampleIT", "exactMethod"),), selectors)
+            self.assertTrue(requires_license)
+        self.assertEqual(["node", str(stack.MEDIA_ROOT / "scripts/check-journey-selectors.mjs"),
+                          "--print", "J-03", "--json"], run.call_args.args[0])
+        self.assertFalse(run.call_args.kwargs.get("shell", False))
+
+        with mock.patch.object(stack.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["node"], 0, json.dumps({
+                    "journeyId": "J-03",
+                    "testSelectors": ["org.example.UntrustedIT"],
+                    "requirements": {
+                        "needsLocalModel": False, "needsChromium": False, "needsNode": False,
+                        "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False,
+                    },
+                }), "")):
+            with self.assertRaisesRegex(stack.StackError, "out-of-scope"):
+                stack._journey_test_selectors("J-03")
+        with mock.patch.object(stack.subprocess, "run") as run:
+            with self.assertRaisesRegex(stack.StackError, "J-01 through J-30"):
+                stack._journey_test_selectors("J-31")
+            run.assert_not_called()
+
+    def test_journey_junit_result_requires_every_exact_method_and_clean_summary(self):
+        test_class = "com.ghatana.media.integration.SampleIT"
+        xml = (f'<testsuite tests="2" skipped="0" failures="0" errors="0">'
+               f'<testcase classname="{test_class}" name="first()" />'
+               f'<testcase classname="{test_class}" name="second()" />'
+               "</testsuite>").encode()
+        self.assertEqual((2, 0, 0, 0), stack._validate_journey_junit_result(
+            xml, "J-03", test_class, ("first", "second")))
+        for invalid in (
+            (xml.replace(b'name="second()"', b'name="unselected()"'), ("first", "second")),
+            (xml.replace(b'name="second()"', b'name="first()"'), ("first", "second")),
+            (xml.replace(b'tests="2"', b'tests="3"'), ("first", "second")),
+            (xml.replace(b'skipped="0"', b'skipped="1"'), ("first", "second")),
+        ):
+            with self.subTest(xml=invalid[0]), self.assertRaises(stack.StackError):
+                stack._validate_journey_junit_result(invalid[0], "J-03", test_class, invalid[1])
+
+    def test_journey_gradle_runner_keeps_exact_filters_in_full_composite(self):
+        selectors = (
+            ("com.ghatana.media.integration.FirstIT", "firstMethod"),
+            ("com.ghatana.media.integration.SecondIT", None),
+        )
+        command = stack._journey_selector_gradle_command(selectors)
+        self.assertIn("-Pghatana.media.compositeScope=FULL", command)
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertEqual([
+            "--tests", "com.ghatana.media.integration.FirstIT.firstMethod",
+            "--tests", "com.ghatana.media.integration.SecondIT",
+            "--offline",
+        ], command[command.index("--tests"):])
+        self.assertEqual("--offline", command[-1])
+        self.assertNotIn("--offline", stack._journey_selector_gradle_command(selectors, offline=False))
+
+    def test_manifest_journey_runner_executes_under_lock_and_reads_every_fresh_report(self):
+        selectors = (
+            ("com.ghatana.media.integration.FirstIT", "firstMethod"),
+            ("com.ghatana.media.integration.FirstIT", "secondMethod"),
+            ("com.ghatana.media.integration.SecondIT", None),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            locked = {"value": False}
+
+            @contextlib.contextmanager
+            def gradle_lock():
+                locked["value"] = True
+                try:
+                    yield
+                finally:
+                    locked["value"] = False
+
+            def execute(command, cwd, env, *, capture=False, timeout=7200):
+                self.assertTrue(locked["value"])
+                self.assertTrue(capture)
+                reports = {
+                    "FirstIT": ('<testsuite tests="2" skipped="0" failures="0" errors="0">'
+                                '<testcase classname="com.ghatana.media.integration.FirstIT" name="firstMethod()" />'
+                                '<testcase classname="com.ghatana.media.integration.FirstIT" name="secondMethod()" />'
+                                '</testsuite>'),
+                    "SecondIT": ('<testsuite tests="1" skipped="0" failures="0" errors="0">'
+                                 '<testcase classname="com.ghatana.media.integration.SecondIT" name="wholeClassMethod()" />'
+                                 '</testsuite>'),
+                }
+                for short_name, xml in reports.items():
+                    test_class = f"com.ghatana.media.integration.{short_name}"
+                    report = stack._journey_report_path(test_class)
+                    report.parent.mkdir(parents=True, exist_ok=True)
+                    report.write_text(xml)
+                    now = time.time_ns()
+                    os.utime(report, ns=(now, now))
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+
+            with (
+                mock.patch.object(stack, "MEDIA_ROOT", root),
+                mock.patch.object(stack, "_journey_test_selectors", return_value=(selectors, False)),
+                mock.patch.object(stack, "_gradle_environment", return_value={}),
+                mock.patch.object(stack, "_licensed_source_test_environment") as license_env,
+                mock.patch.object(stack, "_gradle_lock", side_effect=gradle_lock),
+                mock.patch.object(stack, "_execute_gradle", side_effect=execute) as run,
+            ):
+                stack.run_test("J-03", state=root / "target")
+
+            self.assertFalse(locked["value"])
+            license_env.assert_not_called()
+            self.assertIn("--tests", run.call_args.args[0])
+
+    def test_product_catalog_journeys_request_the_product_registrar_environment(self):
+        test_class = "com.ghatana.media.integration.SampleLicensedIT"
+        for selection in ("J-07", "J-17", "J-19"):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                method = f"licensed{selection.replace('-', '')}"
+
+                def execute(command, cwd, env, *, capture=False, timeout=7200):
+                    report = stack._journey_report_path(test_class)
+                    report.parent.mkdir(parents=True, exist_ok=True)
+                    report.write_text(
+                        '<testsuite tests="1" skipped="0" failures="0" errors="0">'
+                        f'<testcase classname="{test_class}" name="{method}()" />'
+                        '</testsuite>')
+                    now = time.time_ns()
+                    os.utime(report, ns=(now, now))
+                    return subprocess.CompletedProcess(command, 0, b"", b"")
+
+                with (
+                    mock.patch.object(stack, "MEDIA_ROOT", root),
+                    mock.patch.object(stack, "_journey_test_selectors",
+                                      return_value=(((test_class, method),), True)),
+                    mock.patch.object(stack, "_gradle_environment", return_value={}),
+                    mock.patch.object(stack, "_licensed_source_test_environment") as license_env,
+                    mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+                    mock.patch.object(stack, "_execute_gradle", side_effect=execute),
+                ):
+                    stack.run_journey_test(selection, state=root / "target")
+
+                license_env.assert_called_once_with(
+                    root / "target", {}, include_product_license_registrar=True)
 
     def test_jdk27_detection_accepts_the_feature_release_version_format(self):
         self.assertTrue(stack._is_jdk27('openjdk version "27" 2026-09-15'))
@@ -1684,6 +2022,73 @@ class LocalStackTest(unittest.TestCase):
                 stack.run_gradle("install", stack.MEDIA_ROOT.parent / "ghatana-shared")
             self.assertEqual(1, execute.call_count)
             self.assertIn(":shared-services:auth-gateway:installDist", execute.call_args.args[0])
+
+    def test_gradle_install_enables_and_pins_optional_di_client_repository(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp) / "target"
+            state.mkdir()
+            repository = state / "artifacts/media-install-set"
+            shared = stack.MEDIA_ROOT.parent / "ghatana-shared"
+            with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+                  mock.patch.object(stack, "_env_values", return_value={
+                      "MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": "true"}),
+                  mock.patch.object(stack, "_stage_document_intelligence_client_repository",
+                                    return_value=repository) as stage,
+                  mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess([], 0)) as execute,
+                  mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext())):
+                stack.run_gradle("install", shared, state=state)
+
+            stage.assert_called_once_with(state, {})
+            commands = [call.args[0] for call in execute.call_args_list]
+            media_install = commands[-1]
+            self.assertIn("-Pghatana.media.documentIntelligenceClient=true", media_install)
+            self.assertIn(
+                f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}", media_install)
+            self.assertIn(":services:media:launcher:installDist", media_install)
+
+    def test_legacy_target_derives_missing_di_setting_from_existing_model_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            model_cache = pathlib.Path(temp) / "models"
+            model_cache.mkdir()
+            with (mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "DOCUMENT_INTELLIGENCE_MODEL_CACHE", model_cache)):
+                self.assertTrue(stack._document_intelligence_enabled(pathlib.Path(temp) / "target"))
+            with (mock.patch.object(stack, "_env_values", return_value={
+                      "MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": "false"}),
+                  mock.patch.object(stack, "DOCUMENT_INTELLIGENCE_MODEL_CACHE", model_cache)):
+                self.assertFalse(stack._document_intelligence_enabled(pathlib.Path(temp) / "target"))
+
+    def test_di_client_repository_is_staged_from_and_validated_against_source_install_set(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp) / "target"
+            state.mkdir()
+
+            def stage_command(args, **kwargs):
+                if args[1].endswith("package-media-install-set.mjs"):
+                    output = pathlib.Path(args[args.index("--out") + 1])
+                    output.mkdir(parents=True)
+                    (output / "media-install-manifest.json").write_text(json.dumps({
+                        "source": {"externalComponents": {"documentIntelligenceJavaClient": {
+                            "repository": "samujjwal/ghatana",
+                            "path": "services/document-intelligence/clients/java",
+                            "sourceTreeFingerprint": "f" * 64,
+                        }}},
+                        "mavenArtifacts": [{
+                            "groupId": "dev.ghatana.documentintelligence",
+                            "artifactId": "document-intelligence-java-client",
+                            "version": "0.1.0-SNAPSHOT",
+                        }],
+                    }))
+                return subprocess.CompletedProcess(args, 0)
+
+            with (mock.patch.object(stack.shutil, "which", return_value="/usr/bin/node"),
+                  mock.patch.object(stack, "_run", side_effect=stage_command) as run):
+                repository = stack._stage_document_intelligence_client_repository(state, {})
+
+            self.assertEqual(state / "artifacts/media-install-set", repository)
+            self.assertTrue((repository / "media-install-manifest.json").is_file())
+            self.assertTrue(any(call.args[0][1].endswith("verify-media-install-set.mjs")
+                                for call in run.call_args_list))
 
     @unittest.skipUnless(sys.platform == "linux", "managed Linux worker")
     def test_gradle_timeout_drains_detached_result_writer_before_returning(self):
@@ -1997,6 +2402,38 @@ sys.exit(7)
             stack._selector_report_path(selector),
         )
 
+    def test_document_intelligence_vision_selectors_use_the_vision_source_allowlist(self):
+        cases = {
+            "vision-di-ocr-only": "com.ghatana.audio.video.vision.grpc.ProductionVisionGrpcServiceOcrOnlyTest",
+            "vision-di-runtime-factory": "com.ghatana.audio.video.vision.grpc.VisionGrpcServerRuntimePortFactoryTest",
+            "vision-di-grpc-contract": "com.ghatana.audio.video.vision.grpc.VisionGrpcServiceInProcessIntegrationTest",
+        }
+        for selector, test_class in cases.items():
+            with self.subTest(selector=selector):
+                command = stack._selector_gradle_command(selector)
+                self.assertIn("-Pghatana.media.focusedModules=vision", command)
+                self.assertIn(":services:media:modules:vision:vision-service:test", command)
+                self.assertEqual(test_class, command[command.index("--tests") + 1])
+                self.assertEqual(
+                    stack.MEDIA_ROOT / "modules/vision/vision-service/build/test-results/test"
+                    / f"TEST-{test_class}.xml",
+                    stack._selector_report_path(selector),
+                )
+
+    def test_document_intelligence_launcher_selector_enables_optional_client_source_set(self):
+        selector = "vision-di-launcher-grounded"
+        test_class = "com.ghatana.media.launcher.MediaDevGroundedAnswerTest"
+        command = stack._selector_gradle_command(selector)
+        self.assertIn("-Pghatana.media.focusedModules=launcher", command)
+        self.assertIn(":services:media:launcher:test", command)
+        self.assertIn("missingDocumentIntelligenceIsTypedUnavailableEvenWhenPartialIsAllowed",
+                      command[command.index("--tests") + 1])
+        self.assertIn(selector, stack.VISION_DI_CLIENT_TEST_SELECTORS)
+        self.assertEqual(
+            stack.MEDIA_ROOT / "launcher/build/test-results/test" / f"TEST-{test_class}.xml",
+            stack._selector_report_path(selector),
+        )
+
     def test_licensed_source_selectors_use_exact_full_composite_methods(self):
         cases = {
             "j07-licensed": (
@@ -2006,6 +2443,14 @@ sys.exit(7)
             "j08-licensed": (
                 "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
                 "licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
+            ),
+            "j08-browser": (
+                "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+                "licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation",
+            ),
+            "j08-faults": (
+                "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
+                "licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg",
             ),
             "j10-licensed": (
                 "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT",
@@ -2033,6 +2478,8 @@ sys.exit(7)
                 self.assertEqual(test_class, stack.TEST_SELECTORS[selector])
                 self.assertEqual(method, stack.TEST_SELECTOR_METHODS[selector])
                 self.assertIn(selector, stack.LICENSED_SOURCE_TEST_SELECTORS)
+                if selector in {"j07-licensed", "j17-licensed", "j19-licensed", "j19-faults"}:
+                    self.assertIn(selector, stack.PRODUCT_LICENSE_TEST_SELECTORS)
                 command = stack._selector_gradle_command(selector)
                 self.assertIn("-Pghatana.media.compositeScope=FULL", command)
                 self.assertIn(":services:media:integration-tests:test", command)
@@ -2062,6 +2509,7 @@ sys.exit(7)
                 self.assertIn("-Pghatana.media.compositeScope=FULL", command)
                 self.assertIn(":services:media:integration-tests:test", command)
                 self.assertEqual(test_class + "." + method, command[command.index("--tests") + 1])
+        self.assertNotIn("j17-faults", stack.PRODUCT_LICENSE_TEST_SELECTORS)
 
     def test_render_tool_environment_maps_media_paths_without_overriding_ghatana_values(self):
         env = {

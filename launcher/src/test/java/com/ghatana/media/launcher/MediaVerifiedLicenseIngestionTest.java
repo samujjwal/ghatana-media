@@ -6,6 +6,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ghatana.media.runtime.InMemoryMediaRightsAttestationStore;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ConfirmResult;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Confirmation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RevokeResult;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationStore;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -108,10 +118,94 @@ class MediaVerifiedLicenseIngestionTest {
         }
     }
 
+    @Test
+    void productRegistrarCanRevokeOnlyTheExactVersionAndReplayWithDurableReadback() throws Exception {
+        byte[] bytes = "publisher-authorized-audio-source".getBytes(StandardCharsets.UTF_8);
+        try (Fixture fixture = new Fixture(tempDir.resolve("product-revoke"), sha256(bytes), TENANT,
+                "workspace-a")) {
+            MediaArtifact artifact = fixture.upload(bytes, "workspace-a");
+            MediaVerifiedLicenseIngestion ingestion = fixture.ingestion();
+            ingestion.registerCompletedUpload(artifact);
+            String attestationId = fixture.authority.listForVersion(
+                    TENANT, artifact.artifactId(), artifact.versionId()).getFirst()
+                    .attestation().attestationId();
+            ResolutionRequest exactRequest = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(),
+                    artifact.sha256(), Scope.PROCESSING, "audio.restore");
+            assertThat(fixture.authority.resolve(exactRequest).verdict()).isEqualTo(Verdict.ADMITTED);
+
+            var revoked = ingestion.revokeProductLicense(fixture.registrar(), attestationId, "fixture-asset",
+                    artifact.artifactId(), artifact.versionId(), "Publisher withdrawal");
+            var replay = ingestion.revokeProductLicense(fixture.registrar(), attestationId, "fixture-asset",
+                    artifact.artifactId(), artifact.versionId(), "Publisher withdrawal");
+
+            assertThat(revoked.replayed()).isFalse();
+            assertThat(revoked.record().revocation()).isNotNull();
+            assertThat(replay.replayed()).isTrue();
+            assertThat(replay.record()).isEqualTo(revoked.record());
+            assertThat(fixture.authority.find(TENANT, attestationId).orElseThrow())
+                    .isEqualTo(revoked.record());
+            var afterRevocation = fixture.authority.resolve(exactRequest);
+            assertThat(afterRevocation.verdict()).isEqualTo(Verdict.REVOKED);
+            assertThat(afterRevocation.reasons()).contains(
+                    com.ghatana.media.runtime.MediaRightsConsentContracts.Reason.REVOKED);
+        }
+    }
+
+    @Test
+    void productRegistrarRevocationRejectsWrongVersionAndUnavailableRightsAuthority() throws Exception {
+        byte[] bytes = "publisher-authorized-audio-source".getBytes(StandardCharsets.UTF_8);
+        try (Fixture fixture = new Fixture(tempDir.resolve("product-revoke-scope"), sha256(bytes), TENANT,
+                "workspace-a")) {
+            MediaArtifact artifact = fixture.upload(bytes, "workspace-a");
+            var ingestion = fixture.ingestion();
+            ingestion.registerCompletedUpload(artifact);
+            String attestationId = fixture.authority.listForVersion(
+                    TENANT, artifact.artifactId(), artifact.versionId()).getFirst()
+                    .attestation().attestationId();
+
+            assertThatThrownBy(() -> ingestion.revokeProductLicense(fixture.registrar(), attestationId,
+                    "fixture-asset", artifact.artifactId(), "r1_" + "0".repeat(64), "Publisher withdrawal"))
+                    .isInstanceOf(MediaVerifiedLicenseIngestion.RevocationException.class)
+                    .satisfies(failure -> assertThat(((MediaVerifiedLicenseIngestion.RevocationException) failure).code())
+                            .isEqualTo(MediaVerifiedLicenseIngestion.RevocationCode.LICENSE_SCOPE_MISMATCH));
+            assertThat(fixture.authority.find(TENANT, attestationId).orElseThrow().revocation()).isNull();
+
+            fixture.store.available = false;
+            assertThatThrownBy(() -> ingestion.revokeProductLicense(fixture.registrar(), attestationId,
+                    "fixture-asset", artifact.artifactId(), artifact.versionId(), "Publisher withdrawal"))
+                    .isInstanceOf(MediaVerifiedLicenseIngestion.RevocationException.class)
+                    .satisfies(failure -> assertThat(((MediaVerifiedLicenseIngestion.RevocationException) failure).code())
+                            .isEqualTo(MediaVerifiedLicenseIngestion.RevocationCode.RIGHTS_AUTHORITY_UNAVAILABLE));
+            fixture.store.available = true;
+        }
+    }
+
+    @Test
+    void productRegistrarRevocationRejectsAnAttestationOutsideTheVerifiedCatalogScope() throws Exception {
+        byte[] bytes = "publisher-authorized-audio-source".getBytes(StandardCharsets.UTF_8);
+        try (Fixture fixture = new Fixture(tempDir.resolve("product-revoke-catalog-scope"), sha256(bytes), TENANT,
+                "workspace-a")) {
+            MediaArtifact artifact = fixture.upload(bytes, "workspace-a");
+            var ingestion = fixture.ingestion();
+            ingestion.registerCompletedUpload(artifact);
+            String attestationId = fixture.authority.listForVersion(
+                    TENANT, artifact.artifactId(), artifact.versionId()).getFirst()
+                    .attestation().attestationId();
+
+            assertThatThrownBy(() -> ingestion.revokeProductLicense(fixture.registrar(), attestationId,
+                    "different-catalog-entry", artifact.artifactId(), artifact.versionId(), "Publisher withdrawal"))
+                    .isInstanceOf(MediaVerifiedLicenseIngestion.RevocationException.class)
+                    .satisfies(failure -> assertThat(((MediaVerifiedLicenseIngestion.RevocationException) failure).code())
+                            .isEqualTo(MediaVerifiedLicenseIngestion.RevocationCode.LICENSE_RECORD_NOT_FOUND));
+            assertThat(fixture.authority.find(TENANT, attestationId).orElseThrow().revocation()).isNull();
+        }
+    }
+
     private final class Fixture implements AutoCloseable {
         private final MediaRuntime runtime;
         private final MediaRightsConsentAuthority authority;
         private final MediaDevVerifiedLicenseCatalog catalog;
+        private final ToggleReadyRightsStore store = new ToggleReadyRightsStore();
 
         Fixture(Path root, String digest, String catalogTenant, String catalogWorkspace) throws Exception {
             Files.createDirectories(root);
@@ -119,7 +213,7 @@ class MediaVerifiedLicenseIngestionTest {
             Files.writeString(catalogPath, catalogJson(digest, catalogTenant, catalogWorkspace));
             catalog = MediaDevVerifiedLicenseCatalog.load(
                     Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV, catalogPath.toString()));
-            authority = new MediaRightsConsentAuthority(new InMemoryMediaRightsAttestationStore(), TEST_CLOCK);
+            authority = new MediaRightsConsentAuthority(store, TEST_CLOCK);
             var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 256, 1_024,
                     Duration.ofSeconds(2), 1, "", "", true, false, root);
             runtime = new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root),
@@ -141,13 +235,38 @@ class MediaVerifiedLicenseIngestionTest {
         }
 
         MediaVerifiedLicenseIngestion ingestion() {
+            return MediaVerifiedLicenseIngestion.forTest(
+                    runtime, authority, TEST_CLOCK, catalog, REGISTRAR_SUBJECT, registrar());
+        }
+
+        VerifiedIdentity registrar() {
             VerifiedIdentity registrar = new VerifiedIdentity("https://issuer.example.test", REGISTRAR_SUBJECT,
                     TENANT, TEST_CLOCK.instant(), AssuranceSource.OIDC_VERIFIED);
-            return MediaVerifiedLicenseIngestion.forTest(
-                    runtime, authority, TEST_CLOCK, catalog, REGISTRAR_SUBJECT, registrar);
+            return registrar;
         }
 
         @Override public void close() { runtime.close(); }
+    }
+
+    private static final class ToggleReadyRightsStore implements AttestationStore {
+        private final InMemoryMediaRightsAttestationStore delegate = new InMemoryMediaRightsAttestationStore();
+        private volatile boolean available = true;
+
+        @Override public String storeId() { return "toggle-ready-test-store"; }
+        @Override public boolean ready() { return available; }
+        @Override public void append(Attestation attestation) { delegate.append(attestation); }
+        @Override public java.util.Optional<AttestationRecord> find(String tenantId, String attestationId) {
+            return delegate.find(tenantId, attestationId);
+        }
+        @Override public java.util.List<AttestationRecord> listForArtifact(String tenantId, String artifactId) {
+            return delegate.listForArtifact(tenantId, artifactId);
+        }
+        @Override public ConfirmResult confirm(String tenantId, String attestationId, Confirmation confirmation) {
+            return delegate.confirm(tenantId, attestationId, confirmation);
+        }
+        @Override public RevokeResult revoke(String tenantId, String attestationId, Revocation revocation) {
+            return delegate.revoke(tenantId, attestationId, revocation);
+        }
     }
 
     private static String catalogJson(String digest, String tenant, String workspace) {

@@ -33,13 +33,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Behavioral proof that consent is refreshed before every external frame and reconnect. */
+/** Behavioral proof that current consent fences stream effects and ACK finality. */
 class MediaConsentRevocationTest {
 
     @Test
@@ -333,13 +337,195 @@ class MediaConsentRevocationTest {
         }
     }
 
+    @Test
+    void revocationWhileLocalProviderIsInFlightLeavesFrameOutcomeUnknown() throws Exception {
+        var root = Files.createTempDirectory("media-stream-consent-revoked-in-flight-");
+        var authority = new MutableConsentAuthority();
+        var provider = new BlockingLocalProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(
+                        true, "local", 8093, 1_024, 64, 1_024, Duration.ofSeconds(2), 1,
+                        "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(),
+                authority,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+        var governance = new MediaGovernanceContext(
+                "consent-local-stream",
+                "media.stream.audio.capture",
+                DataClassification.INTERNAL,
+                "local",
+                Set.of("local"),
+                false,
+                "service-default",
+                false,
+                false,
+                "",
+                BiometricSensitivity.NONE,
+                AutomationRisk.ASSISTIVE);
+
+        try {
+            var registration = runtime.openStream(new StreamSessionRequest(
+                    "tenant-local", "principal-local", "consent-revocation-in-flight", StreamKind.AUDIO,
+                    provider.providerId(), 128, Duration.ofSeconds(30), Map.of(), governance));
+            runtime.connectStream("tenant-local", registration.session().sessionId(), registration.connectionToken());
+            byte[] payload = "authorized-at-reservation".getBytes(StandardCharsets.UTF_8);
+            CompletableFuture<Void> frameResult = CompletableFuture.runAsync(() -> runtime.acceptFrame(
+                    new StreamFrame("tenant-local", registration.session().sessionId(),
+                            registration.connectionToken(), 0, payload, false, Instant.now())));
+
+            assertThat(provider.dispatched().await(2, TimeUnit.SECONDS))
+                    .as("the frame passes the current consent check and reaches the local provider")
+                    .isTrue();
+            authority.revoke();
+            assertThat(provider.complete(new StreamAck(0, payload.length, false))).isTrue();
+
+            try {
+                frameResult.join();
+                throw new AssertionError("a revoked in-flight frame must not commit an ACK");
+            } catch (CompletionException expected) {
+                assertThat(expected.getCause())
+                        .isInstanceOf(com.ghatana.media.runtime.MediaStreamOutcomeUnknownException.class);
+            }
+
+            var persisted = runtime.stream(
+                    "tenant-local", "principal-local", registration.session().sessionId()).orElseThrow();
+            assertThat(persisted.finality()).isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality.UNKNOWN);
+            assertThat(persisted.lastSequence()).isEqualTo(-1);
+            assertThat(persisted.inFlightSequence()).isEqualTo(0);
+            assertThat(authority.verifications())
+                    .as("open, connect, frame reservation, and ACK finality each read current consent")
+                    .isEqualTo(4);
+            assertThat(provider.calls()).isEqualTo(1);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void configuredUnavailableConsentAuthorityBlocksLocalFrameReservation() throws Exception {
+        var root = Files.createTempDirectory("media-stream-consent-authority-unavailable-reserve-");
+        var authority = new MutableConsentAuthority();
+        var provider = new BlockingLocalProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(
+                        true, "local", 8093, 1_024, 64, 1_024, Duration.ofSeconds(5), 1,
+                        "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(),
+                authority,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+        var governance = localStreamGovernance();
+
+        try {
+            var registration = runtime.openStream(new StreamSessionRequest(
+                    "tenant-local", "principal-local", "consent-outage-at-reserve", StreamKind.AUDIO,
+                    provider.providerId(), 128, Duration.ofSeconds(30), Map.of(), governance));
+            runtime.connectStream("tenant-local", registration.session().sessionId(), registration.connectionToken());
+            var before = runtime.stream(
+                    "tenant-local", "principal-local", registration.session().sessionId()).orElseThrow();
+            authority.unavailable();
+
+            assertThatThrownBy(() -> runtime.acceptFrame(new StreamFrame(
+                    "tenant-local", registration.session().sessionId(), registration.connectionToken(),
+                    0, new byte[] {1}, false, Instant.now())))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                            .isEqualTo(MediaCapabilityNotAdmittedException.Reason.POLICY_DENIED));
+
+            assertThat(runtime.stream(
+                    "tenant-local", "principal-local", registration.session().sessionId()).orElseThrow())
+                    .satisfies(after -> {
+                        assertThat(after.version()).isEqualTo(before.version());
+                        assertThat(after.lastSequence()).isEqualTo(-1);
+                        assertThat(after.inFlightSequence()).isNull();
+                    });
+            assertThat(provider.calls()).isZero();
+            assertThat(authority.verifications()).isEqualTo(2);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void configuredUnavailableConsentAuthorityAtAckFinalityLeavesFrameUnknown() throws Exception {
+        var root = Files.createTempDirectory("media-stream-consent-authority-unavailable-commit-");
+        var authority = new MutableConsentAuthority();
+        var provider = new BlockingLocalProvider();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(
+                        true, "local", 8093, 1_024, 64, 1_024, Duration.ofSeconds(5), 1,
+                        "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(),
+                authority,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+        var governance = localStreamGovernance();
+
+        try {
+            var registration = runtime.openStream(new StreamSessionRequest(
+                    "tenant-local", "principal-local", "consent-outage-at-finality", StreamKind.AUDIO,
+                    provider.providerId(), 128, Duration.ofSeconds(30), Map.of(), governance));
+            runtime.connectStream("tenant-local", registration.session().sessionId(), registration.connectionToken());
+            byte[] payload = "authority-outage-at-finality".getBytes(StandardCharsets.UTF_8);
+            CompletableFuture<Void> frameResult = CompletableFuture.runAsync(() -> runtime.acceptFrame(
+                    new StreamFrame("tenant-local", registration.session().sessionId(),
+                            registration.connectionToken(), 0, payload, false, Instant.now())));
+
+            assertThat(provider.dispatched().await(5, TimeUnit.SECONDS)).isTrue();
+            authority.unavailable();
+            assertThat(provider.complete(new StreamAck(0, payload.length, false))).isTrue();
+            try {
+                frameResult.join();
+                throw new AssertionError("an unavailable consent authority must not permit ACK finality");
+            } catch (CompletionException expected) {
+                assertThat(expected.getCause())
+                        .isInstanceOf(com.ghatana.media.runtime.MediaStreamOutcomeUnknownException.class);
+            }
+
+            var persisted = runtime.stream(
+                    "tenant-local", "principal-local", registration.session().sessionId()).orElseThrow();
+            assertThat(persisted.finality())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality.UNKNOWN);
+            assertThat(persisted.lastSequence()).isEqualTo(-1);
+            assertThat(persisted.inFlightSequence()).isEqualTo(0);
+            assertThat(provider.calls()).isEqualTo(1);
+            assertThat(authority.verifications()).isEqualTo(3);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private static MediaGovernanceContext localStreamGovernance() {
+        return new MediaGovernanceContext(
+                "consent-local-stream",
+                "media.stream.audio.capture",
+                DataClassification.INTERNAL,
+                "local",
+                Set.of("local"),
+                false,
+                "service-default",
+                false,
+                false,
+                "",
+                BiometricSensitivity.NONE,
+                AutomationRisk.ASSISTIVE);
+    }
+
     private static final class MutableConsentAuthority implements MediaConsentAuthority {
         private final AtomicBoolean active = new AtomicBoolean(true);
         private final AtomicBoolean expired = new AtomicBoolean();
+        private final AtomicBoolean available = new AtomicBoolean(true);
         private final AtomicInteger verifications = new AtomicInteger();
 
         @Override public String authorityId() { return "mutable-consent-authority"; }
-        @Override public boolean ready() { return true; }
+        @Override public boolean ready() { return available.get(); }
         @Override public boolean productionEligible() { return false; }
 
         @Override
@@ -365,6 +551,7 @@ class MediaConsentRevocationTest {
 
         void revoke() { active.set(false); }
         void expire() { expired.set(true); }
+        void unavailable() { available.set(false); }
         int verifications() { return verifications.get(); }
     }
 
@@ -409,5 +596,35 @@ class MediaConsentRevocationTest {
         boolean closed() { return closed.get(); }
         boolean terminationUsedCancellation() { return terminationCancelled.get(); }
         boolean terminationUsedVerifiedConsent() { return terminationConsentVerified.get(); }
+    }
+
+    private static final class BlockingLocalProvider implements MediaStreamingProvider {
+        private final AtomicInteger frames = new AtomicInteger();
+        private final AtomicReference<CompletableFuture<StreamAck>> pending = new AtomicReference<>();
+        private final CountDownLatch dispatched = new CountDownLatch(1);
+
+        @Override public String providerId() { return "local-blocking-stream-test"; }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO); }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return 1; }
+        @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
+        @Override public String processingRegion() { return "local"; }
+
+        @Override
+        public CompletableFuture<StreamAck> accept(StreamContext context, StreamFrame frame) {
+            frames.incrementAndGet();
+            CompletableFuture<StreamAck> result = new CompletableFuture<>();
+            pending.set(result);
+            dispatched.countDown();
+            return result;
+        }
+
+        CountDownLatch dispatched() { return dispatched; }
+        int calls() { return frames.get(); }
+        boolean complete(StreamAck ack) {
+            CompletableFuture<StreamAck> result = pending.get();
+            return result != null && result.complete(ack);
+        }
     }
 }

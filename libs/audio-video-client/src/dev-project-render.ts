@@ -14,6 +14,8 @@ export type {
   DevRenderRequest,
   DevRenderResult,
   DevRenderSourceVersion,
+  DevStoryboardRenderBinding,
+  DevStoryboardShotClipBinding,
 } from "./dev-render-export.js";
 export { MediaDevOnlyRenderResponseError } from "./dev-render-export.js";
 

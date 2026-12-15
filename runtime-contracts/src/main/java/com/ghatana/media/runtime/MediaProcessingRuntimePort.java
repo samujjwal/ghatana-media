@@ -178,4 +178,17 @@ public interface MediaProcessingRuntimePort {
         return new MediaSourceAuthorizationContracts.Decision(
                 MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
     }
+
+    /**
+     * Resolves a caller-selected, exact local processing destination through the same authoritative source-rights
+     * and current-policy authority. This does not authorize external egress or prove external-processing consent;
+     * implementations must accept only LOCAL, local-region, NONE-retention PROCESSING requests and bind the request
+     * to the authenticated principal and current immutable artifact record.
+     */
+    default MediaSourceAuthorizationContracts.Decision resolveLocalSourceAuthorization(
+            MediaSourceAuthorizationContracts.Request request,
+            AuthenticatedPrincipal authenticated) {
+        return new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+    }
 }

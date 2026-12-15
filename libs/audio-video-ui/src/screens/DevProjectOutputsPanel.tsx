@@ -1,10 +1,11 @@
 import React from "react";
-import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import type { DevProject, DevProjectRevision, DevTimelineClip, DevTimelineSnapshot } from "@audio-video/client/dev-project-timeline";
 import {
   DevOutputsHostError, describeExportFailure, describeRenderFailure, describeReviewFailure, parseExportView, parseRenderView,
   parseReviewReceipt, parseReviewView,
   type DevCommentDisposition, type DevExportRequest, type ExportView, type DevProjectOutputsPort, type DevRenderFormat, type DevReviewDecision,
-  type DevReviewSubject, type Outcome, type RenderView, type ReviewView,
+  type DevRenderRequest, type DevReviewSubject, type Outcome, type RenderView, type ReviewView,
+  type DevStoryboardRenderPlan,
 } from "./devProjectOutputs";
 import { DevReviewSection } from "./DevReviewSection";
 import { DevRightsSection } from "./DevRightsSection";
@@ -17,13 +18,15 @@ export interface DevProjectOutputsPanelProps {
   /** Revision currently displayed by the workspace (renders and reviews bind this exact id). */
   readonly revision: DevProjectRevision;
   readonly timelineId: string | null;
+  readonly timelineSnapshot?: DevTimelineSnapshot | null;
+  readonly storyboardPlan?: DevStoryboardRenderPlan | null;
   readonly clipCount: number;
   readonly locked: boolean;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
   readonly newRequestId?: () => string;
 }
 
-type Attempt = { readonly fingerprint: string; readonly requestId: string };
+type Attempt = { readonly fingerprint: string; readonly requestId: string; readonly storyboardRenderBinding?: DevRenderRequest["storyboardRenderBinding"] };
 type Shown = { readonly view: RenderView; readonly via: "created" | "replayed" | "reopened" };
 type Pending = "render" | "reopen" | "open-review" | "refresh-review" | "comment" | "decision" | null;
 
@@ -39,6 +42,14 @@ const DISPOSITIONS: readonly DevCommentDisposition[] = ["OPEN", "RESOLVED", "NEE
 const DECISIONS: readonly DevReviewDecision[] = ["ACCEPT", "REJECT", "REQUEST_CHANGES", "DEFER"];
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+function matchingStoryboardClips(shot: DevStoryboardRenderPlan["scenes"][number]["shots"][number],
+  snapshot: DevTimelineSnapshot | null | undefined): readonly DevTimelineClip[] {
+  if (shot.exactSources.length !== 1 || !snapshot) return [];
+  const source = shot.exactSources[0]!;
+  return snapshot.graph.clips.filter((clip) => clip.source.artifactId === source.artifactId
+    && clip.source.artifactVersionId === source.artifactVersionId);
+}
 
 /**
  * Exports exactly one registered render artifact version to a destination. "Delivered" is only ever shown
@@ -145,7 +156,7 @@ function DevExportControls({ outputs, view, locked, newRequestId }: {
 }
 
 /** DEV_ONLY render, review and export controls. A DEV_ONLY review never claims approval; export claims delivery only with a destination receipt. */
-export function DevProjectOutputsPanel({ outputs, project, revision, timelineId, clipCount, locked, newRequestId = defaultRequestId }: DevProjectOutputsPanelProps): React.ReactElement {
+export function DevProjectOutputsPanel({ outputs, project, revision, timelineId, timelineSnapshot, storyboardPlan, clipCount, locked, newRequestId = defaultRequestId }: DevProjectOutputsPanelProps): React.ReactElement {
   const [format, setFormat] = React.useState<DevRenderFormat>("gif");
   const [width, setWidth] = React.useState("32");
   const [height, setHeight] = React.useState("24");
@@ -156,6 +167,8 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
   const [pending, setPending] = React.useState<Pending>(null);
   const renderAttempt = React.useRef<Attempt | null>(null);
   const [knownRenderId, setKnownRenderId] = React.useState("");
+  const [storyboardClipSelections, setStoryboardClipSelections] = React.useState<Readonly<Record<string, string>>>({});
+  const [storyboardBindingConfirmed, setStoryboardBindingConfirmed] = React.useState(false);
 
   const [reviewBusy, setReviewBusy] = React.useState(false);
   const isHead = project.headRevisionId === revision.revisionId;
@@ -169,22 +182,68 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
         : widthN === 0 || heightN === 0 || fpsN === 0 ? "Width, height and frames per second must be positive whole numbers." : null;
   const renderEnabled = !locked && !busy && renderBlock === null;
 
-  const fingerprint = `${project.projectId}|${revision.revisionId}|${timelineId}|${format}|${widthN}x${heightN}@${fpsN}`;
-  const attemptFor = (ref: React.MutableRefObject<Attempt | null>, fp: string): Attempt => {
-    if (!ref.current || ref.current.fingerprint !== fp) ref.current = { fingerprint: fp, requestId: newRequestId() };
+  const storyboardPlanKey = storyboardPlan
+    ? `${storyboardPlan.scenePlanId}@${storyboardPlan.semanticVersion}|${storyboardPlan.projectRevisionId}|${storyboardPlan.timelineId}|${storyboardPlan.timelineSemanticVersionId}` : "";
+  React.useEffect(() => {
+    setStoryboardClipSelections({});
+    setStoryboardBindingConfirmed(false);
+  }, [storyboardPlanKey]);
+  const storyboardShots = storyboardPlan?.scenes.flatMap((scene) => scene.shots.map((shot) => ({
+    sceneId: scene.sceneId, shotId: shot.shotId, exactSources: shot.exactSources,
+  }))) ?? [];
+  const storyboardPlanMatchesCurrent = Boolean(storyboardPlan && timelineSnapshot && timelineId
+    && storyboardPlan.projectRevisionId === revision.revisionId
+    && storyboardPlan.timelineId === timelineId
+    && storyboardPlan.timelineSemanticVersionId === timelineSnapshot.semanticVersionId);
+  const storyboardCandidates = storyboardShots.map((shot) => matchingStoryboardClips(shot, timelineSnapshot));
+  const storyboardBindingRows = storyboardShots.map((shot, index) => ({
+    sceneId: shot.sceneId, shotId: shot.shotId, clipId: storyboardClipSelections[`${shot.sceneId}\u0000${shot.shotId}`] ?? "",
+    layerOrder: index,
+  }));
+  const selectedStoryboardClips = storyboardBindingRows.map((row) => row.clipId).filter(Boolean);
+  const storyboardMappingComplete = storyboardShots.length > 0
+    && storyboardCandidates.every((candidates) => candidates.length > 0)
+    && storyboardBindingRows.every((row, index) => row.clipId && storyboardCandidates[index]
+      ?.some((candidate) => candidate.clipId === row.clipId))
+    && new Set(selectedStoryboardClips).size === storyboardBindingRows.length;
+  const storyboardRenderBinding = storyboardPlan && storyboardMappingComplete
+    ? { scenePlanId: storyboardPlan.scenePlanId, semanticVersion: storyboardPlan.semanticVersion,
+      gapPolicy: "BLACK" as const, shotBindings: storyboardBindingRows }
+    : null;
+  let storyboardRenderBlock: string | null = null;
+  if (!storyboardPlan) storyboardRenderBlock = "Save an exact storyboard edition for the current project revision before rendering it.";
+  else if (!storyboardPlanMatchesCurrent) storyboardRenderBlock = "The saved ScenePlan does not bind this exact project revision, selected timeline and timeline version. Save a new exact edition before rendering.";
+  else if (storyboardPlan.hasTransitions) storyboardRenderBlock = "This DEV_ONLY storyboard renderer does not yet support explicit transitions.";
+  else if (storyboardShots.some((shot) => shot.exactSources.length !== 1)) storyboardRenderBlock = "Each planned shot must name exactly one exact source ArtifactVersion for this renderer.";
+  else if (storyboardCandidates.some((candidates) => candidates.length === 0)) storyboardRenderBlock = "Each planned shot needs a timeline clip with the same exact source ArtifactVersion.";
+  else if (!storyboardMappingComplete) storyboardRenderBlock = "Choose a distinct exact timeline clip for every planned shot.";
+  else if (!storyboardBindingConfirmed) storyboardRenderBlock = "Confirm the displayed exact shot-to-clip mapping before rendering.";
+  else if (renderBlock) storyboardRenderBlock = renderBlock;
+  const storyboardRenderEnabled = !locked && !busy && storyboardRenderBinding !== null && storyboardRenderBlock === null;
+
+  const renderFingerprint = (storyboardBinding?: DevRenderRequest["storyboardRenderBinding"]): string =>
+    `${project.projectId}|${revision.revisionId}|${timelineId}|${storyboardBinding ? "storyboard-gif" : format}|${widthN}x${heightN}@${fpsN}|${storyboardBinding ? JSON.stringify(storyboardBinding) : "timeline"}`;
+  const attemptFor = (ref: React.MutableRefObject<Attempt | null>, fp: string,
+    storyboardBinding?: DevRenderRequest["storyboardRenderBinding"]): Attempt => {
+    if (!ref.current || ref.current.fingerprint !== fp) ref.current = {
+      fingerprint: fp, requestId: newRequestId(), ...(storyboardBinding ? { storyboardRenderBinding: storyboardBinding } : {}),
+    };
     return ref.current;
   };
 
-  const requestRender = async (): Promise<void> => {
-    if (!renderEnabled || !timelineId) return;
-    const attempt = attemptFor(renderAttempt, fingerprint);
-    const expected = { projectId: project.projectId, revisionId: revision.revisionId, timelineId, format };
+  const requestRender = async (storyboardBinding?: DevRenderRequest["storyboardRenderBinding"]): Promise<void> => {
+    if (locked || busy || renderBlock !== null || !timelineId) return;
+    if (storyboardBinding && !storyboardRenderEnabled) return;
+    const targetFormat: DevRenderFormat = storyboardBinding ? "gif" : format;
+    const attempt = attemptFor(renderAttempt, renderFingerprint(storyboardBinding), storyboardBinding);
+    const expected = { projectId: project.projectId, revisionId: revision.revisionId, timelineId, format: targetFormat,
+      ...(storyboardBinding ? { storyboardRenderBinding: storyboardBinding } : {}) };
     setPending("render"); setRenderOutcome(null);
-    setRenderMessage(`Requesting ${format.toUpperCase()} render of exact revision ${revision.revisionId}…`);
+    setRenderMessage(`Requesting ${targetFormat.toUpperCase()} render of exact revision ${revision.revisionId}…`);
     try {
       const response = await outputs.requestRender(project.projectId, {
         requestId: attempt.requestId, revisionId: revision.revisionId, timelineId, width: widthN, height: heightN,
-        framesPerSecond: fpsN, format,
+        framesPerSecond: fpsN, format: targetFormat, ...(storyboardBinding ? { storyboardRenderBinding: storyboardBinding } : {}),
       });
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
       const view = parseRenderView(response.body, expected);
@@ -244,7 +303,8 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
 
   const contentReader: DevArtifactContentReader | undefined = outputs.readArtifactContent
     ? { readArtifactContent: (request) => outputs.readArtifactContent!(request) } : undefined;
-  const retryRender = renderOutcome?.retrySameRequest && renderAttempt.current !== null;
+  const retryRender = renderOutcome?.retrySameRequest && renderAttempt.current !== null
+    && renderAttempt.current.fingerprint === renderFingerprint(renderAttempt.current.storyboardRenderBinding);
   const renderIsOldHead = shown !== null && shown.view.revisionId !== project.headRevisionId;
 
   return <section id="dev-project-outputs" aria-labelledby="dev-outputs-title" data-outputs="DEV_ONLY">
@@ -271,8 +331,41 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
         <p>Target: revision <code>{revision.revisionId}</code>{timelineId ? <>, timeline <code>{timelineId}</code></> : null}, {clipCount} clip{clipCount === 1 ? "" : "s"}.</p>
         {renderBlock && <p id="render-blocked">{renderBlock}</p>}
         <button type="submit" disabled={!renderEnabled}>Render exact revision</button>
-        {retryRender && <button type="button" onClick={() => void requestRender()} disabled={!renderEnabled}>Retry with the same request identity</button>}
+        {retryRender && <button type="button" onClick={() => void requestRender(renderAttempt.current?.storyboardRenderBinding)}
+          disabled={renderAttempt.current?.storyboardRenderBinding ? !storyboardRenderEnabled : !renderEnabled}>Retry with the same request identity</button>}
       </form>
+      {storyboardPlan && <section aria-labelledby="storyboard-render-title" data-storyboard-render={storyboardRenderBinding ? "bound" : "unavailable"}>
+        <h5 id="storyboard-render-title">Render the exact saved ScenePlan · DEV_ONLY</h5>
+        <p>Plan <code>{storyboardPlan.scenePlanId}@{storyboardPlan.semanticVersion}</code> · project revision <code>{storyboardPlan.projectRevisionId}</code> · timeline <code>{storyboardPlan.timelineId}@{storyboardPlan.timelineSemanticVersionId}</code>.</p>
+        <p>This persisted ScenePlan preview uses the existing DEV_ONLY GIF renderer; the output format selector above does not apply to this action.</p>
+        <p>Gap policy: BLACK. The Media host re-reads this exact persisted plan, timeline and source versions before rendering. Rights and review remain separate; this DEV_ONLY preview does not establish authorization or human approval.</p>
+        {storyboardShots.map((shot, index) => {
+          const key = `${shot.sceneId}\u0000${shot.shotId}`;
+          const candidates = storyboardCandidates[index] ?? [];
+          return <div key={key}>
+            <label htmlFor={`storyboard-shot-clip-${index}`}>Scene <code>{shot.sceneId}</code> · shot <code>{shot.shotId}</code> timeline clip</label>
+            <select id={`storyboard-shot-clip-${index}`} value={storyboardClipSelections[key] ?? ""}
+              onChange={(event) => {
+                const clipId = event.currentTarget.value;
+                setStoryboardClipSelections((current) => ({ ...current, [key]: clipId }));
+                setStoryboardBindingConfirmed(false);
+              }} disabled={locked || busy || !storyboardPlanMatchesCurrent}>
+              <option value="">Choose an exact source-matching clip</option>
+              {candidates.map((clip) => <option key={clip.clipId} value={clip.clipId}>
+                {clip.clipId} · scene {clip.sceneId} · track {clip.trackId}
+              </option>)}
+            </select>
+            {shot.exactSources.length === 1 && <p>Required source: <code>{shot.exactSources[0]!.artifactId}@{shot.exactSources[0]!.artifactVersionId}</code></p>}
+          </div>;
+        })}
+        <label><input type="checkbox" checked={storyboardBindingConfirmed}
+          onChange={(event) => setStoryboardBindingConfirmed(event.currentTarget.checked)}
+          disabled={locked || busy || !storyboardMappingComplete || !storyboardPlanMatchesCurrent} />
+          I confirm this exact authored shot-to-clip mapping for a DEV_ONLY preview. This does not grant source rights.</label>
+        {storyboardRenderBlock && <p id="storyboard-render-blocked" role="status">{storyboardRenderBlock}</p>}
+        <button type="button" onClick={() => void requestRender(storyboardRenderBinding ?? undefined)}
+          disabled={!storyboardRenderEnabled}>Render saved storyboard</button>
+      </section>}
       <p id="render-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={pending === "render" || pending === "reopen"}
         data-state={renderOutcome ? renderOutcome.tone : shown ? shown.via : "idle"}>{renderMessage}</p>
       {renderOutcome && <p role="alert" data-outcome={renderOutcome.tone}><strong>{renderOutcome.tone === "unknown" ? "Outcome unknown" : renderOutcome.tone === "denied" ? "Denied" : renderOutcome.tone === "unavailable" ? "Unavailable" : "Not rendered"} · <code>{renderOutcome.code}</code></strong></p>}
@@ -286,7 +379,11 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
           <div><dt>Content type and size</dt><dd>{shown.view.contentType}{shown.view.sizeBytes === null ? "" : ` · ${shown.view.sizeBytes} bytes`}</dd></div>
           <div><dt>Rendered revision</dt><dd><code>{shown.view.revisionId}</code> · timeline <code>{shown.view.timelineId}</code>{shown.view.timelineSemanticVersionId ? <> · semantic version <code>{shown.view.timelineSemanticVersionId}</code></> : null}</dd></div>
           <div><dt>Engine</dt><dd>{shown.view.engine}{shown.view.frameCount === null ? "" : ` · ${shown.view.frameCount} frames`}</dd></div>
+          {shown.view.storyboardPlanId && shown.view.storyboardPlanSemanticVersion && <div><dt>Storyboard edition</dt><dd><code>{shown.view.storyboardPlanId}@{shown.view.storyboardPlanSemanticVersion}</code> · gap {shown.view.storyboardGapPolicy}</dd></div>}
         </dl>
+        {shown.view.storyboardShots && <ul aria-label="Storyboard shot to clip lineage">{shown.view.storyboardShots.map((shot) => <li key={`${shot.sceneId}:${shot.shotId}`}>
+          Scene <code>{shot.sceneId}</code> · shot <code>{shot.shotId}</code> → clip <code>{shot.clipId}</code> · layer {shot.layerOrder}
+        </li>)}</ul>}
         {renderIsOldHead && <p role="note"><strong>Not the current head:</strong> this output was rendered from revision <code>{shown.view.revisionId}</code>; the project head is <code>{project.headRevisionId}</code>.</p>}
         <h6>Exact sources</h6>
         <ul aria-label="Render source lineage">{shown.view.sources.map((source) => <li key={`${source.trackId}:${source.clipId}`}>
@@ -323,7 +420,7 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
           wantedReference: `project_revision:${project.projectId}@${revision.revisionId}`,
           label: <>Project revision <code>{revision.revisionId}</code></> },
         { id: "render", subject: shown ? { kind: "ARTIFACT_VERSION", artifactId: shown.view.artifactId, artifactVersionId: shown.view.artifactVersionId } : null,
-          wantedReference: null, disabled: !shown,
+          wantedReference: shown ? `artifact_version:${shown.view.artifactId}@${shown.view.artifactVersionId}` : null, disabled: !shown,
           label: shown ? <>Render artifact version <code>{shown.view.artifactVersionId}</code></> : "Render artifact version (render first)" },
       ]} />
   </section>;

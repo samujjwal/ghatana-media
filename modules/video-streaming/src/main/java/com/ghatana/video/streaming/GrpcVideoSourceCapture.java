@@ -1,6 +1,5 @@
 package com.ghatana.video.streaming;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -169,7 +168,7 @@ public final class GrpcVideoSourceCapture {
                 || !Objects.equals(beforeRead.get().sourceCursor(), binding.sourceCursor())) {
             return new Result(Disposition.UNKNOWN, 0, -1, "canonical cursor changed before source read");
         }
-        if (!beforeRead.get().leaseExpiresAt().isAfter(Instant.now())) {
+        if (!canonical.isLeaseCurrent(beforeRead.get())) {
             return new Result(Disposition.LEASE_EXPIRED, 0, -1, "canonical video lease expired before source read");
         }
 
@@ -279,7 +278,7 @@ public final class GrpcVideoSourceCapture {
                 || eosBinding.get().lastAcknowledgedSequence() != eosMediaSequence - 1) {
             return new Result(Disposition.UNKNOWN, accepted, lastCursor, "canonical cursor changed before EOS");
         }
-        if (!eosBinding.get().leaseExpiresAt().isAfter(Instant.now())) {
+        if (!canonical.isLeaseCurrent(eosBinding.get())) {
             return new Result(Disposition.LEASE_EXPIRED, accepted, lastCursor,
                     "canonical video lease expired before EOS");
         }

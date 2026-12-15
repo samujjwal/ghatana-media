@@ -291,7 +291,8 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
                     return;
                 }
                 String token = MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant,
-                        registrarSubject, List.of("media:source-rights:license-register"), 300,
+                        registrarSubject, List.of("media:source-rights:license-register",
+                                "media:source-rights:license-revoke"), 300,
                         "media-license-registrar");
                 byte[] response = ("{\"access_token\":\"" + token
                         + "\",\"token_type\":\"Bearer\",\"expires_in\":300}")

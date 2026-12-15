@@ -156,7 +156,7 @@ class SceneTextRecognitionServiceTest {
         String body = new String(parseBody.get(), StandardCharsets.ISO_8859_1);
         assertThat(body).contains("\"operationId\":\"" + diOperationId.get() + "\"", "\"providerRef\":\"di.ocr.en\"", "\"mediaType\":\"image/png\"",
                 "\"operationGeneration\":\"" + parseGenerationHeader.get() + "\"", "name=\"file\"");
-        assertThat(diOperationId.get()).matches("media-scene-text-[0-9a-f]{64}").isNotEqualTo("op-1");
+        assertThat(diOperationId.get()).matches("media-scene-text-[0-9a-f]{64}-[0-9a-f]{64}").isNotEqualTo("op-1");
         assertThat(recognized.operationId()).isEqualTo("op-1");
         assertThat(body).contains(new String(CROP, StandardCharsets.ISO_8859_1));
         assertThat(parseGenerationHeader.get()).matches("[0-9a-f]{32}");

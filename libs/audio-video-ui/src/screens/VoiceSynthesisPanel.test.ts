@@ -18,11 +18,14 @@ afterEach(() => {
 });
 
 const SHA = "b".repeat(64);
+const replacementEngine = { modelId: "replacement-host-model", revision: "f3ff357", weightsSha256: "c".repeat(64),
+  manifestSha256: SHA, licenseSpdx: "Apache-2.0" };
 const capabilitiesBody = (over: Record<string, unknown> = {}): unknown => ({
   scope: "DEV_ONLY",
   speechToText: { ready: false, installState: "NOT_CONFIGURED" },
   textToSpeech: {
-    ready: true, installState: "VERIFIED", modelId: "hexgrad/Kokoro-82M", revision: "f3ff357", licenseSpdx: "Apache-2.0",
+    ready: true, installState: "VERIFIED", modelId: "hexgrad/Kokoro-82M", revision: "f3ff357",
+    manifestSha256: SHA, licenseSpdx: "Apache-2.0",
     verifiedLanguages: ["en"], voices: ["af_heart", "am_michael"], defaultVoice: "af_heart", voiceCloning: "NOT_SUPPORTED",
     maxTextChars: 2000, attribution: { noticeRequired: true, notice: "Kokoro-82M (c) hexgrad, Apache-2.0 attribution notice." },
     ...over,
@@ -38,15 +41,23 @@ const synthBody = (over: {
     voice: over.request?.voice ?? "am_michael", locale: over.request?.locale ?? "en",
     speakingRate: over.request?.speakingRate ?? 1,
     inputTextSha256: createHash("sha256").update(over.request?.text ?? "", "utf8").digest("hex"),
+    model: { modelId: "hexgrad/Kokoro-82M", revision: "f3ff357", weightsSha256: "c".repeat(64),
+      manifestSha256: SHA, licenseSpdx: "Apache-2.0" },
     audio: { sampleRate: 24000, channels: 1, bitsPerSample: 16, durationMillis: over.durationMillis ?? 2500, voiceCloning: "NOT_SUPPORTED" },
     ...over.lineage },
 });
 const ok = (status: number, body: unknown): Promise<DevVoiceHostResponse> => Promise.resolve({ status, body });
 type FakePort = { [K in keyof DevVoiceSynthesisPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevVoiceSynthesisPort> = {}, caps: unknown = capabilitiesBody()): FakePort {
+  const engine = (caps as { textToSpeech?: Record<string, unknown> }).textToSpeech ?? {};
   return {
     getCapabilities: vi.fn(() => ok(200, caps)),
-    synthesize: vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request }))),
+    synthesize: vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request, lineage: {
+      model: {
+        modelId: engine.modelId, revision: engine.revision, weightsSha256: "c".repeat(64),
+        manifestSha256: engine.manifestSha256, licenseSpdx: engine.licenseSpdx,
+      },
+    } }))),
     readArtifactContent: undefined,
     addToTimeline: undefined,
     ...over,
@@ -77,6 +88,9 @@ describe("VoiceSynthesisPanel", () => {
     const licence = document.querySelector("[data-voice-licence]")!;
     expect(licence.textContent).toContain("Apache-2.0");
     expect(licence.textContent).toContain("Kokoro-82M (c) hexgrad, Apache-2.0 attribution notice.");
+    expect(licence.textContent).toContain(`Installed model manifest SHA-256: ${SHA}`);
+    expect(licence.querySelector("code.voice-hash")?.textContent).toBe(SHA);
+    expect(licence.textContent).toContain("license is not a consent record");
     expect(licence.textContent).toContain("not supported");
     expect(port.getCapabilities).toHaveBeenCalledTimes(1);
   });
@@ -107,13 +121,37 @@ describe("VoiceSynthesisPanel", () => {
   it("fails closed and disables the form when the model is not ready or capabilities are unreadable", async () => {
     render(React.createElement(VoiceSynthesisPanel, { voice: asPort(fakePort({}, capabilitiesBody({ ready: false, installState: "REJECTED", voices: [], verifiedLanguages: [] }))) }));
     await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("not available"));
-    expect(screen.getByRole("button", { name: "Synthesize" }).hasAttribute("disabled")).toBe(true);
-    expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("not available");
+    const unavailableStatus = document.querySelector("[data-capabilities-status]")!;
+    expect(unavailableStatus.textContent).toContain("not available");
+    for (const control of [
+      screen.getByLabelText("Voice"),
+      screen.getByLabelText("Locale"),
+      screen.getByLabelText("Text to speak"),
+      screen.getByLabelText(/Speaking rate/u),
+      screen.getByRole("button", { name: "Synthesize" }),
+    ]) {
+      expect((control as HTMLButtonElement).disabled).toBe(true);
+      expect(control.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(unavailableStatus.id);
+    }
+    expect(screen.getByLabelText("Text to speak").getAttribute("aria-describedby")?.split(/\s+/u))
+      .toContain(document.querySelector(".voice-count")!.id);
     cleanup();
     const broken = fakePort({ getCapabilities: vi.fn(() => Promise.reject(new DevVoiceHostError("HTTP_ERROR", 503, "down"))) });
     render(React.createElement(VoiceSynthesisPanel, { voice: asPort(broken) }));
     await waitFor(() => expect(screen.getByText(/HTTP_ERROR/u)).toBeTruthy());
     expect(screen.getByRole("button", { name: "Retry reading capabilities" })).toBeTruthy();
+    const capabilityFailure = document.querySelector("[data-capabilities-status]")!;
+    expect(screen.getByRole("button", { name: "Synthesize" }).getAttribute("aria-describedby")?.split(/\s+/u))
+      .toContain(capabilityFailure.id);
+  });
+
+  it("fails closed when a ready host omits the installed model manifest identity", async () => {
+    const port = fakePort({}, capabilitiesBody({ manifestSha256: undefined }));
+    render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port) }));
+    await waitFor(() => expect(document.querySelector("[data-capabilities-status]")!.textContent)
+      .toContain("exact installed model identity"));
+    expect(screen.getByRole("button", { name: "Synthesize" }).hasAttribute("disabled")).toBe(true);
+    expect(port.synthesize).not.toHaveBeenCalled();
   });
 
   it("validates input before any request and moves focus to the text field", async () => {
@@ -152,12 +190,39 @@ describe("VoiceSynthesisPanel", () => {
     expect(port.synthesize).toHaveBeenCalledWith({ requestId: "voice-req-1", text: "The quick brown fox.", voice: "am_michael", locale: "en", speakingRate: 1 });
     expect(document.querySelector("[data-result-voice]")!.textContent).toBe("am_michael");
     expect(document.querySelector("[data-result-duration]")!.textContent).toBe("2.50 s");
+    expect(document.querySelector("[data-synthesis-result]")!.textContent).toContain(`Model manifest${SHA}`);
+    expect(Array.from(document.querySelectorAll("[data-synthesis-result] code.voice-hash"), (node) => node.textContent))
+      .toEqual([SHA, "c".repeat(64)]);
     expect(screen.getByRole("button", { name: /Preview WAV/u })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Download WAV/u })).toBeTruthy();
     // Preview verifies the SHA-256 first: wrong bytes are refused and never played.
     fireEvent.click(screen.getByRole("button", { name: /Preview WAV/u }));
     await waitFor(() => expect(document.querySelector('[data-content-state="failed"]')).toBeTruthy());
     expect(document.querySelector("[data-verified-preview]")).toBeNull();
+  });
+
+  it("previews the exact selected phrase through the authenticated stock-synthesis port and exposes missing person-source authority", async () => {
+    const port = fakePort();
+    await mounted(port);
+    type("First sentence. Second sentence!\nThird sentence?");
+    const authority = document.querySelector("[data-voice-authority]")!;
+    expect(authority.textContent).toContain("current consent/revocation observation");
+    expect(authority.textContent).toContain("voice-stem processing are unavailable");
+
+    const phrase = screen.getByLabelText("Phrase to preview");
+    expect(Array.from((phrase as HTMLSelectElement).options, (option) => option.textContent)).toEqual([
+      "Phrase 1: First sentence.", "Phrase 2: Second sentence!", "Phrase 3: Third sentence?",
+    ]);
+    fireEvent.change(phrase, { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview selected phrase" }));
+
+    await waitFor(() => expect(port.synthesize).toHaveBeenCalledTimes(1));
+    expect(port.synthesize).toHaveBeenCalledWith({
+      requestId: "voice-req-1", text: "Second sentence!", voice: "af_heart", locale: "en", speakingRate: 1,
+    });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Synthesized phrase preview" })).toBeTruthy());
+    expect(screen.getByText("Phrase preview registered.")).toBeTruthy();
+    expect(document.querySelector("[data-synthesis-result]")!.textContent).toContain("Created.");
   });
 
   it("clears the previous result while a different synthesis request is pending", async () => {
@@ -244,7 +309,7 @@ describe("VoiceSynthesisPanel", () => {
       expect(document.querySelector("[data-capabilities-status]")!.textContent).toContain("replacement-host-model");
       expect((screen.getByRole("button", { name: "Synthesizing…" }) as HTMLButtonElement).disabled).toBe(true);
 
-      newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+      newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest, lineage: { model: replacementEngine } }) });
       await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
     } finally {
       digest.mockRestore();
@@ -283,7 +348,7 @@ describe("VoiceSynthesisPanel", () => {
     await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
     expect(document.querySelector("[data-synthesis-result]")).toBeNull();
 
-    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest, lineage: { model: replacementEngine } }) });
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
   });
 
@@ -355,7 +420,8 @@ describe("VoiceSynthesisPanel", () => {
     expect(newHostRequestId).not.toBe(originalRequestId);
 
     newHostSynthesis.resolve({
-      status: 201, body: synthBody({ request: newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest }),
+      status: 201, body: synthBody({ request: newHost.synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest,
+        lineage: { model: replacementEngine } }),
     });
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
 
@@ -398,7 +464,7 @@ describe("VoiceSynthesisPanel", () => {
     await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
     expect(document.querySelector("[data-synthesis-result]")).toBeNull();
 
-    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest, lineage: { model: replacementEngine } }) });
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
   });
 
@@ -440,10 +506,12 @@ describe("VoiceSynthesisPanel", () => {
     await waitFor(() => expect(screen.getByText(/Synthesizing with the local model/u)).toBeTruthy());
     expect(document.querySelector("[data-synthesis-result]")).toBeNull();
 
-    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest }) });
+    newSynthesis.resolve({ status: 201, body: synthBody({ request: newRequest, lineage: { model: replacementEngine } }) });
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
     expect(document.querySelector("[data-timeline-status]")!.textContent)
-      .toContain("Places this exact version as an audio clip");
+      .toContain("Requests placement of this exact version as an audio clip");
+    expect(document.querySelector("[data-timeline-status]")!.textContent)
+      .toContain("host checks current exact-version source-use authority");
     expect(document.querySelector("[data-timeline-status]")!.textContent).not.toContain("old-project");
   });
 
@@ -643,6 +711,8 @@ describe("VoiceSynthesisPanel", () => {
     { locale: "es" },
     { speakingRate: 1.5 },
     { inputTextSha256: "f".repeat(64) },
+    { model: { modelId: "hexgrad/Kokoro-82M", revision: "f3ff357", weightsSha256: "c".repeat(64),
+      manifestSha256: "f".repeat(64), licenseSpdx: "Apache-2.0" } },
   ])("holds a mismatched synthesis receipt as unknown and retries the exact request (%j)", async (lineage) => {
     const synthesize = vi.fn()
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request, lineage })))
@@ -727,7 +797,7 @@ describe("VoiceSynthesisPanel", () => {
   it("is operable by keyboard order and exposes named controls, live regions and a labelled region", async () => {
     await mounted(fakePort());
     const region = screen.getByRole("region", { name: "Voice synthesis" });
-    for (const name of ["Voice", "Locale", "Text to speak", /Speaking rate/u]) {
+    for (const name of ["Voice", "Locale", "Text to speak", "Phrase to preview", /Speaking rate/u]) {
       const control = within(region).getByLabelText(name);
       expect(control.getAttribute("id")).toBeTruthy();
       expect((control as HTMLElement).tabIndex).toBeGreaterThanOrEqual(0);
@@ -735,6 +805,7 @@ describe("VoiceSynthesisPanel", () => {
     expect(region.querySelectorAll('[aria-live="polite"]').length).toBeGreaterThanOrEqual(2);
     // Submission works from the keyboard-reachable form (Enter submits a native form).
     expect(screen.getByRole("button", { name: "Synthesize" }).getAttribute("type")).toBe("submit");
+    expect(screen.getByRole("button", { name: "Preview selected phrase" }).getAttribute("type")).toBe("button");
     // No control relies on a click handler on a non-interactive element.
     expect(region.querySelectorAll("[onclick]").length).toBe(0);
   });
@@ -749,7 +820,7 @@ describe("VoiceSynthesisPanel", () => {
     expect(uniqueIds.size).toBe(ids.length);
 
     const labelTargets = [...html.matchAll(/<label[^>]*\sfor="([^"]+)"/gu)].map((match) => match[1]!);
-    expect(labelTargets).toHaveLength(8);
+    expect(labelTargets).toHaveLength(10);
     expect(new Set(labelTargets).size).toBe(labelTargets.length);
     for (const target of labelTargets) expect(uniqueIds.has(target)).toBe(true);
 
@@ -761,9 +832,10 @@ describe("VoiceSynthesisPanel", () => {
 
   it("locks every control while the host is locked", async () => {
     await mounted(fakePort(), true);
-    for (const name of ["Voice", "Locale", "Text to speak"]) expect((screen.getByLabelText(name) as HTMLElement).hasAttribute("disabled")).toBe(true);
+    for (const name of ["Voice", "Locale", "Text to speak", "Phrase to preview"]) expect((screen.getByLabelText(name) as HTMLElement).hasAttribute("disabled")).toBe(true);
     expect((screen.getByLabelText(/Speaking rate/u) as HTMLElement).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Synthesize" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Preview selected phrase" }).hasAttribute("disabled")).toBe(true);
   });
 });
 
@@ -772,10 +844,15 @@ describe("devVoiceSynthesis parsing", () => {
     expect(() => parseVoiceCapabilities({ scope: "DEV_ONLY" })).toThrow(DevVoiceHostError);
     expect(() => parseVoiceCapabilities({ scope: "PROD", textToSpeech: { ready: true } })).toThrow(DevVoiceHostError);
     expect(parseVoiceCapabilities(capabilitiesBody()).voices).toEqual(["af_heart", "am_michael"]);
+    expect(parseVoiceCapabilities(capabilitiesBody()).manifestSha256).toBe(SHA);
   });
 
   it("accepts only a self-consistent LOCAL_TTS_AUDIO view with positive duration", () => {
     expect(parseVoiceSynthesisView({ status: 201, body: synthBody() }).durationMillis).toBe(2500);
+    expect(parseVoiceSynthesisView({ status: 201, body: synthBody() }).model).toEqual({
+      modelId: "hexgrad/Kokoro-82M", revision: "f3ff357", weightsSha256: "c".repeat(64),
+      manifestSha256: SHA, licenseSpdx: "Apache-2.0",
+    });
     expect(() => parseVoiceSynthesisView({ status: 201, body: synthBody({ durationMillis: 0 }) })).toThrow(DevVoiceHostError);
     const mismatched = synthBody() as { artifact: { artifactVersionId: string } };
     mismatched.artifact.artifactVersionId = `sha256:${"c".repeat(64)}`;

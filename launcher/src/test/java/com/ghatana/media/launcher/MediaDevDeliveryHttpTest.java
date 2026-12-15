@@ -477,6 +477,28 @@ class MediaDevDeliveryHttpTest {
             assertThat(MediaDevDeliveryRuntime.compose(Map.of(), runtime, null)).isNull();
             MediaDevDeliveryRuntime unconfigured = MediaDevDeliveryRuntime.compose(base, runtime, null);
             assertThat(unconfigured.available()).isFalse();
+            Map<String, String> oidcOnly = Map.of("MEDIA_DELIVERY_DEV_ENABLED", "true",
+                    "MEDIA_RUNTIME_ENVIRONMENT", "dev", "MEDIA_DEV_IDENTITY_ENABLED", "false",
+                    OidcConfig.REQUIRED, "true", OidcConfig.ISSUER, OIDC_ISSUER,
+                    OidcConfig.AUDIENCE, OIDC_AUDIENCE);
+            MediaDevDeliveryRuntime oidcUnconfigured = MediaDevDeliveryRuntime.compose(oidcOnly, runtime, null);
+            assertThat(oidcUnconfigured.available()).isFalse();
+            assertThatThrownBy(() -> MediaDevDeliveryRuntime.compose(Map.of(
+                    "MEDIA_DELIVERY_DEV_ENABLED", "true", "MEDIA_RUNTIME_ENVIRONMENT", "dev",
+                    "MEDIA_DEV_IDENTITY_ENABLED", "false", OidcConfig.REQUIRED, "true"), runtime, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("complete OIDC configuration");
+            assertThatThrownBy(() -> MediaDevDeliveryRuntime.compose(Map.of(
+                    "MEDIA_DELIVERY_DEV_ENABLED", "true", "MEDIA_RUNTIME_ENVIRONMENT", "dev",
+                    "MEDIA_DEV_IDENTITY_ENABLED", "false", OidcConfig.REQUIRED, "false",
+                    OidcConfig.ISSUER, OIDC_ISSUER, OidcConfig.AUDIENCE, OIDC_AUDIENCE), runtime, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("complete OIDC configuration");
+            assertThatThrownBy(() -> MediaDevDeliveryRuntime.compose(Map.of(
+                    "MEDIA_DELIVERY_DEV_ENABLED", "true", "MEDIA_RUNTIME_ENVIRONMENT", "dev",
+                    "MEDIA_DEV_IDENTITY_ENABLED", "true", OidcConfig.REQUIRED, "true",
+                    OidcConfig.ISSUER, OIDC_ISSUER, OidcConfig.AUDIENCE, OIDC_AUDIENCE), runtime, null))
+                    .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> MediaDevDeliveryRuntime.compose(Map.of("MEDIA_DELIVERY_DEV_ENABLED", "true",
                     "MEDIA_RUNTIME_ENVIRONMENT", "prod", "MEDIA_DEV_IDENTITY_ENABLED", "true"), runtime, null))
                     .isInstanceOf(IllegalArgumentException.class);

@@ -24,6 +24,8 @@ const clientId = requiredEnv("VITE_MEDIA_OIDC_CLIENT_ID");
 const username = requiredEnv("MEDIA_J01_OWNER_USER");
 const password = requiredEnv("MEDIA_J01_TEST_PASSWORD");
 const expectedTenant = requiredEnv("MEDIA_J01_OWNER_TENANT");
+const storyboardOnly = process.env.MEDIA_J09_STUDIO_STORYBOARD_ONLY === "true";
+const storyboardTestToken = storyboardOnly ? requiredEnv("MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN") : null;
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
 const expectedViteVersion = requiredEnv("MEDIA_DEV_VITE_VERSION");
@@ -156,7 +158,8 @@ if (requestedBaselineUpdates.size > 0) {
     "baseline updates must keep the approved browser, platform, viewport, and capture contract unchanged.");
 }
 
-async function checkVisualRegionBaseline(page, name, region, masks = [], prepareCaptureMasks = null) {
+async function checkVisualRegionBaseline(page, name, region, masks = [], prepareCaptureMasks = null,
+  useStablePageClip = false) {
   if (visualMode === "off") return;
   await region.evaluate(async (element) => {
     await document.fonts.ready;
@@ -164,11 +167,42 @@ async function checkVisualRegionBaseline(page, name, region, masks = [], prepare
     if (element instanceof HTMLElement) element.blur();
     if (element instanceof HTMLElement) element.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   });
+  // The stable page-clip path avoids a second locator auto-scroll after viewport-fixed masks are measured.
+  if (prepareCaptureMasks && !useStablePageClip) {
+    await region.screenshot({ animations: "disabled", caret: "hide" });
+  }
   const captureMasks = prepareCaptureMasks ? await prepareCaptureMasks() : [];
+  if (useStablePageClip) {
+    for (const mask of captureMasks) {
+      if (await mask.getAttribute("data-media-studio-visual-mask") === "recent-jobs-timestamp") {
+        await mask.evaluate((element) => {
+          const top = Number.parseFloat(element.style.top);
+          // Keep the viewport-fixed mask aligned with the locator capture's post-scroll raster origin.
+          element.style.top = `${top + 1}px`;
+        });
+      }
+    }
+  }
   const viewportWidth = await page.evaluate(() => window.innerWidth);
   await page.mouse.move(viewportWidth - 1, 0);
-  const image = await region.screenshot({ animations: "disabled", caret: "hide",
-    mask: [...masks, ...captureMasks], maskColor: "#ff00ff" });
+  const screenshotOptions = { animations: "disabled", caret: "hide",
+    mask: [...masks, ...captureMasks], maskColor: "#ff00ff" };
+  let image;
+  if (useStablePageClip) {
+    const bounds = await region.boundingBox();
+    assert.ok(bounds, `${name} must have a stable visible capture region`);
+    const deviceScaleFactor = await page.evaluate(() => window.devicePixelRatio);
+    const left = Math.floor(bounds.x * deviceScaleFactor) / deviceScaleFactor;
+    // Match the reviewed locator capture's post-scroll raster origin without scrolling a second time.
+    const top = Math.floor(bounds.y * deviceScaleFactor) / deviceScaleFactor + 1 / deviceScaleFactor;
+    const right = Math.ceil((bounds.x + bounds.width) * deviceScaleFactor) / deviceScaleFactor;
+    const bottom = Math.ceil((bounds.y + bounds.height) * deviceScaleFactor) / deviceScaleFactor
+      + 1 / deviceScaleFactor;
+    image = await page.screenshot({ ...screenshotOptions,
+      clip: { x: left, y: top, width: right - left, height: bottom - top } });
+  } else {
+    image = await region.screenshot(screenshotOptions);
+  }
   await compareVisualBaseline(name, image);
 }
 
@@ -249,25 +283,33 @@ function deterministicWave(size) {
   return bytes;
 }
 
-async function signIn(page, baseUrl, contextResponse) {
+async function signIn(page, baseUrl, contextResponse, onStage = () => {}) {
+  onStage("opening_studio");
   await page.goto(baseUrl);
   await page.getByRole("heading", { name: "Media Studio" }).waitFor();
+  onStage("studio_ready");
   await page.getByRole("button", { name: "Sign in with your organization" }).click();
+  onStage("sign_in_clicked");
   const issuerOrigin = new URL(issuer).origin;
   const appOrigin = new URL(baseUrl).origin;
   await page.waitForURL((url) => url.origin === issuerOrigin
     || (url.origin === appOrigin && url.searchParams.has("state")
       && (url.searchParams.has("code") || url.searchParams.has("error"))), { timeout: 30_000 });
+  onStage(page.url().startsWith(issuer) ? "identity_provider_opened" : "oidc_callback_opened");
   if (page.url().startsWith(issuer)) {
     const loginForm = page.locator("input#username");
     if (await loginForm.isVisible({ timeout: 3_000 }).catch(() => false)) {
       await loginForm.fill(username);
       await page.locator("input#password").fill(password);
       await page.locator("#kc-login").click();
+      onStage("identity_provider_submitted");
     }
   }
   await page.waitForURL((url) => url.origin === appOrigin && !url.search, { timeout: 30_000 });
+  onStage("app_callback_returned");
   const response = await contextResponse;
+  assert.ok(response, "the Media host returned no context response after sign-in");
+  onStage("context_response_received");
   assert.equal(response.status(), 200);
   const context = await response.json();
   assert.equal(context.scope, "DEV_ONLY");
@@ -277,6 +319,208 @@ async function signIn(page, baseUrl, contextResponse) {
   await page.getByLabel("Workspace ID").waitFor();
   assert.equal(await page.getByLabel("Workspace ID").inputValue(), context.selectedAuthorizedWorkspaceId);
   return context;
+}
+
+async function installStoryboardTestOidc(page) {
+  const issuerBase = issuer.endsWith("/") ? issuer.slice(0, -1) : issuer;
+  let expectedChallenge = null;
+  const code = `studio-storyboard-${createHash("sha256").update(storyboardTestToken).digest("hex").slice(0, 20)}`;
+  await page.route(`${issuerBase}/.well-known/openid-configuration`, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      issuer, authorization_endpoint: `${issuerBase}/authorize`, token_endpoint: `${issuerBase}/token`,
+    }) });
+  });
+  await page.route(`${issuerBase}/authorize**`, async (route) => {
+    const request = new URL(route.request().url());
+    assert.equal(request.searchParams.get("response_type"), "code");
+    assert.equal(request.searchParams.get("client_id"), clientId);
+    assert.equal(request.searchParams.get("code_challenge_method"), "S256");
+    const state = request.searchParams.get("state");
+    assert.ok(state);
+    expectedChallenge = request.searchParams.get("code_challenge");
+    assert.ok(expectedChallenge);
+    const redirect = new URL(request.searchParams.get("redirect_uri"));
+    redirect.searchParams.set("code", code);
+    redirect.searchParams.set("state", state);
+    await route.fulfill({ status: 302, headers: { location: redirect.toString() } });
+  });
+  await page.route(`${issuerBase}/token`, async (route) => {
+    const body = new URLSearchParams(route.request().postData() ?? "");
+    assert.equal(body.get("grant_type"), "authorization_code");
+    assert.equal(body.get("client_id"), clientId);
+    assert.equal(body.get("code"), code);
+    assert.ok(body.get("code_verifier"));
+    assert.equal(createHash("sha256").update(body.get("code_verifier")).digest("base64url"), expectedChallenge,
+      "the browser completed the exact S256 PKCE challenge created for this login");
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      access_token: storyboardTestToken, token_type: "Bearer", expires_in: 600,
+    }) });
+  });
+}
+
+async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, observed) {
+  const projectId = requiredEnv("MEDIA_J09_STUDIO_PROJECT_ID");
+  const expectedRevisionId = requiredEnv("MEDIA_J09_STUDIO_REVISION_ID");
+  const scenePlanId = requiredEnv("MEDIA_J09_STUDIO_PLAN_ID");
+  const semanticVersion = requiredEnv("MEDIA_J09_STUDIO_PLAN_VERSION");
+  const expectedClipId = requiredEnv("MEDIA_J09_STUDIO_CLIP_ID");
+  const sceneRefs = JSON.parse(requiredEnv("MEDIA_J09_STUDIO_SCENE_REFS"));
+  const authoredFields = JSON.parse(requiredEnv("MEDIA_J09_STUDIO_AUTHORED_FIELDS"));
+  assert.equal(verifiedContext.tenantId, expectedTenant);
+  assert.ok(Array.isArray(sceneRefs) && sceneRefs.length > 0);
+  const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
+  const workspaceSelection = page.waitForResponse((response) => response.request().method() === "PUT"
+    && new URL(response.url()).pathname === "/api/v1/workspace-context");
+  await page.getByRole("button", { name: "Confirm workspace", exact: true }).click();
+  assert.equal((await workspaceSelection).status(), 204);
+
+  const exactProjectRead = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}`);
+  const exactRevisionRead = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(expectedRevisionId)}`);
+  await page.getByLabel("Project ID", { exact: true }).fill(projectId);
+  await page.getByRole("button", { name: "Open project by ID", exact: true }).click();
+  const exactProjectResponse = await exactProjectRead;
+  assert.equal(exactProjectResponse.status(), 200);
+  const exactProjectBody = await exactProjectResponse.json();
+  assert.equal(exactProjectBody.project?.tenantId, verifiedContext.tenantId);
+  assert.equal(exactProjectBody.project?.projectId, projectId);
+  assert.equal(exactProjectBody.currentRevision?.tenantId, verifiedContext.tenantId);
+  const exactRevisionResponse = await exactRevisionRead;
+  assert.equal(exactRevisionResponse.status(), 200);
+  const exactRevisionBody = await exactRevisionResponse.json();
+  assert.equal(exactRevisionBody.revision?.tenantId, verifiedContext.tenantId);
+  assert.equal(exactRevisionBody.revision?.projectId, projectId);
+  assert.equal(exactRevisionBody.revision?.revisionId, expectedRevisionId);
+  await page.getByRole("heading", { name: "Storyboard and shot plan", exact: true }).waitFor();
+
+  await page.getByLabel("ScenePlan ID", { exact: true }).fill(scenePlanId);
+  await page.getByLabel("New semantic version", { exact: true }).fill(semanticVersion);
+  await page.getByLabel("Advanced JSON", { exact: true }).click();
+  await page.getByLabel("Exact ordered SceneGraph references (JSON array)", { exact: true }).fill(JSON.stringify(sceneRefs));
+  await page.getByLabel("Versioned brief, scenes, shots, and transitions (JSON)", { exact: true }).fill(JSON.stringify(authoredFields));
+  await page.getByLabel(/I confirm this exact ScenePlan target/u).check();
+  const projectPath = `/dev/v1/projects/${encodeURIComponent(projectId)}`;
+  const saveResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === `${projectPath}/storyboard-plans`);
+  await page.getByRole("button", { name: "Save immutable storyboard draft", exact: true }).click();
+  const saveResponse = await saveResponsePromise;
+  assert.equal(saveResponse.status(), 200, await saveResponse.text());
+  const saveResponseBody = await saveResponse.json();
+  assert.equal(saveResponseBody.outcome, "ACKNOWLEDGED");
+  assert.equal(saveResponseBody.persistedEdition?.state, "PERSISTED_DRAFT");
+  assert.equal(saveResponseBody.persistedEdition?.scenePlanRef?.identity?.scenePlanId, scenePlanId);
+  assert.equal(saveResponseBody.persistedEdition?.scenePlanRef?.identity?.tenantId, verifiedContext.tenantId);
+  assert.equal(saveResponseBody.persistedEdition?.scenePlanRef?.identity?.semanticVersion, semanticVersion);
+  assert.equal(saveResponseBody.persistedEdition?.projectRevisionRef?.identity?.revisionId, expectedRevisionId);
+  assert.equal(saveResponseBody.persistedEdition?.projectRevisionRef?.identity?.tenantId, verifiedContext.tenantId);
+  assert.equal(saveResponseBody.boundRefs?.timelineRef?.identity?.tenantId, verifiedContext.tenantId);
+  await page.getByText(/Exact SceneGraph metadata: RESOLVED_EXACT/u).waitFor();
+  assert.equal(await page.locator('[data-storyboard-rights="UNKNOWN"]').textContent(), "UNKNOWN");
+  assert.equal(await page.locator('[data-storyboard-review="UNKNOWN"]').textContent(), "UNKNOWN");
+  assert.equal(await page.locator('[data-storyboard-render-admission="NOT_ADMITTED"]').textContent(), "NOT_ADMITTED");
+  await page.getByLabel("Width in pixels", { exact: true }).fill("32");
+  await page.getByLabel("Height in pixels", { exact: true }).fill("32");
+  await page.getByLabel("Frames per second", { exact: true }).fill("25");
+
+  const mapping = page.locator('select[id^="storyboard-shot-clip-"]');
+  await mapping.first().waitFor();
+  assert.equal(await mapping.count(), 3, "the browser maps every persisted authored shot");
+  const shotMappings = [];
+  for (let index = 0; index < await mapping.count(); index += 1) {
+    const select = mapping.nth(index);
+    const label = await page.locator(`label[for="${await select.getAttribute("id")}"]`).textContent();
+    const match = /Scene\s+(\S+)\s+·\s+shot\s+(\S+)\s+timeline clip/u.exec(label ?? "");
+    assert.ok(match, `shot mapping label is exact: ${label}`);
+    const shotId = match[2];
+    const clipId = shotId === "planned-red" ? "clip-red"
+      : shotId === "planned-blue" ? "clip-blue" : shotId === "planned-after-gap" ? expectedClipId : null;
+    assert.ok(clipId, `no unrecognized plan shot ${shotId}`);
+    await select.selectOption(clipId);
+    shotMappings.push({ sceneId: match[1], shotId, clipId, layerOrder: index });
+  }
+  await page.getByLabel(/I confirm this exact authored shot-to-clip mapping/u).check();
+  assert.equal(await page.locator('[data-storyboard-render="bound"]').count(), 1,
+    "the exact saved ScenePlan and every clip mapping produce one bound render action");
+  assert.equal(await page.getByRole("button", { name: "Render saved storyboard", exact: true }).isEnabled(), true,
+    "the render action is enabled only after the exact plan-to-clip binding is confirmed");
+  const saveRequest = observed.requests.find(({ method, path }) => method === "POST" && path === `${projectPath}/storyboard-plans`);
+  assert.ok(saveRequest?.body);
+  emit({ event: "studio-storyboard-plan-saved", projectId, revisionId: expectedRevisionId,
+    workspaceId, scenePlanId, semanticVersion, saveRequestBody: saveRequest.body, saveResponseBody, shotMappings });
+  await awaitLine("studio-storyboard-render-armed");
+
+  let interceptedRenderBody = null;
+  await page.route(`${baseUrl}${projectPath}/renders`, async (route) => {
+    interceptedRenderBody = route.request().postData();
+    assert.ok(interceptedRenderBody);
+    emit({ event: "studio-storyboard-render-attempt", renderRequestBody: interceptedRenderBody });
+    await awaitLine("studio-storyboard-render-authorized");
+    await route.continue();
+  }, { times: 1 });
+  const renderResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === `${projectPath}/renders`);
+  await page.getByRole("button", { name: "Render saved storyboard", exact: true }).click();
+  const renderResponse = await renderResponsePromise;
+  assert.equal(renderResponse.status(), 201, await renderResponse.text());
+  const renderResponseBody = await renderResponse.json();
+  emit({ event: "studio-storyboard-render-response", renderResponseStatus: renderResponse.status(), renderResponseBody });
+  const renderId = renderResponseBody.renderId;
+  assert.ok(renderId);
+  assert.equal(renderResponseBody.lineage?.storyboardPlanId, scenePlanId);
+  assert.equal(renderResponseBody.lineage?.storyboardPlanSemanticVersion, semanticVersion);
+  assert.deepEqual(renderResponseBody.lineage?.storyboardShots?.map(({ sceneId, shotId, clipId, layerOrder }) =>
+    ({ sceneId, shotId, clipId, layerOrder })), shotMappings);
+  await page.getByRole("heading", { name: "Registered render · created", exact: true }).waitFor();
+  const readbackResponsePromise = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `${projectPath}/renders/${encodeURIComponent(renderId)}`);
+  await page.getByRole("button", { name: "Reopen render from the host", exact: true }).click();
+  const readbackResponse = await readbackResponsePromise;
+  assert.equal(readbackResponse.status(), 200);
+  const readbackResponseBody = await readbackResponse.json();
+  assert.equal(readbackResponseBody.renderId, renderId);
+  assert.deepEqual(readbackResponseBody.lineage, renderResponseBody.lineage);
+
+  const renderRequest = observed.requests.find(({ method, path }) => method === "POST" && path === `${projectPath}/renders`);
+  assert.ok(saveRequest.body && renderRequest?.body);
+  assert.equal(renderRequest.body, interceptedRenderBody);
+  const renderRequestBody = JSON.parse(renderRequest.body);
+  assert.deepEqual(renderRequestBody.storyboardRenderBinding, {
+    scenePlanId, semanticVersion, gapPolicy: "BLACK", shotBindings: shotMappings,
+  }, "the real Studio render request is bound to the exact saved ScenePlan edition and every chosen clip");
+  assert.equal(renderRequest.tenant, verifiedContext.tenantId,
+    "the render request carries the host-verified tenant to the Media render client");
+  const renderReadbackRequest = observed.requests.find(({ method, path }) => method === "GET"
+    && path === `${projectPath}/renders/${encodeURIComponent(renderId)}`);
+  assert.ok(renderReadbackRequest, "the Studio reopened the exact registered render from Media");
+  assert.equal(renderReadbackRequest.tenant, verifiedContext.tenantId,
+    "the render readback carries the host-verified tenant");
+  assert.ok(observed.requests.every(({ authorization }) => authorization?.startsWith("Bearer ")),
+    "Studio sends the signed test OIDC token only in the authorization header");
+  const workspaceSelectionRequests = observed.requests.filter(({ path }) => path === "/api/v1/workspace-context");
+  assert.equal(workspaceSelectionRequests.length, 1, "the browser makes one explicit workspace-context selection");
+  const workspaceSelectionRequest = workspaceSelectionRequests[0];
+  assert.equal(workspaceSelectionRequest.method, "PUT");
+  assert.ok(workspaceSelectionRequest.authorization?.startsWith("Bearer "),
+    "the workspace-context selection carries the signed test OIDC bearer");
+  assert.equal(workspaceSelectionRequest.tenant, verifiedContext.tenantId,
+    "workspace selection uses the tenant resolved from the authenticated DEV_ONLY context");
+  const firstProjectRequestIndex = observed.requests.findIndex(({ path }) => path === projectPath || path.startsWith(`${projectPath}/`));
+  const workspaceSelectionIndex = observed.requests.indexOf(workspaceSelectionRequest);
+  assert.ok(workspaceSelectionIndex >= 0 && firstProjectRequestIndex > workspaceSelectionIndex,
+    "the sole workspace-context selection precedes all project reads and writes");
+  assert.deepEqual(observed.requests.slice(0, firstProjectRequestIndex)
+    .filter(({ method, path }) => method !== "GET" && path !== "/api/v1/workspace-context"), [],
+  "no other mutating Media operation is sent before the project workspace is selected");
+  const projectScopedRequests = observed.requests.filter(({ path }) => path === projectPath || path.startsWith(`${projectPath}/`));
+  assert.ok(projectScopedRequests.length >= 5, "Studio performs the exact project read/save/render/readback operations");
+  const browserStorage = await page.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
+  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(browserStorage), "the access token remains in memory only");
+  assert.deepEqual(observed.pageErrors, [], `Studio storyboard browser errors: ${JSON.stringify(observed.pageErrors)}`);
+  return { event: "studio-storyboard-rendered", projectId, revisionId: expectedRevisionId,
+    workspaceId, scenePlanId, semanticVersion, saveRequestBody: saveRequest.body, saveResponseBody,
+    renderRequestBody: renderRequest.body, renderResponseStatus: renderResponse.status(),
+    renderResponseBody, readbackResponseBody };
 }
 
 async function assertStudioLandmarks(page) {
@@ -429,6 +673,7 @@ try {
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
     colorScheme: "light", reducedMotion: "reduce",
   });
+  if (storyboardOnly) await installStoryboardTestOidc(contextPage);
   const observed = observeApi(contextPage);
   let contextResponseFailure = "";
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
@@ -452,6 +697,9 @@ try {
     })}`);
   }
   await assertStudioLandmarks(contextPage);
+  if (storyboardOnly) {
+    emit(await runStudioStoryboardComposition(contextPage, baseUrl, verifiedContext, observed));
+  } else {
   const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
   const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace-context");
@@ -663,6 +911,48 @@ try {
   await contextPage.getByRole("region", { name: "Selected project workspace" })
     .getByText(`Read back exact revision: ${revisionId}`).waitFor();
 
+  // J18 preparation is a read-only exact-revision inspection. The newly created project has no source authority,
+  // so the live host must return its typed unavailable result and leave the canonical project head unchanged.
+  const j18Region = contextPage.getByRole("region", { name: "J18 render preparation inspection" });
+  const inspectPreparation = j18Region.getByRole("button", { name: "Inspect exact revision preparation", exact: true });
+  await inspectPreparation.waitFor({ state: "visible" });
+  const refreshProjectHead = contextPage.getByRole("button", { name: `Refresh project head for ${title}`, exact: true });
+  await refreshProjectHead.focus();
+  await contextPage.keyboard.press("Tab");
+  assert.equal(await inspectPreparation.evaluate((element) => element === document.activeElement), true,
+    "the J18 preparation action follows the named project-head refresh in keyboard order");
+  assert.equal(await inspectPreparation.evaluate((element) => element.matches(":focus-visible")), true,
+    "the J18 preparation action is keyboard reachable with a visible focus indicator");
+  const preparationResponsePromise = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`
+    && new URL(response.url()).searchParams.get("prepareRender") === "j18");
+  await contextPage.keyboard.press("Enter");
+  const preparationResponse = await preparationResponsePromise;
+  assert.equal(preparationResponse.status(), 422,
+    "the source-free project cannot be prepared for J18 render");
+  const preparationBody = await preparationResponse.json();
+  assert.equal(preparationBody.error?.code, "SOURCE_UNAVAILABLE");
+  await j18Region.getByText(/Preparation is unavailable or could not be confirmed \(HTTP 422, SOURCE_UNAVAILABLE\)/u)
+    .waitFor({ timeout: 30_000 });
+  assert.ok(await j18Region.getByText("DEV_ONLY · NOT_ADMITTED", { exact: true }).count() >= 1,
+    "the unavailable response does not change the route's non-admitted disposition");
+  const projectAfterPreparation = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}`);
+  const revisionAfterPreparation = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`);
+  await refreshProjectHead.click();
+  const projectReadAfterPreparation = await projectAfterPreparation;
+  const revisionReadAfterPreparation = await revisionAfterPreparation;
+  assert.equal(projectReadAfterPreparation.status(), 200);
+  assert.equal(revisionReadAfterPreparation.status(), 200);
+  assert.equal((await projectReadAfterPreparation.json()).currentRevision?.revisionId, revisionId,
+    "read-only preparation denial leaves the exact project head unchanged");
+  assert.equal((await revisionReadAfterPreparation.json()).revision?.revisionId, revisionId,
+    "the exact revision remains owner-readable after preparation refusal");
+  assert.equal(observed.requests.some(({ method, path }) => method === "POST"
+    && (path.includes("/renders") || path === "/api/v1/jobs")), false,
+  "the J18 inspection never submits a render or canonical job");
+
   if (process.env.MEDIA_J01_PROJECT_ONLY === "true") {
     const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
     assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedState), "OIDC access token must not be stored in browser storage");
@@ -722,9 +1012,60 @@ try {
       acknowledgedBytes, expectedSizeBytes: bytes.length, artifactSha256: digest });
     await awaitLine("studio-host-restarted");
 
+    const reauthDiagnostics = {
+      stage: "waiting_for_restart_acknowledgement",
+      contextRequestCount: 0,
+      contextResponseStatuses: [],
+      failedContextRequestCount: 0,
+      failedContextRequestErrorCodes: [],
+      pageErrorNames: [],
+      contextWaitErrorName: null,
+    };
+    const isReauthContextRequest = (request) => {
+      if (request.method() !== "GET") return false;
+      try { return new URL(request.url()).pathname === "/dev/v1/context"; } catch { return false; }
+    };
+    const onReauthRequest = (request) => {
+      if (!isReauthContextRequest(request)) return;
+      reauthDiagnostics.contextRequestCount += 1;
+    };
+    const onReauthResponse = (response) => {
+      if (isReauthContextRequest(response.request())) {
+        reauthDiagnostics.contextResponseStatuses.push(response.status());
+      }
+    };
+    const onReauthRequestFailed = (request) => {
+      if (!isReauthContextRequest(request)) return;
+      const failureText = request.failure()?.errorText ?? "";
+      const errorCode = /\bnet::ERR_[A-Z0-9_]+\b/u.exec(failureText)?.[0] ?? "request-failed";
+      reauthDiagnostics.failedContextRequestCount += 1;
+      reauthDiagnostics.failedContextRequestErrorCodes.push(errorCode);
+    };
+    const onReauthPageError = (error) => {
+      reauthDiagnostics.pageErrorNames.push(error?.name || "Error");
+    };
+    contextPage.on("request", onReauthRequest);
+    contextPage.on("response", onReauthResponse);
+    contextPage.on("requestfailed", onReauthRequestFailed);
+    contextPage.on("pageerror", onReauthPageError);
     const reopenedContextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
-      && new URL(response.url()).pathname === "/dev/v1/context");
-    const reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse);
+      && new URL(response.url()).pathname === "/dev/v1/context").catch((error) => {
+      reauthDiagnostics.contextWaitErrorName = error?.name || "Error";
+      return null;
+    });
+    let reopenedContext;
+    try {
+      reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse,
+        (stage) => { reauthDiagnostics.stage = stage; });
+    } catch (error) {
+      process.stderr.write(`Post-restart Media Studio sign-in diagnostics: ${JSON.stringify(reauthDiagnostics)}\n`);
+      throw error;
+    } finally {
+      contextPage.off("request", onReauthRequest);
+      contextPage.off("response", onReauthResponse);
+      contextPage.off("requestfailed", onReauthRequestFailed);
+      contextPage.off("pageerror", onReauthPageError);
+    }
     assert.equal(reopenedContext.principalId, principalId);
     assert.equal(reopenedContext.tenantId, verifiedContext.tenantId,
       "reauthentication must resolve the same host-verified tenant before reading job observations");
@@ -843,7 +1184,7 @@ try {
         assert.equal(maskedStatusLineBoxHeight, originalStatusLineBoxHeight,
           "timestamp screenshot masks must preserve the recent-jobs status line box");
         return [timestampMask];
-      });
+      }, true);
     } finally {
       if (timestampMasksPrepared) {
         await recentJobsStatus.evaluate(restoreRecentJobsTimestampMask);
@@ -1059,6 +1400,7 @@ try {
     emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactVersionId,
       artifactSha256: artifactMatch[2] });
     emit({ event: "done" });
+  }
   }
 } finally {
   process.stdin.destroy();

@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
-const token = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_TOKEN");
 const expectedTenant = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_TENANT");
 const expectedPrincipal = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_PRINCIPAL");
 const expectedArtifactId = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_ID");
@@ -71,19 +70,19 @@ function jsonFrom(locator) {
   return locator.textContent().then((value) => JSON.parse(value ?? "null"));
 }
 
-function redactBrowserToken(value) {
+function redactBrowserSecrets(value) {
   if (typeof value === "string") {
-    return value.split(token).join("[REDACTED]").split(encodeURIComponent(token)).join("[REDACTED]");
+    return value.replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b/gu, "[REDACTED-JWT]");
   }
-  if (Array.isArray(value)) return value.map(redactBrowserToken);
+  if (Array.isArray(value)) return value.map(redactBrowserSecrets);
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactBrowserToken(entry)]));
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactBrowserSecrets(entry)]));
   }
   return value;
 }
 
 function safeDiagnostic(value) {
-  return JSON.stringify(redactBrowserToken(value));
+  return JSON.stringify(redactBrowserSecrets(value));
 }
 
 const vitePort = 4178;
@@ -99,18 +98,24 @@ viteProcess.stdout.setEncoding("utf8").on("data", (chunk) => { viteOutput += chu
 viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 
 let browser;
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const inputIterator = input[Symbol.asyncIterator]();
+const nextInputLine = async () => {
+  const next = await inputIterator.next();
+  return next.done ? null : next.value;
+};
 try {
   const baseUrl = `http://127.0.0.1:${vitePort}`;
   let ready = false;
   for (let attempt = 0; attempt < 80; attempt += 1) {
-    if (viteProcess.exitCode !== null) throw new Error(`Vite exited before ready:\n${redactBrowserToken(viteOutput)}`);
+    if (viteProcess.exitCode !== null) throw new Error(`Vite exited before ready:\n${safeDiagnostic(viteOutput)}`);
     try {
       const response = await fetch(`${baseUrl}/dev-project-timeline.html`);
       if (response.ok) { ready = true; break; }
     } catch { /* Vite is still starting. */ }
     await delay(250);
   }
-  assert.equal(ready, true, `Vite did not serve the actual Explorer page:\n${redactBrowserToken(viteOutput)}`);
+  assert.equal(ready, true, `Vite did not serve the actual Explorer page:\n${safeDiagnostic(viteOutput)}`);
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
@@ -133,13 +138,15 @@ try {
     }
   });
 
-  await page.goto(`${baseUrl}/dev-project-timeline.html`);
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     const fetchHost = window.fetch.bind(window);
     let dropped = false;
     window.fetch = async (input, options) => {
+      const requestMethod = options?.method ?? (input instanceof Request ? input.method : "GET");
+      const requestUrl = input instanceof Request ? input.url : new URL(String(input), location.href).href;
       const response = await fetchHost(input, options);
-      if (!dropped && options?.method === "POST" && new URL(String(input), location.href).pathname === "/dev/v1/projects") {
+      if (!dropped && requestMethod.toUpperCase() === "POST"
+          && new URL(requestUrl).pathname === "/dev/v1/projects") {
         dropped = true;
         window.committedCreate = { status: response.status, body: await response.json() };
         throw new TypeError("Test: connection closed before delivering the committed create response");
@@ -147,12 +154,30 @@ try {
       return response;
     };
   });
-  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-  await page.getByRole("button", { name: "Read host context" }).click();
+
   try {
+    const response = await page.goto(`${baseUrl}/dev-project-timeline.html`, { waitUntil: "domcontentloaded", timeout: 10_000 });
+    if (!response?.ok()) throw new Error(`Explorer page returned HTTP ${response?.status() ?? "no response"}.`);
+  } catch (error) {
+    throw new Error(`Explorer timeline page did not load: ${safeDiagnostic({
+      pageErrors,
+      consoleErrors,
+      networkFailures,
+      viteOutput: viteOutput.slice(-8_000),
+      cause: error.message,
+    })}`);
+  }
+  try {
+    const signInButton = page.getByRole("button", { name: "Sign in with configured identity provider" });
+    await signInButton.waitFor({ state: "visible", timeout: 10_000 });
+    await signInButton.click();
     await page.getByText(expectedTenant, { exact: true }).waitFor({ timeout: 10_000 });
   } catch (error) {
-    throw new Error(`DEV_ONLY context was not rendered: ${safeDiagnostic({
+    throw new Error(`OIDC context was not rendered: ${safeDiagnostic({
+      issuerConfigured: Boolean(process.env.VITE_MEDIA_OIDC_ISSUER),
+      signInButtonVisible: await page.locator("#oidc-login").isVisible().catch(() => false),
+      visibleButtons: await page.getByRole("button").allTextContents(),
+      bodyText: (await page.locator("body").innerText()).slice(0, 2_000),
       status: await page.locator("#status").textContent(),
       pageErrors,
       consoleErrors,
@@ -164,14 +189,28 @@ try {
     })}`);
   }
   await page.getByText(expectedPrincipal, { exact: true }).waitFor();
-  assert.equal(await page.locator("#dev-token").inputValue(), "", "the page must clear the token input after connecting");
   assert.ok(apiRequests.some(({ method, url }) => method === "GET" && url.endsWith("/dev/v1/context")),
     "the browser must read host context through the same-origin Vite proxy");
 
   const title = "  Live host browser project 🎞  ";
-  await page.getByLabel("Project title").fill(title);
-  await page.getByRole("button", { name: "Create project", exact: true }).click();
-  await page.getByText(/OUTCOME_UNKNOWN/u).waitFor();
+  try {
+    await page.getByLabel("Project title").fill(title);
+    await page.getByRole("button", { name: "Create project", exact: true }).click();
+    await page.getByText(/OUTCOME_UNKNOWN/u).waitFor({ timeout: 10_000 });
+  } catch (error) {
+    throw new Error(`Project create outcome was not reconciled: ${safeDiagnostic({
+      status: await page.locator("#status").textContent(),
+      projectStatus: await page.locator("#project-list-status").textContent(),
+      projectJson: await page.locator("#project-json").textContent(),
+      createDisabled: await page.locator("#create-project").isDisabled(),
+      requests: apiRequests,
+      responses: apiResponses,
+      pageErrors,
+      consoleErrors,
+      networkFailures,
+      cause: error.message,
+    })}`);
+  }
   const committed = await page.evaluate(() => window.committedCreate);
   assert.equal(committed.status, 201, "the first request committed before its response was lost");
   assert.equal(await page.locator("#project-json").isVisible(), false, "unconfirmed creation stays hidden");
@@ -241,7 +280,7 @@ try {
   const sceneId = `scene-${crypto.randomUUID()}`;
   await page.getByLabel("New scene ID").fill(sceneId);
   await page.getByLabel("Scene order").fill("0");
-  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await page.locator("#scene-form").getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const sceneRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   assert.equal(sceneRevision.parentRevisionId, timelineRevisionId);
@@ -290,8 +329,38 @@ try {
   await page.getByLabel("Story duration ticks").fill("24");
   await page.getByLabel("Story rate numerator").fill("24");
   await page.getByLabel("Story rate denominator").fill("1");
+  const timelineSnapshot = trackRevision.timelines.find((item) => item.graph.timelineId === timelineId);
+  assert.ok(timelineSnapshot, "the authorization request must bind the current exact timeline revision");
+  process.stdout.write(`${JSON.stringify({
+    event: "sourceAuthorizationNeeded",
+    projectId,
+    timelineId,
+    expectedHeadRevisionId: trackRevisionId,
+    timelineSemanticVersionId: timelineSnapshot.semanticVersionId,
+    artifactId: expectedArtifactId,
+    artifactVersionId: expectedArtifactVersionId,
+    artifactSha256: expectedArtifactSha256,
+  })}\n`);
+  assert.equal(await nextInputLine(), "source-authorized",
+    "the host must install exact source rights and project policy before clip attachment");
   await page.getByRole("button", { name: "Add or update clip reference" }).click();
-  await page.getByText(/Committed and reopened putClip in revision .*\./u).waitFor();
+  try {
+    await page.getByText(/Committed and reopened putClip in revision .*\./u).waitFor();
+  } catch (error) {
+    throw new Error(`Clip edit was not committed: ${safeDiagnostic({
+      status: await page.locator("#workspace-status").textContent(),
+      clipForm: await page.locator("#clip-form").evaluate((form) => Object.fromEntries(
+        [...new FormData(form).entries()].map(([key, value]) => [key, String(value)]),
+      )),
+      submitDisabled: await page.getByRole("button", { name: "Add or update clip reference" }).isDisabled(),
+      requests: apiRequests.slice(-5),
+      responses: apiResponses.slice(-8),
+      pageErrors,
+      consoleErrors,
+      networkFailures,
+      cause: error.message,
+    })}`);
+  }
   const clipRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   assert.equal(clipRevision.parentRevisionId, trackRevisionId);
   const expectedClip = {
@@ -339,7 +408,7 @@ try {
   const editPostCountBeforeBlockedRemove = apiRequests.filter(({ method, url }) =>
     method === "POST" && url.endsWith(`/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`)).length;
   await page.locator(`input[name="remove-scene-id"][value="${sceneId}"]`).check();
-  await page.getByRole("button", { name: "Remove scene" }).click();
+  await page.locator("#remove-scene-form").getByRole("button", { name: "Remove scene", exact: true }).click();
   await page.getByText(new RegExp(
     `Scene ID ${sceneId} still owns tracks\\. Remove its tracks before removing the scene; no mutation was sent\\.`, "u",
   )).waitFor();
@@ -358,7 +427,7 @@ try {
   const removeTrackRevisionId = removeTrackRevision.revisionId;
 
   await page.locator(`input[name="remove-scene-id"][value="${sceneId}"]`).check();
-  await page.getByRole("button", { name: "Remove scene" }).click();
+  await page.locator("#remove-scene-form").getByRole("button", { name: "Remove scene", exact: true }).click();
   await page.getByText(/Committed and reopened removeScene in revision .*\./u).waitFor();
   const removeSceneRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   assert.equal(removeSceneRevision.parentRevisionId, removeTrackRevisionId);
@@ -437,13 +506,9 @@ try {
     trackId,
     browserApiRequests: apiRequests.map(({ method, url }) => `${method} ${new URL(url).pathname}`),
   })}\n`);
-  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let restarted = false;
-  for await (const line of input) {
-    if (line === "host-restarted") { restarted = true; break; }
-  }
+  const restarted = await nextInputLine();
   input.close();
-  assert.equal(restarted, true, "the integration host must restart between creation and exact browser readback");
+  assert.equal(restarted, "host-restarted", "the integration host must restart between creation and exact browser readback");
 
   await page.getByRole("button", { name: "Reopen current project" }).click();
   await page.getByText(new RegExp(`Reopened project ${projectId} at head ${editedRevisionId}\\.`)).waitFor();

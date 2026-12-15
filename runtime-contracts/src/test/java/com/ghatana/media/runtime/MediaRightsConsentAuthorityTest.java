@@ -735,7 +735,8 @@ class MediaRightsConsentAuthorityTest {
                 Set.of(DIGEST), "", DIGEST, "https://peach.blender.org/about/", "f".repeat(64),
                 "Big Buck Bunny; Blender Foundation; CC BY 3.0; source frame 02401.",
                 Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
-                        MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+                        MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
         AuthenticatedPrincipal registrar = new AuthenticatedPrincipal(
                 TENANT, "oidc:123456789012:storyboard-license-registrar", T0, AssuranceSource.OIDC_VERIFIED);
         var registration = new VerifiedLicenseRegistration(ARTIFACT, VERSION, DIGEST,
@@ -754,6 +755,76 @@ class MediaRightsConsentAuthorityTest {
                 delegate(allowed), authority);
         assertThat(gate.resolve(request, who(UPLOADER)).status())
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+        var diRequest = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                "ghatana.paddleocr", "0.1.0", MediaRuntimeContracts.ProcessingBoundary.EXTERNAL,
+                "local", MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION);
+        var diEvidence = licensedEvidence(diRequest, licenseId);
+        var diGate = MediaRightsConsentAuthority.gate(delegate(
+                new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, diEvidence)), authority);
+        assertThat(diGate.resolve(diRequest, who(UPLOADER)).status())
+                .as("current exact-version license purpose can admit its DI destination through source policy")
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+        var wrongDestination = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                "unapproved.ocr", "9.9.9", MediaRuntimeContracts.ProcessingBoundary.EXTERNAL,
+                "local", MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION);
+        assertThat(diGate.resolve(wrongDestination, who(UPLOADER)).status())
+                .as("the current policy evidence is bound to the exact DI provider and version")
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+        var wrongWorkspace = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                "ghatana.paddleocr", "0.1.0", MediaRuntimeContracts.ProcessingBoundary.EXTERNAL,
+                "local", MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION,
+                MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null,
+                new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                        "other-source-workspace", workspace, "project-license-test", "head-license-test",
+                        "revision-license-test", "timeline-license-test", "timeline-version-license-test"));
+        assertThat(MediaRightsConsentAuthority.gate(delegate(
+                new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED,
+                        licensedEvidence(wrongWorkspace, licenseId))), authority)
+                .resolve(wrongWorkspace, who(UPLOADER)).status())
+                .as("a license cannot be reused from another source workspace")
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+        var restrictedPurpose = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                "restricted.training", "ghatana.paddleocr", "0.1.0",
+                MediaRuntimeContracts.ProcessingBoundary.EXTERNAL, "local",
+                MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION);
+        assertThat(MediaRightsConsentAuthority.gate(delegate(
+                new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED,
+                        licensedEvidence(restrictedPurpose, licenseId))),
+                authority).resolve(restrictedPurpose, who(UPLOADER)).status())
+                .as("a license grant cannot be widened to an undeclared processing purpose")
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+        var wrongVersion = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                "ghatana.paddleocr", "0.1.0", MediaRuntimeContracts.ProcessingBoundary.EXTERNAL,
+                "local", MediaRuntimeContracts.ProviderDataRetention.NONE, OTHER_VERSION);
+        var wrongVersionGate = MediaRightsConsentAuthority.gate(delegate(
+                new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED,
+                        licensedEvidence(wrongVersion, licenseId))), authority);
+        assertThat(wrongVersionGate.resolve(wrongVersion, who(UPLOADER)).status())
+                .as("a different immutable version is not covered by the license attestation")
+                .isNotEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
 
         RightsConsentResolver withoutCurrentProvenance = new RightsConsentResolver() {
             @Override public String resolverId() { return authority.resolverId(); }
@@ -787,6 +858,9 @@ class MediaRightsConsentAuthorityTest {
         authority.revoke(registrar, licenseId, "TEST: exact licensed source-use revoked");
         assertThat(gate.resolve(request, who(UPLOADER)).status())
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+        assertThat(diGate.resolve(diRequest, who(UPLOADER)).status())
+                .as("revocation immediately removes the licensed DI processing basis")
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
     }
 
     private static MediaSourceAuthorizationContracts.Request licensedProjectAttachRequest(
@@ -801,18 +875,20 @@ class MediaRightsConsentAuthorityTest {
 
     private static MediaSourceAuthorizationContracts.Evidence licensedEvidence(
             MediaSourceAuthorizationContracts.Request request, String licenseId) {
+        String projectPolicyDecisionId = request.useMode()
+                == MediaSourceAuthorizationContracts.UseMode.PROCESSING ? "" : "project-policy-decision";
         return new MediaSourceAuthorizationContracts.Evidence(
                 "test-licensed-source-authority", "licensed-source-decision", TENANT, UPLOADER,
                 "Blender Foundation", ARTIFACT, request.sourceVersion(), DIGEST, request.operation(),
                 request.purpose(), request.providerId(), request.providerVersion(),
-                MediaRuntimeContracts.ProcessingBoundary.LOCAL, "local",
-                MediaRuntimeContracts.ProviderDataRetention.NONE, Set.of(request.operation()), Set.of("local"),
-                Set.of(MediaRuntimeContracts.ProviderDataRetention.NONE), "licensed-source-decision",
-                "source-policy-decision", "project-policy-decision", "test-policy-v1",
+                request.processingBoundary(), request.processingRegion(), request.providerRetention(),
+                Set.of(request.operation()), Set.of(request.processingRegion()),
+                Set.of(request.providerRetention()), "licensed-source-decision",
+                "source-policy-decision", projectPolicyDecisionId, "test-policy-v1",
                 MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", "source-clock:not-applicable:verified-license", 0, T0, T0.plus(Duration.ofMinutes(5)),
-                VERSION, request.useMode(), request.projectReferenceBinding(),
+                request.sourceVersionId(), request.useMode(), request.projectReferenceBinding(),
                 request.workspaceProcessingBinding(), licenseId);
     }
 

@@ -7,6 +7,8 @@ body { margin: 0; }
 .eyebrow { color: GrayText; text-transform: uppercase; letter-spacing: .08em; }
 form { display: grid; gap: .75rem; max-width: 40rem; }
 .voice-field { display: grid; gap: .3rem; }
+.voice-synthesis fieldset { box-sizing: border-box; min-width: 0; max-width: 100%; }
+.voice-synthesis fieldset select { box-sizing: border-box; width: 100%; min-width: 0; }
 .voice-count { margin: 0; color: GrayText; font-size: .85rem; }
 input, select, textarea, button { font: inherit; padding: .65rem .8rem; max-width: 100%; min-height: 2.75rem; box-sizing: border-box; }
 button { width: fit-content; cursor: pointer; }
@@ -15,6 +17,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 dl { display: grid; grid-template-columns: minmax(8rem, 12rem) 1fr; gap: .4rem .75rem; }
 dt { font-weight: 700; }
 dd { margin: 0; overflow-wrap: anywhere; }
+.voice-hash { overflow-wrap: anywhere; }
 audio { width: 100%; margin: .5rem 0; }
 .voice-failure, .voice-errors, [role="alert"] { border-left: 5px solid CanvasText; padding-left: .75rem; }
 @media (max-width: 640px) {

@@ -680,6 +680,54 @@ class MediaSecurityFilterOidcTest {
     }
 
     @Test
+    void productLicenseRevocationRequiresItsDistinctOidcPermission() throws Exception {
+        String route = "/api/v1/rights/verified-license-registrations/att-license-a/revoke";
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange registrationOnly = exchange("POST", route, bearer(token(claims()
+                .claim("azp", MediaProductVerifiedLicenseRoutes.PRODUCT_REGISTRAR_CLIENT_ID)
+                .claim("realm_access", Map.of("roles", List.of("media:source-rights:license-register")))
+                .build())));
+
+        production(delegate).handle(registrationOnly);
+
+        verify(registrationOnly).sendResponseHeaders(eq(403), anyLong());
+        verify(delegate, never()).handle(any());
+
+        HttpExchange revokePermission = exchange("POST", route, bearer(token(claims()
+                .claim("azp", MediaProductVerifiedLicenseRoutes.PRODUCT_REGISTRAR_CLIENT_ID)
+                .claim("realm_access", Map.of("roles", List.of("media:source-rights:license-revoke")))
+                .build())));
+        production(delegate).handle(revokePermission);
+
+        verify(delegate).handle(any());
+    }
+
+    @Test
+    void productLicenseRevocationRejectsAnotherOidcClientEvenWithTheRevokeRole() throws Exception {
+        String route = "/api/v1/rights/verified-license-registrations/att-license-a/revoke";
+        int[] responseStatus = {0};
+        HttpHandler revokeHandler = exchange -> new MediaProductVerifiedLicenseRoutes(mock(MediaRuntime.class))
+                .handle(exchange, route, "POST", 1024, new MediaDevCreativeOutputRoutes.Responder() {
+                    @Override public void json(HttpExchange ignored, int status, Object body) {
+                        responseStatus[0] = status;
+                    }
+
+                    @Override public void error(HttpExchange ignored, int status, String code, String message,
+                                                Map<String, ?> details) {
+                        responseStatus[0] = status;
+                    }
+                });
+        HttpExchange otherClient = exchange("POST", route, bearer(token(claims()
+                .claim("azp", "ghatana-media-explorer")
+                .claim("realm_access", Map.of("roles", List.of("media:source-rights:license-revoke")))
+                .build())));
+
+        production(revokeHandler).handle(otherClient);
+
+        assertThat(responseStatus[0]).isEqualTo(403);
+    }
+
+    @Test
     void missingTenantClaimIsRefused() throws Exception {
         HttpHandler delegate = mock(HttpHandler.class);
         HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(token(claims().claim("tenant_id", null).build())));
@@ -864,6 +912,51 @@ class MediaSecurityFilterOidcTest {
         assertThat(MediaSecurityFilter.verifiedIdentity(seen.getValue()).assurance())
                 .isEqualTo(AssuranceSource.OIDC_VERIFIED);
         assertThat(MediaSecurityFilter.authenticatedPrincipal(seen.getValue()).tenantId()).isEqualTo("tenant-a");
+    }
+
+    @Test
+    void oidcOnlyDevDeliveryUsesVerifiedPrincipalAndOperationSpecificScopes() throws Exception {
+        HttpHandler exportDelegate = mock(HttpHandler.class);
+        Map<String, String> exportHeaders = new HashMap<>(bearer(token(claims().subject("delivery-user")
+                .claim("realm_access", Map.of("roles", List.of(
+                        MediaDevOnlyRoutePermissions.DELIVERY_EXPORT, "media:artifact:read"))).build())));
+        exportHeaders.put("X-Principal-Id", "spoofed-principal");
+        exportHeaders.put("X-Tenant-Id", "spoofed-tenant");
+        HttpExchange export = exchange("POST", "/dev/v1/exports", exportHeaders);
+
+        oidcOnlyDev(exportDelegate).handle(export);
+
+        ArgumentCaptor<HttpExchange> seenExport = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(exportDelegate).handle(seenExport.capture());
+        HttpExchange authenticatedExport = seenExport.getValue();
+        var verifiedExportPrincipal = MediaSecurityFilter.authenticatedPrincipal(authenticatedExport);
+        assertThat(MediaSecurityFilter.verifiedIdentity(authenticatedExport).assurance())
+                .isEqualTo(AssuranceSource.OIDC_VERIFIED);
+        assertThat(MediaSecurityFilter.verifiedOidcBearer(authenticatedExport)).isNotNull();
+        assertThat(verifiedExportPrincipal.tenantId()).isEqualTo("tenant-a");
+        assertThat(verifiedExportPrincipal.principalId())
+                .isEqualTo(MediaVerifiedIdentityContracts.oidcPrincipalId(ISSUER, "delivery-user"));
+        assertThat(authenticatedExport.getRequestHeaders().getFirst("X-Principal-Id"))
+                .isEqualTo(verifiedExportPrincipal.principalId());
+        assertThat(authenticatedExport.getRequestHeaders().getFirst("X-Tenant-Id")).isEqualTo("tenant-a");
+        assertThat(MediaSecurityFilter.hasDevOnlyPermission(authenticatedExport, "media:artifact:read")).isTrue();
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission("POST", "/dev/v1/exports"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.DELIVERY_EXPORT);
+
+        HttpHandler readDelegate = mock(HttpHandler.class);
+        HttpExchange read = exchange("GET", "/dev/v1/exports/request-1", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of(MediaDevOnlyRoutePermissions.DELIVERY_READ))).build())));
+        oidcOnlyDev(readDelegate).handle(read);
+        verify(readDelegate).handle(any());
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission("GET", "/dev/v1/exports/request-1"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.DELIVERY_READ);
+
+        HttpHandler deniedDelegate = mock(HttpHandler.class);
+        HttpExchange missingExportPermission = exchange("POST", "/dev/v1/exports", bearer(token(claims()
+                .claim("realm_access", Map.of("roles", List.of("media:artifact:read"))).build())));
+        oidcOnlyDev(deniedDelegate).handle(missingExportPermission);
+        verify(missingExportPermission).sendResponseHeaders(eq(403), anyLong());
+        verify(deniedDelegate, never()).handle(any());
     }
 
     @Test

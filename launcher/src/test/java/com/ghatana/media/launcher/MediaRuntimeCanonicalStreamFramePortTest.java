@@ -22,8 +22,10 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -36,6 +38,48 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class MediaRuntimeCanonicalStreamFramePortTest {
+
+    @Test
+    void canonicalStreamLeaseAndFrameUseConfiguredRuntimeClock() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-stream-runtime-clock-");
+        var provider = new LocalStreamingProvider();
+        Instant runtimeNow = Instant.now().minusSeconds(1);
+        Clock runtimeClock = Clock.fixed(runtimeNow, ZoneOffset.UTC);
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 1, "", "", true, false, root);
+        var runtime = new MediaRuntime(
+                config,
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(),
+                null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider),
+                List.of(),
+                null,
+                null,
+                runtimeClock);
+
+        try {
+            var registration = runtime.openStream(request(provider, "runtime-clock"));
+            assertThat(registration.session().createdAt()).isEqualTo(runtimeNow);
+            assertThat(registration.session().leaseExpiresAt()).isEqualTo(runtimeNow.plusSeconds(30));
+
+            var connected = runtime.connectStream(
+                    "tenant-a", registration.session().sessionId(), registration.connectionToken());
+            assertThat(connected.leaseExpiresAt()).isEqualTo(runtimeNow.plusSeconds(30));
+            var port = runtime.audioStreamFramePort(
+                    "tenant-a", "principal-a", connected.sessionId(), registration.connectionToken());
+            var binding = port.currentBinding("tenant-a", connected.sessionId(), "principal-a").orElseThrow();
+            assertThat(port.offer(binding, frame(0)).acknowledgedSequence()).isZero();
+            assertThat(runtime.stream("tenant-a", "principal-a", connected.sessionId()).orElseThrow().lastSequence())
+                    .isZero();
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void streamOpenUsesAtomicNativeIntentWithoutDirectEventPlanePublication() throws Exception {

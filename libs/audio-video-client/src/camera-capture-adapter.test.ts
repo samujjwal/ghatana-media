@@ -298,14 +298,22 @@ describe("CameraCaptureAdapter", () => {
 
   it("rejects an oversized browser device buffer before codec work", async () => {
     let encodeCalls = 0;
+    let iteratorCalls = 0;
+    const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
+    Object.defineProperty(oversized, "byteLength", { value: 1 });
+    Object.defineProperty(oversized, Symbol.iterator, { value: () => {
+      iteratorCalls++;
+      return [0x7f][Symbol.iterator]();
+    } });
     const h = browserHarness({
-      read: async () => new Uint8Array(64 * 1024 * 1024 + 1),
+      read: async () => oversized,
       encode: async (bytes) => { encodeCalls++; return { bytes }; },
     });
     const session = await h.adapter.openSession(request);
 
     await expectCode(session.nextFrame(), "FRAME_INVALID");
     expect(encodeCalls).toBe(0);
+    expect(iteratorCalls).toBe(0);
     expect(h.counts()).toEqual({ deviceOpens: 1, deviceStops: 1, codecCloses: 1 });
   });
 
@@ -430,6 +438,37 @@ describe("CameraCaptureAdapter", () => {
     expect(first.cameraMetadata.clockMappings).toHaveLength(4);
     await session.close();
     expect(track.stopCalls).toBe(1);
+  });
+
+  it("bounds and copies provider frames using intrinsic byte length and indexed storage", async () => {
+    let iteratorCalls = 0;
+    const supplied = new Uint8Array([1, 2, 3]);
+    Object.defineProperty(supplied, "byteLength", { value: 1 });
+    Object.defineProperty(supplied, Symbol.iterator, { value: () => {
+      iteratorCalls++;
+      return [0x7f][Symbol.iterator]();
+    } });
+    const h = harness({ tracks: [frameTrack([supplied])] });
+
+    const captured = await h.adapter.capture(request);
+
+    expect(captured.bytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(iteratorCalls).toBe(0);
+    expect(h.tracks[0]?.stopCalls).toBe(1);
+
+    const oversized = new Uint8Array(65);
+    Object.defineProperty(oversized, "byteLength", { value: 1 });
+    Object.defineProperty(oversized, Symbol.iterator, { value: () => {
+      iteratorCalls++;
+      return [0x7f][Symbol.iterator]();
+    } });
+    const boundedTrack = frameTrack([oversized]);
+    const bounded = harness({ tracks: [boundedTrack] });
+    const session = await bounded.adapter.openSession(request);
+
+    await expectCode(session.nextFrame(), "FRAME_INVALID");
+    expect(iteratorCalls).toBe(0);
+    expect(boundedTrack.stopCalls).toBe(1);
   });
 
   it("snapshots host frame bytes and timing before awaiting fresh permission", async () => {

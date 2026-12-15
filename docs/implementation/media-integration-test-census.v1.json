@@ -23,20 +23,31 @@
     },
     "SYNTHETIC_LOCAL_FIXTURE": {
       "meaning": "explicitly runnable in-process synthetic workload; local fixture only, never real transport, codec, provider, host-capacity, or quality evidence",
-      "files": ["PerformanceIntegrationTest.java", "GuardedMixedStreamWorkloadIT.java"]
+      "files": [
+        "PerformanceIntegrationTest.java",
+        "GuardedMixedStreamWorkloadIT.java"
+      ]
     },
     "LOCAL_PROCESS_FIXTURE": {
       "meaning": "bounded local child-process cleanup test; no Docker image or external service is required",
-      "files": ["AudioVideoContainerProcessTest.java"]
+      "files": [
+        "AudioVideoContainerProcessTest.java"
+      ]
     },
     "SUPPORT": {
-      "files": ["IntegrationImagesCondition.java (image-presence execution condition)"]
+      "files": [
+        "IntegrationImagesCondition.java (image-presence execution condition)"
+      ]
     }
   },
   "perModuleIntegrationSurfaces": {
     "note": "outside the integration-tests module; owned by their packages",
-    "observability": ["audio-video-observability tracing/instrumentation/health ITs"],
-    "provider": ["providers/aws-postgresql MediaUploadCrashRecoveryIT, MediaDurableWorkerCrashIT, MediaSeededQueryPlanIT, MediaAwsPostgresqlRuntimeStateIntegrationTest"]
+    "observability": [
+      "audio-video-observability tracing/instrumentation/health ITs"
+    ],
+    "provider": [
+      "providers/aws-postgresql MediaUploadCrashRecoveryIT, MediaDurableWorkerCrashIT, MediaSeededQueryPlanIT, MediaAwsPostgresqlRuntimeStateIntegrationTest"
+    ]
   },
   "profiles": [
     {
@@ -55,8 +66,14 @@
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/AudioVideoContainerProcessTest.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaTestHarnessCatalogTest.java"
       ],
-      "resources": ["JUnit Jupiter", "AssertJ", "ActiveJ EventloopTestBase"],
-      "prerequisites": ["JDK/Gradle runtime; no Docker or external service is required by the selected local fixture tests"],
+      "resources": [
+        "JUnit Jupiter",
+        "AssertJ",
+        "ActiveJ EventloopTestBase"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no Docker or external service is required by the selected local fixture tests"
+      ],
       "assets": "In-memory maps, literal request values, test-authored bytes, and generated J03 strings; no model weights or licensed media are bundled.",
       "safety": "Harness state is process-local and cleared by MediaTestHarness.close(); use synthetic tenant/principal identifiers only. Process tests use temporary PID files and terminate their child process.",
       "evidenceLimit": "MediaTestHarness, MediaProviderJobLifecycleE2ETest, and MediaPdp3BusinessRecordingIT use simulated/local state. Their integration-named selectors are not proof of a real provider, database, object store, capture, or model effect."
@@ -72,8 +89,15 @@
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/PerformanceIntegrationTest.java",
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/GuardedMixedStreamWorkloadIT.java"
       ],
-      "resources": ["JUnit Jupiter", "in-process bounded queues", "guarded audio/video stream sessions", "generated test bytes"],
-      "prerequisites": ["JDK/Gradle runtime; no Docker or external service is required"],
+      "resources": [
+        "JUnit Jupiter",
+        "in-process bounded queues",
+        "guarded audio/video stream sessions",
+        "generated test bytes"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no Docker or external service is required"
+      ],
       "assets": "Generated synthetic frame bytes and test-owned bounded dispatcher, consent sources, and sinks; no codec or licensed media assets are bundled.",
       "safety": "Uses synthetic tenant identities, generated payload bytes, test-owned admitted-consent sources and in-memory sinks with bounded local worker threads; every codec remains UNVERIFIED.",
       "evidenceLimit": "Exercises guarded session state machines and the test-owned dispatcher only; per-session payload integrity does not prove cross-tenant isolation. It is not rights/consent qualification, real transport, codecs, providers, host CPU/RSS/capacity, or model quality."
@@ -81,10 +105,21 @@
     {
       "id": "synthetic-frame-timebase",
       "tier": "LOCAL_FIXTURE",
-      "selectors": ["com.ghatana.audio.video.integration.MixedMediaFrameContractIT"],
-      "sources": ["integration-tests/src/test/java/com/ghatana/audio/video/integration/MixedMediaFrameContractIT.java"],
-      "resources": ["JUnit Jupiter", "generated PCM/PNG frames", "in-process audio/video frame and timebase helpers", "bounded 1/16/64 worker pools"],
-      "prerequisites": ["JDK/Gradle runtime; no Docker or external service is required"],
+      "selectors": [
+        "com.ghatana.audio.video.integration.MixedMediaFrameContractIT"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/audio/video/integration/MixedMediaFrameContractIT.java"
+      ],
+      "resources": [
+        "JUnit Jupiter",
+        "generated PCM/PNG frames",
+        "in-process audio/video frame and timebase helpers",
+        "bounded 1/16/64 worker pools"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no Docker or external service is required"
+      ],
       "assets": "Test-generated PCM and PNG bytes on an exact synthetic rational clock; no licensed media or provider output is bundled.",
       "safety": "Uses generated bytes, synthetic session IDs, fixed frame limits, and bounded worker pools; external presentation mapping remains UNKNOWN.",
       "evidenceLimit": "Checks helper framing and rational timestamp composition only; not real transport, codec, source PTS, reconnect, host-capacity, provider, or quality evidence."
@@ -92,10 +127,20 @@
     {
       "id": "optional-platform-no-effect",
       "tier": "LOCAL_FIXTURE",
-      "selectors": ["com.ghatana.media.launcher.MediaOptionalPlatformBoundaryIT"],
-      "sources": ["integration-tests/src/test/java/com/ghatana/media/launcher/MediaOptionalPlatformBoundaryIT.java"],
-      "resources": ["JUnit Jupiter", "in-process contract fixtures", "generated metadata only"],
-      "prerequisites": ["JDK/Gradle runtime; no external Data Cloud, Action Plane, or Event Plane is required"],
+      "selectors": [
+        "com.ghatana.media.launcher.MediaOptionalPlatformBoundaryIT"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaOptionalPlatformBoundaryIT.java"
+      ],
+      "resources": [
+        "JUnit Jupiter",
+        "in-process contract fixtures",
+        "generated metadata only"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no external Data Cloud, Action Plane, or Event Plane is required"
+      ],
       "assets": "Synthetic metadata and test-only adapters; no source audio, model, provider credentials, or customer data.",
       "safety": "Asserts absent durable claims and invocation ledgers fail before destination or tool dispatch; no external platform effect is called.",
       "evidenceLimit": "Proves local fail-closed boundaries only; does not establish installed public platform contracts, durable receipts, or live consumer acceptance."
@@ -115,8 +160,12 @@
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/AudioVideoDataCloudAepAgentE2ETest.java",
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/AudioVideoDataCloudAepIntegrationJourneyTest.java"
       ],
-      "resources": ["JUnit Jupiter only"],
-      "prerequisites": ["No external prerequisite; classes carry an explicit IT-01 @Disabled scaffold reason"],
+      "resources": [
+        "JUnit Jupiter only"
+      ],
+      "prerequisites": [
+        "No external prerequisite; classes carry an explicit IT-01 @Disabled scaffold reason"
+      ],
       "assets": "Literal values and local/synthetic fixtures only; no licensed model or source assets are bundled.",
       "safety": "Scaffolds are disabled and must stay so until wired to actual services/containers/channels. Their names do not make them runnable integration evidence.",
       "evidenceLimit": "The two listed selectors are disabled and execute zero scaffold assertions. EndToEndWorkflowTest.java, ErrorScenarioIntegrationTest.java, and LoadTest.java also remain disabled scaffolds without @Tag(integration); PerformanceIntegrationTest.java is separately registered as a synthetic local fixture and never establishes real integration evidence."
@@ -137,8 +186,17 @@
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java"
       ],
-      "resources": ["Testcontainers PostgreSQL 16 (fresh database per test)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP test server", "Host FFmpeg/ffprobe for DEV_ONLY MP4 rendering, simulation video, and decoded-output oracles"],
-      "prerequisites": ["Docker daemon", "Gradle integration-tests test task", "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries"],
+      "resources": [
+        "Testcontainers PostgreSQL 16 (fresh database per test)",
+        "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+        "loopback HTTP test server",
+        "Host FFmpeg/ffprobe for DEV_ONLY MP4 rendering, simulation video, and decoded-output oracles"
+      ],
+      "prerequisites": [
+        "Docker daemon",
+        "Gradle integration-tests test task",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries"
+      ],
       "assets": "Generated WAV and PNG inputs, the local-diagnostic provider result, and deterministic simulation scenarios and analytic oracles are synthetic and test-generated; no licensed corpus, customer media, measured physical input, or model is bundled.",
       "safety": "Uses a newly created and dropped PostgreSQL database, unique LocalStack bucket, synthetic tenant/principal IDs, and loopback-only HTTP server. The animation and simulation selectors use DEV_ONLY test fixtures. No customer data or real AWS credentials are required.",
       "evidenceLimit": "Exercises local Media HTTP/runtime upload, job idempotency, synthetic local-diagnostic COMPLETED finality, durable lifecycle outbox readback, cross-tenant denial, and the DEV_ONLY animation render with independent FFmpeg decode/golden-frame checks. The MediaDevSimulationIT selector checks stored deterministic simulation output against analytic/reference numerical oracles, typed abstention, replay, and restart; its result remains DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE. Local providers and test-only rights fixtures do not prove source-use authority, qualified model output, independent scientific qualification, measurement, or an external provider effect; local FFmpeg and LocalStack do not establish production behavior or J-12/J-14/J-15 journey completion."
@@ -200,7 +258,12 @@
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaProviderPolicyDeniedFinalityPostgresIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaRuntimePostgresWorkflowMetricsIT.java"
       ],
-      "resources": ["Testcontainers PostgreSQL (postgres:16-alpine)", "Testcontainers LocalStack S3", "source-free test HTTP client", "generated bytes and test-owned providers"],
+      "resources": [
+        "Testcontainers PostgreSQL (postgres:16-alpine)",
+        "Testcontainers LocalStack S3",
+        "source-free test HTTP client",
+        "generated bytes and test-owned providers"
+      ],
       "prerequisites": [
         "Docker daemon",
         "Gradle integration-tests test task",
@@ -220,8 +283,15 @@
       "sources": [
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaSubjectIsolationHttpIT.java"
       ],
-      "resources": ["H2 in PostgreSQL compatibility mode", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP/JWT test server"],
-      "prerequisites": ["Docker daemon", "Gradle integration-tests test task"],
+      "resources": [
+        "H2 in PostgreSQL compatibility mode",
+        "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+        "loopback HTTP/JWT test server"
+      ],
+      "prerequisites": [
+        "Docker daemon",
+        "Gradle integration-tests test task"
+      ],
       "assets": "Synthetic JWT subjects and generated fixture data; no licensed corpus or model is bundled.",
       "safety": "Uses isolated H2 state, synthetic tenant/principal IDs, and a loopback-only HTTP server. No customer data or real AWS credentials are required.",
       "evidenceLimit": "Exercises the subject-isolation HTTP path against its local H2/LocalStack fixture. H2 does not establish PostgreSQL-engine behavior; LocalStack does not establish AWS production behavior."
@@ -244,7 +314,10 @@
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaProviderPolicyDeniedFinalityPostgresIT.java",
         "integration-tests/src/test/java/com/ghatana/media/provider/aws/TestAwsStateInstall.java"
       ],
-      "resources": ["Testcontainers PostgreSQL (postgres:16-alpine)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)"],
+      "resources": [
+        "Testcontainers PostgreSQL (postgres:16-alpine)",
+        "Testcontainers LocalStack S3 (localstack/localstack:3.8)"
+      ],
       "prerequisites": [
         "Docker daemon",
         "Gradle integration-tests test task",
@@ -257,10 +330,21 @@
     {
       "id": "postgres-stt-fencing",
       "tier": "ISOLATED_INTEGRATION",
-      "selectors": ["com.ghatana.media.launcher.MediaSttTranscriptCommitFenceIT"],
-      "sources": ["integration-tests/src/test/java/com/ghatana/media/launcher/MediaSttTranscriptCommitFenceIT.java"],
-      "resources": ["Testcontainers PostgreSQL (postgres:16-alpine)", "test-local HTTPS S3 stub", "in-test fixture provider"],
-      "prerequisites": ["Docker daemon", "Gradle integration-tests test task"],
+      "selectors": [
+        "com.ghatana.media.launcher.MediaSttTranscriptCommitFenceIT"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaSttTranscriptCommitFenceIT.java"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL (postgres:16-alpine)",
+        "test-local HTTPS S3 stub",
+        "in-test fixture provider"
+      ],
+      "prerequisites": [
+        "Docker daemon",
+        "Gradle integration-tests test task"
+      ],
       "assets": "Synthetic WAV-shaped bytes and fixture provider responses; not a real model/source corpus.",
       "safety": "Uses an isolated PostgreSQL container and synthetic test identities; does not dispatch to an external provider.",
       "evidenceLimit": "Exercises commit fencing and transcript state transitions, not transcription quality, voice rights, or a live provider effect."
@@ -268,9 +352,16 @@
     {
       "id": "postgres-authorized-stt-restart",
       "tier": "EXTERNAL_QUALIFICATION",
-      "selectors": ["com.ghatana.media.launcher.MediaAuthorizedSttTranscriptRestartIT"],
-      "sources": ["integration-tests/src/test/java/com/ghatana/media/launcher/MediaAuthorizedSttTranscriptRestartIT.java"],
-      "resources": ["Testcontainers PostgreSQL (postgres:16-alpine)", "test-local HTTPS S3 stub"],
+      "selectors": [
+        "com.ghatana.media.launcher.MediaAuthorizedSttTranscriptRestartIT"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaAuthorizedSttTranscriptRestartIT.java"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL (postgres:16-alpine)",
+        "test-local HTTPS S3 stub"
+      ],
       "prerequisites": [
         "Docker daemon",
         "GHATANA_MEDIA_WHISPER_PROFILE",
@@ -296,7 +387,10 @@
         "integration-tests/src/test/java/com/ghatana/audio/video/integration/IntegrationImagesCondition.java",
         "integration-tests/docker-compose.integration.yml"
       ],
-      "resources": ["Docker Compose", "STT and TTS service images selected by AUDIO_VIDEO_STT_IMAGE and AUDIO_VIDEO_TTS_IMAGE"],
+      "resources": [
+        "Docker Compose",
+        "STT and TTS service images selected by AUDIO_VIDEO_STT_IMAGE and AUDIO_VIDEO_TTS_IMAGE"
+      ],
       "prerequisites": [
         "Docker daemon",
         "both image variables set to owner-pinned image digests for a qualification run",
@@ -440,6 +534,156 @@
       "evidenceLimit": "J17 local DSP and rights-denial slice only; not actor authorization, production mastering, or J01-J30 completion."
     },
     {
+      "id": "product-verified-license-ingestion-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.integration.MediaProductVerifiedLicenseIngestionIT.exactLicensedUploadAutomaticallyRegistersPostgresqlRightsAndReplaysAfterRestart"
+      ],
+      "sources": [
+        "deploy/local-dev/stack.py",
+        "config/development/verified-source-license-catalog.json",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaProductVerifiedLicenseIngestionIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerMasterLiveIT.java",
+        "apps/media-experience-explorer/package.json",
+        "apps/media-experience-explorer/test/dev-licensed-master-playback.mjs",
+        "pnpm-lock.yaml",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/clean-reference.wav",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/degraded-source.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/kick.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/bass.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/pad.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/texture.wav",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/video-a.mp4",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/video-b.mp4"
+      ],
+      "resources": [
+        "JDK 27 / Gradle 9.8.2 integration-test runner",
+        "Testcontainers PostgreSQL 16 and LocalStack 3.8 S3",
+        "isolated Media launcher and test-issued loopback OIDC identities",
+        "host FFmpeg/FFprobe for audio processing",
+        "Node.js and Playwright 1.63.0 Chromium for J-17 playback verification"
+      ],
+      "prerequisites": [
+        "Docker daemon and Gradle integration-tests test task",
+        "the checked-in verified-source-license-catalog.json and hash-matched prepared J-07, J-17, and J-18 assets",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries",
+        "Node.js and installed Playwright 1.63.0 Chromium dependencies for the J-17 browser playback subcheck"
+      ],
+      "assets": "The selector consumes manifest/hash-bound Kenney CC0 J-07 restoration inputs and J-17 stems plus prepared licensed J-18 video candidates; all media are checked-in development fixtures with no customer content.",
+      "safety": "Uses per-run PostgreSQL state, a unique disposable LocalStack bucket, generated TEST-only OIDC identities and temporary secret files. It uses no production credentials and does not attribute the third-party assets to Ghatana.",
+      "evidenceLimit": "Exercises the product upload and exact licensed-rights registration/readback/restart path, J-07 restoration processing, J-17 master creation and browser playback, and derived-output rights checks for this selector. These isolated TEST results do not establish production license-authority configuration, external provider qualification, production browser behavior, or completion of the J-07/J-17/J-18 journeys."
+    },
+    {
+      "id": "native-lifecycle-subscriber-lost-ack-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT.committedPostgresqlAckWithLostResponseIsNotRepeatedAfterSubscriberReconstruction",
+        "com.ghatana.media.launcher.MediaNativeLifecycleSubscriberLostAckIT.twoSubscriberInstancesConcurrentlyApplyAndAckTheSamePageOnce"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaNativeLifecycleSubscriberLostAckIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/provider/aws/TestAwsStateInstall.java"
+      ],
+      "resources": [
+        "JDK / Gradle integration-test runner",
+        "Testcontainers PostgreSQL 16",
+        "pinned Silo S3-compatible Testcontainer",
+        "local Media native lifecycle feed, projection, and subscriber implementations"
+      ],
+      "prerequisites": [
+        "Docker daemon for disposable PostgreSQL and Silo containers",
+        "Gradle integration-tests test task"
+      ],
+      "assets": "Synthetic lifecycle events, tenant/workspace identities, test-only S3 bucket contents, and in-test fault wrappers; no external event corpus or customer data.",
+      "safety": "Creates unique test tenant/workspace identifiers and disposable local containers, uses test-only S3 credentials, and deletes its test bucket; it does not contact production AWS or a production event plane.",
+      "evidenceLimit": "Covers durable projection/checkpoint behavior after a committed acknowledgment whose response is lost, plus concurrent local subscriber application and acknowledgment. It does not establish production event-plane delivery, cross-service deployment behavior, or product journey completion."
+    },
+    {
+      "id": "postgresql-transcode-profile-authority-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.launcher.MediaRuntimePostgresqlTranscodeProfileAuthorityIT.runtimeCompositionResolvesOnlyOneCurrentExactPersistedDecision"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaRuntimePostgresqlTranscodeProfileAuthorityIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/provider/aws/TestAwsStateInstall.java"
+      ],
+      "resources": [
+        "JDK / Gradle integration-test runner",
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack 3.8 S3",
+        "MediaRuntime ServiceLoader composition and PostgreSQL transcode-profile authority"
+      ],
+      "prerequisites": [
+        "Docker daemon for disposable PostgreSQL and LocalStack containers",
+        "Gradle integration-tests test task"
+      ],
+      "assets": "Synthetic profile inputs and explicitly test-only approval, qualification, destination, and revocation rows; no media payload or external qualification evidence.",
+      "safety": "Uses a unique disposable bucket, a test-installed environment and synthetic identities/approval references; the seeded approval rows are test data and do not grant real processing authority.",
+      "evidenceLimit": "Exercises the runtime-selected PostgreSQL reader against an exact active decision, a nonmatching destination, and subsequent revocation. It does not qualify an encoder/provider, establish real approval, or prove production profile-authority deployment."
+    },
+    {
+      "id": "workload-delegation-authority-restart-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT.rechecksPinnedWorkerAgainstRevokedMembershipAfterDurableAttemptReferenceRestart",
+        "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT.mediaRuntimeFailsDurablyWithoutProviderDispatchWhenSharedRevokesBeforeDispatch",
+        "com.ghatana.media.launcher.MediaWorkloadDelegationAuthorityRestartIT.replaysAcceptedCanonicalTranscodeAfterDelegationReferenceWriteInterruptedAcrossPostgresRestart"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaWorkloadDelegationAuthorityRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaSharedAuthGatewayFixture.java",
+        "integration-tests/src/test/java/com/ghatana/media/provider/aws/TestAwsStateInstall.java"
+      ],
+      "resources": [
+        "JDK / Gradle integration-test runner",
+        "Testcontainers PostgreSQL 16",
+        "loopback OIDC identity server and Shared Auth Gateway fixture",
+        "Media runtime and test-local artifact/provider fixtures"
+      ],
+      "prerequisites": [
+        "Docker daemon for disposable PostgreSQL",
+        "Gradle integration-tests test task",
+        "available loopback ports for the test OIDC and Shared Auth Gateway endpoints"
+      ],
+      "assets": "Synthetic tenants, principals, artifacts, jobs, signed test tokens, delegation references, and test provider receipts; no user media or production workload credentials.",
+      "safety": "Uses disposable PostgreSQL schemas, generated identities and loopback-only OIDC/Auth Gateway servers. A counting test provider verifies dispatch boundaries; no production Auth Gateway or external provider is contacted.",
+      "evidenceLimit": "Covers local Shared delegation creation/recheck, durable denial after membership revocation before dispatch, and accepted-job replay after an interrupted delegation-reference write and PostgreSQL restart. It does not prove production identity-provider admission, production Shared deployment, or real provider execution."
+    },
+    {
+      "id": "shared-lifecycle-membership-rotation-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.provider.aws.MediaSharedLifecycleMembershipIntegrationIT.realOidcMembershipScopesLifecycleFeedAndStreamRemainBoundAcrossKeyAndMembershipRotation",
+        "com.ghatana.media.provider.aws.MediaSharedLifecycleMembershipIntegrationIT.realSubscriberRefreshesMembershipAtAckAndReplaysCommittedProjectionAfterRevisionRestore"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/provider/aws/MediaSharedLifecycleMembershipIntegrationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaSharedAuthGatewayFixture.java"
+      ],
+      "resources": [
+        "JDK / Gradle integration-test runner",
+        "Testcontainers PostgreSQL 16 and LocalStack 3.8 S3",
+        "Testcontainers Keycloak 26.8.2 behind a loopback proxy",
+        "Media launcher subprocess and Shared Auth Gateway fixture"
+      ],
+      "prerequisites": [
+        "Docker daemon with access to the pinned PostgreSQL, LocalStack, and Keycloak test images",
+        "Gradle integration-tests test task",
+        "available loopback host ports for Keycloak proxy and Media launcher"
+      ],
+      "assets": "Synthetic OIDC principals, tenant/workspace membership revisions, lifecycle events, and stream sessions in disposable stores; no real user accounts or media.",
+      "safety": "Uses a generated test Keycloak realm, TEST-only credentials, unique PostgreSQL schemas and S3 buckets, and loopback-only service endpoints; it does not access production identity, membership, or lifecycle systems.",
+      "evidenceLimit": "Exercises Media OIDC and lifecycle routes against local Keycloak, PostgreSQL, LocalStack, and test Shared Auth Gateway behavior across key/membership rotation and acknowledgment/replay. It does not establish production identity keys, production Shared policy, deployed network behavior, or journey completion."
+    },
+    {
       "id": "journey-outcome-j01",
       "tier": "LOCAL_FIXTURE",
       "gradleTestTask": ":services:media:modules:integration-tests:test",
@@ -493,6 +737,7 @@
         "apps/media-experience-explorer/test/dev-project-timeline-live-browser.mjs",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherArtifactIntakeRestartIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java",
@@ -748,6 +993,34 @@
       "evidenceLimit": "J-08 selector slice only; local/synthetic test evidence does not establish the genuine hosted journey, qualified provider output, or journey completion."
     },
     {
+      "id": "journey-outcome-j08-licensed-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT.licensedBbbRestorationUsesNoiseBlurColorSourceAndMeasuresAgainstIndependentReference",
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT.licensedBbbRestorationFaultsFailClosedAndRecoverAcrossRestartAndKilledFfmpeg"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevQualityOptimizationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/VideoEnhancementFixture.java"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack S3",
+        "host FFmpeg/ffprobe",
+        "catalog-backed license source registrar and workload identities"
+      ],
+      "prerequisites": [
+        "Temurin JDK 27 and Gradle 9.8.2",
+        "Docker daemon and local Media development target",
+        "registered CC BY 3.0 source catalog and authorized license registrar"
+      ],
+      "assets": "Exact Blender Foundation/Xiph Big Buck Bunny source and independent reference with CC BY 3.0 attribution and recorded SHA-256 values.",
+      "safety": "Uses a development tenant, isolated PostgreSQL schema and LocalStack bucket, verified source catalog, and scoped license registrar. It does not assert first-party ownership or create a human attestation.",
+      "evidenceLimit": "Licensed J-08 full-frame DEV runtime positive and fault paths, including exact source/reference binding, durable readback/restart, and independent FFmpeg luma PSNR/SSIM comparison. This does not admit the PDP-3 journey or qualify production providers/hosts, human perceptual approval, or untested VFR/ROI/tracking behavior."
+    },
+    {
       "id": "journey-outcome-j08-timebase-bound",
       "tier": "LOCAL_FIXTURE",
       "gradleTestTask": ":services:media:modules:production:rendering:test",
@@ -903,6 +1176,106 @@
       "evidenceLimit": "J-18 selector slice only; local/synthetic test evidence does not establish the genuine hosted journey, qualified provider output, or journey completion."
     },
     {
+      "id": "licensed-audio-source-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT.kenneyCc0J07RestorationUsesExactLicenseRegistrationAndSurvivesRestart",
+        "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT.kenneyCc0J17MasteringUsesExactLicenseRegistrationsAndSurvivesRestart",
+        "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT.blenderCcByJ10ReferenceScenePreservesExactLicenseLineageAcrossRestart",
+        "com.ghatana.media.integration.MediaDevLicensedAudioJourneyIT.j18LicensedCandidatesRegisterExactProcessingRightsAndSurviveRestart"
+      ],
+      "sources": [
+        "deploy/local-dev/stack.py",
+        "config/development/verified-source-license-catalog.json",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLicensedAudioJourneyIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerMasterLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaSharedAuthGatewayFixture.java",
+        "apps/media-experience-explorer/package.json",
+        "apps/media-experience-explorer/test/dev-licensed-master-playback.mjs",
+        "pnpm-lock.yaml",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/clean-reference.wav",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/degraded-source.wav",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt",
+        "examples/media-reference-pack/j07-licensed-kenney-v1/sources/music-jingles-preview.ogg",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/kick.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/bass.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/pad.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/texture.wav",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-impact-sounds-LICENSE.txt",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/impactMetal_heavy_000.ogg",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/lowDown.ogg",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/spaceTrash1.ogg",
+        "examples/media-reference-pack/j17-licensed-kenney-v1/sources/twoTone1.ogg",
+        "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+        "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt",
+        "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/SOURCE_SHA256SUMS",
+        "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/source/png/big_buck_bunny_02401.png",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/video-a.mp4",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/video-b.mp4",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/music-jingle.wav",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/digital-tone.wav",
+        "examples/media-reference-pack/j18-licensed-v1/prepared/captions.vtt"
+      ],
+      "resources": [
+        "JDK 27 / Gradle 9.8.2 integration-test runner",
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack 3.8 S3",
+        "isolated Media launcher and Shared Auth Gateway",
+        "host FFmpeg/FFprobe for J-07 and J-17 processing",
+        "Node.js, Vite, Playwright 1.63.0, and Chromium for J-17 playback"
+      ],
+      "prerequisites": [
+        "Docker daemon and the selected persistent local Media target; use stack.py test j07-licensed, j17-licensed, j10-licensed, and j18-licensed-rights",
+        "Current root-provisioned verified source-license catalog containing the exact versioned J-07, J-17, J-10, and J-18 entries",
+        "Authorized local license registrar and input workload identities, their protected client-secret file references, and the local Keycloak token endpoint",
+        "MEDIA_OIDC_ISSUER, MEDIA_OIDC_JWKS_URI, MEDIA_OIDC_AUDIENCE, MEDIA_OIDC_TENANT_CLAIM, and MEDIA_OIDC_PERMISSION_CLAIMS configured for the local target",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries for J-07/J-17; installed Node.js, Vite, and Playwright 1.63.0 Chromium packages for J-17 playback"
+      ],
+      "assets": "J-07 uses the prepared Kenney Music Jingles CC0 clean-reference/degraded-source WAV pair; J-17 uses four prepared Kenney Impact Sounds and Digital Audio CC0 stems; J-10 registers Big Buck Bunny frame 02401 from Xiph with Blender Foundation CC BY 3.0 attribution and pinned provenance; J-18 registers five prepared video, audio, and caption candidates with recorded source-license lineage. Inputs are manifest/hash checked and contain no customer data.",
+      "safety": "Each run uses randomized PostgreSQL/auth schemas and a unique disposable LocalStack bucket, loopback-only launcher and Keycloak token endpoints, protected secret-file references, and scoped registrar/input identities. The tests clean up isolated state and do not use production credentials or claim first-party ownership.",
+      "evidenceLimit": "Verifies real local upload, exact-version license registration and readback, processing-purpose admission, restart persistence, and idempotent replay for the selected J-07/J-17/J-10/J-18 slices; J-07/J-17 also execute local processing and J-17 checks browser playback. J-18 verifies source rights registration only and does not attach or render a project. These DEV integration results do not establish production provider/host qualification, full journey completion, or the outstanding owner-authored J-18 overlay and narration inputs."
+    },
+    {
+      "id": "source-rights-provisioning-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevSourceRightsProvisioningIT.sourceRightsJourneyPlansAppliesReplaysAndReadsBackExactOwnedProceduralMaster"
+      ],
+      "sources": [
+        "deploy/local-dev/stack.py",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSourceRightsProvisioningIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevSourceRightsProvisioningIntegrationHarness.java"
+      ],
+      "resources": [
+        "JDK 27 / Gradle 9.8.2 integration-test runner",
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack 3.8 S3",
+        "Media launcher child process and test-only source-rights CLI harness",
+        "ephemeral loopback OIDC issuer/JWKS endpoint",
+        "host FFmpeg for deterministic procedural master fixture"
+      ],
+      "prerequisites": [
+        "Docker daemon for disposable PostgreSQL and LocalStack containers",
+        "JDK/Gradle runtime for stack.py test source-rights",
+        "Host FFmpeg discoverable through the Media development tool configuration to generate the procedural master fixture"
+      ],
+      "assets": "Procedurally generated audio master/report and generated PNG image, with synthetic tenant, principal, workspace, clock, consent, and provenance references; no customer media or external licensed source is included.",
+      "safety": "Uses per-run PostgreSQL schema, unique LocalStack bucket, random test identity, and an ephemeral loopback OIDC issuer. It exercises the local development operator scope and does not create a real human consent or source-owner decision.",
+      "evidenceLimit": "The default selector path verifies the source-rights plan/apply boundary, exact durable record readback, idempotent replay, changed-scope conflict, and wrong-principal/operator denials against an ephemeral PostgreSQL/LocalStack test target through the core harness. The installedScript mode is a separate host-provisioned path and is not implied by catalog coverage. This profile does not install or qualify the protected production allowlist, establish real source-owner consent, prove an external provider effect, or complete a user journey."
+    },
+    {
       "id": "journey-outcome-j19-ambiguous-candidate",
       "tier": "LOCAL_FIXTURE",
       "gradleTestTask": ":services:media:modules:integration-tests:test",
@@ -994,6 +1367,7 @@
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherSttProcessIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaRuntimePostgresWorkflowMetricsIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationFinalityPostgresIT.java",
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
@@ -1197,16 +1571,28 @@
       "tier": "ISOLATED_INTEGRATION",
       "gradleTestTask": ":services:media:integration-tests:test",
       "selectors": [
-        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerResolvedCanonicalRenderPublishesReplaysAndRevalidatesRightsAcrossLauncherRestart"
+        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart"
       ],
       "sources": [
         ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessAuthFixture.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaRenderUploadAckGateDriver.java",
-        "integration-tests/src/test/resources/media-dev-recorder-download.mjs"
+        "integration-tests/src/test/resources/media-dev-recorder-download.mjs",
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaCanonicalRenderRequestFixture.java"
       ],
-      "resources": ["JUnit Jupiter", "Testcontainers PostgreSQL and LocalStack", "launcher subprocesses", "Node.js SDK", "host FFmpeg/FFprobe"],
-      "prerequisites": ["JDK/Gradle runtime and Docker daemon", "built @audio-video/client SDK", "GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE host binaries"],
+      "resources": [
+        "JUnit Jupiter",
+        "Testcontainers PostgreSQL and LocalStack",
+        "launcher subprocesses",
+        "Node.js SDK",
+        "host FFmpeg/FFprobe"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime and Docker daemon",
+        "built @audio-video/client SDK",
+        "GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE host binaries"
+      ],
       "assets": "Generated nonpersonal video, audio, captions and credit slate in disposable test storage.",
       "safety": "A test-only JDBC wrapper withholds acknowledgment after one matched caption upload commit. The test uses isolated storage and DEV_ONLY fixture identities.",
       "evidenceLimit": "Verifies owner-resolved development mux, exact MP4/WebVTT readback, and replay after a lost acknowledgment and launcher restart, and no redispatch after an interrupted FFmpeg attempt. Recorder producer authority, protected toolchain qualification and full journey acceptance are separate."
@@ -1244,8 +1630,15 @@
       "sources": [
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaRuntimeUnknownStreamPrefixScenarioIT.java"
       ],
-      "resources": ["JUnit Jupiter", "local MediaRuntime", "temporary file-backed artifact store", "test-owned streaming provider"],
-      "prerequisites": ["JDK/Gradle runtime; no Docker or external service is required"],
+      "resources": [
+        "JUnit Jupiter",
+        "local MediaRuntime",
+        "temporary file-backed artifact store",
+        "test-owned streaming provider"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no Docker or external service is required"
+      ],
       "assets": "Generated frame bytes and local temporary storage only.",
       "safety": "The test-owned provider simulates a lost response after dispatch; retry is rejected while the acknowledged prefix remains unchanged.",
       "evidenceLimit": "J-29 in-process UNKNOWN-prefix selector only; it does not prove authenticated transport, durable canonical restart, source-clock provenance, real provider behavior, or journey completion."
@@ -1285,8 +1678,14 @@
         ".product-experience/pdp-3-product-experience/journey-contracts/check-which-processing-options-are-eligible.yaml",
         "modules/speech/tts-service/src/test/java/com/ghatana/tts/grpc/J30ProviderCatalogUnavailableTest.java"
       ],
-      "resources": ["JUnit Jupiter", "in-process TTS gRPC service", "test-owned voice inventory fixture"],
-      "prerequisites": ["JDK/Gradle runtime; no Docker or external service is required"],
+      "resources": [
+        "JUnit Jupiter",
+        "in-process TTS gRPC service",
+        "test-owned voice inventory fixture"
+      ],
+      "prerequisites": [
+        "JDK/Gradle runtime; no Docker or external service is required"
+      ],
       "assets": "Synthetic informational voice metadata only; no model or generated speech.",
       "safety": "An informational catalog entry is explicitly not qualification evidence; synthesis returns NOT_ADMITTED before load or provider effect.",
       "evidenceLimit": "J-30 TTS inventory-versus-admission negative slice only; it does not provide the bounded composite eligibility observation, owner evidence, licensed/qualified output, or journey completion."
@@ -1295,11 +1694,26 @@
       "id": "journey-outcome-j23-browser-offline-reconnect-fixture",
       "tier": "LOCAL_FIXTURE",
       "commandKind": "PNPM",
-      "commandArguments": ["pnpm", "--filter", "@audio-video/client", "run", "test:browser:offline-store"],
-      "selectors": ["reconnect(true)"],
-      "sources": ["libs/audio-video-client/scripts/test-indexeddb-offline-edit-store-browser.mjs"],
-      "resources": ["PNPM package script", "browser IndexedDB offline edit-store fixture"],
-      "prerequisites": ["PNPM workspace dependencies and browser runtime available to the package script"],
+      "commandArguments": [
+        "pnpm",
+        "--filter",
+        "@audio-video/client",
+        "run",
+        "test:browser:offline-store"
+      ],
+      "selectors": [
+        "reconnect(true)"
+      ],
+      "sources": [
+        "libs/audio-video-client/scripts/test-indexeddb-offline-edit-store-browser.mjs"
+      ],
+      "resources": [
+        "PNPM package script",
+        "browser IndexedDB offline edit-store fixture"
+      ],
+      "prerequisites": [
+        "PNPM workspace dependencies and browser runtime available to the package script"
+      ],
       "assets": "Synthetic offline edit-store data only.",
       "safety": "Synthetic host-key and authority/apply results; no real host authority or apply effect is exercised.",
       "evidenceLimit": "J-23 browser offline/reconnect selector only; synthetic host-key and authority/apply results do not complete the journey or prove a real reconnect/apply effect."
@@ -1323,9 +1737,17 @@
         "keeps wrong-project authorization readback unknown without applying or revoking the edit",
         "keeps wrong-project version readback unknown without authorizing or applying the edit"
       ],
-      "sources": ["libs/audio-video-client/src/offline-reconnect.test.ts"],
-      "resources": ["PNPM workspace package", "Vitest", "offline reconnect authorization/version fixtures"],
-      "prerequisites": ["PNPM workspace dependencies"],
+      "sources": [
+        "libs/audio-video-client/src/offline-reconnect.test.ts"
+      ],
+      "resources": [
+        "PNPM workspace package",
+        "Vitest",
+        "offline reconnect authorization/version fixtures"
+      ],
+      "prerequisites": [
+        "PNPM workspace dependencies"
+      ],
       "assets": "Synthetic tenant/project/version values and test-owned authority callbacks only.",
       "safety": "Wrong-project authorization or version readback stays UNKNOWN; neither case authorizes edit application or revokes the pending edit.",
       "evidenceLimit": "J-23 wrong-project readback negative selectors only. They do not prove a canonical project-edit route, production authority, durable effect/readback, or journey completion."
@@ -1360,18 +1782,44 @@
       ],
       "assets": "Generated synthetic project edits, identities, and TEST-only DEV signing material; no customer media or owner rights statement.",
       "safety": "Uses a fresh PostgreSQL schema and LocalStack bucket, synthetic tenant/principal IDs, and loopback-only launcher/Vite/Chromium processes. No customer data, real credentials, or external provider effect.",
-      "faultKinds": ["denial", "conflict", "unknownAmbiguity", "restartKill"],
+      "faultKinds": [
+        "denial",
+        "conflict",
+        "unknownAmbiguity",
+        "restartKill"
+      ],
       "evidenceLimit": "The J-23 local browser journey exercises encrypted offline drafts, fresh token/permission denials, stale and raced revision conflicts, lost request/response UNKNOWN reconciliation, and launcher restart. Synthetic TEST authority and DEV signing do not establish production key custody, owner-backed rights, a canonical production effect, or journey completion."
     },
     {
       "id": "journey-outcome-j24-cli-unregistered-command-negative-fixture",
       "tier": "LOCAL_FIXTURE",
       "commandKind": "PNPM",
-      "commandArguments": ["pnpm", "--filter", "@audio-video/client", "exec", "vitest", "run", "src/cli.test.ts", "-t", "never exposes the unregistered fixture command"],
-      "selectors": ["never exposes the unregistered fixture command"],
-      "sources": ["libs/audio-video-client/src/cli.test.ts", ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml"],
-      "resources": ["PNPM workspace package", "Vitest", "CLI invocation fixture"],
-      "prerequisites": ["PNPM workspace dependencies"],
+      "commandArguments": [
+        "pnpm",
+        "--filter",
+        "@audio-video/client",
+        "exec",
+        "vitest",
+        "run",
+        "src/cli.test.ts",
+        "-t",
+        "never exposes the unregistered fixture command"
+      ],
+      "selectors": [
+        "never exposes the unregistered fixture command"
+      ],
+      "sources": [
+        "libs/audio-video-client/src/cli.test.ts",
+        ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml"
+      ],
+      "resources": [
+        "PNPM workspace package",
+        "Vitest",
+        "CLI invocation fixture"
+      ],
+      "prerequisites": [
+        "PNPM workspace dependencies"
+      ],
       "assets": "Synthetic CLI arguments and loopback endpoint only.",
       "safety": "The unregistered `job batch` command is rejected by the local parser before fetch; no canonical batch route is present or invoked.",
       "evidenceLimit": "Only proves rejection of the unregistered `job batch` spelling before fetch. J-24 remains NO_STEP_SCENARIO_BOUND; no positive output, provider effect, durable finality, or journey completion is claimed."
@@ -1417,6 +1865,81 @@
       "assets": "Test-generated WAV bytes, synthetic DEV_ONLY token, unique test tenant/principal/bucket, and temporary filesystem only; no customer media or real credentials.",
       "safety": "Uses disposable PostgreSQL and LocalStack state, unique synthetic tenant/principal and bucket, a DEV_ONLY test token, and loopback-only launcher and forwarder processes. No customer data, real AWS credentials, or qualified external provider effect.",
       "evidenceLimit": "This exact J-24 DEV_ONLY CLI batch selector covers closed plan preflight, scope denial before job dispatch, exact CLI and SDK terminal job readback, FFprobe-verified FLAC bytes, source/version lineage and digest, lost-response OUTCOME_UNKNOWN and same-file replay, and launcher kill/restart without duplicate jobs. It does not establish production admission, genuine source rights, qualified provider output, independent verified-output review, or full J-24 journey completion."
+    },
+    {
+      "id": "journey-outcome-j08-browser-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT.licensedBbbExplorerComparisonReadsBackAfterRestartAndDeniesAfterRegistrarRevocation"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevQualityOptimizationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaSharedAuthGatewayFixture.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/VideoEnhancementFixture.java",
+        "config/development/verified-source-license-catalog.json",
+        "apps/media-experience-explorer/test/dev-video-comparison-live-browser.mjs",
+        "apps/media-experience-explorer/src/dev-video-comparison.tsx",
+        "apps/media-experience-explorer/src/dev-video-comparison-client.ts",
+        "apps/media-experience-explorer/src/dev-video-comparison.css",
+        "libs/audio-video-ui/src/screens/DevVideoComparisonPanel.tsx"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack S3",
+        "host FFmpeg/ffprobe",
+        "Configured workload and license-registrar client credentials",
+        "Node.js and the installed Media Explorer Vite workspace",
+        "Playwright 1.63.0 with Chromium revision 1243"
+      ],
+      "prerequisites": [
+        "JDK 27 and Gradle 9.8.2",
+        "Docker daemon and the local Media development target",
+        "Registered CC BY 3.0 source catalog, authorized license registrar, workload token endpoints, and protected secret files",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries",
+        "Installed pnpm workspace dependencies for the Media Explorer and UI",
+        "Playwright 1.63.0 and its pinned Chromium revision 1243"
+      ],
+      "assets": "Exact Blender Foundation/Xiph Big Buck Bunny reference/degraded pair, frame hashes and CC BY 3.0 provenance; the local fixture registers exact source versions through the configured license registrar.",
+      "safety": "Runs in a development tenant, isolated PostgreSQL schema and disposable LocalStack bucket with loopback-only launcher and browser paths. Uses configured workload identities and verified license records; it makes no first-party owner declaration or human attestation.",
+      "evidenceLimit": "Exercises the licensed J-08 Explorer comparison with its existing measured-improvement and verified-video UI checks, same-request replay, launcher restart and exact report readback, then registrar revocation and browser denial without another report. It does not admit the PDP-3 journey, qualify production providers/hosts, or substitute for human perceptual acceptance."
+    },
+    {
+      "id": "journey-outcome-j19-licensed-runtime",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT.licensedBigBuckBunnySearchUsesFrozenBoundsAndReplaysFromPostgresAndS3",
+        "com.ghatana.media.integration.MediaDevQualityOptimizationIT.licensedBbbSearchAbstainsAndRecoversAfterCancellationAndKilledEncode"
+      ],
+      "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevQualityOptimizationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/VideoEnhancementFixture.java",
+        "deploy/local-dev/stack.py",
+        "config/development/verified-source-license-catalog.json",
+        "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json",
+        "test-fixtures/journeys/J-19/calibration-big-buck-bunny-360p-04801-04848/provenance.json"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack S3",
+        "Host FFmpeg/ffprobe",
+        "Catalog-backed license source registrar and scoped workload identities"
+      ],
+      "prerequisites": [
+        "JDK 27 and Gradle 9.8.2",
+        "Docker daemon",
+        "Registered CC BY 3.0 source and calibration catalog entries",
+        "Authorized input and registrar workload identities with protected secret files",
+        "Reachable OIDC client-credentials token endpoints",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries"
+      ],
+      "assets": "Exact Blender Foundation/Xiph Big Buck Bunny source, independent lossless reference, and separate held-out calibration frames with CC BY 3.0 provenance and hashes.",
+      "safety": "Uses a randomized PostgreSQL schema and LocalStack bucket, exact catalog registrations and scoped workload identities; it does not assert first-party ownership, create a human attestation, or alter the frozen objective after measurements.",
+      "evidenceLimit": "Verifies licensed DEV bounded search, exact report/source lineage, durable PostgreSQL/S3 readback, restart, cancellation and killed-encode UNKNOWN/retry. ABSTAINED/DECLINE_SUCCESSOR is not a quality-improvement claim; this does not qualify production providers/hosts or establish owner choice/calibrated perceptual acceptance."
     }
   ],
   "journeySelectorCoverage": {
@@ -1574,7 +2097,7 @@
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
-      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25); com.ghatana.media.integration.MediaDevAnimationIT (J-11, J-12, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevAudioRestorationFaultIT (J-07); com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT (J-07); com.ghatana.media.integration.MediaDevCaptionJourneyIT (J-03, J-25); com.ghatana.media.integration.MediaDevDeliveryAckIT (J-22); com.ghatana.media.integration.MediaDevErasureJourneyIT (J-26); com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT (J-12); com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT (J-07); com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT (J-03); com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT (J-22); com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT (J-16); com.ghatana.media.integration.MediaDevExplorerErasureLiveIT (J-26); com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT (J-29); com.ghatana.media.integration.MediaDevExplorerMasterLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT (J-23); com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT (J-02); com.ghatana.media.integration.MediaDevExplorerRigLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT (J-14); com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT (J-21); com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT (J-04); com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT (J-06); com.ghatana.media.integration.MediaDevLiveSessionIT (J-29); com.ghatana.media.integration.MediaDevMasterIT (J-17, J-18); com.ghatana.media.integration.MediaDevMultitrackCompositeIT (J-17, J-18); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevReferenceSceneIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevRegionEditIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevResumableIntakeIT (J-02); com.ghatana.media.integration.MediaDevRigRenderIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevSimulationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevSpatialInteractiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09); com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT (J-16); com.ghatana.media.integration.MediaDevVersionedReviewIT (J-21); com.ghatana.media.integration.MediaDevVideoEnhancementIT (J-08); com.ghatana.media.integration.MediaDevVisionTrackingLiveIT (J-05); com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT (J-04, J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25); com.ghatana.media.integration.MediaDevAnimationIT (J-11, J-12, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevAudioRestorationFaultIT (J-07); com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT (J-07); com.ghatana.media.integration.MediaDevCaptionJourneyIT (J-03, J-25); com.ghatana.media.integration.MediaDevDeliveryAckIT (J-22); com.ghatana.media.integration.MediaDevErasureJourneyIT (J-26); com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT (J-12); com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT (J-07); com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT (J-03); com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT (J-22); com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT (J-16); com.ghatana.media.integration.MediaDevExplorerErasureLiveIT (J-26); com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT (J-29); com.ghatana.media.integration.MediaDevExplorerMasterLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT (J-23); com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT (J-02); com.ghatana.media.integration.MediaDevExplorerRigLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT (J-14); com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT (J-21); com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT (J-04); com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT (J-06); com.ghatana.media.integration.MediaDevLiveSessionIT (J-29); com.ghatana.media.integration.MediaDevMasterIT (J-17, J-18); com.ghatana.media.integration.MediaDevMultitrackCompositeIT (J-17, J-18); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-08, J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevReferenceSceneIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevRegionEditIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevResumableIntakeIT (J-02); com.ghatana.media.integration.MediaDevRigRenderIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevSimulationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevSpatialInteractiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09); com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT (J-16); com.ghatana.media.integration.MediaDevVersionedReviewIT (J-21); com.ghatana.media.integration.MediaDevVisionTrackingLiveIT (J-05); com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT (J-04, J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveSessionIT.java",
@@ -1610,7 +2133,7 @@
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevQualityOptimizationIT.java",
-      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevQualityOptimizationIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+      "reason": "The licensed J-08 positive, browser, and fault methods on com.ghatana.media.integration.MediaDevQualityOptimizationIT have method-scoped integration profiles. The source also contains J-11, J-14, J-15, and J-19 methods that remain outside these profiles; their journey selectors do not claim these profiles passed, qualify an external effect, or complete those journeys."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevReferenceSceneIT.java",
@@ -1662,7 +2185,7 @@
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVideoEnhancementIT.java",
-      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevVideoEnhancementIT for J-08; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+      "reason": "Legacy J-08 test still uses a direct synthetic owner-rights declaration and is not a valid licensed-source browser journey; the current browser selector uses verified license registration in MediaDevQualityOptimizationIT. No result is inferred from the legacy test."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionRestartIT.java",
@@ -1690,7 +2213,7 @@
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/VideoEnhancementFixture.java",
-      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevVideoEnhancementIT (J-08). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-08, J-11, J-14, J-15, J-19). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDataCloudBoundaryIT.java",
@@ -1699,6 +2222,14 @@
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaLocalSpeechCanonicalToolIT.java",
       "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevUnscopedArtifactFixture.java",
+      "reason": "Shared test support consumed by the unprofiled MediaDevStoryboardFaultIT and MediaDevAudioRestorationFaultIT. It has no standalone Gradle selector; both consumer classes remain explicitly unrepresented in IT-01, so this helper is source-accounted without implying a runnable profile or test result."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevUnscopedArtifactFixtureHarness.java",
+      "reason": "Child-process test harness invoked only by MediaDevUnscopedArtifactFixture, which is consumed by the unprofiled MediaDevStoryboardFaultIT and MediaDevAudioRestorationFaultIT. It has no standalone JUnit selector; its presence does not create a runnable profile or imply a test result."
     }
   ],
   "guards": {

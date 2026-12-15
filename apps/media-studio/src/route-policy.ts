@@ -6,15 +6,21 @@ const projectGet = route(`/dev/v1/projects/${encodedId}`);
 const revisionGet = route(`/dev/v1/projects/${encodedId}/revisions/${encodedId}`);
 const sourceArtifactMetadataGet = route(`/dev/v1/projects/${encodedId}/source-artifacts/${encodedId}/metadata`);
 const timelineCreate = route(`/dev/v1/projects/${encodedId}/timelines`);
+const timelineCreateReceipt = route(`/dev/v1/projects/${encodedId}/timelines/receipt`);
 const timelineEdit = route(`/dev/v1/projects/${encodedId}/timelines/${encodedId}/edits`);
 const timelineEditReceipt = route(`/dev/v1/projects/${encodedId}/timelines/${encodedId}/edits/receipt`);
 const projectRestore = route(`/dev/v1/projects/${encodedId}/restore`);
+const storyboardPlanSave = route(`/dev/v1/projects/${encodedId}/storyboard-plans`);
+const storyboardSceneGraphResolve = route(`/dev/v1/projects/${encodedId}/storyboard-scene-graphs/resolve`);
 const projectRender = route(`/dev/v1/projects/${encodedId}/renders`);
 const projectRenderRead = route(`/dev/v1/projects/${encodedId}/renders/${encodedId}`);
 const exportRead = route(`/dev/v1/exports/${encodedId}`);
 const artifactContent = route(`/dev/v1/artifacts/${encodedId}/content`);
 const artifactVersionMetadata = route(`/dev/v1/artifacts/${encodedId}/metadata`);
 const artifactUploadCompletion = route(`/dev/v1/artifacts/uploads/${encodedId}/completion`);
+const j18PreparationQueryNames = new Set([
+  "prepareRender", "requestId", "purposeRef", "maximumInputBytes", "maximumOutputBytes",
+]);
 const uploadGet = route(`/api/v1/artifacts/uploads/${id}`);
 const uploadChunk = route(`/api/v1/artifacts/uploads/${id}/chunks/\\d+`);
 const uploadComplete = route(`/api/v1/artifacts/uploads/${id}/complete`);
@@ -40,6 +46,46 @@ function pathIdsAreCanonical(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The canonical SDK has one read-only J18 preparation query on an exact project revision.
+ * Keep its local Studio proxy surface aligned with MediaHttpHandler's bounded query contract.
+ */
+function isJ18PreparationQuery(rawQuery: string | null): boolean {
+  if (!rawQuery || rawQuery.length > 2048) return false;
+  const values = new Map<string, string>();
+  try {
+    for (const part of rawQuery.split("&")) {
+      if (!part) return false;
+      const separator = part.indexOf("=");
+      if (separator <= 0 || separator === part.length - 1) return false;
+      // decodeURIComponent preserves '+' as an opaque character, matching the Media handler.
+      const name = decodeURIComponent(part.slice(0, separator));
+      const value = decodeURIComponent(part.slice(separator + 1));
+      if (!j18PreparationQueryNames.has(name) || values.has(name)) return false;
+      values.set(name, value);
+    }
+  } catch {
+    return false;
+  }
+  if (values.get("prepareRender") !== "j18"
+    || !values.has("requestId") || !values.has("purposeRef")
+    || !/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(values.get("requestId") ?? "")) return false;
+  const purposeRef = values.get("purposeRef") ?? "";
+  // Mirror Java Character.isWhitespace used by String.isBlank/strip in MediaHttpHandler.
+  const javaWhitespace = "[\\u0009-\\u000d\\u001c-\\u001f\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]";
+  const javaBlank = new RegExp(`^${javaWhitespace}*$`, "u");
+  const javaStrip = new RegExp(`^${javaWhitespace}+|${javaWhitespace}+$`, "gu");
+  if (javaBlank.test(purposeRef) || purposeRef !== purposeRef.replace(javaStrip, "") || purposeRef.length > 256
+    || /[\u0000-\u001f\u007f-\u009f]/u.test(purposeRef)) return false;
+  const boundedBudget = (key: string, maximum: number): boolean => {
+    const value = values.get(key);
+    if (value === undefined) return true;
+    return /^[1-9][0-9]{0,9}$/u.test(value) && Number(value) <= maximum;
+  };
+  return boundedBudget("maximumInputBytes", 268_435_456)
+    && boundedBudget("maximumOutputBytes", 1_073_741_824);
 }
 
 /** Allow only the declared Media Studio API operations through its local proxy. */
@@ -109,9 +155,15 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
       && pathIdsAreCanonical(path);
   }
   if (projectGet.test(path) || revisionGet.test(path) || sourceArtifactMetadataGet.test(path)) {
-    return method === "GET" && exact && pathIdsAreCanonical(path);
+    if (method !== "GET" || !pathIdsAreCanonical(path)) return false;
+    if (revisionGet.test(path) && hasQuery) return isJ18PreparationQuery(parsed.search ? parsed.search.slice(1) : null);
+    return exact;
   }
-  if (timelineCreate.test(path) || timelineEdit.test(path) || timelineEditReceipt.test(path) || projectRestore.test(path)) {
+  if (timelineCreate.test(path) || timelineCreateReceipt.test(path) || timelineEdit.test(path)
+    || timelineEditReceipt.test(path) || projectRestore.test(path)) {
+    return method === "POST" && exact && pathIdsAreCanonical(path);
+  }
+  if (storyboardPlanSave.test(path) || storyboardSceneGraphResolve.test(path)) {
     return method === "POST" && exact && pathIdsAreCanonical(path);
   }
   return false;

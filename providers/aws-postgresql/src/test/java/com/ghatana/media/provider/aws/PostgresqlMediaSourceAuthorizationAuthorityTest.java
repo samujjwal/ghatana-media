@@ -136,7 +136,9 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
                             MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE),
                     new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                            MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
+                            MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE),
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                            MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
             Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
             Set<String> purposes = pairs.stream().map(OperationPurposePair::purpose)
@@ -221,6 +223,70 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 var admitted = fixture.authority().resolve(sourceUse, owner);
                 assertThat(admitted.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
 
+                var diProcessing = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                        "ghatana.paddleocr", "0.1.0", ProcessingBoundary.EXTERNAL, "local",
+                        ProviderDataRetention.NONE, versionId(DIGEST));
+                var diAdmitted = fixture.authority().resolve(diProcessing, owner);
+                assertThat(diAdmitted.status())
+                        .as("license-backed DI processing uses the exact source version and current provider policy")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(diAdmitted.evidence().matches(diProcessing)).isTrue();
+                assertThat(fixture.engine().lastRequest().attributes())
+                        .containsEntry("providerId", "ghatana.paddleocr")
+                        .containsEntry("providerVersion", "0.1.0")
+                        .containsEntry("workspaceId", workspace)
+                        .containsEntry("sourceWorkspaceId", workspace)
+                        .containsEntry("processingBoundary", "EXTERNAL")
+                        .containsEntry("purpose", MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE);
+                assertThat(fixture.authority().revalidate(diProcessing, diAdmitted.evidence(), owner).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+                var otherWorkspace = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                        "ghatana.paddleocr", "0.1.0", ProcessingBoundary.EXTERNAL, "local",
+                        ProviderDataRetention.NONE, versionId(DIGEST),
+                        MediaSourceAuthorizationContracts.UseMode.WORKSPACE_BOUND_PROCESSING, null,
+                        new MediaSourceAuthorizationContracts.WorkspaceProcessingBinding(
+                                "workspace-other", "workspace-other", "project-other", "head-other",
+                                "revision-other", "timeline-other", "timeline-v1"));
+                assertThat(fixture.authority().resolve(otherWorkspace, owner).status())
+                        .as("the exact license source record cannot be reused in a different workspace")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+                var wrongVersion = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                        "ghatana.paddleocr", "0.1.0", ProcessingBoundary.EXTERNAL, "local",
+                        ProviderDataRetention.NONE, VERSION_B);
+                assertThat(fixture.authority().resolve(wrongVersion, owner).status())
+                        .as("the license record does not authorize another immutable version")
+                        .isNotEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+                var restrictedPurpose = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION, "unapproved.processing",
+                        "ghatana.paddleocr", "0.1.0", ProcessingBoundary.EXTERNAL, "local",
+                        ProviderDataRetention.NONE, versionId(DIGEST));
+                assertThat(fixture.authority().resolve(restrictedPurpose, owner).status())
+                        .as("the current license does not cover undeclared processing purposes")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+                var unknownSource = new MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, "unknown-artifact", new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                        "ghatana.paddleocr", "0.1.0", ProcessingBoundary.EXTERNAL, "local",
+                        ProviderDataRetention.NONE, versionId(DIGEST));
+                assertThat(fixture.authority().resolve(unknownSource, owner).status())
+                        .as("an unknown source cannot inherit another source's license")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
                 rightsStore.revoke(tenant, licenseId,
                         new com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation(
                                 registrar.principalId(), Instant.now(), "test revocation"));
@@ -229,6 +295,12 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                         .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
                 assertThat(fixture.authority().revalidate(sourceUse, admitted.evidence(), owner).status())
                         .as("already-issued source-use evidence is invalidated by license revocation")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+                assertThat(fixture.authority().resolve(diProcessing, owner).status())
+                        .as("licensed DI processing is invalidated by license revocation")
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+                assertThat(fixture.authority().revalidate(diProcessing, diAdmitted.evidence(), owner).status())
+                        .as("already-issued DI processing evidence is invalidated by license revocation")
                         .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
             }
         }

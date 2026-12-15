@@ -138,12 +138,22 @@ class MediaLifecycleProjectionTest {
     }
 
     @Test
-    void cancelConfirmedEvidenceOutranksAnyDurableAttemptState() {
-        for (JobAttemptStatus status : JobAttemptStatus.values()) {
+    void cancelConfirmedEvidenceResolvesOnlyNonterminalAttempts() {
+        for (JobAttemptStatus status : new JobAttemptStatus[] {
+                JobAttemptStatus.DISPATCH_INTENT, JobAttemptStatus.DISPATCHED, JobAttemptStatus.RUNNING }) {
             assertThat(MediaLifecycleProjection.projectAttempt(
                     attempt(status, 1), new AttemptFacts(false, false, true, 1)))
                     .isEqualTo(LogicalAttemptStatus.CANCEL_CONFIRMED);
         }
+        assertThat(MediaLifecycleProjection.projectAttempt(
+                attempt(JobAttemptStatus.COMPLETED, 1), new AttemptFacts(false, false, true, 1)))
+                .isEqualTo(LogicalAttemptStatus.SUCCEEDED);
+        assertThat(MediaLifecycleProjection.projectAttempt(
+                attempt(JobAttemptStatus.FAILED, 1), new AttemptFacts(false, false, true, 1)))
+                .isEqualTo(LogicalAttemptStatus.FAILED);
+        assertThat(MediaLifecycleProjection.projectAttempt(
+                attempt(JobAttemptStatus.OUTCOME_UNKNOWN, 1), new AttemptFacts(false, false, true, 1)))
+                .isEqualTo(LogicalAttemptStatus.OUTCOME_UNKNOWN);
     }
 
     @Test

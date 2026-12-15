@@ -680,6 +680,41 @@ describe("Media DEV_ONLY project timeline client", () => {
     ]);
   });
 
+  it("reads an exact timeline-create receipt via the read-only route and rejects a different request", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "create-1", revisionId: "revision-2" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "OUTCOME_UNKNOWN", requestId: "create-1" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "IDEMPOTENCY_CONFLICT", requestId: "create-1" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "different", revisionId: "revision-2" }, 200));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    const request = { requestId: "create-1", expectedHeadRevisionId: "revision-1", timelineId: "timeline-main" };
+
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .resolves.toEqual({ outcome: "APPLIED", requestId: "create-1", revisionId: "revision-2" });
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .resolves.toEqual({ outcome: "OUTCOME_UNKNOWN", requestId: "create-1" });
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .resolves.toEqual({ outcome: "IDEMPOTENCY_CONFLICT", requestId: "create-1" });
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(fetcher.mock.calls[0]?.[0]).toBe("http://127.0.0.1:8093/dev/v1/projects/project-1/timelines/receipt");
+    expect(fetcher.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(request));
+  });
+
+  it("rejects timeline-create receipts without a distinct successor or exact response shape", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "create-1", revisionId: "revision-1" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "OUTCOME_UNKNOWN", requestId: "create-1", extra: true }, 200));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    const request = { requestId: "create-1", expectedHeadRevisionId: "revision-1", timelineId: "timeline-main" };
+
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(client.readTimelineCreateReceipt("project-1", request))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
   it("reads an exact edit receipt via the read-only route and rejects a different request", async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "edit-1", revisionId: "revision-2" }, 200))

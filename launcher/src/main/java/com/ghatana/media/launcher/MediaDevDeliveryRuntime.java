@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.launcher.oidc.OidcConfig;
 import com.ghatana.media.production.delivery.DeliveryOperationStore;
 import com.ghatana.media.production.delivery.MediaDeliveryEngine;
 import com.ghatana.media.production.delivery.MediaDeliveryEngine.Artifact;
@@ -154,17 +155,23 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
                 dispatchClaimLease);
     }
 
-    /** Null when the explicit DEV_ONLY flag is absent; an unavailable runtime when the directory is absent. */
+    /** Null when disabled; an unavailable runtime when enabled without a destination. */
     static MediaDevDeliveryRuntime compose(Map<String, String> environment, MediaRuntime runtime,
                                            RightsConsentResolver rights) {
         if (!parseBoolean(environment.getOrDefault(ENABLED, "false"), ENABLED)) return null;
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
-        if (!"dev".equals(profile)
-                || !parseBoolean(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"),
-                        "MEDIA_DEV_IDENTITY_ENABLED")) {
+        boolean devIdentityEnabled = parseBoolean(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"),
+                "MEDIA_DEV_IDENTITY_ENABLED");
+        boolean oidcRequired = OidcConfig.required(environment);
+        boolean oidcConfigured = OidcConfig.fromEnvironment(environment).isPresent();
+        // OIDC delivery remains protected by MediaSecurityFilter's verified tenant, principal, and route scopes.
+        boolean requiredOidcIdentity = oidcRequired && oidcConfigured && !devIdentityEnabled;
+        if (!"dev".equals(profile) || (!devIdentityEnabled && !requiredOidcIdentity)
+                || (devIdentityEnabled && oidcRequired)) {
             throw new IllegalArgumentException(
-                    "DEV_ONLY delivery runtime requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+                    "DEV_ONLY delivery runtime requires profile=dev and either a DEV identity or "
+                            + "required, complete OIDC configuration");
         }
         String configured = environment.get(DESTINATION_DIR);
         boolean receiverConfigured = !environment.getOrDefault(MediaDevHttpReceiverDestination.URL_ENV, "").isBlank();

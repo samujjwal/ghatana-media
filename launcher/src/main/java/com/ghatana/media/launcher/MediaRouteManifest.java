@@ -64,7 +64,9 @@ public final class MediaRouteManifest {
             new RouteEntry("GET", "/api/v1/providers", RouteCategory.APPLICATION, false, "Read provider readiness"),
             new RouteEntry("POST", "/api/v1/caption-versions", RouteCategory.APPLICATION, false, "Register immutable caption version"),
             new RouteEntry("GET", "/api/v1/caption-versions", RouteCategory.APPLICATION, false, "List caption versions for a source version"),
-            new RouteEntry("GET", "/api/v1/caption-versions/{captionVersionId}", RouteCategory.APPLICATION, false, "Read one registered caption version"));
+            new RouteEntry("GET", "/api/v1/caption-versions/{captionVersionId}", RouteCategory.APPLICATION, false, "Read one registered caption version"),
+            new RouteEntry("POST", "/api/v1/rights/verified-license-registrations/{attestationId}/revoke",
+                    RouteCategory.APPLICATION, false, "Revoke one exact catalog-backed product license registration"));
 
     public static List<RouteEntry> all() { return CANONICAL_ROUTES; }
     public static Set<String> allPaths() { return RouteManifestSupport.allPaths(CANONICAL_ROUTES); }
@@ -74,6 +76,10 @@ public final class MediaRouteManifest {
 
     /** Returns the canonical permission for a permission-gated route, or {@code null} for other routes. */
     public static String requiredPermission(String method, String path) {
+        if ("POST".equals(method) && path.matches(
+                "^/api/v1/rights/verified-license-registrations/[^/]+/revoke$")) {
+            return MediaProductVerifiedLicenseRoutes.REVOKE_PERMISSION;
+        }
         if ("POST".equals(method) && "/api/v1/consents".equals(path)) return "media:consent:create";
         if ("GET".equals(method) && path.matches("^/api/v1/consents(?:/[^/]+)?$")) return "media:consent:read";
         if ("DELETE".equals(method) && path.matches("^/api/v1/consents/[^/]+$")) return "media:consent:revoke";

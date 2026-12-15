@@ -7,17 +7,19 @@ import type {
   DevRevisionRead,
   DevTimelineClip,
   DevTimelineEdit,
+  DevTimelineSnapshot,
   MediaDevProjectTimelineClient,
 } from "@audio-video/client/dev-project-timeline";
 import { DevProjectOutputsPanel } from "./DevProjectOutputsPanel";
 import { DevStoryboardPlanPanel } from "./DevStoryboardPlanPanel";
-import type { DevProjectOutputsPort } from "./devProjectOutputs";
+import type { DevProjectOutputsPort, DevStoryboardRenderPlan } from "./devProjectOutputs";
 import { compareProjectRevisions, type ProjectRevisionComparison } from "./projectTimelineRevisionComparison";
 
 /** Typed loopback development host boundary. */
 export type DevProjectTimelineWorkspacePort = Pick<MediaDevProjectTimelineClient,
   "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">
-  & Partial<Pick<MediaDevProjectTimelineClient, "readEditReceipt" | "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">>;
+  & Partial<Pick<MediaDevProjectTimelineClient,
+    "readTimelineCreateReceipt" | "readEditReceipt" | "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">>;
 
 export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
@@ -38,13 +40,15 @@ type PendingMutation =
   | { readonly kind: "timeline"; readonly timelineId: string; readonly baseRevisionId: string; readonly requestId: string }
   | { readonly kind: "edit"; readonly timelineId: string; readonly edit: DevTimelineEdit; readonly baseRevisionId: string; readonly requestId: string }
   | { readonly kind: "restore"; readonly targetRevisionId: string; readonly baseRevisionId: string; readonly requestId: string; readonly historyAction?: "undo" | "redo" };
-type PendingOperation = PendingMutation | { readonly kind: "reopen"; readonly baseRevisionId: string };
+type PendingOperation = PendingMutation | { readonly kind: "reopen"; readonly baseRevisionId: string }
+  | { readonly kind: "timeline-unrecoverable"; readonly baseRevisionId: string };
 type ViewState =
   | { readonly kind: "ready"; readonly project: DevProject; readonly revision: DevProjectRevision; readonly message: string }
   | { readonly kind: "busy"; readonly project: DevProject; readonly revision: DevProjectRevision; readonly message: string }
   | { readonly kind: "unknown"; readonly project: DevProject; readonly revision: DevProjectRevision; readonly pending: PendingOperation; readonly retryConfirmed: boolean; readonly message: string };
 type ObservedRevision = { readonly scopeKey: string; readonly revision: DevProjectRevision };
 type ObservedArtifact = { readonly scopeKey: string; readonly artifact: DevProjectSourceArtifact };
+type ObservedStoryboardPlan = { readonly scopeKey: string; readonly revisionId: string; readonly plan: DevStoryboardRenderPlan };
 const ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9._:\\x2d]{0,127}";
 const ID = new RegExp(`^${ID_PATTERN}$`, "u");
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -52,6 +56,119 @@ const isOpaqueArtifactVersionId = (value: string): boolean => ID.test(value)
   && !/^sha256:[0-9a-f]{64}$/u.test(value) && !/^[0-9a-f]{64}$/u.test(value);
 const DECIMAL = /^(0|[1-9][0-9]*)$/u;
 const MAX_INT64 = 9_223_372_036_854_775_807n;
+const TIMELINE_CREATE_RECOVERY_PREFIX = "media.dev.timeline-create-recovery.v1:";
+type TimelineCreateRecoveryScope = {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly ownerPrincipalId: string;
+  readonly projectId: string;
+  readonly principalId: string;
+};
+type TimelineCreateRecovery = {
+  readonly version: 1;
+  readonly scope: TimelineCreateRecoveryScope;
+  readonly request: { readonly expectedHeadRevisionId: string; readonly timelineId: string; readonly requestId: string };
+  readonly dispatchState: "MAY_HAVE_BEEN_SENT";
+};
+type TimelineCreateRecoveryRead =
+  | { readonly kind: "none" }
+  | { readonly kind: "pending"; readonly pending: Extract<PendingMutation, { readonly kind: "timeline" }> }
+  | { readonly kind: "unrecoverable"; readonly message: string };
+const recoveryScopeFor = (project: DevProject, principalId: string): TimelineCreateRecoveryScope => ({
+  tenantId: project.tenantId,
+  workspaceId: project.workspaceId,
+  ownerPrincipalId: project.ownerPrincipalId,
+  projectId: project.projectId,
+  principalId,
+});
+const recoveryProjectKey = (scope: TimelineCreateRecoveryScope): string =>
+  `${TIMELINE_CREATE_RECOVERY_PREFIX}${encodeURIComponent(JSON.stringify([
+    scope.tenantId, scope.workspaceId, scope.ownerPrincipalId, scope.projectId,
+  ]))}`;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+const recoveryScopeIsValid = (value: unknown): value is TimelineCreateRecoveryScope =>
+  isRecord(value) && hasExactKeys(value, ["tenantId", "workspaceId", "ownerPrincipalId", "projectId", "principalId"])
+  && [value.tenantId, value.workspaceId, value.ownerPrincipalId, value.projectId, value.principalId]
+    .every((part) => typeof part === "string" && ID.test(part));
+const sameRecoveryScope = (left: TimelineCreateRecoveryScope, right: TimelineCreateRecoveryScope): boolean =>
+  left.tenantId === right.tenantId && left.workspaceId === right.workspaceId
+  && left.ownerPrincipalId === right.ownerPrincipalId && left.projectId === right.projectId
+  && left.principalId === right.principalId;
+const parseTimelineCreateRecovery = (value: unknown): TimelineCreateRecovery | null => {
+  if (!isRecord(value) || !hasExactKeys(value, ["version", "scope", "request", "dispatchState"])
+    || value.version !== 1 || value.dispatchState !== "MAY_HAVE_BEEN_SENT" || !recoveryScopeIsValid(value.scope)
+    || !isRecord(value.request) || !hasExactKeys(value.request, ["expectedHeadRevisionId", "timelineId", "requestId"])
+    || typeof value.request.expectedHeadRevisionId !== "string" || !ID.test(value.request.expectedHeadRevisionId)
+    || typeof value.request.timelineId !== "string" || !ID.test(value.request.timelineId)
+    || typeof value.request.requestId !== "string" || !ID.test(value.request.requestId)) return null;
+  return value as unknown as TimelineCreateRecovery;
+};
+const recoveryIdentityIsValid = (project: DevProject, principalId: string | undefined): principalId is string =>
+  Boolean(principalId && [project.tenantId, project.workspaceId, project.ownerPrincipalId, project.projectId, principalId]
+    .every((part) => ID.test(part)));
+const readTimelineCreateRecovery = (project: DevProject, principalId: string | undefined): TimelineCreateRecoveryRead => {
+  if (!recoveryIdentityIsValid(project, principalId)) return { kind: "none" };
+  let raw: string | null | undefined;
+  try {
+    raw = globalThis.window?.sessionStorage.getItem(recoveryProjectKey(recoveryScopeFor(project, principalId)));
+  } catch {
+    return { kind: "unrecoverable", message: "Saved timeline-create state could not be read. The previous request may be unresolved; no create or replay is allowed." };
+  }
+  if (raw === null || raw === undefined) return { kind: "none" };
+  let persisted: unknown;
+  try { persisted = JSON.parse(raw) as unknown; }
+  catch { return { kind: "unrecoverable", message: "A saved timeline-create record is malformed. No create or replay is allowed until its exact outcome can be resolved." }; }
+  const recovery = parseTimelineCreateRecovery(persisted);
+  if (!recovery) return { kind: "unrecoverable", message: "A saved timeline-create record is malformed. No create or replay is allowed until its exact outcome can be resolved." };
+  if (!sameRecoveryScope(recovery.scope, recoveryScopeFor(project, principalId))) {
+    return { kind: "unrecoverable", message: "A saved timeline-create request belongs to a different verified principal or project scope. It is fenced from this context; no create or replay is allowed." };
+  }
+  return { kind: "pending", pending: {
+    kind: "timeline", timelineId: recovery.request.timelineId,
+    baseRevisionId: recovery.request.expectedHeadRevisionId, requestId: recovery.request.requestId,
+  } };
+};
+const writeTimelineCreateRecovery = (project: DevProject, principalId: string | undefined,
+  pending: Extract<PendingMutation, { readonly kind: "timeline" }>): boolean => {
+  if (!recoveryIdentityIsValid(project, principalId)) return false;
+  const scope = recoveryScopeFor(project, principalId);
+  const recovery: TimelineCreateRecovery = {
+    version: 1, scope,
+    request: { expectedHeadRevisionId: pending.baseRevisionId, timelineId: pending.timelineId, requestId: pending.requestId },
+    dispatchState: "MAY_HAVE_BEEN_SENT",
+  };
+  try {
+    const storage = globalThis.window?.sessionStorage;
+    if (!storage) return false;
+    const key = recoveryProjectKey(scope);
+    if (storage.getItem(key) !== null) return false;
+    const serialized = JSON.stringify(recovery);
+    storage.setItem(key, serialized);
+    return storage.getItem(key) === serialized;
+  } catch {
+    return false;
+  }
+};
+const clearTimelineCreateRecovery = (project: DevProject, principalId: string | undefined,
+  pending: Extract<PendingMutation, { readonly kind: "timeline" }>): void => {
+  if (!recoveryIdentityIsValid(project, principalId)) return;
+  const scope = recoveryScopeFor(project, principalId);
+  try {
+    const storage = globalThis.window?.sessionStorage;
+    if (!storage) return;
+    const key = recoveryProjectKey(scope);
+    const recovery = parseTimelineCreateRecovery(JSON.parse(storage.getItem(key) ?? "null") as unknown);
+    if (recovery && sameRecoveryScope(recovery.scope, scope)
+      && recovery.request.expectedHeadRevisionId === pending.baseRevisionId
+      && recovery.request.timelineId === pending.timelineId
+      && recovery.request.requestId === pending.requestId) storage.removeItem(key);
+  } catch {
+    // Keep unresolved recovery state fail-closed if storage cannot be read or cleared.
+  }
+};
 let requestCounter = 0;
 const defaultRequestId = (): string => {
   const random = typeof globalThis.crypto?.randomUUID === "function"
@@ -106,9 +223,17 @@ export function DevProjectTimelineWorkspaceScreen({ client, project, revision, p
 
 function DevProjectTimelineWorkspaceInstance({ client, project, revision, principalId, onRevisionObserved, scopeNotice, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
   const scopeKey = JSON.stringify([project.tenantId, project.workspaceId, project.ownerPrincipalId, project.projectId, principalId ?? null]);
-  const initial: ViewState = isCurrentHead(project, revision)
-    ? { kind: "ready", project, revision, message: "Project head observed." }
-    : { kind: "unknown", project, revision, pending: { kind: "reopen", baseRevisionId: revision.revisionId }, retryConfirmed: false, message: "Project and revision identities do not match. Reopen the project head before editing." };
+  const [recoveryRead] = React.useState<TimelineCreateRecoveryRead>(() => readTimelineCreateRecovery(project, principalId));
+  const initial: ViewState = recoveryRead.kind === "pending"
+    ? { kind: "unknown", project, revision, pending: recoveryRead.pending, retryConfirmed: false,
+      message: `OUTCOME_UNKNOWN: recovered timeline-create request ${recoveryRead.pending.requestId} for ${recoveryRead.pending.timelineId}. Read its exact receipt before taking another action.` }
+    : recoveryRead.kind === "unrecoverable"
+      ? { kind: "unknown", project, revision, pending: { kind: "timeline-unrecoverable", baseRevisionId: revision.revisionId }, retryConfirmed: false, message: recoveryRead.message }
+      : isCurrentHead(project, revision)
+        ? { kind: "ready", project, revision, message: recoveryIdentityIsValid(project, principalId)
+          ? "Project head observed."
+          : "Project head observed. Timeline creation requires a verified principal from the authenticated host." }
+        : { kind: "unknown", project, revision, pending: { kind: "reopen", baseRevisionId: revision.revisionId }, retryConfirmed: false, message: "Project and revision identities do not match. Reopen the project head before editing." };
   const [record, setRecord] = React.useState<{ readonly scopeKey: string; readonly client: DevProjectTimelineWorkspacePort; readonly principalId?: string; readonly view: ViewState }>(
     { scopeKey, client, principalId, view: initial },
   );
@@ -118,9 +243,15 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
   const view = record.scopeKey === scopeKey && sameAuthorizedScope ? record.view : initial;
   const [observedRecord, setObservedRecord] = React.useState<ObservedRevision | null>(null);
   const observedRevision = observedRecord?.scopeKey === scopeKey ? observedRecord.revision : null;
+  const [storyboardPlanRecord, setStoryboardPlanRecord] = React.useState<ObservedStoryboardPlan | null>(null);
+  const storyboardPlan = storyboardPlanRecord?.scopeKey === scopeKey
+    && storyboardPlanRecord.revisionId === view.revision.revisionId ? storyboardPlanRecord.plan : null;
+  React.useEffect(() => {
+    setStoryboardPlanRecord(null);
+  }, [scopeKey, view.revision.revisionId]);
   const [undoTargets, setUndoTargets] = React.useState<readonly DevProjectRevision[]>([]);
   const [redoTargets, setRedoTargets] = React.useState<readonly DevProjectRevision[]>([]);
-  const [timelineId, setTimelineId] = React.useState("");
+  const [timelineId, setTimelineId] = React.useState(recoveryRead.kind === "pending" ? recoveryRead.pending.timelineId : "");
   const [activeTimelineId, setActiveTimelineId] = React.useState<string | null>(revision.timelines[0]?.graph.timelineId ?? null);
   const [sceneId, setSceneId] = React.useState("");
   const [sceneOrder, setSceneOrder] = React.useState("0");
@@ -158,6 +289,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
   const selectedTimelineId = activeTimelineId && graphFor(view.revision, activeTimelineId)
     ? activeTimelineId : view.revision.timelines[0]?.graph.timelineId ?? null;
   const graph = selectedTimelineId ? graphFor(view.revision, selectedTimelineId) : undefined;
+  const selectedTimelineSnapshot: DevTimelineSnapshot | null = selectedTimelineId
+    ? view.revision.timelines.find((item) => item.graph.timelineId === selectedTimelineId) ?? null : null;
 
   React.useEffect(() => {
     if (view.kind === "ready" && isCurrentHead(view.project, view.revision)) {
@@ -170,7 +303,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     setComparison(null);
     setReadback(null);
     setRevisionId("");
-    setTimelineId("");
+    if (recoveryRead.kind !== "pending") setTimelineId("");
     setActiveTimelineId(revision.timelines[0]?.graph.timelineId ?? null);
     setSceneId(""); setSceneOrder("0"); setTrackId(""); setTrackSceneId(""); setTrackKind("VIDEO"); setTrackOrder("0");
     setRemoveSceneId(""); setRemoveTrackId("");
@@ -223,6 +356,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
   ): Promise<boolean> => {
     if (!(error instanceof MediaDevProjectTimelineError)
       || error.status !== 409 || error.code !== "REVISION_CONFLICT") return false;
+    if (pending.kind === "timeline") clearTimelineCreateRecovery(project, principalId, pending);
     try {
       let base = view.revision;
       if (pending.baseRevisionId !== view.revision.revisionId) {
@@ -266,11 +400,19 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     event.preventDefault();
     const id = timelineId.trim();
     if (!ID.test(id) || locked) return;
+    if (!recoveryIdentityIsValid(project, principalId)) {
+      setReady(view.project, view.revision, "Timeline creation requires a verified tenant, workspace, owner, project, and principal identity from the authenticated host; no mutation was sent.");
+      return;
+    }
     const existing = graphFor(view.revision, id);
     if (existing) { setActiveTimelineId(id); save({ kind: "ready", project: view.project, revision: view.revision, message: `Timeline ${id} is already present in the current owner head ${view.revision.revisionId}; no mutation was sent.` }); return; }
     const pending: PendingMutation = {
       kind: "timeline", timelineId: id, baseRevisionId: view.revision.revisionId, requestId: nextRequestId(),
     };
+    if (!writeTimelineCreateRecovery(project, principalId, pending)) {
+      setReady(view.project, view.revision, "The exact timeline-create request could not be saved to this scoped browser session; no mutation was sent.");
+      return;
+    }
     setBusy(`Creating empty timeline ${id}…`);
     try {
       const result = await client.createTimeline(project.projectId, {
@@ -279,6 +421,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
       const snapshot = result.revision.timelines.filter((item) => item.graph.timelineId === id);
       if (snapshot.length !== 1 || snapshot[0]!.graph.scenes.length || snapshot[0]!.graph.tracks.length || snapshot[0]!.graph.clips.length) throw new Error("Timeline creation was not empty or unique.");
       const current = await mutationResult(pending, result);
+      clearTimelineCreateRecovery(project, principalId, pending);
       setActiveTimelineId(id); setReadback(current.revision);
       recordCommittedEdit(view.revision);
       setReady(current.project, current.revision, `Created empty timeline ${id}; exact revision ${current.revision.revisionId} reopened.`);
@@ -369,6 +512,10 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
   const reconcile = async (): Promise<void> => {
     if (view.kind !== "unknown") return;
     const pending = view.pending;
+    if (pending.kind === "timeline-unrecoverable") {
+      save({ ...view, message: "Timeline-create recovery state is malformed, unreadable, or belongs to another verified identity. No remote request was made; preserve this record for its original context and do not create again." });
+      return;
+    }
     if (pending.kind === "restore") {
       // A matching graph on the current head cannot prove that this restore
       // request created it. Replay the same owner command and let its response
@@ -378,6 +525,62 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     }
     setBusy("Reading the current project head to resolve the outstanding operation…");
     if (pending.kind === "timeline") {
+      if (client.readTimelineCreateReceipt) {
+        try {
+          const receipt = await client.readTimelineCreateReceipt(project.projectId, {
+            expectedHeadRevisionId: pending.baseRevisionId,
+            timelineId: pending.timelineId,
+            requestId: pending.requestId,
+          });
+          if (receipt.requestId !== pending.requestId) {
+            throw new Error("The timeline-create receipt does not match the original request identity.");
+          }
+          if (receipt.outcome === "APPLIED") {
+            const [applied, current] = await Promise.all([
+              client.getRevision(project.projectId, receipt.revisionId),
+              acceptedProjectRead(),
+            ]);
+            const appliedRevision = applied.revision;
+            const createdTimelines = appliedRevision.timelines.filter(
+              (snapshot) => snapshot.graph.timelineId === pending.timelineId,
+            );
+            if (applied.scope !== "DEV_ONLY" || appliedRevision.tenantId !== project.tenantId
+              || appliedRevision.projectId !== project.projectId || appliedRevision.revisionId !== receipt.revisionId
+              || appliedRevision.parentRevisionId !== pending.baseRevisionId
+              || receipt.revisionId === pending.baseRevisionId || createdTimelines.length !== 1
+              || createdTimelines[0]!.graph.scenes.length !== 0
+              || createdTimelines[0]!.graph.tracks.length !== 0
+              || createdTimelines[0]!.graph.clips.length !== 0) {
+              throw new Error("The exact timeline-create receipt revision did not preserve its requested empty successor.");
+            }
+            clearTimelineCreateRecovery(project, principalId, pending);
+            setReadback(appliedRevision);
+            setActiveTimelineId(graphFor(current.revision, pending.timelineId) ? pending.timelineId : "");
+            if (current.revision.revisionId === appliedRevision.revisionId) recordCommittedEdit(view.revision);
+            else clearHistory();
+            setReady(current.project, current.revision,
+              `Exact timeline-create receipt confirms request ${pending.requestId} applied in revision ${appliedRevision.revisionId}; current owner head is ${current.revision.revisionId}.`);
+          } else {
+            const current = await acceptedProjectRead();
+            clearHistory();
+            save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: false,
+              message: receipt.outcome === "IDEMPOTENCY_CONFLICT"
+                ? "The exact request ID has a conflicting timeline-create receipt fingerprint. Outcome remains UNKNOWN; no retry was sent."
+                : "The exact timeline-create receipt is not final. Outcome remains UNKNOWN; no retry was sent." });
+          }
+        } catch {
+          try {
+            const current = await acceptedProjectRead();
+            clearHistory();
+            save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: false,
+              message: `The read-only timeline-create receipt could not be verified at owner head ${current.revision.revisionId}. Outcome remains UNKNOWN; no retry was sent.` });
+          } catch {
+            save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false,
+              message: "The read-only timeline-create receipt and current project head are unavailable. Outcome remains UNKNOWN; no retry was sent." });
+          }
+        }
+        return;
+      }
       try {
         const current = await acceptedProjectRead();
         const present = graphFor(current.revision, pending.timelineId) !== undefined;
@@ -471,20 +674,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
   const retryPending = async (): Promise<void> => {
     if (view.kind !== "unknown" || !view.retryConfirmed) return;
     const pending = view.pending;
-    if (pending.kind === "reopen") return;
-    if (pending.kind === "timeline") {
-      setTimelineId(pending.timelineId);
-      const next: ViewState = { kind: "ready", project: view.project, revision: view.revision, message: "Retrying the timeline ID confirmed absent from the owner head." };
-      save(next);
-      void client.createTimeline(project.projectId, {
-        expectedHeadRevisionId: view.revision.revisionId, timelineId: pending.timelineId, requestId: pending.requestId,
-      }).then(async (result) => {
-        const current = await mutationResult(pending, result);
-        setActiveTimelineId(pending.timelineId); setReadback(current.revision);
-        recordCommittedEdit(view.revision);
-        setReady(current.project, current.revision, `Created empty timeline ${pending.timelineId}; exact revision ${current.revision.revisionId} reopened.`);
-      }).catch(() => save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false, message: "OUTCOME_UNKNOWN: retry remains unresolved. Reconcile before another mutation." }));
-    } else if (pending.kind === "edit") {
+    if (pending.kind === "reopen" || pending.kind === "timeline" || pending.kind === "timeline-unrecoverable") return;
+    if (pending.kind === "edit") {
       setReady(view.project, view.revision, "Retrying graph edit after owner-head absence was confirmed.");
       await edit(pending.edit, true, pending.requestId);
     } else {
@@ -654,7 +845,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     setRemoveClipId((current) => clipIds.includes(current) ? current : clipIds[0] ?? "");
   }, [scopeKey, selectedTimelineId, graph]);
   const zeroOrder = (raw: string): number | null => /^\d+$/u.test(raw) && Number.isSafeInteger(Number(raw)) && Number(raw) <= 2_147_483_647 ? Number(raw) : null;
-  const createTimelineEnabled = !locked && ID.test(timelineId.trim());
+  const createTimelineEnabled = !locked && recoveryIdentityIsValid(project, principalId) && ID.test(timelineId.trim());
   const addSceneEnabled = !locked && Boolean(graph) && ID.test(sceneId.trim()) && zeroOrder(sceneOrder) !== null;
   const addTrackEnabled = !locked && Boolean(graph) && ID.test(trackId.trim())
     && selectedSceneOptions.some((scene) => String(scene.sceneId) === trackSceneId) && zeroOrder(trackOrder) !== null;
@@ -691,7 +882,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
       <div><dt>Timelines in this revision</dt><dd>{view.revision.timelines.length}</dd></div>
     </dl>
     {outputs ? <DevProjectOutputsPanel outputs={outputs} project={view.project} revision={view.revision}
-      timelineId={selectedTimelineId} clipCount={graph?.clips.length ?? 0} locked={locked} newRequestId={newRequestId} />
+      timelineId={selectedTimelineId} timelineSnapshot={selectedTimelineSnapshot} storyboardPlan={storyboardPlan}
+      clipCount={graph?.clips.length ?? 0} locked={locked} newRequestId={newRequestId} />
       : <section aria-labelledby="render-availability-title" data-engine-state="UNAVAILABLE">
         <h3 id="render-availability-title">Render engine unavailable</h3>
         <p>Rendering is not available in this DEV_ONLY workspace. No render request has been submitted and no output is implied.</p>
@@ -699,7 +891,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     {client.saveStoryboardPlan && client.resolveStoryboardSceneGraphs
       ? <DevStoryboardPlanPanel client={client as Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">}
         project={view.project} revision={view.revision} locked={locked} newRequestId={newRequestId}
-        onRefreshHead={reopen} />
+        onRefreshHead={reopen} onPersistedForRender={(plan) => setStoryboardPlanRecord(plan
+          ? { scopeKey, revisionId: plan.projectRevisionId, plan } : null)} />
       : <section aria-labelledby="storyboard-unavailable-title" data-storyboard-state="UNAVAILABLE">
         <h3 id="storyboard-unavailable-title">Storyboard save unavailable</h3>
         <p>The authenticated local host does not expose the exact versioned storyboard action.</p>

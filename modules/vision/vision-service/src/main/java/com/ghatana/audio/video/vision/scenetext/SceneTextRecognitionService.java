@@ -344,7 +344,7 @@ public final class SceneTextRecognitionService {
         try {
             final ProviderCatalog catalog;
             try {
-                catalog = di.providers(cancellation);
+                catalog = di.providers(scope(request), cancellation);
             } catch (RuntimeException unavailable) {
                 // Catalog discovery has no parse effect, so an unexpected client/runtime
                 // failure is safely exposed as typed unavailability.
@@ -370,7 +370,9 @@ public final class SceneTextRecognitionService {
             String generation = operationFingerprint.substring(0, 32);
             // Stable across request changes for one scoped Media key. The reservation
             // atomically rejects a changed fingerprint and preserves the original DI pair.
-            String candidateOperationId = "media-scene-text-" + mediaOperationKey(request);
+            // Include the full request fingerprint so the DI id cannot be reused for changed bytes after the
+            // bounded Media ledger retention period has pruned the per-request identity row.
+            String candidateOperationId = "media-scene-text-" + mediaOperationKey(request) + "-" + operationFingerprint;
             if (operationIdentityReservation.isEmpty()) return Rejected.of(Code.OPERATION_IDENTITY_NOT_ADMITTED);
             ReservationDecision reservation;
             try {
@@ -407,18 +409,20 @@ public final class SceneTextRecognitionService {
                     request.languageHint(), policy.timeoutMs(), policy.workerLimits(), resolved.pixels());
             final ParsedDocument parsed;
             try {
-                parsed = di.parse(parseRequest, cancellation);
+                parsed = di.parse(parseRequest, scope(request), sourceBinding(request, resolved), cancellation);
             } catch (RuntimeException ambiguousParse) {
                 // Once parse has been invoked, an unchecked client failure cannot prove that
                 // the remote operation did not start or finish.
                 return Rejected.of(Code.UNKNOWN_OUTCOME);
             }
-            if (cancellation.isCancelled()) return cancelAfterDispatch(di, diOperationId, reservedGeneration);
+            if (cancellation.isCancelled()) return cancelAfterDispatch(di, scope(request), diOperationId,
+                    reservedGeneration);
             if (parsed == null) return Rejected.of(Code.RESPONSE_INVALID);
             // The source or its external-processing rights may change while DI is working.
             // Never disclose a completed result against the pre-dispatch decision snapshot.
             Decision resultDecision = verifySource(request);
-            if (cancellation.isCancelled()) return cancelAfterDispatch(di, diOperationId, reservedGeneration);
+            if (cancellation.isCancelled()) return cancelAfterDispatch(di, scope(request), diOperationId,
+                    reservedGeneration);
             Code resultSourceProblem = sourceProblem(request, resultDecision);
             if (resultSourceProblem != null) return Rejected.of(resultSourceProblem);
             try {
@@ -441,13 +445,28 @@ public final class SceneTextRecognitionService {
         }
     }
 
-    private static Outcome cancelAfterDispatch(DocumentIntelligenceV1 di, String operationId, String generation) {
+    private static Outcome cancelAfterDispatch(DocumentIntelligenceV1 di, DocumentIntelligenceV1.Scope scope,
+                                               String operationId, String generation) {
         try {
-            return di.cancel(operationId, generation)
+            return di.cancel(scope, operationId, generation)
                     ? Rejected.of(Code.CANCELLED) : Rejected.of(Code.UNKNOWN_OUTCOME);
         } catch (RuntimeException ambiguousCancel) {
             return Rejected.of(Code.UNKNOWN_OUTCOME);
         }
+    }
+
+    private static DocumentIntelligenceV1.Scope scope(FrameRequest request) {
+        return new DocumentIntelligenceV1.Scope(request.tenantId(), request.principalId());
+    }
+
+    private static DocumentIntelligenceV1.SourceBinding sourceBinding(FrameRequest request, ResolvedCrop crop) {
+        String cropSha256 = sha256(crop.pixels());
+        String sourceRef = "media-frame:" + request.sourceArtifactId() + ":" + request.sourceVersion()
+                + ":frame:" + request.frameId() + ":roi:" + request.roi().x() + "," + request.roi().y()
+                + "," + request.roi().width() + "," + request.roi().height()
+                + ":frame-sha256:" + crop.originalFrameSha256() + ":crop-sha256:" + cropSha256;
+        String derivedVersion = "sha256:" + cropSha256;
+        return new DocumentIntelligenceV1.SourceBinding(sourceRef, derivedVersion, derivedVersion);
     }
 
     private Decision verifySource(FrameRequest request) {
@@ -633,7 +652,7 @@ public final class SceneTextRecognitionService {
     }
 
     private Code checkCatalog(ProviderCatalog catalog, FrameRequest request) {
-        Code providerProblem = checkCatalogFor(catalog, request.mediaType());
+        Code providerProblem = checkCatalogFor(catalog, request.mediaType(), request.languageHint().orElse(null));
         if (providerProblem != null) return providerProblem;
         if (request.languageHint().isPresent()) {
             Optional<ProviderEntry> provider = catalog.providers().stream()
@@ -646,6 +665,10 @@ public final class SceneTextRecognitionService {
     }
 
     private Code checkCatalogFor(ProviderCatalog catalog, String mediaType) {
+        return checkCatalogFor(catalog, mediaType, null);
+    }
+
+    private Code checkCatalogFor(ProviderCatalog catalog, String mediaType, String languageHint) {
         if (catalog == null || !DocumentIntelligenceV1.PROTOCOL_VERSION.equals(catalog.protocolVersion())) {
             return Code.CLIENT_PROTOCOL_MISMATCH;
         }
@@ -669,9 +692,30 @@ public final class SceneTextRecognitionService {
         }
         ProviderEntry entry = provider.get();
         if (!entry.providerVersion().equals(policy.providerVersion())) return Code.PROVIDER_VERSION_MISMATCH;
-        if (entry.modelRef().isEmpty() || entry.modelVersion().isEmpty()) return Code.MODEL_IDENTITY_MISSING;
-        if (!entry.modelRef().get().equals(policy.modelRef()) || !entry.modelVersion().get().equals(policy.modelVersion())) {
-            return Code.MODEL_VERSION_MISMATCH;
+        if (entry.modelRef().isPresent() || entry.modelVersion().isPresent()) {
+            if (entry.modelRef().isEmpty() || entry.modelVersion().isEmpty()) return Code.MODEL_IDENTITY_MISSING;
+            if (!entry.modelRef().get().equals(policy.modelRef())
+                    || !entry.modelVersion().get().equals(policy.modelVersion())) return Code.MODEL_VERSION_MISMATCH;
+        } else if (!entry.languageModelIdentities().isEmpty()) {
+            Set<String> languages = new java.util.HashSet<>();
+            for (DocumentIntelligenceV1.LanguageModelIdentity identity : entry.languageModelIdentities()) {
+                if (identity == null || identity.language() == null || identity.modelRef() == null
+                        || identity.modelVersion() == null || !languages.add(identity.language())) {
+                    return Code.RESPONSE_INVALID;
+                }
+            }
+            List<DocumentIntelligenceV1.LanguageModelIdentity> identities = entry.languageModelIdentities().stream()
+                    .filter(identity -> languageHint == null || languageHint.equals(identity.language())).toList();
+            if (identities.isEmpty()) return Code.LANGUAGE_NOT_ADMITTED;
+            if (identities.stream().noneMatch(identity -> policy.modelRef().equals(identity.modelRef()))) {
+                return Code.MODEL_IDENTITY_MISSING;
+            }
+            if (identities.stream().noneMatch(identity -> policy.modelRef().equals(identity.modelRef())
+                    && policy.modelVersion().equals(identity.modelVersion()))) {
+                return Code.MODEL_VERSION_MISMATCH;
+            }
+        } else {
+            return Code.MODEL_IDENTITY_MISSING;
         }
         if (!entry.mediaTypes().contains(mediaType)) return Code.MEDIA_TYPE_NOT_ADMITTED;
         return null;

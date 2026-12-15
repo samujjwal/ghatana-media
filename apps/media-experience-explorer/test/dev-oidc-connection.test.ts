@@ -147,6 +147,67 @@ describe("configured DEV OIDC connection", () => {
     connection.clear();
   });
 
+  it("waits for renewal when the first host request arrives after expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000_000);
+    vi.stubEnv("VITE_MEDIA_OIDC_ISSUER", "http://127.0.0.1:18180/realms/ghatana-media");
+    vi.stubEnv("VITE_MEDIA_OIDC_CLIENT_ID", "ghatana-media-explorer");
+    const issuer = import.meta.env.VITE_MEDIA_OIDC_ISSUER;
+    const tokenEndpoint = `${issuer}/protocol/openid-connect/token`;
+    const authorizationEndpoint = `${issuer}/protocol/openid-connect/auth`;
+    let resolveRefresh: ((response: Response) => void) | null = null;
+    let refreshCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return Response.json({ issuer, authorization_endpoint: authorizationEndpoint, token_endpoint: tokenEndpoint });
+      }
+      const form = new URLSearchParams(init?.body as string);
+      if (form.get("grant_type") === "authorization_code") {
+        return Response.json({ access_token: "expired-access", refresh_token: "private-refresh", token_type: "Bearer", expires_in: 60 });
+      }
+      refreshCalls += 1;
+      return await new Promise<Response>((resolve) => { resolveRefresh = resolve; });
+    }));
+
+    const config = readOidcConfig(import.meta.env, window.location);
+    const authorizationUrl = new URL(await beginLogin(config!, browserDeps()));
+    window.history.replaceState(null, "", `${window.location.pathname}?state=${authorizationUrl.searchParams.get("state")}&code=test-code`);
+    const loginButton = document.createElement("button");
+    const status = document.createElement("p");
+    const onSession = vi.fn((_session: OidcSession) => undefined);
+    const onExpired = vi.fn();
+    const connection = configureDevOidcConnection({ loginButton, status, onSession, onExpired });
+    await vi.waitFor(() => expect(onSession).toHaveBeenCalledTimes(1));
+    const session = onSession.mock.calls[0]![0];
+
+    // Model a throttled background timer: the first resumed host request, not the timer,
+    // discovers that the access token expired and must wait for the provider's refresh.
+    vi.setSystemTime(session.expiresAtMs + 1);
+    let settled = false;
+    const tokenRequest = connection.accessTokenFor(session).then((token) => {
+      settled = true;
+      return token;
+    });
+    await vi.waitFor(() => expect(refreshCalls).toBe(1));
+    expect(settled).toBe(false);
+    expect(session.accessToken).toBe("expired-access");
+    expect(resolveRefresh).not.toBeNull();
+    resolveRefresh!(Response.json({
+      access_token: "renewed-after-expiry",
+      refresh_token: "rotated-private-refresh",
+      token_type: "Bearer",
+      expires_in: 120,
+    }));
+
+    await expect(tokenRequest).resolves.toBe("renewed-after-expiry");
+    expect(session.accessToken).toBe("renewed-after-expiry");
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.localStorage.length).toBe(0);
+    connection.clear();
+  });
+
   it("retries a temporary refresh failure while the access token is valid", async () => {
     vi.useFakeTimers();
     vi.stubEnv("VITE_MEDIA_OIDC_ISSUER", "http://127.0.0.1:18180/realms/ghatana-media");

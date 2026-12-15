@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.net.http.HttpResponse;
+import java.sql.DriverManager;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -34,11 +35,11 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * J-04 (authorized voice synthesis) against a real launcher process (PostgreSQL + S3) with the REAL Kokoro-82M model,
  * real FFmpeg/FFprobe decoding and the real DEV_ONLY rights authority. Nothing is stubbed: the journey decodes the
  * registered audio, places it on a project timeline, renders an MP4 whose audio stream is probed, and reviews it; the
- * fault suite refuses a locale and a voice outside the manifest, a voice or likeness reference (confirmed
- * VOICE_OR_LIKENESS_USE statement required, then still unsupported), a statement revoked mid-journey, altered weights,
- * and a killed worker or launcher (UNKNOWN, never success; the retry is idempotent by requestId and the artifact reads
- * back after a restart). Statements and principals are clearly synthetic TEST identities; no real person's rights,
- * consent or approval is claimed.
+ * fault suite refuses a locale and a voice outside the manifest, refuses voice and likeness references without
+ * current source authority, rejects human-consent declarations from synthetic DEV identities, checks altered weights,
+ * and kills a worker or launcher (UNKNOWN, never success; the retry is idempotent by requestId and the artifact reads
+ * back after a restart). Test identities cannot create human rights declarations; no person's rights, consent,
+ * confirmation, revocation, or approval is claimed.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -322,7 +323,7 @@ class MediaDevVoiceSynthesisJourneyIT {
     }
 
     @Test
-    void deniedLocaleVoiceReferenceAndLikenessAndMidJourneyRevocationAreRefusedWithNoEffect() throws Exception {
+    void deniedLocaleVoiceReferenceAndLikenessAndSyntheticHumanAttestationAreRefusedWithNoEffect() throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
         requireRealToolchain(speech);
         Host host = host("denials", speech);
@@ -334,7 +335,7 @@ class MediaDevVoiceSynthesisJourneyIT {
             String tenant = host.tenant();
             String owner = host.owner();
             String token = devToken(host, owner);
-            String confirmerToken = devToken(host, host.confirmer());
+            String otherPrincipalToken = devToken(host, host.confirmer());
             String run = UUID.randomUUID().toString().substring(0, 8);
 
             // Source artifacts for the reference inputs: clearly synthetic stand-ins (a tone and a plain image).
@@ -370,79 +371,68 @@ class MediaDevVoiceSynthesisJourneyIT {
                 assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(400);
             }
 
-            // D. Voice reference: no statement -> denied; wrong scope -> denied; unconfirmed -> denied; confirmed ->
-            // STILL refused as unsupported (never a clone); revoked mid-journey -> refused again, even on a retry.
+            // D. Voice references remain denied without current source authority. A synthetic DEV identity cannot
+            // create a human consent declaration; refusal must leave no rights row or audio output behind.
             Map<String, Object> voiceRequest = Map.of("requestId", "j04-voiceref-" + run, "text", SENTENCE, "voice", "af_heart",
                     "locale", "en", "voiceReference", Map.of("artifactId", referenceId, "artifactVersionId", referenceVersion));
             HttpResponse<String> noStatement = synth(port, host, token, voiceRequest);
             assertThat(noStatement.statusCode()).as(noStatement.body()).isEqualTo(403);
             assertThat(errorCode(noStatement)).isEqualTo("RIGHTS_DECISION_DENIED");
 
-            post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", referenceId,
-                    "artifactVersionId", referenceVersion, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                    "basis", "TEST: synthetic tone, processing only; no voice or likeness consent"), 201);
-            HttpResponse<String> wrongScope = synth(port, host, token, voiceRequest);
-            assertThat(wrongScope.statusCode()).as(wrongScope.body()).isEqualTo(403);
-            assertThat(errorCode(wrongScope)).isEqualTo("RIGHTS_DECISION_DENIED");
-
-            String consentId = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", referenceId,
+            int attestationsBefore = countRightsAttestations(POSTGRES, tenant);
+            HttpResponse<String> syntheticConsent = send(port, tenant, token, "POST", "/dev/v1/rights/attestations", JSON.writeValueAsString(Map.of(
+                    "artifactId", referenceId,
                     "artifactVersionId", referenceVersion, "statementKind", "IDENTIFIABLE_PERSON_CONSENT",
                     "scopes", List.of("VOICE_OR_LIKENESS_USE"),
-                    "basis", "TEST: synthetic statement by a test principal; no real person consented"), 201)
-                    .path("attestationId").asString();
-            HttpResponse<String> unconfirmed = synth(port, host, token, voiceRequest);
-            assertThat(unconfirmed.statusCode()).as(unconfirmed.body()).isEqualTo(403);
-            assertThat(errorCode(unconfirmed)).isEqualTo("RIGHTS_DECISION_DENIED");
+                    "basis", "TEST fixture cannot attest to a person's consent")));
+            assertThat(syntheticConsent.statusCode()).as(syntheticConsent.body()).isEqualTo(403);
+            assertThat(errorCode(syntheticConsent)).isEqualTo("HUMAN_ATTESTER_REQUIRED");
+            assertThat(countRightsAttestations(POSTGRES, tenant)).as("rejected synthetic consent creates no rights record")
+                    .isEqualTo(attestationsBefore);
 
-            post(port, tenant, confirmerToken, "/dev/v1/rights/attestations/" + consentId + "/confirm",
-                    Map.of("note", "TEST second-person confirmation by a synthetic test principal"), 200);
-            HttpResponse<String> confirmed = synth(port, host, token, voiceRequest);
-            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(422);
-            assertThat(errorCode(confirmed)).isEqualTo("VOICE_CLONING_NOT_SUPPORTED");
-            assertThat(confirmed.body()).doesNotContain("\"artifact\"");
+            HttpResponse<String> stillDenied = synth(port, host, token, voiceRequest);
+            assertThat(stillDenied.statusCode()).as(stillDenied.body()).isEqualTo(403);
+            assertThat(errorCode(stillDenied)).isEqualTo("RIGHTS_DECISION_DENIED");
 
-            // The same confirmed statement does not make a likeness reference on ANOTHER version admissible.
+            // A likeness reference on another exact version also remains unavailable without owner authority.
             Map<String, Object> likenessRequest = Map.of("requestId", "j04-likeness-" + run, "text", SENTENCE, "voice", "af_heart",
                     "likenessReference", Map.of("artifactId", likenessId, "artifactVersionId", likenessVersion));
             HttpResponse<String> likenessDenied = synth(port, host, token, likenessRequest);
             assertThat(likenessDenied.statusCode()).as(likenessDenied.body()).isEqualTo(403);
-            String likenessConsent = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", likenessId,
-                    "artifactVersionId", likenessVersion, "statementKind", "IDENTIFIABLE_PERSON_CONSENT",
-                    "scopes", List.of("VOICE_OR_LIKENESS_USE"), "basis", "TEST: synthetic statement; no real person"), 201)
-                    .path("attestationId").asString();
-            post(port, tenant, confirmerToken, "/dev/v1/rights/attestations/" + likenessConsent + "/confirm",
-                    Map.of("note", "TEST confirmation"), 200);
-            HttpResponse<String> likenessConfirmed = synth(port, host, token, likenessRequest);
-            assertThat(likenessConfirmed.statusCode()).as(likenessConfirmed.body()).isEqualTo(422);
-            assertThat(errorCode(likenessConfirmed)).isEqualTo("VOICE_CLONING_NOT_SUPPORTED");
-
-            // Revocation mid-journey: the retry with the SAME requestId is refused with the revoked reason.
-            post(port, tenant, token, "/dev/v1/rights/attestations/" + consentId + "/revoke", Map.of("reason", "TEST: revoked mid-journey"), 200);
-            HttpResponse<String> revoked = synth(port, host, token, voiceRequest);
-            assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(403);
-            assertThat(errorCode(revoked)).isEqualTo("RIGHTS_DECISION_REVOKED");
-            post(port, tenant, token, "/dev/v1/rights/attestations/" + likenessConsent + "/revoke", Map.of("reason", "TEST: revoked"), 200);
-            HttpResponse<String> likenessRevoked = synth(port, host, token, likenessRequest);
-            assertThat(errorCode(likenessRevoked)).isEqualTo("RIGHTS_DECISION_REVOKED");
 
             // A reference the caller cannot see is a typed 404, never a rights oracle.
-            HttpResponse<String> foreign = synth(port, host, confirmerToken, voiceRequest);
+            HttpResponse<String> foreign = synth(port, host, otherPrincipalToken, voiceRequest);
             assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(404);
 
             // E. Nothing above produced any audio artifact or any model run.
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(wavBefore);
             assertThat(countArtifacts(POSTGRES, tenant, host.confirmer(), "audio/wav")).isZero();
+            assertThat(countRightsAttestations(POSTGRES, tenant)).isEqualTo(attestationsBefore);
 
-            // F. The revoked refusals survive a restart.
+            // F. Refusal without a human source declaration survives a restart.
             stopLauncher(launcher);
             launcher = startLauncher(host.classpath(), host.environment(), host.log());
             awaitReady(launcher, port);
             token = devToken(host, owner);
             HttpResponse<String> afterRestart = synth(port, host, token, voiceRequest);
-            assertThat(errorCode(afterRestart)).isEqualTo("RIGHTS_DECISION_REVOKED");
+            assertThat(afterRestart.statusCode()).as(afterRestart.body()).isEqualTo(403);
+            assertThat(errorCode(afterRestart)).isEqualTo("RIGHTS_DECISION_DENIED");
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(wavBefore);
+            assertThat(countRightsAttestations(POSTGRES, tenant)).isEqualTo(attestationsBefore);
         } finally {
             cleanup(host, launcher);
+        }
+    }
+
+    private static int countRightsAttestations(PostgreSQLContainer<?> postgres, String tenant) throws Exception {
+        try (var connection = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var statement = connection.prepareStatement(
+                        "SELECT count(*) FROM media_rights_attestations WHERE tenant_id=?")) {
+            statement.setString(1, tenant);
+            try (var row = statement.executeQuery()) {
+                row.next();
+                return row.getInt(1);
+            }
         }
     }
 

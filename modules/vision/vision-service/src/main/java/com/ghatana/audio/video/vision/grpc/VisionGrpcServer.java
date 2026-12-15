@@ -4,6 +4,7 @@ import com.ghatana.audio.video.common.AudioVideoGrpcServerBase;
 import com.ghatana.audio.video.common.GrpcTransportSecurityPolicy;
 import com.ghatana.audio.video.common.observability.MediaProcessingMetrics;
 import com.ghatana.audiovideo.observability.AudioVideoHealthService;
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceSceneTextFactory;
 import com.ghatana.observability.MetricsCollectorFactory;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaRuntimePortFactory;
@@ -85,11 +86,21 @@ public final class VisionGrpcServer extends AudioVideoGrpcServerBase {
 
     private static ServerRuntime createProductionRuntime(
             Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort, boolean ownRuntimePort) {
+        return createProductionRuntime(environment, mediaRuntimePort, ownRuntimePort,
+                Thread.currentThread().getContextClassLoader());
+    }
+
+    private static ServerRuntime createProductionRuntime(
+            Map<String, String> environment, MediaProcessingRuntimePort mediaRuntimePort, boolean ownRuntimePort,
+            ClassLoader classLoader) {
         ProductionVisionGrpcService service = null;
         try {
             MeterRegistry providerMetrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+            ClassLoader providerClassLoader = classLoader == null
+                    ? VisionGrpcServer.class.getClassLoader() : classLoader;
             service = new ProductionVisionGrpcService(
-                    ProductionVisionGrpcService.compose(environment, mediaRuntimePort),
+                    ProductionVisionGrpcService.compose(environment, mediaRuntimePort,
+                            ServiceLoader.load(DocumentIntelligenceSceneTextFactory.class, providerClassLoader)),
                     MediaProcessingMetrics.create(), providerMetrics, mediaRuntimePort);
             if (ownRuntimePort) service.ownRuntimePort(mediaRuntimePort);
             AudioVideoHealthService readiness = createReadinessLifecycle(
@@ -178,7 +189,7 @@ public final class VisionGrpcServer extends AudioVideoGrpcServerBase {
         MediaProcessingRuntimePort runtimePort = composeRuntimePortForProfile(environment, classLoader);
         ServerRuntime runtime = null;
         try {
-            runtime = createProductionRuntime(environment, runtimePort, true);
+            runtime = createProductionRuntime(environment, runtimePort, true, classLoader);
             return new VisionGrpcServer(port, security, runtime);
         } catch (RuntimeException | Error failure) {
             if (runtime != null) runtime.service().close();

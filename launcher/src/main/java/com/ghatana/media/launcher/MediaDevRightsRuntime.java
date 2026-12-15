@@ -300,8 +300,8 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         }
     }
 
-    static Set<OperationPurposePair> licensedProjectSourceUsePairs(Set<String> allowedProcessingPurposes) {
-        return MediaVerifiedLicenseIngestion.licensedProjectSourceUsePairs(allowedProcessingPurposes);
+    static Set<OperationPurposePair> licensedSourceUsePairs(Set<String> allowedProcessingPurposes) {
+        return MediaVerifiedLicenseIngestion.licensedSourceUsePairs(allowedProcessingPurposes);
     }
 
     AttestationRecord revokeLicense(VerifiedIdentity registrar, String attestationId, String reason) {

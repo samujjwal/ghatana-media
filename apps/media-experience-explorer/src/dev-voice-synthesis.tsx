@@ -1,6 +1,8 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { VoiceProductionWorkflow } from "@ghatana/ai-voice-ui-react";
 import { VoiceSynthesisPanel } from "@audio-video/ui/screens";
+import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { createDevVoiceSynthesisClient } from "./dev-voice-synthesis-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
@@ -15,15 +17,29 @@ const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("voice-root"));
+const workflowRoot: Root = createRoot(byId<HTMLDivElement>("voice-workflow-root"));
+const sourceForm = byId<HTMLFormElement>("voice-source-form");
+const sourceArtifactField = byId<HTMLInputElement>("voice-source-artifact-id");
+const sourceVersionField = byId<HTMLInputElement>("voice-source-version-id");
+const sourceInspectButton = byId<HTMLButtonElement>("voice-source-inspect");
 let oidcSession: OidcSession | null = null;
 let connection: AbortController | null = null;
+let hostContext: { readonly tenantId: string; readonly principalId: string } | null = null;
+let rightsClient: ReturnType<typeof createDevProjectOutputsClient> | null = null;
+
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 const forget = (): void => {
   auth.clear();
   connection?.abort();
   connection = null;
   oidcSession = null;
+  hostContext = null;
+  rightsClient = null;
   root.render(null);
+  workflowRoot.render(null);
+  sourceForm.reset();
+  sourceInspectButton.disabled = true;
   loginButton.hidden = !auth.configured;
   loginButton.disabled = false;
   disconnectButton.disabled = true;
@@ -31,7 +47,11 @@ const forget = (): void => {
 
 async function connectWithSession(session: OidcSession): Promise<void> {
   connection?.abort();
+  hostContext = null;
+  rightsClient = null;
+  sourceInspectButton.disabled = true;
   root.render(null);
+  workflowRoot.render(null);
   const attempt = new AbortController();
   connection = attempt;
   oidcSession = session;
@@ -47,23 +67,61 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403
       ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
-    if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") {
+    if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY"
+      || typeof (context as { tenantId?: unknown }).tenantId !== "string"
+      || !(context as { tenantId: string }).tenantId.trim()
+      || typeof (context as { principalId?: unknown }).principalId !== "string"
+      || !(context as { principalId: string }).principalId.trim()) {
       throw new TypeError("Host returned an invalid DEV_ONLY context.");
     }
     if (connection !== attempt || attempt.signal.aborted) return;
     await auth.accessTokenFor(session);
+    hostContext = {
+      tenantId: (context as { tenantId: string }).tenantId.trim(),
+      principalId: (context as { principalId: string }).principalId.trim(),
+    };
+    rightsClient = createDevProjectOutputsClient({
+      origin,
+      bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "",
+      principalId: hostContext.principalId,
+      fetch: scopedFetch,
+    });
+    sourceInspectButton.disabled = false;
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to the host's owner and artifact permissions.";
     root.render(<VoiceSynthesisPanel voice={createDevVoiceSynthesisClient({
       origin,
       bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "",
       fetch: scopedFetch,
     })} />);
+    workflowRoot.render(<p role="status">Enter a registered exact source version above to inspect its DEV_ONLY rights statements.</p>);
   } catch (error) {
     if (connection !== attempt) return;
     forget();
     status.textContent = error instanceof Error ? error.message : "Unable to connect to the configured DEV_ONLY host.";
   }
 }
+
+sourceForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const artifactId = sourceArtifactField.value.trim();
+  const versionId = sourceVersionField.value.trim();
+  if (!hostContext || !rightsClient || !OPAQUE_ID.test(artifactId) || !OPAQUE_ID.test(versionId)) {
+    workflowRoot.render(<p role="alert">Enter a valid artifact ID and version ID after connecting to the host.</p>);
+    return;
+  }
+  workflowRoot.render(<VoiceProductionWorkflow
+    projectName="Voice source rights"
+    currentStep="capture"
+    source={{
+      artifactId,
+      fileName: `${artifactId}@${versionId}`,
+      artifactVersionRef: { tenantId: hostContext.tenantId, artifactId, versionId },
+    }}
+    sourceRightsPort={rightsClient}
+    consent={{ rightsAttested: false }}
+    capabilities={{ capture: "ACTIVE" }}
+  />);
+});
 
 const auth = configureDevOidcConnection({
   loginButton,

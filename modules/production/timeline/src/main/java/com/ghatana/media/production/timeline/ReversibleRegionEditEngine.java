@@ -4,6 +4,7 @@ import static com.ghatana.media.runtime.MediaProjectTimelineContracts.*;
 
 import com.ghatana.media.runtime.MediaTimebase;
 import com.ghatana.media.runtime.MediaVisualContracts.NormalizedBox;
+import java.math.BigDecimal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -354,8 +355,19 @@ public final class ReversibleRegionEditEngine {
         public boolean isIdentity() { return m00 == 1 && m01 == 0 && m10 == 0 && m11 == 1 && tx == 0 && ty == 0; }
         /** A tracked box cannot retain a meaningful region under a singular frame transform. */
         public boolean preservesArea() {
-            double determinant = Math.fma(m00, m11, -(m01 * m10));
-            return Double.isFinite(determinant) && determinant != 0;
+            double diagonalProduct = m00 * m11;
+            double crossProduct = m01 * m10;
+            if (Double.isFinite(diagonalProduct) && Double.isFinite(crossProduct)
+                    && diagonalProduct != crossProduct) {
+                // Correctly rounded unequal products prove the exact products are unequal.
+                return true;
+            }
+            // Equal rounded products can hide either exact cancellation or an underflowed,
+            // non-zero determinant. Compare the exact decimal values of the finite IEEE-754
+            // coefficients so a singular transform is never accepted due to FMA rounding.
+            BigDecimal diagonal = new BigDecimal(m00).multiply(new BigDecimal(m11));
+            BigDecimal cross = new BigDecimal(m01).multiply(new BigDecimal(m10));
+            return diagonal.compareTo(cross) != 0;
         }
         public NormalizedBox map(NormalizedBox box) {
             double x2 = box.x() + box.width(), y2 = box.y() + box.height();

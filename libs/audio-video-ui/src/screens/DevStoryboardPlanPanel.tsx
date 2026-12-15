@@ -4,11 +4,13 @@ import type {
   DevCanonicalReference,
   DevProject,
   DevProjectRevision,
+  DevTimelineSourceVersion,
   DevStoryboardPlanAcknowledged,
   DevStoryboardSceneGraphObservation,
   MediaDevProjectTimelineClient,
   SaveDevStoryboardPlanRequest,
 } from "@audio-video/client/dev-project-timeline";
+import type { DevStoryboardRenderPlan } from "./devProjectOutputs";
 
 export interface DevStoryboardPlanPanelProps {
   readonly client: Pick<MediaDevProjectTimelineClient, "saveStoryboardPlan" | "resolveStoryboardSceneGraphs">;
@@ -17,6 +19,8 @@ export interface DevStoryboardPlanPanelProps {
   readonly locked: boolean;
   readonly newRequestId?: () => string;
   readonly onRefreshHead: () => Promise<void>;
+  /** Exposes only a server-acknowledged exact edition for the existing DEV_ONLY renderer. */
+  readonly onPersistedForRender?: (plan: DevStoryboardRenderPlan | null) => void;
 }
 
 type TargetScope = { readonly tenantId: string; readonly projectId: string; readonly workspaceId: string;
@@ -176,6 +180,21 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
   return keys.length === wanted.length && keys.every((key, index) => key === wanted[index]);
 }
 
+function sameOrderedSceneRefs(saved: unknown, expected: readonly DevCanonicalReference[]): boolean {
+  if (!Array.isArray(saved) || saved.length !== expected.length) return false;
+  return saved.every((candidate, index) => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+    const value = candidate as Record<string, unknown>;
+    const ref = expected[index]!;
+    if (value.objectType !== ref.objectType || !value.identity || typeof value.identity !== "object"
+      || Array.isArray(value.identity)) return false;
+    const identity = value.identity as Record<string, unknown>;
+    return identity.tenantId === ref.identity.tenantId && identity.projectId === ref.identity.projectId
+      && identity.sceneGraphId === ref.identity.sceneGraphId
+      && identity.semanticVersion === ref.identity.semanticVersion;
+  });
+}
+
 function sceneRefsFromJson(raw: string): readonly DevCanonicalReference[] {
   const refs: unknown = JSON.parse(raw);
   if (!Array.isArray(refs) || refs.length < 1 || refs.length > 256) {
@@ -212,8 +231,80 @@ function formatError(error: unknown): { readonly text: string; readonly uncertai
   return { text: error instanceof Error ? error.message : "Storyboard save failed.", uncertain: true };
 }
 
+function renderPlanFromAcknowledgement(saved: DevStoryboardPlanAcknowledged,
+  request: SaveDevStoryboardPlanRequest): DevStoryboardRenderPlan | null {
+  const edition = saved.persistedEdition;
+  const bound = saved.boundRefs;
+  if (saved.outcome !== "ACKNOWLEDGED" || saved.requestId !== request.requestId
+    || !edition || !bound || typeof edition !== "object" || typeof bound !== "object") return null;
+  const rawPlanRef = edition.scenePlanRef;
+  const rawRevisionRef = edition.projectRevisionRef;
+  const rawTimelineRef = bound.timelineRef;
+  if (!rawPlanRef || typeof rawPlanRef !== "object" || !rawRevisionRef || typeof rawRevisionRef !== "object"
+    || !rawTimelineRef || typeof rawTimelineRef !== "object") return null;
+  const planRef = rawPlanRef as DevCanonicalReference;
+  const revisionRef = rawRevisionRef as DevCanonicalReference;
+  const timelineRef = rawTimelineRef as DevCanonicalReference;
+  if (planRef.objectType !== "media.domain.scene-plan"
+    || planRef.identity?.tenantId !== request.scenePlanRef.identity.tenantId
+    || planRef.identity?.projectId !== request.scenePlanRef.identity.projectId
+    || planRef.identity?.scenePlanId !== request.scenePlanRef.identity.scenePlanId
+    || planRef.identity?.semanticVersion !== request.scenePlanRef.identity.semanticVersion
+    || revisionRef.objectType !== "media.domain.project-revision"
+    || revisionRef.identity?.tenantId !== request.authoredDraft.projectRevisionRef.identity.tenantId
+    || revisionRef.identity?.projectId !== request.authoredDraft.projectRevisionRef.identity.projectId
+    || revisionRef.identity?.revisionId !== request.authoredDraft.projectRevisionRef.identity.revisionId
+    || timelineRef.objectType !== "media.domain.timeline"
+    || timelineRef.identity?.tenantId !== request.timelineRef.identity.tenantId
+    || timelineRef.identity?.projectId !== request.timelineRef.identity.projectId
+    || timelineRef.identity?.timelineId !== request.timelineRef.identity.timelineId
+    || timelineRef.identity?.semanticVersionId !== request.timelineRef.identity.semanticVersionId
+    || edition.state !== "PERSISTED_DRAFT" || !Array.isArray(edition.scenes)
+    || !Array.isArray(edition.transitionSpecs) || edition.transitionSpecs.length > 4096
+    || !sameOrderedSceneRefs(bound.orderedSceneRefs, request.sceneRefs)) return null;
+  const scenePlanId = planRef.identity.scenePlanId;
+  const semanticVersion = planRef.identity.semanticVersion;
+  const projectRevisionId = revisionRef.identity.revisionId;
+  const timelineId = timelineRef.identity.timelineId;
+  const timelineSemanticVersionId = timelineRef.identity.semanticVersionId;
+  if (typeof scenePlanId !== "string" || !OPAQUE.test(scenePlanId)
+    || typeof semanticVersion !== "string" || !SEMANTIC.test(semanticVersion)
+    || typeof projectRevisionId !== "string" || !OPAQUE.test(projectRevisionId)
+    || typeof timelineId !== "string" || !OPAQUE.test(timelineId)
+    || typeof timelineSemanticVersionId !== "string" || !OPAQUE.test(timelineSemanticVersionId)) return null;
+  const scenes: DevStoryboardRenderPlan["scenes"][number][] = [];
+  for (const rawScene of edition.scenes) {
+    if (!rawScene || typeof rawScene !== "object" || Array.isArray(rawScene)) return null;
+    const scene = rawScene as Record<string, unknown>;
+    const sceneId = scene.sceneId;
+    const rawShots = scene.shots;
+    if (typeof sceneId !== "string" || !Array.isArray(rawShots)) return null;
+    const shots: DevStoryboardRenderPlan["scenes"][number]["shots"][number][] = [];
+    for (const rawShot of rawShots) {
+      if (!rawShot || typeof rawShot !== "object" || Array.isArray(rawShot)) return null;
+      const shot = rawShot as Record<string, unknown>;
+      const shotId = shot.shotId;
+      const rawSources = shot.sourceVersionRefs;
+      if (typeof shotId !== "string" || !Array.isArray(rawSources)) return null;
+      const exactSources: { artifactId: string; artifactVersionId: string }[] = [];
+      for (const rawSource of rawSources) {
+        if (!rawSource || typeof rawSource !== "object" || Array.isArray(rawSource)) return null;
+        const ref = rawSource as DevCanonicalReference;
+        const identity = ref.identity;
+        if (ref.objectType !== "media.domain.artifact-version" || typeof identity?.artifactId !== "string"
+          || typeof identity.versionId !== "string") return null;
+        exactSources.push({ artifactId: identity.artifactId, artifactVersionId: identity.versionId });
+      }
+      shots.push({ shotId, exactSources });
+    }
+    scenes.push({ sceneId, shots });
+  }
+  return { scenePlanId, semanticVersion, projectRevisionId, timelineId, timelineSemanticVersionId,
+    hasTransitions: edition.transitionSpecs.length > 0, scenes };
+}
+
 /** Exact-reference owner composer. All writes use the authenticated host and retain retry identity after uncertainty. */
-export function DevStoryboardPlanPanel({ client, project, revision, locked, newRequestId, onRefreshHead }: DevStoryboardPlanPanelProps): React.ReactElement {
+export function DevStoryboardPlanPanel({ client, project, revision, locked, newRequestId, onRefreshHead, onPersistedForRender }: DevStoryboardPlanPanelProps): React.ReactElement {
   const timelines = revision.timelines;
   const scope: TargetScope = { tenantId: project.tenantId, projectId: project.projectId,
     workspaceId: project.workspaceId, ownerPrincipalId: project.ownerPrincipalId, revisionId: revision.revisionId };
@@ -243,6 +334,12 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
   const hasPending = pending.current !== null;
   const pendingMatchesCurrentScope = !pending.current || sameTargetScope(pending.current.scope, scope);
   const formLocked = locked || busy || unknown || !isHead;
+  const timelineSources = selectedTimeline?.graph.clips
+    .map((clip) => clip.source)
+    .filter((source, index, all): source is DevTimelineSourceVersion =>
+      OPAQUE.test(source.artifactId) && SOURCE_VERSION.test(source.artifactVersionId)
+      && all.findIndex((candidate) => candidate.artifactId === source.artifactId
+        && candidate.artifactVersionId === source.artifactVersionId) === index) ?? [];
 
   React.useEffect(() => {
     const prior = previousScope.current;
@@ -347,6 +444,7 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
         return;
       }
       setResult(saved); pending.current = null; setUnknown(false); setConfirmed(false);
+      onPersistedForRender?.(renderPlanFromAcknowledgement(saved, request));
       setSceneGraphObservation(null); setMetadataError(null); setMetadataPending(true);
       setMessage(`Persisted draft ${request.scenePlanRef.identity.scenePlanId}@${request.scenePlanRef.identity.semanticVersion}; checking exact SceneGraph metadata…`);
       try {
@@ -399,8 +497,29 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
     const next = [...current.scenes]; const destination = index + offset;
     if (destination < 0 || destination >= next.length) return current;
     [next[index], next[destination]] = [next[destination]!, next[index]!];
-    return { ...current, scenes: next };
+    const remapScene = (scene: string): string => scene === String(index) ? String(destination)
+      : scene === String(destination) ? String(index) : scene;
+    return { ...current, scenes: next, transitions: current.transitions.map((transition) => ({
+      ...transition, fromScene: remapScene(transition.fromScene), toScene: remapScene(transition.toScene),
+    })) };
   });
+  const removeScene = (index: number): void => {
+    if (guided.transitions.some((transition) => transition.fromScene === String(index) || transition.toScene === String(index))) {
+      setMessage(`Scene ${index + 1} is referenced by an explicit transition. Remove or reassign those transitions before removing the scene; the draft is unchanged.`);
+      return;
+    }
+    updateGuided((current) => ({
+      ...current,
+      scenes: current.scenes.filter((_, sceneIndex) => sceneIndex !== index),
+      transitions: current.transitions.map((transition) => {
+        const shiftAfterRemoval = (scene: string): string => {
+          const sceneIndex = Number(scene);
+          return Number.isInteger(sceneIndex) && sceneIndex > index ? String(sceneIndex - 1) : scene;
+        };
+        return { ...transition, fromScene: shiftAfterRemoval(transition.fromScene), toScene: shiftAfterRemoval(transition.toScene) };
+      }),
+    }));
+  };
   const moveShot = (sceneIndex: number, shotIndex: number, offset: -1 | 1): void => updateGuided((current) => ({
     ...current, scenes: current.scenes.map((scene, index) => {
       if (index !== sceneIndex) return scene;
@@ -475,7 +594,8 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
             <label htmlFor="storyboard-brief-narrative">Narrative</label>
             <textarea id="storyboard-brief-narrative" value={guided.narrative} onChange={(event) => { const value = event.currentTarget.value; updateGuided((current) => ({ ...current, narrative: value })); }} disabled={formLocked || hasPending} required maxLength={16384} rows={4} />
             <ArtifactSourceRows idPrefix="storyboard-brief-source" label="Brief exact source versions" sources={guided.briefSources}
-              disabled={formLocked || hasPending} onChange={(sources) => updateGuided((current) => ({ ...current, briefSources: sources }))} />
+              availableSources={timelineSources} disabled={formLocked || hasPending}
+              onChange={(sources) => updateGuided((current) => ({ ...current, briefSources: sources }))} />
           </fieldset>
           <section aria-labelledby="storyboard-scenes-title">
             <h4 id="storyboard-scenes-title">Scenes in authored order</h4>
@@ -499,7 +619,8 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
                 <option value="needs-review">Needs review</option><option value="unknown">Unknown</option>
               </select>
               <ArtifactSourceRows idPrefix={`storyboard-scene-${sceneIndex}-source`} label={`Scene ${sceneIndex + 1} exact source versions`}
-                sources={scene.sources} disabled={formLocked || hasPending} onChange={(sources) => updateScene(sceneIndex, "sources", sources)} />
+                sources={scene.sources} availableSources={timelineSources} disabled={formLocked || hasPending}
+                onChange={(sources) => updateScene(sceneIndex, "sources", sources)} />
               <section aria-labelledby={`storyboard-scene-${sceneIndex}-shots-title`}>
                 <h5 id={`storyboard-scene-${sceneIndex}-shots-title`}>Shots in authored order</h5>
                 {scene.shots.map((shot, shotIndex) => <fieldset key={`shot-${shotIndex}`} aria-labelledby={`storyboard-scene-${sceneIndex}-shot-${shotIndex}-title`}>
@@ -513,7 +634,8 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
                   <label htmlFor={`storyboard-scene-${sceneIndex}-shot-${shotIndex}-end`}>Shot STORY end tick</label>
                   <input id={`storyboard-scene-${sceneIndex}-shot-${shotIndex}-end`} value={shot.endTicks} onChange={(event) => updateShot(sceneIndex, shotIndex, "endTicks", event.currentTarget.value)} disabled={formLocked || hasPending} required inputMode="numeric" />
                   <ArtifactSourceRows idPrefix={`storyboard-scene-${sceneIndex}-shot-${shotIndex}-source`} label={`Shot ${shotIndex + 1} exact source versions`}
-                    sources={shot.sources} disabled={formLocked || hasPending} onChange={(sources) => updateShot(sceneIndex, shotIndex, "sources", sources)} />
+                    sources={shot.sources} availableSources={timelineSources} disabled={formLocked || hasPending}
+                    onChange={(sources) => updateShot(sceneIndex, shotIndex, "sources", sources)} />
                   <div>
                     <button type="button" onClick={() => moveShot(sceneIndex, shotIndex, -1)} disabled={formLocked || hasPending || shotIndex === 0}>Move shot up</button>
                     <button type="button" onClick={() => moveShot(sceneIndex, shotIndex, 1)} disabled={formLocked || hasPending || shotIndex === scene.shots.length - 1}>Move shot down</button>
@@ -525,7 +647,7 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
               <div>
                 <button type="button" onClick={() => moveScene(sceneIndex, -1)} disabled={formLocked || hasPending || sceneIndex === 0}>Move scene up</button>
                 <button type="button" onClick={() => moveScene(sceneIndex, 1)} disabled={formLocked || hasPending || sceneIndex === guided.scenes.length - 1}>Move scene down</button>
-                <button type="button" onClick={() => updateGuided((current) => ({ ...current, scenes: current.scenes.filter((_, index) => index !== sceneIndex) }))} disabled={formLocked || hasPending || guided.scenes.length === 1}>Remove scene</button>
+                <button type="button" onClick={() => removeScene(sceneIndex)} disabled={formLocked || hasPending || guided.scenes.length === 1}>Remove scene</button>
               </div>
             </fieldset>)}
             <button type="button" onClick={() => updateGuided((current) => ({ ...current, scenes: [...current.scenes, blankScene()] }))} disabled={formLocked || hasPending || guided.scenes.length >= 256}>Add scene</button>
@@ -602,16 +724,32 @@ export function DevStoryboardPlanPanel({ client, project, revision, locked, newR
   </section>;
 }
 
-function ArtifactSourceRows({ idPrefix, label, sources, disabled, onChange }: {
+function ArtifactSourceRows({ idPrefix, label, sources, availableSources, disabled, onChange }: {
   readonly idPrefix: string;
   readonly label: string;
   readonly sources: readonly SourceDraft[];
+  readonly availableSources: readonly DevTimelineSourceVersion[];
   readonly disabled: boolean;
   readonly onChange: (sources: readonly SourceDraft[]) => void;
 }): React.ReactElement {
   return <fieldset aria-label={label}>
     <legend>{label}</legend>
+    <p>Sources below are exact versions already referenced by clips in the selected timeline. Selecting one copies its reference into the draft; rights remain UNKNOWN.</p>
     {sources.map((source, index) => <div key={`${idPrefix}-${index}`}>
+      <label htmlFor={`${idPrefix}-${index}-timeline-source`}>Copy exact source version from selected timeline</label>
+      <select id={`${idPrefix}-${index}-timeline-source`} value="" disabled={disabled || availableSources.length === 0}
+        onChange={(event) => {
+          const selected = availableSources.find((candidate) =>
+            JSON.stringify([candidate.artifactId, candidate.artifactVersionId]) === event.currentTarget.value);
+          if (selected) onChange(sources.map((item, itemIndex) => itemIndex === index
+            ? { artifactId: selected.artifactId, versionId: selected.artifactVersionId } : item));
+        }}>
+        <option value="">{availableSources.length === 0 ? "No exact source versions in this timeline" : "Choose an existing timeline source…"}</option>
+        {availableSources.map((candidate) => <option key={JSON.stringify([candidate.artifactId, candidate.artifactVersionId])}
+          value={JSON.stringify([candidate.artifactId, candidate.artifactVersionId])}>
+          {candidate.artifactId}@{candidate.artifactVersionId}
+        </option>)}
+      </select>
       <label htmlFor={`${idPrefix}-${index}-artifact`}>Artifact ID {index + 1}</label>
       <input id={`${idPrefix}-${index}-artifact`} value={source.artifactId} onChange={(event) => {
         const value = event.currentTarget.value;

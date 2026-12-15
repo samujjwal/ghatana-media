@@ -1,6 +1,6 @@
 {
   "schemaVersion": "media.feature-acceptance-overlay.v1",
-  "baseline": "November 13 2026 main; status inherited from original register",
+  "baseline": "December 14 2026 main; open task routes projected from the authoritative remaining-work register",
   "sourceOfTruth": {
     "requirements": ".product-experience/",
     "tasks": "docs/development/remaining-work.json",
@@ -10,8 +10,8 @@
   },
   "intent": "Features and tests only; no gtool or evidence/closure",
   "recordedSummary": {
-    "VERIFIED": 30,
-    "OPEN": 72,
+    "VERIFIED": 61,
+    "OPEN": 41,
     "OPTIONAL_DEFERRED_NO_CORE_BLOCKER": 1
   },
   "areas": [
@@ -27,16 +27,6 @@
         "modules/production/rendering"
       ],
       "taskIds": [
-        "media.dev.audio-repair-and-comparison",
-        "media.dev.foley-stems-mix-master",
-        "media.dev.spatial-and-interactive-export",
-        "media.dev.interactive-demo-player",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-spatial-interactive-delivery"
       ],
       "checks": [
@@ -70,14 +60,8 @@
         "libs/audio-video-client/src/canonical-operations.ts"
       ],
       "taskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.rights-aware-cache",
         "media.dev.service-observability",
-        "media.dev.http-operation-parity",
-        "media.dev.structured-cli",
-        "media.dev.public-events",
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-structured-command-batch",
         "media.dev.outcome-provider-outage-safe-path"
@@ -109,12 +93,6 @@
         "runtime-contracts"
       ],
       "taskIds": [
-        "media.dev.web-host",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
-        "media.dev.versioned-review-and-approval",
-        "media.dev.offline-reconnect",
-        "media.dev.outcome-first-use-project",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-offline-conflict-reconnect"
       ],
@@ -180,7 +158,6 @@
         "launcher/src/main/java/com/ghatana/media/launcher/MediaCaptionRuntime.java"
       ],
       "taskIds": [
-        "media.dev.shared-engine-consolidation",
         "media.dev.stt-model-and-quality",
         "media.dev.stt-streaming-and-caption",
         "media.dev.tts-model-and-rights",
@@ -218,7 +195,6 @@
         "runtime-contracts"
       ],
       "taskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.vision-model-and-geometry",
         "media.dev.vision-document-intelligence",
         "media.dev.multimodal-child-orchestration",
@@ -255,18 +231,12 @@
         "launcher"
       ],
       "taskIds": [
-        "media.dev.video-restoration-and-comparison",
-        "media.dev.reference-guided-generation",
         "media.dev.tracked-region-reversible-edits",
-        "media.dev.multitrack-composition-render",
-        "media.dev.quality-comparison-and-optimization",
         "media.dev.production-studio-host",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement"
+        "media.dev.outcome-multitrack-finished-master"
       ],
       "checks": [
         {
@@ -297,7 +267,6 @@
       ],
       "taskIds": [
         "media.dev.authorized-agent-delegation",
-        "media.dev.delivery-export-destination-ack",
         "media.dev.outcome-acknowledged-delivery",
         "media.dev.outcome-authorized-agent-outcome",
         "media.dev.outcome-retention-and-erasure"
@@ -348,7 +317,6 @@
       "source": "adapters/agent-tools-media",
       "behavior": "Four authenticated Tools actions -> canonical Media jobs, durable invocation CAS and current-rights replay",
       "openTaskIds": [
-        "media.dev.public-events",
         "media.dev.authorized-agent-delegation"
       ],
       "areas": [
@@ -399,8 +367,7 @@
       "behavior": "Real provider readiness, timestamp freshness, Prometheus metrics and 1/16/64 bounded host checks",
       "openTaskIds": [
         "media.dev.service-observability",
-        "media.dev.load-and-quality-profiles",
-        "media.dev.quality-comparison-and-optimization"
+        "media.dev.load-and-quality-profiles"
       ],
       "areas": [
         "headless-media",
@@ -418,25 +385,15 @@
       "openTaskIds": [
         "media.dev.load-and-quality-profiles",
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -468,16 +425,11 @@
       "source": "launcher",
       "behavior": "Canonical authenticated runtime HTTP host: upload, scan, artifact, job, project, stream, cancel and recovery",
       "openTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.rights-aware-cache",
         "media.dev.stream-session-authority",
         "media.dev.service-observability",
-        "media.dev.http-operation-parity",
         "media.dev.authorized-agent-delegation",
-        "media.dev.web-host",
         "media.dev.stt-streaming-and-caption",
         "media.dev.multimodal-child-orchestration",
-        "media.dev.delivery-export-destination-ack",
         "media.dev.production-studio-host"
       ],
       "areas": [
@@ -498,14 +450,10 @@
       "source": "libs/audio-video-client",
       "behavior": "Published ESM/CJS SDK, real CLI, capture adapters, narration/captions and actual decoded recording",
       "openTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.web-host",
         "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
-        "media.dev.recorder-mux-and-final-artifact",
-        "media.dev.offline-reconnect",
-        "media.dev.interactive-demo-player"
+        "media.dev.recorder-mux-and-final-artifact"
       ],
       "areas": [
         "headless-media",
@@ -533,37 +481,18 @@
       "source": "libs/audio-video-ui",
       "behavior": "All applicable screens with actual host actions, typed denial/UNKNOWN, WCAG and responsive behavior",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
         "media.dev.tracked-region-reversible-edits",
-        "media.dev.multitrack-composition-render",
-        "media.dev.quality-comparison-and-optimization",
-        "media.dev.versioned-review-and-approval",
-        "media.dev.offline-reconnect",
-        "media.dev.spatial-and-interactive-export",
-        "media.dev.interactive-demo-player",
         "media.dev.production-studio-host",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -594,10 +523,7 @@
       "type": "physical",
       "source": "libs/common",
       "behavior": "Bounded shared transport, TLS/authorization/deadline and stable consumer ABI",
-      "openTaskIds": [
-        "media.dev.grpc-operation-parity",
-        "media.dev.shared-engine-consolidation"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal",
         "speech-voice"
@@ -611,7 +537,6 @@
       "source": "libs/java/common",
       "behavior": "Reusable model/codec/native host primitives, no duplicate processing pipeline",
       "openTaskIds": [
-        "media.dev.shared-engine-consolidation",
         "media.dev.stt-model-and-quality",
         "media.dev.tts-model-and-rights",
         "media.dev.vision-model-and-geometry"
@@ -628,10 +553,7 @@
       "type": "physical",
       "source": "libs/media-experience-simulation",
       "behavior": "Reproducible authored fixtures, explicit simulated status; never count as real provider effect",
-      "openTaskIds": [
-        "media.dev.structured-cli",
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media",
         "creative-preview"
@@ -661,9 +583,7 @@
       "type": "physical",
       "source": "modules/infrastructure/cache",
       "behavior": "SourceVersion+tenant+policyEpoch cache, immediate revocation/erasure safe invalidation",
-      "openTaskIds": [
-        "media.dev.rights-aware-cache"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -675,10 +595,7 @@
       "type": "physical",
       "source": "modules/infrastructure/messaging",
       "behavior": "Transactional event outbox, append/consumer/destination ACK separate from job finality",
-      "openTaskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.public-events"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -712,25 +629,15 @@
       "behavior": "Cross-module contract and source-free positive/negative/restart consumer coverage",
       "openTaskIds": [
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-first-use-project",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-transcript-to-reviewed-captions",
         "media.dev.outcome-authorized-voice-synthesis",
         "media.dev.outcome-vision-detection-and-tracking",
         "media.dev.outcome-grounded-cross-modal-result",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
         "media.dev.outcome-translated-dubbed-video",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-acknowledged-delivery",
@@ -776,7 +683,6 @@
       "source": "modules/intelligence/multimodal-service",
       "behavior": "Grounded source+time+rights child joins with durable parent and uncertainty",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.multimodal-child-orchestration",
         "media.dev.multimodal-grounding-and-quality"
       ],
@@ -791,10 +697,7 @@
       "type": "physical",
       "source": "modules/intelligence/speech/libs/speech-audio-rust",
       "behavior": "Native DSP/codec bounds, alias/cancellation/memory/JNI lifecycle",
-      "openTaskIds": [
-        "media.dev.audio-repair-and-comparison",
-        "media.dev.foley-stems-mix-master"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],
@@ -807,7 +710,6 @@
       "source": "modules/speech/stt-service",
       "behavior": "Real lawful Whisper output, immutable word-clock transcript/caption and WER/CER",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.stt-model-and-quality",
         "media.dev.stt-streaming-and-caption",
         "media.dev.dubbing-and-translation"
@@ -825,7 +727,6 @@
       "source": "modules/speech/tts-service",
       "behavior": "Real lawful Piper voice PCM/stream/audio artifact with rights/finality",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.tts-model-and-rights",
         "media.dev.tts-streaming-and-finality",
         "media.dev.dubbing-and-translation"
@@ -859,10 +760,8 @@
       "source": "modules/vision/vision-service",
       "behavior": "Real OCI Vision detector/tracker and DI-only scene OCR with authenticated frame source",
       "openTaskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.vision-model-and-geometry",
         "media.dev.vision-document-intelligence",
-        "media.dev.video-restoration-and-comparison",
         "media.dev.tracked-region-reversible-edits"
       ],
       "areas": [
@@ -878,10 +777,8 @@
       "source": "providers/aws-postgresql",
       "behavior": "Durable artifacts/job/captions/project/review/delivery schemas and clean migration",
       "openTaskIds": [
-        "media.dev.transactional-event-outbox",
         "media.dev.stt-streaming-and-caption",
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.delivery-export-destination-ack"
+        "media.dev.tts-streaming-and-finality"
       ],
       "areas": [
         "headless-media",
@@ -897,11 +794,7 @@
       "source": "runtime-contracts",
       "behavior": "Single Java domain/rights/version/clock/job/scan/project operation contracts",
       "openTaskIds": [
-        "media.dev.public-events",
-        "media.dev.authorized-agent-delegation",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
-        "media.dev.versioned-review-and-approval"
+        "media.dev.authorized-agent-delegation"
       ],
       "areas": [
         "headless-media",
@@ -940,9 +833,7 @@
       "type": "composition",
       "source": null,
       "behavior": "Authenticated request -> durable attempt -> provider receipt -> UNKNOWN/reconcile -> finality and outbox",
-      "openTaskIds": [
-        "media.dev.transactional-event-outbox"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -984,10 +875,7 @@
       "type": "composition",
       "source": null,
       "behavior": "Project timeline -> render/mix/animation/simulation -> review -> delivered checksum receipt",
-      "openTaskIds": [
-        "media.dev.project-timeline-engine",
-        "media.dev.delivery-export-destination-ack"
-      ],
+      "openTaskIds": [],
       "areas": [
         "workspace-project",
         "delivery-agents"
@@ -1000,10 +888,7 @@
       "type": "composition",
       "source": null,
       "behavior": "Same semantic meaning across HTTP/gRPC/SDK/CLI/UI/Tools/events, no bypass or invented route",
-      "openTaskIds": [
-        "media.dev.http-operation-parity",
-        "media.dev.grpc-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media",
         "vision-multimodal"
@@ -1017,7 +902,6 @@
       "source": null,
       "behavior": "Real browser product project, artifact, job, edit/review/render and delivery operations",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.production-studio-host"
       ],
       "areas": [
@@ -1032,9 +916,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Sandboxed origin-bound hosted playback, captions, branch/seek/replay and no privilege leak",
-      "openTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],
@@ -1046,9 +928,7 @@
       "type": "logical",
       "source": null,
       "behavior": "OpenAPI/route/implementation exact parity including authenticated errors",
-      "openTaskIds": [
-        "media.dev.http-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1060,9 +940,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Current descriptor RPC inventory, method authorization, deadlines and streaming finality",
-      "openTaskIds": [
-        "media.dev.grpc-operation-parity"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal"
       ],
@@ -1075,8 +953,7 @@
       "source": null,
       "behavior": "Real STT, streaming, language/model source/version and safe cancellation",
       "openTaskIds": [
-        "media.dev.stt-streaming-and-caption",
-        "media.dev.grpc-operation-parity"
+        "media.dev.stt-streaming-and-caption"
       ],
       "areas": [
         "speech-voice",
@@ -1091,8 +968,7 @@
       "source": null,
       "behavior": "Real TTS, voice scope, decoded audio and stream lifecycle",
       "openTaskIds": [
-        "media.dev.tts-streaming-and-finality",
-        "media.dev.grpc-operation-parity"
+        "media.dev.tts-streaming-and-finality"
       ],
       "areas": [
         "speech-voice",
@@ -1107,8 +983,7 @@
       "source": null,
       "behavior": "Real source-bound detection, video frame tracking and DI ROI",
       "openTaskIds": [
-        "media.dev.vision-model-and-geometry",
-        "media.dev.grpc-operation-parity"
+        "media.dev.vision-model-and-geometry"
       ],
       "areas": [
         "vision-multimodal"
@@ -1122,8 +997,7 @@
       "source": null,
       "behavior": "Grounded child/parent orchestration and provenance",
       "openTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.grpc-operation-parity"
+        "media.dev.multimodal-child-orchestration"
       ],
       "areas": [
         "vision-multimodal"
@@ -1146,9 +1020,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Real artifact/job/capture/record commands, JSON errors and exit codes",
-      "openTaskIds": [
-        "media.dev.structured-cli"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1174,9 +1046,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Versioned lifecycle event identity and source state/currentness",
-      "openTaskIds": [
-        "media.dev.public-events"
-      ],
+      "openTaskIds": [],
       "areas": [
         "headless-media"
       ],
@@ -1213,7 +1083,6 @@
       "source": null,
       "behavior": "Accessible reusable screen/Studio widgets and action ports",
       "openTaskIds": [
-        "media.dev.web-host",
         "media.dev.voice-workflow-ui"
       ],
       "areas": [
@@ -1291,9 +1160,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Safe branching replay with exact source time, caption and origin policy",
-      "openTaskIds": [
-        "media.dev.interactive-demo-player"
-      ],
+      "openTaskIds": [],
       "areas": [
         "creative-preview"
       ],
