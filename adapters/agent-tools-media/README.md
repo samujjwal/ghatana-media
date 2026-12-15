@@ -93,3 +93,30 @@ only `.inv-*.tmp` files. Preserve `.json` records, `.lock` sidecars, and
 the before/after inventory with the local operator record, then restart and
 verify expected invocation readback. Do not delete staging files by age while
 a writer may be active.
+
+## Authenticated Tools gRPC host
+
+Build the optional adapter and include it in the launcher distribution with
+`-Pghatana.media.agentToolsGrpc=true`. This profile requires the Tools
+`tool-transport-grpc` artifact exposing `GrpcToolServiceBridge.forAuthorizedHost`.
+The source composite uses the sibling Tools checkout. An installed deployment
+must pin a compatible published artifact before enabling this profile.
+
+Mount the service returned by `MediaAgentGrpcService.install` on the existing
+authenticated Tools server, after its authentication interceptor, using the
+Tools ActiveJ event loop as the handler executor. Supply the existing
+`ToolExecutor`, trusted four-contract catalog, a `MediaToolJobBridge` over
+`RuntimeMediaJobSubmissionPort`, durable ledger, replay authorizer, read-only
+reconciler and current rights revalidator. The host's submission authority
+must resolve the verified decision and exact tenant, invocation, agent and
+tool to a current workspace and user credential. The OIDC verifier checks the
+credential on every call. Caller-supplied arguments and workspace headers
+cannot establish that authority. The binder includes the principal and
+workspace in a scoped digest, so a previous unscoped claim conflicts and
+requires read-only reconciliation before reuse. No bearer enters the digest.
+
+Run the focused transport test from the Media checkout with
+`./gradlew -Pghatana.media.compositeScope=FULL -Pghatana.media.agentToolsGrpc=true :services:media:adapters:agent-tools-media:test --tests '*MediaAgentGrpcServiceTest'`.
+The test runs the real Tools transport and executor with controlled authority
+inputs and a refusing Media submission port. It does not establish provider
+qualification or a live deployment.

@@ -188,18 +188,43 @@ public final class LocalKokoroSynthesizer {
         }
     }
 
-    /** Independent readback: must be a mono 24 kHz 16-bit PCM WAV with at least one sample. */
+    /** Decode the entire bounded WAV before admitting duration. A flat signal cannot be speech. */
     static long[] validate(byte[] wav) throws LocalTtsException {
+        if (wav == null || wav.length > MAX_WAV_BYTES) {
+            throw new LocalTtsException(LocalTtsException.Code.OUTPUT_INVALID, "invalid synthesized audio size");
+        }
         try (AudioInputStream stream = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))) {
             AudioFormat format = stream.getFormat();
             long frames = stream.getFrameLength();
             if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding()) || format.getChannels() != 1
                     || format.getSampleSizeInBits() != 16 || format.isBigEndian()
-                    || Math.round(format.getSampleRate()) != 24_000 || frames < 1) {
+                    || format.getSampleRate() != 24_000 || format.getFrameSize() != Short.BYTES
+                    || frames < 1 || frames > wav.length / Short.BYTES
+                    || !javax.sound.sampled.AudioFileFormat.Type.WAVE.equals(
+                            AudioSystem.getAudioFileFormat(new ByteArrayInputStream(wav)).getType())) {
                 throw new LocalTtsException(LocalTtsException.Code.OUTPUT_INVALID,
                         "synthesized audio is not mono 24 kHz PCM16");
             }
-            return new long[]{24_000, frames};
+            byte[] buffer = new byte[8192];
+            long decoded = 0;
+            int first = -1;
+            boolean varied = false;
+            for (int count; (count = stream.read(buffer)) != -1;) {
+                if (count == 0 || count % Short.BYTES != 0) {
+                    throw new LocalTtsException(LocalTtsException.Code.OUTPUT_INVALID, "invalid PCM frame boundary");
+                }
+                for (int i = 0; !varied && i < count; i += Short.BYTES) {
+                    int sample = Byte.toUnsignedInt(buffer[i]) | (Byte.toUnsignedInt(buffer[i + 1]) << 8);
+                    if (first < 0) first = sample;
+                    varied = sample != first;
+                }
+                decoded += count / Short.BYTES;
+            }
+            if (decoded != frames || !varied) {
+                throw new LocalTtsException(LocalTtsException.Code.OUTPUT_INVALID,
+                        "synthesized audio is truncated or contains only a constant signal");
+            }
+            return new long[]{24_000, decoded};
         } catch (LocalTtsException typed) {
             throw typed;
         } catch (Exception invalid) {

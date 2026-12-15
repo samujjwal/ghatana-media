@@ -1,0 +1,75 @@
+package com.ghatana.audio.video.tools;
+
+import com.ghatana.agent.framework.tools.ToolContract;
+import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
+import com.ghatana.agent.framework.tools.ToolExecutionResult;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentityPort;
+import com.ghatana.toolruntime.ToolExecutor;
+import com.ghatana.toolruntime.grpc.GrpcServerAuthorization;
+import com.ghatana.toolruntime.grpc.GrpcToolServerInterceptor;
+import com.ghatana.toolruntime.grpc.GrpcToolServiceBridge;
+import com.ghatana.toolruntime.grpc.GrpcToolTransportPolicy;
+import com.ghatana.toolruntime.grpc.GrpcTransportFailure;
+import io.activej.promise.Promise;
+import io.grpc.ServerInterceptors;
+import io.grpc.ServerServiceDefinition;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import tools.jackson.databind.ObjectMapper;
+
+/** Optional mount on the authenticated Tools server, with no listener or separate tool runtime. */
+public final class MediaAgentGrpcService {
+    private MediaAgentGrpcService() {}
+
+    /** The host resolves its current workspace and user credential from the exact verified decision.
+     * No tool arguments, inbound workspace header or unverified principal can populate this context. */
+    @FunctionalInterface
+    public interface SubmissionAuthority {
+        Optional<MediaJobSubmissionContext> current(GrpcServerAuthorization.Allowed decision,
+                String tenant, String invocation, String callerAgent, String toolId);
+    }
+
+    public static ServerServiceDefinition install(ToolExecutor executor, Map<String, ToolContract> catalog,
+            MediaToolJobBridge jobs, MediaToolExecutionBinder.InvocationLedger ledger,
+            MediaToolExecutionBinder.InvocationReplayAuthorizer replayAuthorizer,
+            MediaToolExecutionBinder.AmbiguousInvocationReconciler reconciler,
+            MediaToolExecutionBinder.ReplayRevalidator revalidator,
+            GrpcServerAuthorization authorization, VerifiedIdentityPort identities,
+            SubmissionAuthority submissions, GrpcToolTransportPolicy policy) {
+        Objects.requireNonNull(authorization);
+        Objects.requireNonNull(identities);
+        Objects.requireNonNull(submissions);
+        Objects.requireNonNull(policy);
+        var contracts = Map.copyOf(catalog);
+        var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), replayAuthorizer,
+                Objects.requireNonNull(reconciler), Objects.requireNonNull(revalidator));
+        var host = new MediaAgentToolHost(executor, binder, jobs, contracts);
+        var service = GrpcToolServiceBridge.forAuthorizedHost(
+                (envelope, contract, decision) -> execute(host, identities, submissions, envelope, decision),
+                envelope -> contracts.get(envelope.toolId()), authorization, policy, new ObjectMapper());
+        return ServerInterceptors.intercept(service, new GrpcToolServerInterceptor(policy, Set.of()));
+    }
+
+    private static Promise<ToolExecutionResult> execute(MediaAgentToolHost host, VerifiedIdentityPort identities,
+            SubmissionAuthority submissions, ToolExecutionEnvelope envelope, GrpcServerAuthorization.Allowed decision) {
+        final MediaJobSubmissionContext context;
+        final VerifiedIdentity identity;
+        try {
+            context = submissions.current(decision, envelope.tenantId(), envelope.invocationId(),
+                    envelope.callerAgentId(), envelope.toolId()).orElse(null);
+            identity = context == null ? null : identities.verify(context.userBearerToken()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new GrpcTransportFailure(GrpcTransportFailure.Code.UNAVAILABLE, "MEDIA_AUTHORITY_UNAVAILABLE", false);
+        }
+        if (identity == null || !identity.idpVerified()
+                || !identity.tenantId().equals(envelope.tenantId())
+                || !identity.principalId().equals(decision.principalId())) {
+            throw new GrpcTransportFailure(GrpcTransportFailure.Code.PERMISSION_DENIED,
+                    "MEDIA_SUBMISSION_IDENTITY_DENIED", false);
+        }
+        return host.execute(envelope, identity.toAuthenticatedPrincipal(), context);
+    }
+}

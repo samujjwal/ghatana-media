@@ -108,7 +108,9 @@ class LocalKokoroWorkerTest {
     private static byte[] wav24k(int samples) throws Exception {
         AudioFormat format = new AudioFormat(24_000, 16, 1, true, false);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        AudioSystem.write(new AudioInputStream(new ByteArrayInputStream(new byte[samples * 2]), format, samples),
+        byte[] pcm = new byte[samples * 2];
+        for (int i = 0; i < samples; i++) pcm[i * 2] = (byte) i;
+        AudioSystem.write(new AudioInputStream(new ByteArrayInputStream(pcm), format, samples),
                 AudioFileFormat.Type.WAVE, out);
         return out.toByteArray();
     }

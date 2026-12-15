@@ -137,3 +137,46 @@ export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native
   :services:media:libs:java:common:test \
   --tests 'com.ghatana.media.stt.engine.native_whisper.WhisperJniRuntimeSmokeTest.installedLargeV3TurboTranscribesLocalSpeechAndChecksFailClosedTiming'
 ```
+
+## Offline tiny checkpoint export and JNI verification
+
+For the review-only tiny candidate, use the existing private official OpenAI
+checkpoint and its pinned `mel_filters.npz` and `multilingual.tiktoken` from
+`config/qualification/wave2-reference-candidates.v1.json`. Use the same
+whisper.cpp checkout as the JNI build. The exporter snapshots and checks
+each input before loading the checkpoint. It publishes only the byte-exact
+output and refuses an altered cache file. Linux x86_64 with Python 3.12,
+Torch 2.15.0 and NumPy 2.5.4 produced the pinned GGML output.
+
+```sh
+export MEDIA_WHISPER_TINY_GGML="$("$VISION_VENV/bin/python" -I scripts/qualification/export_whisper_tiny.py \
+  --checkpoint "$PRIVATE_ROOT/tiny.pt" --assets "$PRIVATE_ROOT/whisper/assets" \
+  --converter "$WHISPER_CPP_ROOT/models/convert-pt-to-ggml.py" --destination "$PRIVATE_ROOT")"
+export MEDIA_LOCAL_SPEECH_FIXTURE="$PRIVATE_ROOT/local.wav"
+ffmpeg -nostdin -n -loglevel error -f lavfi \
+  -i "flite=text='The weather is clear today. This is a local model check.':voice=slt" \
+  -ar 16000 -ac 1 -c:a pcm_s16le "$MEDIA_LOCAL_SPEECH_FIXTURE"
+export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.tinySpeechFixture.enabled=true -Dmedia.whisper.nativeSpeechFixture.expectedText=The_weather_is_clear_today_This_is_a_local_model_check"
+./gradlew --offline --no-daemon \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=stt \
+  :services:media:libs:java:common:test \
+  --tests '*WhisperJniRuntimeSmokeTest.exportedTinyTranscribesLocalSpeechAndChecksFailClosedTiming'
+```
+
+Use a private, owner-only `PRIVATE_ROOT` outside the checkout. The smoke checks
+the known synthetic text and accepts an explicit invalid-timing refusal only
+when a text-only retry succeeds. Add `-Dmedia.whisper.requirePositiveWordTimings=true`
+to require positive timings. Neither mode establishes independent speech quality.
+
+For a strict timing check, keep the same exported model, replace the input and
+options as follows, then repeat the Gradle selector above. The silence before
+and after the phrase gives the decoder room to bound the first and last words.
+
+```sh
+export MEDIA_LOCAL_SPEECH_FIXTURE="$PRIVATE_ROOT/kal.wav"
+ffmpeg -nostdin -n -loglevel error -f lavfi \
+  -i "flite=text='Apple window garden':voice=kal" \
+  -af 'adelay=500,apad=pad_dur=0.5' -ar 16000 -ac 1 -c:a pcm_s16le "$MEDIA_LOCAL_SPEECH_FIXTURE"
+export JAVA_TOOL_OPTIONS="-Djava.library.path=$PWD/libs/java/common/build/native/whisper-jni -Dmedia.whisper.tinySpeechFixture.enabled=true -Dmedia.whisper.nativeSpeechFixture.expectedText=apple_window_garden -Dmedia.whisper.requirePositiveWordTimings=true"
+```

@@ -58,7 +58,7 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
     @Mock private ToolExecutionMonitor monitor;
     @Mock private ToolPolicyEvaluator policyEngine;
 
-    private static final class RefusingPort implements MediaJobSubmissionPort {
+    static final class RefusingPort implements MediaJobSubmissionPort {
         final List<ProcessingJobRequest> requests = new java.util.ArrayList<>();
         final List<AuthenticatedPrincipal> principals = new java.util.ArrayList<>();
         final List<MediaJobSubmissionContext> contexts = new java.util.ArrayList<>();
@@ -307,7 +307,8 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
                     Map.of("transcript", "private result"), Map.of(), envelope.invocationId(),
                     Instant.now(), java.time.Duration.ZERO);
             ledger.record(new MediaToolExecutionBinder.LogicalAction(envelope.invocationId(),
-                    MediaToolExecutionBinder.RequestIdentity.from(envelope),
+                    MediaToolExecutionBinder.RequestIdentity.from(envelope,
+                            new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()), "workspace-agent-host"),
                     MediaToolExecutionBinder.LogicalOutcome.SUCCESS, priorSuccess));
             MediaToolExecutionBinder binder = new MediaToolExecutionBinder(ledger,
                     (authenticated, tenant, invocation) -> Optional.empty(),
@@ -351,7 +352,8 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
                     Map.of("audioSource", Map.of("mediaArtifactId", "audio-source"),
                             "sourceArtifactVersion", SOURCE_VERSION), Instant.now());
             ledger.record(new MediaToolExecutionBinder.LogicalAction(envelope.invocationId(),
-                    MediaToolExecutionBinder.RequestIdentity.from(envelope),
+                    MediaToolExecutionBinder.RequestIdentity.from(envelope,
+                            new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()), "workspace-agent-host"),
                     MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN, null));
             AtomicInteger reconciliations = new AtomicInteger();
             MediaToolExecutionBinder binder = new MediaToolExecutionBinder(ledger,
@@ -432,7 +434,7 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
                                         "purposeRef", "purpose-ref"))));
     }
 
-    private static Map<String, ToolContract> contracts() {
+    static Map<String, ToolContract> contracts() {
         var contracts = new java.util.LinkedHashMap<String, ToolContract>();
         for (String toolId : List.of(AudioVideoToolHandlerFactory.TOOL_ID_STT,
                 AudioVideoToolHandlerFactory.TOOL_ID_TTS,

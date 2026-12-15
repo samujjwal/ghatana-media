@@ -170,6 +170,28 @@ class WhisperJniRuntimeSmokeTest {
         Assumptions.assumeTrue(Boolean.getBoolean(SPEECH_FIXTURE_ENABLED_PROPERTY),
                 "Set -D" + SPEECH_FIXTURE_ENABLED_PROPERTY + "=true with MEDIA_LOCAL_SPEECH_FIXTURE set");
 
+        Path model = localLargeV3TurboPath();
+        assertThat(Files.isRegularFile(model)).as("installed Whisper GGML weights").isTrue();
+        assertThat(sha256(model)).as("the identity/license-only model manifest weight digest")
+                .isEqualTo(LARGE_V3_TURBO_SHA256);
+
+        checkLocalSpeech(model, "whisper-large-v3-turbo-dev-speech-fixture");
+    }
+
+    @Test
+    void exportedTinyTranscribesLocalSpeechAndChecksFailClosedTiming() throws Exception {
+        Assumptions.assumeTrue(Boolean.getBoolean("media.whisper.tinySpeechFixture.enabled"),
+                "Enable only for a private local Whisper tiny export and synthetic WAV");
+        String configured = System.getenv("MEDIA_WHISPER_TINY_GGML");
+        assertThat(configured).as("MEDIA_WHISPER_TINY_GGML").isNotBlank();
+        Path model = Path.of(configured).toAbsolutePath().normalize();
+        assertThat(Files.isRegularFile(model, java.nio.file.LinkOption.NOFOLLOW_LINKS)).isTrue();
+        assertThat(sha256(model)).as("pinned OpenAI tiny checkpoint exported by whisper.cpp v1.9.6")
+                .isEqualTo("a38bcb31dcd68cf7d9a630e2148ccf0656f95ac87c5bcbc4064a689f383b2059");
+        checkLocalSpeech(model, "whisper-tiny-dev-speech-fixture");
+    }
+
+    private static void checkLocalSpeech(Path model, String modelId) throws Exception {
         String configuredFixture = System.getenv(SPEECH_FIXTURE_ENV);
         assertThat(configuredFixture).as(SPEECH_FIXTURE_ENV).isNotBlank();
         Path fixture = Path.of(configuredFixture).toAbsolutePath().normalize();
@@ -183,16 +205,11 @@ class WhisperJniRuntimeSmokeTest {
         Locale speechLanguage = Locale.forLanguageTag(configuredLanguage);
         assertThat(speechLanguage.getLanguage()).as(SPEECH_LANGUAGE_PROPERTY).isNotBlank();
 
-        Path model = localLargeV3TurboPath();
-        assertThat(Files.isRegularFile(model)).as("installed Whisper GGML weights").isTrue();
-        assertThat(sha256(model)).as("the identity/license-only model manifest weight digest")
-                .isEqualTo(LARGE_V3_TURBO_SHA256);
-
         AudioData audio = readMonoPcm16Wav(fixture);
         assertThat(audio.duration()).isLessThanOrEqualTo(Duration.ofSeconds(30));
         SttConfig config = SttConfig.builder()
                 .modelPath(model)
-                .modelId("whisper-large-v3-turbo-dev-speech-fixture")
+                .modelId(modelId)
                 .maxConcurrentRequests(1)
                 .maxAudioLengthSeconds(30)
                 .timeout(Duration.ofMinutes(3))
@@ -207,7 +224,7 @@ class WhisperJniRuntimeSmokeTest {
                     .build();
             try {
                 var timestamped = adapter.transcribe(audio, timestampOptions);
-                assertThat(timestamped.modelId()).isEqualTo("whisper-large-v3-turbo-dev-speech-fixture");
+                assertThat(timestamped.modelId()).isEqualTo(modelId);
                 List<WordTiming> words = timestamped.words();
                 assertThat(words).isNotEmpty();
                 String normalizedTimedWords = normalizeTranscript(words.stream()
@@ -240,7 +257,7 @@ class WhisperJniRuntimeSmokeTest {
                         .build();
                 var textOnly = adapter.transcribe(audio, textOnlyOptions);
                 normalizedTranscript = normalizeTranscript(textOnly.text());
-                assertThat(textOnly.modelId()).isEqualTo("whisper-large-v3-turbo-dev-speech-fixture");
+                assertThat(textOnly.modelId()).isEqualTo(modelId);
             }
             assertThat(normalizedTranscript)
                     .as("JNI inference matches the configured synthetic utterance")

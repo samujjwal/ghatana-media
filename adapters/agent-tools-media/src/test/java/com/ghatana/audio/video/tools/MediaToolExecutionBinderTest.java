@@ -163,6 +163,31 @@ class MediaToolExecutionBinderTest extends EventloopTestBase {
     }
 
     @Test
+    void scopedClaimCannotReplayAcrossWorkspacesOrPrincipalsEvenWhenBothMayUseTheAgent() {
+        var binder = new MediaToolExecutionBinder(new InMemoryLedger(),
+                (principal, tenant, invocation) -> Optional.empty(), (principal, identity) -> true);
+        var request = envelope("av.speech-to-text");
+        var owner = new AuthenticatedPrincipal(request.tenantId(), "owner", Instant.now());
+        var other = new AuthenticatedPrincipal(request.tenantId(), "other", Instant.now());
+        var dispatches = new AtomicInteger();
+        var delegate = (com.ghatana.toolruntime.ToolHandler) (e, c) -> {
+            dispatches.incrementAndGet();
+            return Promise.of(ToolExecutionResult.succeeded(e.invocationId(), Map.of(), Map.of(),
+                    e.invocationId(), Instant.now(), Duration.ZERO));
+        };
+        var first = runPromise(() -> binder.execute(delegate, request, contractFor(request), owner, "workspace-1"));
+        assertThat(runPromise(() -> binder.execute(delegate, request, contractFor(request),
+                new AuthenticatedPrincipal(request.tenantId(), "owner", Instant.now()), "workspace-1"))).isSameAs(first);
+        assertThatThrownBy(() -> runPromise(() -> binder.execute(delegate, request,
+                contractFor(request), other, "workspace-1"))).isInstanceOf(InvocationIdentityConflictException.class);
+        assertThatThrownBy(() -> runPromise(() -> binder.execute(delegate, request,
+                contractFor(request), owner, "workspace-2"))).isInstanceOf(InvocationIdentityConflictException.class);
+        assertThatThrownBy(() -> runPromise(() -> binder.execute(delegate, request,
+                contractFor(request), owner))).isInstanceOf(InvocationIdentityConflictException.class);
+        assertThat(dispatches).hasValue(1);
+    }
+
+    @Test
     void resultReplayRequiresFreshAuthenticatedPrincipalAndHostAuthorization() {
         InMemoryLedger ledger = new InMemoryLedger();
         var binder = binder(ledger, Map.of());

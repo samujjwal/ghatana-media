@@ -33,6 +33,7 @@ class LocalKokoroTest {
 
     private static byte[] wav24k(int samples) throws Exception {
         byte[] pcm = new byte[samples * 2];
+        for (int i = 0; i < samples; i++) pcm[i * 2] = (byte) i;
         AudioFormat format = new AudioFormat(24_000, 16, 1, true, false);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         AudioSystem.write(new AudioInputStream(new ByteArrayInputStream(pcm), format, samples),
@@ -124,6 +125,24 @@ class LocalKokoroTest {
                             e -> assertThat(e.code()).isEqualTo(LocalTtsException.Code.INVALID_INPUT));
         }
         assertThat(dir.resolve("started")).doesNotExist();
+    }
+
+    @Test
+    void readbackRejectsMissingSamplesSilenceAndConstantOffsets() throws Exception {
+        byte[] complete = wav24k(5000);
+        assertThat(LocalKokoroSynthesizer.validate(complete)).containsExactly(24_000L, 5000L);
+        for (int missing : new int[]{1, 2, 100}) {
+            byte[] truncated = java.util.Arrays.copyOf(complete, complete.length - missing);
+            assertThatThrownBy(() -> LocalKokoroSynthesizer.validate(truncated))
+                    .isInstanceOfSatisfying(LocalTtsException.class,
+                            e -> assertThat(e.code()).isEqualTo(LocalTtsException.Code.OUTPUT_INVALID));
+        }
+        for (byte value : new byte[]{0, 1, -1}) {
+            java.util.Arrays.fill(complete, complete.length - 10_000, complete.length, value);
+            assertThatThrownBy(() -> LocalKokoroSynthesizer.validate(complete))
+                    .isInstanceOfSatisfying(LocalTtsException.class,
+                            e -> assertThat(e.code()).isEqualTo(LocalTtsException.Code.OUTPUT_INVALID));
+        }
     }
 
     @Test

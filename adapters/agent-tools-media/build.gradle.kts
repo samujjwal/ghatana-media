@@ -2,7 +2,23 @@ plugins {
     id("java-module")
 }
 
+// Only deployments with the authorized-host Tools transport artifact opt into its wire bridge.
+val toolsGrpc = providers.gradleProperty("ghatana.media.agentToolsGrpc").orNull == "true"
+if (toolsGrpc) {
+    sourceSets.main { java.srcDir("src/tools-grpc/java") }
+    sourceSets.test { java.srcDir("src/tools-grpc-test/java") }
+}
+
 dependencies {
+    if (toolsGrpc) {
+        val artifactOnly = providers.gradleProperty("ghatana.media.dependencyProfile").orNull == "DEV_ARTIFACT_ONLY"
+        val version = providers.gradleProperty(
+            if (artifactOnly) "ghatana.media.dev.tools.version" else "ghatana.tools.version").get()
+        implementation("com.ghatana.platform:tool-transport-grpc:$version")
+        implementation(libs.grpc.stub)
+        implementation(libs.grpc.protobuf)
+        testImplementation(libs.grpc.inprocess)
+    }
     // Optional integration boundary: keep canonical Tool SPI adapters out of core modality libraries.
     implementation(project(":services:media:libs:common"))
     implementation(project(":services:media:runtime-contracts"))

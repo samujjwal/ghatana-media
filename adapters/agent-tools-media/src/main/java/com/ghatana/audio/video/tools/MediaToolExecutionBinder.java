@@ -59,9 +59,21 @@ public final class MediaToolExecutionBinder {
         }
 
         static RequestIdentity from(ToolExecutionEnvelope envelope) {
+            return from(envelope, null, null);
+        }
+
+        static RequestIdentity from(ToolExecutionEnvelope envelope,
+                AuthenticatedPrincipal authenticated, String workspaceId) {
+            // Keep the old ledger format. A domain-separated tuple deliberately conflicts with
+            // unscoped legacy claims. A rotated bearer for the same principal remains replayable.
+            String fingerprint = fingerprintInput(envelope.input());
+            if (workspaceId != null) {
+                fingerprint = fingerprintInput(java.util.List.of(
+                        "media-tool-submission-v1", authenticated.principalId(), workspaceId, fingerprint));
+            }
             return new RequestIdentity(envelope.toolId(), envelope.toolVersion(), envelope.callerAgentId(),
                     envelope.callerReleaseId(), envelope.tenantId(), envelope.actionClass(),
-                    envelope.requestSchemaVersion(), fingerprintInput(envelope.input()), true);
+                    envelope.requestSchemaVersion(), fingerprint, true);
         }
 
         private static RequestIdentity legacy(String toolId, String tenantId, String callerAgentId) {
@@ -286,6 +298,11 @@ public final class MediaToolExecutionBinder {
     public Promise<ToolExecutionResult> execute(
             ToolHandler delegate, ToolExecutionEnvelope envelope, ToolContract contract,
             AuthenticatedPrincipal authenticated) {
+        return execute(delegate, envelope, contract, authenticated, null);
+    }
+
+    Promise<ToolExecutionResult> execute(ToolHandler delegate, ToolExecutionEnvelope envelope,
+            ToolContract contract, AuthenticatedPrincipal authenticated, String workspaceId) {
         Objects.requireNonNull(delegate, "delegate");
         Objects.requireNonNull(envelope, "envelope");
         Objects.requireNonNull(contract, "contract");
@@ -313,7 +330,7 @@ public final class MediaToolExecutionBinder {
         final RequestIdentity identity;
         try {
             boundEnvelope = snapshotEnvelope(envelope);
-            identity = RequestIdentity.from(boundEnvelope);
+            identity = RequestIdentity.from(boundEnvelope, authenticated, workspaceId);
         } catch (RuntimeException invalidInput) {
             return Promise.ofException(invalidInput);
         }
@@ -531,7 +548,7 @@ public final class MediaToolExecutionBinder {
         }
     }
 
-    private static String fingerprintInput(Map<String, Object> input) {
+    private static String fingerprintInput(Object input) {
         final MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");

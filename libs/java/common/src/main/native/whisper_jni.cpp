@@ -461,6 +461,11 @@ Java_com_ghatana_media_stt_engine_native_1whisper_WhisperCppAdapter_whisper_1ful
             if (tokenTimestamps == JNI_TRUE) {
                 const int tokenCount = whisper_full_n_tokens(holder->context, i);
                 for (int tokenIndex = 0; tokenIndex < tokenCount; ++tokenIndex) {
+                    // whisper.cpp renders control tokens as e.g. [_TT_123]. They have
+                    // no transcript span. The multilingual vocabulary puts all
+                    // control IDs, including time markers, at or above EOT.
+                    const auto id = whisper_full_get_token_id(holder->context, i, tokenIndex);
+                    if (id >= whisper_token_eot(holder->context)) continue;
                     const char *token = whisper_full_get_token_text(holder->context, i, tokenIndex);
                     if (token == nullptr) continue;
                     std::string tokenText(token);

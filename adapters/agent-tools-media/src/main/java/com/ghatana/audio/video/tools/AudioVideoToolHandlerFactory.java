@@ -159,7 +159,7 @@ public final class AudioVideoToolHandlerFactory {
                             "MEDIA_JOB_SUBMISSION_CONTEXT_UNSUPPORTED"));
                 }
                 return executionBinder.execute(
-                        createDelegate(toolId, authenticated, context), envelope, contract, authenticated);
+                        createDelegate(toolId, authenticated, context), envelope, contract, authenticated, context.workspaceId());
             }
         };
     }
