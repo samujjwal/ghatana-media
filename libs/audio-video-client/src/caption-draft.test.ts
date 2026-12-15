@@ -182,3 +182,78 @@ describe('session-local caption draft (J-03)', () => {
     expect(() => timingAvailability([])).toThrow(CaptionDraftError);
   });
 });
+
+describe('caption draft source and recovery boundaries', () => {
+  it('preserves stale source timing instead of rebasing it onto another artifact or version', () => {
+    const s = session();
+    const initial = init(s, segments({ timing: { tag: 'SOURCE_TICKS', ...clock, startTick: 0, endTick: 10 } }));
+    for (const mismatch of [{ sourceArtifactId: 'other' }, { sourceArtifactVersionId: 'other' }]) {
+      expect(() => s.rebase({ draftId: initial.draftId, ...parent, ...mismatch })).toThrow(/SOURCE_IDENTITY_MISMATCH/);
+      expect(s.read(initial.draftId)).toBe(initial);
+    }
+  });
+
+  it('rejects an incomplete caller scope or parent instead of coercing missing identifiers', () => {
+    expect(() => new CaptionDraftSession({ ...scope, principalId: undefined! }, () => clock)).toThrow(/INVALID_REQUEST/);
+    expect(() => session().initialize({ ...parent, parentVersionId: undefined!, segments: segments() })).toThrow(/INVALID_REQUEST/);
+    const mutable = { ...scope };
+    const s = new CaptionDraftSession(mutable, () => clock);
+    mutable.activeSessionId = 'other';
+    expect(s.scope).toEqual(scope);
+    expect(Object.isFrozen(s.scope)).toBe(true);
+  });
+
+  it('rejects out-of-duration parent ticks before reporting source-clock binding', () => {
+    const invalid = segments({ timing: { tag: 'SOURCE_TICKS', ...clock, startTick: 0, endTick: clock.sourceDurationTicks + 1 } }).slice(0, 1);
+    expect(() => init(session(), invalid)).toThrow(/DRAFT_INITIALIZATION_BLOCKED/);
+    expect(() => timingAvailability(invalid)).toThrow(/DRAFT_INITIALIZATION_BLOCKED/);
+  });
+
+  it.each([{ sourceClockId: '' }, { ticksPerSecond: 0 }, { ticksPerSecond: 1.5 },
+    { sourceDurationTicks: NaN }, { sourceDurationTicks: Number.MAX_SAFE_INTEGER + 1 }])(
+    'refuses invalid authority data %j without mutating revision or undo history', (invalid) => {
+      const s = session(() => ({ ...clock, ...invalid }));
+      const initial = init(s);
+      const { draftId } = initial;
+      expect(() => s.write({ draftId, ...parent, expectedDraftRevision: 0, segmentId: 'seg-1',
+        edit: { editKind: 'TIMING_ALIGNMENT', startTick: 0, endTick: 1 } })).toThrow(/SOURCE_CLOCK_UNAVAILABLE/);
+      expect(s.read(draftId)).toBe(initial);
+      expect(() => s.undo({ draftId, expectedDraftRevision: 0 })).toThrow(/DRAFT_UNDO_NOT_AVAILABLE/);
+    });
+
+  it('keeps clock lookup failures typed and preserves the prior snapshot', () => {
+    const s = session(() => { throw new Error('private lookup details'); });
+    const initial = init(s);
+    expect(() => s.write({ draftId: initial.draftId, ...parent, expectedDraftRevision: 0, segmentId: 'seg-1',
+      edit: { editKind: 'TIMING_ALIGNMENT', startTick: 0, endTick: 1 } })).toThrow(/SOURCE_CLOCK_UNAVAILABLE/);
+    expect(s.read(initial.draftId)).toBe(initial);
+  });
+
+  it('consumes each prior edit once and exhausts history without ABA', () => {
+    const s = session();
+    const initial = init(s);
+    const { draftId } = initial;
+    for (const [expectedDraftRevision, text] of ['first', 'second'].entries()) {
+      s.write({ ...parent, draftId, expectedDraftRevision, segmentId: 'seg-1', edit: { editKind: 'TEXT_CORRECTION', text } });
+    }
+    expect(s.undo({ draftId, expectedDraftRevision: 2 }).segments[0].text).toBe('first');
+    const restored = s.undo({ draftId, expectedDraftRevision: 3 });
+    expect(restored.segments).toEqual(initial.segments);
+    expect(restored.draftRevision).toBe(4);
+    expect(() => s.undo({ draftId, expectedDraftRevision: 4 })).toThrow(/DRAFT_UNDO_NOT_AVAILABLE/);
+    expect(s.read(draftId)).toBe(restored);
+  });
+});
+
+it('does not overwrite a newer revision written during a source clock lookup', () => {
+  const s: CaptionDraftSession = session(() => {
+    s.write({ ...parent, draftId, expectedDraftRevision: 0, segmentId: 'seg-2',
+      edit: { editKind: 'TEXT_CORRECTION', text: 'newer' } });
+    return clock;
+  });
+  const { draftId } = init(s);
+  expect(() => s.write({ ...parent, draftId, expectedDraftRevision: 0, segmentId: 'seg-1',
+    edit: { editKind: 'TIMING_ALIGNMENT', startTick: 1, endTick: 2 } })).toThrow(/DRAFT_REVISION_CONFLICT/);
+  expect(s.read(draftId).draftRevision).toBe(1);
+  expect(s.read(draftId).segments[1].text).toBe('newer');
+});

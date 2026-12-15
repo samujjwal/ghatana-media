@@ -31,6 +31,13 @@ export type TimingAvailability = 'NOT_SUPPLIED' | 'PROVIDER_TIME_UNQUALIFIED' | 
 
 export function timingAvailability(segments: readonly CaptionSegment[]): TimingAvailability {
   if (segments.length === 0) throw new CaptionDraftError('DRAFT_INITIALIZATION_BLOCKED');
+  for (const segment of segments) {
+    const t = segment?.timing;
+    if (t?.tag !== 'NOT_SUPPLIED' && t?.tag !== 'PROVIDER_TIME_UNQUALIFIED'
+      && (t?.tag !== 'SOURCE_TICKS' || !validSourceTiming(t))) {
+      throw new CaptionDraftError('DRAFT_INITIALIZATION_BLOCKED');
+    }
+  }
   const tags = new Set(segments.map((s) => s.timing.tag));
   if (tags.size > 1) return 'MIXED';
   const tag = segments[0].timing.tag;
@@ -94,6 +101,8 @@ export interface CaptionDraftScope {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u;
 
+const validId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+
 interface DraftState {
   current: CaptionDraftSnapshot;
   history: CaptionDraftSnapshot[];
@@ -104,6 +113,17 @@ interface DraftState {
 }
 
 const safeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+function validClock(clock: SourceClockContext | null): clock is SourceClockContext {
+  return !!clock && validId(clock.sourceClockId)
+    && safeInt(clock.ticksPerSecond) && clock.ticksPerSecond > 0
+    && safeInt(clock.sourceDurationTicks) && clock.sourceDurationTicks > 0;
+}
+
+function validSourceTiming(t: Extract<CaptionSegmentTiming, { tag: 'SOURCE_TICKS' }>): boolean {
+  return validClock(t) && safeInt(t.startTick) && safeInt(t.endTick)
+    && t.startTick < t.endTick && t.endTick <= t.sourceDurationTicks;
+}
 
 function cloneSegment(segment: CaptionSegment): CaptionSegment {
   let timing: CaptionSegmentTiming;
@@ -163,7 +183,7 @@ function validateSegments(segments: readonly CaptionSegment[]): CaptionSegment[]
   }
   const seen = new Set<string>();
   return segments.map((segment) => {
-    if (!segment || !ID.test(segment.segmentId) || typeof segment.text !== 'string' || seen.has(segment.segmentId)
+    if (!segment || !validId(segment.segmentId) || typeof segment.text !== 'string' || seen.has(segment.segmentId)
       || (segment.origin !== 'RECOGNIZED' && segment.origin !== 'USER_EDITED')) {
       throw new CaptionDraftError('DRAFT_INITIALIZATION_BLOCKED');
     }
@@ -171,8 +191,7 @@ function validateSegments(segments: readonly CaptionSegment[]): CaptionSegment[]
     const t = segment.timing;
     if (!t || (t.tag === 'NOT_SUPPLIED' && Object.keys(t).length !== 1)
       || (t.tag === 'PROVIDER_TIME_UNQUALIFIED' && (!(safeInt(t.start) && safeInt(t.end) && t.end >= t.start) || typeof t.declaredUnit !== 'string' || t.declaredUnit.length === 0 || t.declaredUnit.length > 64))
-      || (t.tag === 'SOURCE_TICKS' && (!(safeInt(t.startTick) && safeInt(t.endTick) && t.endTick > t.startTick) || !ID.test(t.sourceClockId)
-        || !safeInt(t.ticksPerSecond) || t.ticksPerSecond < 1 || !safeInt(t.sourceDurationTicks)))
+      || (t.tag === 'SOURCE_TICKS' && !validSourceTiming(t))
       || (t.tag !== 'NOT_SUPPLIED' && t.tag !== 'PROVIDER_TIME_UNQUALIFIED' && t.tag !== 'SOURCE_TICKS')) {
       throw new CaptionDraftError('DRAFT_INITIALIZATION_BLOCKED');
     }
@@ -192,11 +211,11 @@ export class CaptionDraftSession {
     public readonly scope: CaptionDraftScope,
     clockContext: (sourceArtifactVersionId: string) => SourceClockContext | null,
   ) {
-    if (!scope || !ID.test(scope.tenantId) || !ID.test(scope.principalId) || !ID.test(scope.activeSessionId)) {
+    if (!scope || !validId(scope.tenantId) || !validId(scope.principalId) || !validId(scope.activeSessionId)) {
       throw new CaptionDraftError('INVALID_REQUEST');
     }
+    this.scope = Object.freeze({ tenantId: scope.tenantId, principalId: scope.principalId, activeSessionId: scope.activeSessionId });
     this.clockContext = clockContext;
-    for (const draft of this.drafts.values()) void draft;
   }
 
   /**
@@ -209,8 +228,8 @@ export class CaptionDraftSession {
     parentVersionKind: ParentVersionKind; parentVersionId: string;
     segments: readonly CaptionSegment[];
   }): CaptionDraftSnapshot {
-    if (!input || !ID.test(input.sourceArtifactId) || !ID.test(input.sourceArtifactVersionId)
-      || !ID.test(input.parentVersionId)
+    if (!input || !validId(input.sourceArtifactId) || !validId(input.sourceArtifactVersionId)
+      || !validId(input.parentVersionId)
       || (input.parentVersionKind !== 'TRANSCRIPT_VERSION' && input.parentVersionKind !== 'CAPTION_VERSION')) {
       throw new CaptionDraftError('INVALID_REQUEST');
     }
@@ -271,8 +290,17 @@ export class CaptionDraftSession {
       if (keys.join(',') !== 'editKind,endTick,startTick' || !safeInt(edit.startTick) || !safeInt(edit.endTick)) {
         throw new CaptionDraftError('INVALID_REQUEST');
       }
-      const clock = this.clockContext(state.sourceArtifactVersionId);
-      if (!clock) throw new CaptionDraftError('SOURCE_CLOCK_UNAVAILABLE');
+      let clock: SourceClockContext | null;
+      try {
+        clock = this.clockContext(state.sourceArtifactVersionId);
+      } catch {
+        throw new CaptionDraftError('SOURCE_CLOCK_UNAVAILABLE');
+      }
+      if (!validClock(clock)) throw new CaptionDraftError('SOURCE_CLOCK_UNAVAILABLE');
+      // The host lookup can re-enter this session and change or discard the draft.
+      if (this.state(input.draftId).current.draftRevision !== input.expectedDraftRevision) {
+        throw new CaptionDraftError('DRAFT_REVISION_CONFLICT');
+      }
       if (edit.endTick <= edit.startTick || edit.endTick > clock.sourceDurationTicks) {
         throw new CaptionDraftError('CAPTION_TIMING_INVALID');
       }
@@ -295,8 +323,8 @@ export class CaptionDraftSession {
       || state.history.length === 0 || state.current.draftRevision >= Number.MAX_SAFE_INTEGER) {
       throw new CaptionDraftError('DRAFT_UNDO_NOT_AVAILABLE');
     }
-    const prior = state.history.pop()!;
-    return this.commit(state, prior.segments.map(cloneSegment));
+    const prior = state.history[state.history.length - 1];
+    return this.commit(state, prior.segments, 'undo');
   }
 
   /** Remove only this session-local draft after ownership check. */
@@ -312,9 +340,13 @@ export class CaptionDraftSession {
     parentVersionKind: ParentVersionKind; parentVersionId: string;
   }): CaptionDraftSnapshot {
     const state = this.state(input?.draftId);
-    if (!ID.test(input.sourceArtifactId) || !ID.test(input.sourceArtifactVersionId) || !ID.test(input.parentVersionId)
+    if (!validId(input.sourceArtifactId) || !validId(input.sourceArtifactVersionId) || !validId(input.parentVersionId)
       || (input.parentVersionKind !== 'TRANSCRIPT_VERSION' && input.parentVersionKind !== 'CAPTION_VERSION')) {
       throw new CaptionDraftError('INVALID_REQUEST');
+    }
+    // A new parent may retain edits only on the same immutable source.
+    if (input.sourceArtifactId !== state.sourceArtifactId || input.sourceArtifactVersionId !== state.sourceArtifactVersionId) {
+      throw new CaptionDraftError('SOURCE_IDENTITY_MISMATCH');
     }
     return this.initialize({
       sourceArtifactId: input.sourceArtifactId,
@@ -335,8 +367,7 @@ export class CaptionDraftSession {
     return state;
   }
 
-  private commit(state: DraftState, segments: CaptionSegment[]): CaptionDraftSnapshot {
-    state.history.push(state.current);
+  private commit(state: DraftState, segments: readonly CaptionSegment[], action: 'write' | 'undo' = 'write'): CaptionDraftSnapshot {
     const snapshot = freezeSnapshot({
       ...state.current,
       draftRevision: state.current.draftRevision + 1,
@@ -344,6 +375,8 @@ export class CaptionDraftSession {
       timingAvailability: timingAvailability(segments),
       observedAt: new Date().toISOString(),
     });
+    if (action === 'undo') state.history.pop();
+    else state.history.push(state.current);
     state.current = snapshot;
     return snapshot;
   }
