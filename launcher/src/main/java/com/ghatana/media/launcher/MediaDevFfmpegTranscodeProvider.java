@@ -103,6 +103,24 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         return thread;
     });
 
+    private record ProfilePins(String ffmpeg, String ffprobe, String configuration, String schema) {
+        private ProfilePins {
+            for (String value : List.of(ffmpeg, ffprobe, configuration, schema)) {
+                if (!value.matches("sha256:[a-f0-9]{64}")) throw new IllegalArgumentException("invalid transcode profile pin");
+            }
+        }
+
+        static ProfilePins read(Map<String, String> env) {
+            String prefix = "MEDIA_DEV_TRANSCODE_";
+            if (env.keySet().stream().noneMatch(k -> k.startsWith(prefix) && k.endsWith("_DIGEST"))) return null;
+            return new ProfilePins(env.getOrDefault(prefix + "FFMPEG_DIGEST", ""),
+                    env.getOrDefault(prefix + "FFPROBE_DIGEST", ""),
+                    env.getOrDefault(prefix + "CONFIGURATION_DIGEST", ""),
+                    env.getOrDefault(prefix + "SCHEMA_DIGEST", ""));
+        }
+    }
+
+    private final ProfilePins pins;
     private final Path ffmpeg;
     private final Path ffprobe;
     private final Path spool;
@@ -125,15 +143,16 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     }
 
     MediaDevFfmpegTranscodeProvider(Path ffmpeg, Path ffprobe, Path spool, Path gateDir) {
-        this(ffmpeg, ffprobe, spool, gateDir, Duration.ofDays(DEFAULT_RETENTION_DAYS), Map.of());
+        this(ffmpeg, ffprobe, spool, gateDir, Duration.ofDays(DEFAULT_RETENTION_DAYS), Map.of(), null);
     }
 
     MediaDevFfmpegTranscodeProvider(Path ffmpeg, Path ffprobe, Path spool, Path gateDir, Duration retention) {
-        this(ffmpeg, ffprobe, spool, gateDir, retention, Map.of());
+        this(ffmpeg, ffprobe, spool, gateDir, retention, Map.of(), null);
     }
 
     private MediaDevFfmpegTranscodeProvider(Path ffmpeg, Path ffprobe, Path spool, Path gateDir, Duration retention,
-                                           Map<String, String> childEnvironment) {
+                                           Map<String, String> childEnvironment, ProfilePins pins) {
+        this.pins = pins;
         if (!ffmpeg.isAbsolute() || !ffprobe.isAbsolute() || !spool.isAbsolute()
                 || (gateDir != null && !gateDir.isAbsolute())) {
             throw new IllegalArgumentException("ffmpeg, ffprobe, spool and gate paths must be absolute");
@@ -165,7 +184,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         if (spool.isBlank() || ffmpeg.isBlank() || ffprobe.isBlank()) return Optional.empty();
         String gate = environment.getOrDefault(GATE_ENV, "");
         return Optional.of(new MediaDevFfmpegTranscodeProvider(Path.of(ffmpeg), Path.of(ffprobe), Path.of(spool),
-                gate.isBlank() ? null : Path.of(gate), retention(environment), childProcessEnvironment(environment)));
+                gate.isBlank() ? null : Path.of(gate), retention(environment), childProcessEnvironment(environment), ProfilePins.read(environment)));
     }
 
     /** Only the explicitly configured FFmpeg library path crosses the cleared child-process environment boundary. */
@@ -198,6 +217,17 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     @Override public String providerVersion() { return "local-ffmpeg-transcode-v1"; }
     @Override public String modelVersion(JobType modality) { return "ffmpeg-flac-wav-v1"; }
     @Override public Set<JobType> capabilities() { return Set.of(JobType.TRANSCODE); }
+    boolean matchesDeployment(String configuration, String schema) {
+        if (pins == null) return true; // direct, unmanaged DEV providers use the existing authority
+        if (!pins.configuration().equals(configuration) || !pins.schema().equals(schema)) return false;
+        try {
+            return pins.ffmpeg().equals("sha256:" + digestFile(ffmpeg, Files.size(ffmpeg), 512L << 20))
+                    && pins.ffprobe().equals("sha256:" + digestFile(ffprobe, Files.size(ffprobe), 512L << 20));
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
     @Override public boolean ready() {
         return Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe) && Files.isDirectory(spool);
     }
@@ -724,6 +754,41 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         if (!operationId.startsWith(PROVIDER_ID + ":" + jobId + ":")) return Optional.empty();
         if (!sha256(operationId).substring(0, 40).equals(name)) return Optional.empty();
         return Optional.of(new String[] {tenantId, jobId});
+    }
+
+    /** Only durable, terminal attempts selected by the erasure authority may reach this path. */
+    static String eraseTerminalCopy(Path spool, String tenant, String operation) {
+        String digest = sha256(operation);
+        Path dir = spool.resolve(digest.substring(0, 40));
+        if (!spool.isAbsolute() || !Files.isDirectory(spool, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("transcode spool unavailable");
+        }
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return digest;
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new IllegalStateException("unsafe attempt directory");
+        try {
+            boolean identified = false;
+            for (String marker : List.of("begin.json", "receipt.json")) {
+                Path file = dir.resolve(marker);
+                if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                Map<String, Object> fields = JSON.readValue(readBounded(file, MAX_RECEIPT_BYTES), new TypeReference<>() {});
+                if (!tenant.equals(fields.get("tenantId")) || !operation.equals(fields.get("operationId"))
+                        || !operation.startsWith(PROVIDER_ID + ":" + fields.get("jobId") + ":")) {
+                    throw new IllegalStateException("transcode attempt identity mismatch");
+                }
+                identified = true;
+            }
+            // Remove bytes before markers. A crash at any boundary can resume from the remaining marker.
+            if (identified) {
+                for (String name : List.of("source.bin", "out.part", "out.bin", "receipt.json", "begin.json")) {
+                    Files.deleteIfExists(dir.resolve(name));
+                }
+            }
+            Files.deleteIfExists(dir);
+            if (!Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) throw new IOException("attempt directory retained");
+            return digest;
+        } catch (IOException failure) {
+            throw new IllegalStateException("cannot verify transcode copy erasure", failure);
+        }
     }
 
     private Path operationDir(String operationId) {

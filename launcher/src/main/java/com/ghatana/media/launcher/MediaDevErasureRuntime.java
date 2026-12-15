@@ -95,6 +95,16 @@ final class MediaDevErasureRuntime implements AutoCloseable {
                         .flatMap(ref -> spool.eraseExact(tenantId, ref).stream()).toList();
             }
         });
+        String transcodeRoot = environment.get(MediaDevFfmpegTranscodeProvider.SPOOL_ENV);
+        if (transcodeRoot != null && !transcodeRoot.isBlank()) {
+            erasers.add(new LocalCopyEraser() {
+                @Override public String kind() { return "TRANSCODE_SPOOL_ENTRY"; }
+                @Override public List<String> erase(String tenantId, LocalWork work) {
+                    return work.transcodeOperationIds().stream().map(operation ->
+                            MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(Path.of(transcodeRoot), tenantId, operation)).toList();
+                }
+            });
+        }
         String destination = environment.get(MediaDevDeliveryRuntime.DESTINATION_DIR);
         Path destinationRoot = destination != null && !destination.isEmpty()
                 ? MediaDevLocalDirectoryDestination.confineRoot(destination) : null;

@@ -1,0 +1,17 @@
+services:
+  media:
+    image: ${MEDIA_DEV_TRANSCODE_IMAGE_ID:?qualified local image SHA-256 required}
+    pull_policy: never
+    build: !reset null
+    environment:
+      MEDIA_DEV_FFMPEG_JOB_SPOOL: /var/lib/media/transcode
+      MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST: ${MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST:?exact approved digest required}
+      MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST: ${MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST:?exact approved digest required}
+      MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST: ${MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST:?exact approved digest required}
+      MEDIA_DEV_TRANSCODE_SCHEMA_DIGEST: ${MEDIA_DEV_TRANSCODE_SCHEMA_DIGEST:?exact approved digest required}
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/transcode-spool
+        target: /var/lib/media/transcode
+        bind:
+          create_host_path: false

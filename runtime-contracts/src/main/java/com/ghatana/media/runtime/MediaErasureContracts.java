@@ -78,7 +78,12 @@ public final class MediaErasureContracts {
 
     /** Local copies the host must remove after the database transaction (names only; no content). */
     public record LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries,
-                            List<SpeechSpoolRef> speechSpoolRefs, boolean unresolvedSpeechSpool) {
+                            List<SpeechSpoolRef> speechSpoolRefs, boolean unresolvedSpeechSpool,
+                            List<String> transcodeOperationIds) {
+        public LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries,
+                         List<SpeechSpoolRef> speechSpoolRefs, boolean unresolvedSpeechSpool) {
+            this(artifactIds, digests, deliveries, speechSpoolRefs, unresolvedSpeechSpool, List.of());
+        }
         public LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries) {
             this(artifactIds, digests, deliveries, List.of(), false);
         }
@@ -88,6 +93,7 @@ public final class MediaErasureContracts {
             digests = List.copyOf(digests);
             deliveries = List.copyOf(deliveries);
             speechSpoolRefs = List.copyOf(speechSpoolRefs);
+            transcodeOperationIds = List.copyOf(transcodeOperationIds);
         }
     }
 

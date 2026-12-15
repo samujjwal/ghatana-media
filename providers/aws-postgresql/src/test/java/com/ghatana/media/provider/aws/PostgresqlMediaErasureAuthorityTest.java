@@ -362,6 +362,114 @@ class PostgresqlMediaErasureAuthorityTest {
     }
 
     @Test
+    void transcodeInventoryRequiresFinalityAndExactLocalReadbackAcrossResume() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-" + run;
+        String bucket = "media-attempt-" + run;
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore();
+             PostgresqlMediaErasureAuthority authority = new PostgresqlMediaErasureAuthority(
+                     MediaAwsPostgresqlRuntimeState.acquire(), null, Clock.systemUTC(), false);
+             Connection connection = jdbc()) {
+            MediaArtifact source = register(store, tenant, OWNER, "transcode-" + run, Map.of());
+            try (var job = connection.prepareStatement("""
+                    INSERT INTO media_processing_jobs
+                      (tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,
+                       result_json,failure_code,version,expected_artifact_version,submission_digest,request_fingerprint)
+                    VALUES (?,'job','req',?,?,'TRANSCODE','local-ffmpeg-transcode','RUNNING',1700000000000,
+                            '{}','',1,?,repeat('a',64),repeat('b',64))
+                    """)) {
+                job.setString(1, tenant);
+                job.setString(2, OWNER);
+                job.setString(3, source.artifactId());
+                job.setString(4, source.versionId());
+                job.executeUpdate();
+            }
+            assertThatThrownBy(() -> authority.begin(tenant, OWNER, "erase-job", source.artifactId(),
+                    AssuranceSource.DEV_ISSUED)).isInstanceOf(ErasureRefusedException.class);
+            assertThat(store.artifact(tenant, source.artifactId())).isPresent();
+            String operation = "local-ffmpeg-transcode:job:1";
+            try (var attempt = connection.prepareStatement("""
+                    INSERT INTO media_processing_attempts
+                      (tenant_id,job_id,attempt_number,request_id,provider_id,request_fingerprint,lease_owner,
+                       fencing_token,state,provider_operation_id,provider_receipt_id,result_json,provenance_json,
+                       observation_json,created_at,updated_at)
+                    VALUES (?,'job',1,'req','local-ffmpeg-transcode',repeat('b',64),'worker',1,
+                            'FAILED',?,'receipt','{}','{}','{}',1700000000000,1700000000001)
+                    """)) {
+                attempt.setString(1, tenant);
+                attempt.setString(2, operation);
+                attempt.executeUpdate();
+            }
+            try (var finish = connection.prepareStatement("""
+                    UPDATE media_processing_jobs SET status='FAILED',failure_code='PROVIDER_FAILED',
+                        completed_at=1700000000001 WHERE tenant_id=? AND job_id='job'
+                    """)) {
+                finish.setString(1, tenant);
+                finish.executeUpdate();
+            }
+            var pending = authority.begin(tenant, OWNER, "erase-job", source.artifactId(), AssuranceSource.DEV_ISSUED);
+            assertThat(pending.localWork().transcodeOperationIds()).containsExactly(operation);
+            authority.eraseObjects(pending);
+            var resumed = authority.incomplete().getFirst();
+            assertThatThrownBy(() -> authority.complete(resumed, List.of())).isInstanceOf(ErasureRefusedException.class);
+            assertThatThrownBy(() -> authority.complete(resumed, List.of(new ReceiptItem(
+                    "TRANSCODE_SPOOL_ENTRY", 1, List.of("a".repeat(64)))))).isInstanceOf(ErasureRefusedException.class);
+            assertThat(authority.complete(resumed, List.of(new ReceiptItem("TRANSCODE_SPOOL_ENTRY", 1,
+                    List.of(sha256(operation.getBytes(StandardCharsets.UTF_8)))))).phase()).isEqualTo(Phase.COMPLETED);
+        } finally {
+            deleteBucket(bucket);
+        }
+    }
+
+    @Test
+    void erasureFindsHiddenVersionsAndPreservesUnrelatedPrefixMatches() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-" + run;
+        String bucket = "media-versions-" + run;
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore();
+             S3Client admin = s3();
+             PostgresqlMediaErasureAuthority authority = new PostgresqlMediaErasureAuthority(
+                     MediaAwsPostgresqlRuntimeState.acquire(), null, Clock.systemUTC(), false)) {
+            admin.putBucketVersioning(b -> b.bucket(bucket).versioningConfiguration(v -> v.status("Enabled")));
+            Tree tree = buildTree(store, tenant, run);
+            String key = objectKeys(tenant, tree.render()).getFirst();
+            byte[] bytes = admin.getObjectAsBytes(b -> b.bucket(bucket).key(key)).asByteArray();
+            var body = software.amazon.awssdk.core.sync.RequestBody.fromBytes(bytes);
+            admin.putObject(b -> b.bucket(bucket).key(key), body);
+            admin.putObject(b -> b.bucket(bucket).key(key + "-other"), body);
+            admin.deleteObject(b -> b.bucket(bucket).key(key));
+            assertThat(admin.listObjectVersions(b -> b.bucket(bucket).prefix(key)).versions()).hasSize(3);
+            try (Connection restore = jdbc(); var backup = restore.prepareStatement(
+                    "CREATE TEMP TABLE restore_copy AS SELECT * FROM media_artifacts WHERE tenant_id=? AND artifact_id=?")) {
+                backup.setString(1, tenant);
+                backup.setString(2, tree.render().artifactId());
+                backup.execute();
+                ErasureOperation op = authority.begin(tenant, OWNER, "erase-versions", tree.render().artifactId(),
+                        AssuranceSource.DEV_ISSUED);
+                var pending = authority.eraseObjects(op);
+                String resurrected = admin.putObject(b -> b.bucket(bucket).key(key), body).versionId();
+                admin.deleteObject(b -> b.bucket(bucket).key(key));
+                assertThatThrownBy(() -> authority.complete(pending, List.of()))
+                        .isInstanceOf(ErasureRefusedException.class).hasMessageContaining("final readback");
+                admin.deleteObject(b -> b.bucket(bucket).key(key).versionId(resurrected));
+                authority.complete(pending, List.of());
+                try (var replay = restore.createStatement()) {
+                    assertThatThrownBy(() -> replay.execute("INSERT INTO media_artifacts SELECT * FROM restore_copy"))
+                            .isInstanceOf(java.sql.SQLException.class).hasMessageContaining("erased Media artifact identity");
+                }
+            }
+            assertThat(admin.listObjectVersions(b -> b.bucket(bucket).prefix(key)).versions())
+                    .extracting(v -> v.key()).containsExactly(key + "-other");
+        } finally {
+            deleteBucket(bucket);
+        }
+    }
+
+    @Test
     void erasingADerivedOutputLeavesItsSourceAndRightsRevocationAloneDeletesNothing() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-erasure-derived-" + run;

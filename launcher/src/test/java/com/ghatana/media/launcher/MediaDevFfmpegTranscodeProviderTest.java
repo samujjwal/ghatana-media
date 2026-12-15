@@ -39,6 +39,31 @@ class MediaDevFfmpegTranscodeProviderTest {
     private static final String FINGERPRINT = "a".repeat(64);
     @TempDir Path spool;
 
+    @Test
+    void qualifiedDeploymentChecksBothBinariesAndExactDecisionPins() throws Exception {
+        Path ffmpeg = Files.writeString(spool.resolve("ffmpeg"), "encoder");
+        Path probe = Files.writeString(spool.resolve("ffprobe"), "probe");
+        var env = new LinkedHashMap<String, String>();
+        env.put(MediaDevFfmpegTranscodeProvider.SPOOL_ENV, spool.toString());
+        env.put(MediaDevProjectRenderRuntime.FFMPEG_ENV, ffmpeg.toString());
+        env.put(MediaDevProjectRenderRuntime.FFPROBE_ENV, probe.toString());
+        env.put("MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST", "sha256:" + sha("encoder"));
+        assertThatThrownBy(() -> MediaDevFfmpegTranscodeProvider.from(env)).isInstanceOf(IllegalArgumentException.class);
+        env.put("MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST", "sha256:" + sha("probe"));
+        String config = "sha256:" + sha("config");
+        String schema = "sha256:" + sha("schema");
+        env.put("MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST", config);
+        env.put("MEDIA_DEV_TRANSCODE_SCHEMA_DIGEST", schema);
+        var provider = MediaDevFfmpegTranscodeProvider.from(env).orElseThrow();
+        assertThat(provider.matchesDeployment(config, schema)).isTrue();
+        assertThat(provider.matchesDeployment(schema, config)).isFalse();
+        Files.writeString(probe, "other");
+        assertThat(provider.matchesDeployment(config, schema)).isFalse();
+        Files.writeString(probe, "probe");
+        Files.writeString(ffmpeg, "drifted");
+        assertThat(provider.matchesDeployment(config, schema)).isFalse();
+    }
+
     private MediaDevFfmpegTranscodeProvider provider() {
         return new MediaDevFfmpegTranscodeProvider(Path.of("/bin/true"), Path.of("/bin/true"), spool, null);
     }
@@ -420,6 +445,20 @@ class MediaDevFfmpegTranscodeProviderTest {
             writeCommit(query, ("out-" + jobId).getBytes(StandardCharsets.UTF_8), "tenant-a");
         }
         return query;
+    }
+
+    @Test
+    void exactTerminalErasureRejectsForeignTenantAndSurvivesLostAcknowledgement() throws Exception {
+        var selected = markedAttempt("erase-one", true);
+        var other = markedAttempt("erase-two", true);
+        String operation = selected.providerOperationId();
+        assertThatThrownBy(() -> MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(spool, "tenant-b", operation))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(dir(selected).resolve("out.bin")).exists();
+        String digest = MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(spool, "tenant-a", operation);
+        assertThat(dir(selected)).doesNotExist();
+        assertThat(MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(spool, "tenant-a", operation)).isEqualTo(digest);
+        assertThat(dir(other).resolve("out.bin")).exists();
     }
 
     private static void age(Path directory, Duration by) throws Exception {

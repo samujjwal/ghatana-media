@@ -316,11 +316,24 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
             OperationRow row = requireExactOperation(connection, operation);
             if (row.phase() != Phase.DB_ERASED) return row.operation(true);
             List<Map<String, Object>> objects = objects(row.manifest());
+            // A DELETE without versionId can merely hide retained bytes behind a marker.
+            // Suspended buckets also retain historical versions.
+            boolean versioned = state.s3().getBucketVersioning(b -> b.bucket(state.bucket())).statusAsString() != null;
             for (Map<String, Object> object : objects) {
-                String key = String.valueOf(object.get("key"));
-                if (key.isBlank()) throw new IllegalStateException("Refusing to delete a Media object without a key");
-                state.s3().deleteObject(DeleteObjectRequest.builder().bucket(state.bucket()).key(key).build());
-                if (present(key)) {
+                if (!(object.get("key") instanceof String key) || key.isBlank()) {
+                    throw new IllegalStateException("Refusing to delete a Media object without a key");
+                }
+                if (versioned) {
+                    List<String> versions = exactVersions(key);
+                    for (String version : versions) verifyVersion(key, version, object.get("sha256"));
+                    // Oldest first so deleting a newer copy cannot expose a prior revision.
+                    for (String version : versions.reversed()) {
+                        state.s3().deleteObject(b -> b.bucket(state.bucket()).key(key).versionId(version));
+                    }
+                } else {
+                    state.s3().deleteObject(DeleteObjectRequest.builder().bucket(state.bucket()).key(key).build());
+                }
+                if (present(key) || !exactVersions(key).isEmpty()) {
                     throw new IllegalStateException("a Media object is still readable after its erasure");
                 }
             }
@@ -351,9 +364,24 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 if (row.phase() != Phase.OBJECTS_ERASED) {
                     throw new IllegalStateException("stored objects must be erased before completion");
                 }
+                // A backup or concurrent copy can reintroduce bytes between the two phases.
+                for (var object : objects(row.manifest())) {
+                    if (!(object.get("key") instanceof String key) || key.isBlank()
+                            || present(key) || !exactVersions(key).isEmpty()) {
+                        throw new ErasureRefusedException(409, "OBJECT_COPY_INVENTORY_UNRESOLVED",
+                                "an object copy remains at final readback", Map.of());
+                    }
+                }
                 if (row.operation(true).localWork().unresolvedSpeechSpool()) {
                     throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
                             "exact local speech copy inventory is unavailable", Map.of());
+                }
+                List<String> attempts = row.operation(true).localWork().transcodeOperationIds();
+                if (!attempts.isEmpty() && localItems.stream().noneMatch(item ->
+                        item.kind().equals("TRANSCODE_SPOOL_ENTRY") && item.count() == attempts.size()
+                                && item.digests().equals(attempts.stream().map(PostgresqlMediaErasureAuthority::sha256Hex).toList()))) {
+                    throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
+                            "transcode spool readback does not cover the exact attempts", Map.of());
                 }
                 Map<String, Object> manifest = new LinkedHashMap<>(row.manifest());
                 List<Map<String, Object>> local = new ArrayList<>();
@@ -442,6 +470,43 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("version", 1);
         Map<String, Integer> records = new TreeMap<>();
+
+        // Capture exact source and output attempts before the artifact FK cascade removes output links.
+        Set<String> transcodeOperations = new LinkedHashSet<>();
+        try (PreparedStatement attempts = connection.prepareStatement("""
+                SELECT j.job_id,j.status,a.attempt_number,a.provider_operation_id,a.state
+                  FROM media_processing_jobs j
+                  LEFT JOIN media_processing_attempts a USING (tenant_id,job_id)
+                 WHERE j.tenant_id=? AND j.provider_id='local-ffmpeg-transcode'
+                   AND (j.artifact_id=? OR EXISTS (
+                       SELECT FROM media_processing_attempt_outputs o
+                        WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id
+                          AND o.attempt_number=a.attempt_number AND o.artifact_id=?))
+                 FOR UPDATE OF j
+                """)) {
+            for (String id : ids) {
+                attempts.setString(1, tenantId);
+                attempts.setString(2, id);
+                attempts.setString(3, id);
+                try (ResultSet rows = attempts.executeQuery()) {
+                    while (rows.next()) {
+                        if (!Set.of("COMPLETED", "FAILED", "CANCELLED").contains(rows.getString(2))
+                                || !Set.of("SUCCEEDED", "FAILED", "NO_EFFECT_PROVEN").contains(
+                                        Objects.toString(rows.getString(5), ""))) {
+                            throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
+                                    "transcode attempt finality is unavailable", Map.of());
+                        }
+                        String operation = "local-ffmpeg-transcode:" + rows.getString(1) + ":" + rows.getInt(3);
+                        if (!operation.equals(rows.getString(4))) {
+                            throw new ErasureRefusedException(409, "LOCAL_COPY_INVENTORY_UNRESOLVED",
+                                    "exact transcode attempt identity is unavailable", Map.of());
+                        }
+                        transcodeOperations.add(operation);
+                    }
+                }
+            }
+        }
+        manifest.put("transcodeOperations", List.copyOf(transcodeOperations));
 
         // Objects: only an object no surviving artifact still references is deleted.
         List<Map<String, Object>> objects = new ArrayList<>();
@@ -1038,7 +1103,8 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
             }
             return new ErasureOperation(tenantId, erasureId, principalId, rootArtifactId, phase,
                     new LocalWork(artifactIds, digests.stream().distinct().toList(), deliveries,
-                            speechSpoolRefs, !synthesizedAudio.isEmpty()), resumed);
+                            speechSpoolRefs, !synthesizedAudio.isEmpty(),
+                            stringList(manifest.get("transcodeOperations"))), resumed);
         }
     }
 
@@ -1147,6 +1213,35 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     }
 
     // ---------------------------------------------------------------------------------------- plumbing
+
+    private List<String> exactVersions(String key) {
+        List<String> ids = new ArrayList<>();
+        for (var page : state.s3().listObjectVersionsPaginator(b -> b.bucket(state.bucket()).prefix(key))) {
+            for (var version : page.versions()) {
+                if (!key.equals(version.key())) continue;
+                if (version.versionId() == null || version.versionId().isBlank() || ids.size() >= MAX_TREE) {
+                    throw new ErasureRefusedException(409, "OBJECT_COPY_INVENTORY_UNRESOLVED",
+                            "object version inventory is incomplete or exceeds the erasure limit", Map.of());
+                }
+                ids.add(version.versionId());
+            }
+        }
+        return ids;
+    }
+
+    private void verifyVersion(String key, String version, Object expectedDigest) {
+        try (var input = state.s3().getObject(b -> b.bucket(state.bucket()).key(key).versionId(version))) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            for (int n; (n = input.read(buffer)) != -1;) digest.update(buffer, 0, n);
+            if (!HexFormat.of().formatHex(digest.digest()).equals(expectedDigest)) {
+                throw new ErasureRefusedException(409, "OBJECT_COPY_INVENTORY_UNRESOLVED",
+                        "an object version differs from the authorized content digest", Map.of());
+            }
+        } catch (java.io.IOException | NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("cannot verify retained Media object version", failure);
+        }
+    }
 
     private boolean present(String key) {
         try {
