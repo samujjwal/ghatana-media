@@ -22,6 +22,41 @@ import java.util.Set;
  * @doc.pattern SPI, Repository, PrivacyControl
  */
 public interface MediaSourceRightsAdministration extends AutoCloseable {
+    /** Shared exact catalog mapping for both the registrar and its persistent authority. */
+    static Set<OperationPurposePair> licensedSourceUsePairs(Set<String> allowedProcessingPurposes) {
+        Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes");
+        java.util.LinkedHashSet<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
+        }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                    MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
+        }
+        // Retention is a record-level property. Do not form a cross-product with NONE-only grants.
+        if (pairs.isEmpty() && allowedProcessingPurposes.contains(MediaTranscodeSubmissionSnapshot.CAPABILITY_REF)) {
+            pairs.add(new OperationPurposePair(MediaRuntimeContracts.JobType.TRANSCODE.name(),
+                    MediaTranscodeSubmissionSnapshot.CAPABILITY_REF));
+        }
+        return Set.copyOf(pairs);
+    }
+
+    static Set<MediaRuntimeContracts.ProviderDataRetention> licensedRetentions(Set<OperationPurposePair> pairs) {
+        boolean transcode = pairs.equals(Set.of(new OperationPurposePair(MediaRuntimeContracts.JobType.TRANSCODE.name(),
+                MediaTranscodeSubmissionSnapshot.CAPABILITY_REF)));
+        return Set.of(transcode ? MediaRuntimeContracts.ProviderDataRetention.TRANSIENT
+                : MediaRuntimeContracts.ProviderDataRetention.NONE);
+    }
+
     String administrationId();
 
     boolean ready();

@@ -8,8 +8,6 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseRegistration;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
-import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
-import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind;
@@ -76,7 +74,6 @@ final class MediaVerifiedLicenseIngestion {
 
     record RevocationResult(AttestationRecord record, boolean replayed) { }
 
-    private static final String J18_CANONICAL_RENDER_PURPOSE = MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE;
 
     private final MediaRuntime runtime;
     private final MediaRightsConsentAuthority authority;
@@ -367,6 +364,9 @@ final class MediaVerifiedLicenseIngestion {
             Clock clock, VerifiedIdentity registrar, MediaDevVerifiedLicenseCatalog.Entry entry,
             MediaArtifact artifact, String workspaceId, AttestationRecord attestation,
             VerifiedLicenseProvenance provenance) {
+        // A license preserves provenance but cannot supply a performer consent decision.
+        // The separate source-rights authority must bind that decision to this exact version.
+        if (entry.requiresHumanConsent()) return;
         Instant sourceExpiresAt = sourceRightsExpiry(attestation.attestation().expiresAt(), clock);
         String attestationId = attestation.attestation().attestationId();
         Set<OperationPurposePair> pairs = licensedSourceUsePairs(entry.allowedProcessingPurposes());
@@ -379,7 +379,7 @@ final class MediaVerifiedLicenseIngestion {
         RegisterRequest request = new RegisterRequest(artifact.tenantId(), artifact.principalId(),
                 artifact.artifactId(), artifact.versionId(), artifact.sha256(), provenance.sourceOwner(),
                 SourceKind.LICENSED_NONHUMAN, HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
-                operations, purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                operations, purposes, pairs, Set.of("local"), MediaSourceRightsAdministration.licensedRetentions(pairs),
                 "source-clock:not-applicable:license:" + attestationId, provenanceRef, sourceExpiresAt,
                 "license-source-use:" + attestationId, workspaceId, attestationId);
         List<MediaSourceRightsAdministration> authorities = List.of();
@@ -438,25 +438,7 @@ final class MediaVerifiedLicenseIngestion {
     }
 
     static Set<OperationPurposePair> licensedSourceUsePairs(Set<String> allowedProcessingPurposes) {
-        Objects.requireNonNull(allowedProcessingPurposes, "allowedProcessingPurposes");
-        java.util.LinkedHashSet<OperationPurposePair> pairs = new java.util.LinkedHashSet<>();
-        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
-                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
-        }
-        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
-        }
-        if (allowedProcessingPurposes.contains(J18_CANONICAL_RENDER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    J18_CANONICAL_RENDER_PURPOSE));
-        }
-        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)) {
-            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
-                    MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
-        }
-        return Set.copyOf(pairs);
+        return MediaSourceRightsAdministration.licensedSourceUsePairs(allowedProcessingPurposes);
     }
 
     private static String required(String value, String name) {

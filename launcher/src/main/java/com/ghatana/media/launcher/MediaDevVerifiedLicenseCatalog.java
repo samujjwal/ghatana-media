@@ -46,7 +46,7 @@ final class MediaDevVerifiedLicenseCatalog {
             "sourceOwner", "publisher", "licenseId", "licenseVersion", "sourceUrl", "upstreamAssetSha256",
             "upstreamFileSha256s", "upstreamArchiveSha256", "preparedArtifactSha256", "verificationEvidenceRef",
             "verificationEvidenceSha256", "preparationManifestRef", "preparationManifestSha256",
-            "requiredAttribution", "scope", "allowedProcessingPurposes", "expiresAt");
+            "requiredAttribution", "scope", "allowedProcessingPurposes", "requiresHumanConsent", "expiresAt");
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
     /**
      * License conditions this resolver actually knows how to preserve. Licenses with additional or
@@ -83,6 +83,7 @@ final class MediaDevVerifiedLicenseCatalog {
             String preparationManifestSha256,
             String requiredAttribution,
             Set<String> allowedProcessingPurposes,
+            boolean requiresHumanConsent,
             Instant expiresAt) {
         Entry {
             id = required(id, "id", 128);
@@ -188,6 +189,11 @@ final class MediaDevVerifiedLicenseCatalog {
             if (failure instanceof IllegalArgumentException invalid) throw invalid;
             throw new IllegalArgumentException("license catalog could not be loaded", failure);
         }
+    }
+
+    Set<String> consentRequiredDigests() {
+        return entries.values().stream().filter(Entry::requiresHumanConsent)
+                .map(Entry::preparedArtifactSha256).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     Entry entry(String id) { return entries.get(id); }
@@ -307,6 +313,14 @@ final class MediaDevVerifiedLicenseCatalog {
         if (requirePreparationManifest && (preparationManifestRef.isBlank() || preparationManifestSha256.isBlank())) {
             throw new IllegalArgumentException("schemaVersion 2 entries require exact preparation-manifest provenance");
         }
+        Set<String> purposes = stringSet(value, "allowedProcessingPurposes");
+        if (value.containsKey("requiresHumanConsent") && !(value.get("requiresHumanConsent") instanceof Boolean)) {
+            throw new IllegalArgumentException("requiresHumanConsent must be boolean");
+        }
+        // Existing non-grounding catalogs predate this field. Unclassified grounded
+        // sources must never acquire an automatic nonhuman grant.
+        boolean requiresConsent = (boolean) value.getOrDefault("requiresHumanConsent", purposes.contains(
+                com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
         Entry entry = new Entry(string(value, "id"), string(value, "catalogVersion"), optionalString(value, "tenantId"),
                 optionalString(value, "workspaceId"), string(value, "sourceOwner"), string(value, "publisher"),
                 licenseId, licenseVersion, string(value, "sourceUrl"),
@@ -314,7 +328,7 @@ final class MediaDevVerifiedLicenseCatalog {
                 optionalString(value, "upstreamArchiveSha256"), string(value, "preparedArtifactSha256"),
                 string(value, "verificationEvidenceRef"), string(value, "verificationEvidenceSha256"),
                 preparationManifestRef, preparationManifestSha256,
-                requiredAttribution, stringSet(value, "allowedProcessingPurposes"),
+                requiredAttribution, purposes, requiresConsent,
                 // PostgreSQL timestamps have microsecond precision. Floor the catalog bound before
                 // persistence so an exact replay compares identically and can never extend a grant.
                 Instant.parse(string(value, "expiresAt")).truncatedTo(ChronoUnit.MICROS));

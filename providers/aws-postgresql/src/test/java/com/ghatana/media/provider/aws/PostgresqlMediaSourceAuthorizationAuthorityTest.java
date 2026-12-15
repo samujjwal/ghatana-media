@@ -115,6 +115,51 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void licensedTranscodeRequiresExactLocalProviderPurposeRetentionAndLiveLicense() throws Exception {
+        try (Fixture fixture = openFixture(); var rights = new PostgresqlMediaRightsAttestationStore()) {
+            String tenant = "tenant-transcode", principal = "uploader", artifact = "artifact-kick";
+            String licenseId = "att-license-" + "e".repeat(64);
+            String purpose = "media.deliver.transcode";
+            var expiry = Instant.now().plusSeconds(3600);
+            var registrar = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    tenant, "oidc:media-license-registrar", Instant.now(),
+                    com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+            var provenance = new com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance(
+                    "catalog-kick", "catalog-v1", principal, "workspace-kick", "source-owner", "publisher",
+                    "CC0-1.0", "1.0", "https://example.org/kick", "b".repeat(64), Set.of("c".repeat(64)),
+                    "", DIGEST, "test/license-verification", "d".repeat(64), "", Set.of("master.mix", purpose));
+            var request = new RegisterRequest(tenant, principal, artifact, versionId(DIGEST), DIGEST, "source-owner",
+                    MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    Set.of("transcode"), Set.of(purpose), Set.of(new OperationPurposePair("transcode", purpose)),
+                    Set.of("local"), Set.of(ProviderDataRetention.TRANSIENT), "source-clock:not-applicable:license:" + licenseId,
+                    "verified-license:" + licenseId, expiry, "corr-transcode", "workspace-kick", licenseId);
+            fixture.administration().registerLicensed(request, licenseId, provenance, registrar);
+            rights.append(new com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation(
+                    tenant, licenseId, artifact, versionId(DIGEST), DIGEST, registrar.principalId(), Instant.now(),
+                    com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind.MEDIA_RIGHTS,
+                    Set.of(com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING),
+                    "publisher-declared CC0", "", "", expiry,
+                    com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin.VERIFIED_LICENSE, provenance));
+            var owner = authenticated(tenant, principal);
+            for (String provider : List.of("local-ffmpeg-transcode", "other")) {
+                for (String use : List.of(purpose, "delivery")) {
+                    for (var retention : List.of(ProviderDataRetention.TRANSIENT, ProviderDataRetention.NONE)) {
+                        var source = new MediaSourceAuthorizationContracts.Request(
+                                tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                                "TRANSCODE", use, provider, "local-ffmpeg-transcode-v1",
+                                ProcessingBoundary.LOCAL, "local", retention, versionId(DIGEST));
+                        boolean exact = provider.equals("local-ffmpeg-transcode") && use.equals(purpose)
+                                && retention == ProviderDataRetention.TRANSIENT;
+                        assertThat(fixture.authority().resolve(source, owner).status()).isEqualTo(exact
+                                ? MediaSourceAuthorizationContracts.Status.ALLOWED : MediaSourceAuthorizationContracts.Status.DENIED);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void licensedSourceRegistrationCanonicalizesSubMillisecondExpiryAndReadsBackExactStoredBinding()
             throws Exception {
         try (Fixture fixture = openFixture()) {
@@ -157,6 +202,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     requestedExpiry, "corr-licensed-expiry", workspace, licenseId);
 
             Set<OperationPurposePair> crossPurposePairs = Set.of(
+                    new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
+                            MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE),
                     new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                             MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE),
                     new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,

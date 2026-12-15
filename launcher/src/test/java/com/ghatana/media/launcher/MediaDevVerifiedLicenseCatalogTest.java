@@ -37,6 +37,10 @@ class MediaDevVerifiedLicenseCatalogTest {
                 repository.resolve("config/development/verified-source-license-catalog.json").toString()));
 
         catalog.verifyEvidence(repository);
+        var performers = catalog.entry("blender-tears-of-steel-j06-cross-modal-source");
+        assertThat(performers.requiresHumanConsent()).isTrue();
+        assertThat(catalog.consentRequiredDigests()).contains(performers.preparedArtifactSha256())
+                .doesNotContain(catalog.entry("blender-big-buck-bunny-j19-reference").preparedArtifactSha256());
     }
 
     @Test
@@ -262,6 +266,13 @@ class MediaDevVerifiedLicenseCatalogTest {
                 Set.of(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)))
                 .containsExactly(groundedAnswer);
         assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(Set.of("master.mix"))).isEmpty();
+        var transcode = MediaDevRightsRuntime.licensedSourceUsePairs(Set.of("master.mix", "media.deliver.transcode"));
+        assertThat(transcode).containsExactly(new OperationPurposePair("TRANSCODE", "media.deliver.transcode"));
+        assertThat(com.ghatana.media.runtime.MediaSourceRightsAdministration.licensedRetentions(transcode))
+                .containsExactly(com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.TRANSIENT);
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(Set.of("delivery"))).isEmpty();
+        assertThat(MediaDevRightsRuntime.licensedSourceUsePairs(Set.of("media.deliver.transcode",
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE))).containsExactly(attach);
     }
 
     @Test

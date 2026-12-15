@@ -461,6 +461,14 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             return MediaSourceAuthorizationContracts.Status.ALLOWED;
         }
         if (record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN) {
+            if ("TRANSCODE".equalsIgnoreCase(request.operation())
+                    && (request.processingBoundary() != ProcessingBoundary.LOCAL
+                        || !"local-ffmpeg-transcode".equals(request.providerId())
+                        || !"local-ffmpeg-transcode-v1".equals(request.providerVersion())
+                        || !"local".equals(request.processingRegion())
+                        || request.providerRetention() != com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.TRANSIENT)) {
+                return MediaSourceAuthorizationContracts.Status.DENIED;
+            }
             try {
                 return currentVerifiedLicenseStatus(connection, record, request, now, lockForDecision);
             } catch (SQLException failure) {

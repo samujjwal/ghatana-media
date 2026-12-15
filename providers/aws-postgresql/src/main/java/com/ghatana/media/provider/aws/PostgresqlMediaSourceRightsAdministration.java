@@ -117,25 +117,8 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
             throw new SecurityException("licensed source rights require the verified license registrar workload");
         }
 
-        Set<OperationPurposePair> exactPairs = new LinkedHashSet<>();
-        if (provenance.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE)) {
-            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
-                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
-        }
-        if (provenance.allowedProcessingPurposes().contains(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE)) {
-            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
-        }
-        if (provenance.allowedProcessingPurposes()
-                .contains(MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE)) {
-            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
-                    MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE));
-        }
-        if (provenance.allowedProcessingPurposes()
-                .contains(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)) {
-            exactPairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
-                    MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
-        }
+        Set<OperationPurposePair> exactPairs = MediaSourceRightsAdministration.licensedSourceUsePairs(
+                provenance.allowedProcessingPurposes());
         Set<String> expectedPurposes = exactPairs.stream().map(OperationPurposePair::purpose)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         Set<String> expectedOperations = exactPairs.stream().map(OperationPurposePair::operation)
@@ -155,7 +138,7 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 || !request.allowedOperations().equals(expectedOperations)
                 || !request.allowedOperationPurposePairs().equals(exactPairs)
                 || !request.allowedRegions().equals(Set.of("local"))
-                || !request.allowedProviderRetentions().equals(Set.of(ProviderDataRetention.NONE))
+                || !request.allowedProviderRetentions().equals(MediaSourceRightsAdministration.licensedRetentions(exactPairs))
                 || !request.provenanceRef().equals("verified-license:" + licenseAttestationId)) {
             throw new SecurityException("licensed source binding does not match its exact catalog provenance");
         }
