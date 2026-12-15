@@ -31,6 +31,10 @@ export interface DevRegionEditPort {
   getLineage(lineageId: string): Promise<DevRegionEditHostResponse>;
   edit(lineageId: string, request: DevRegionEditRequest): Promise<DevRegionEditHostResponse>;
   undo(lineageId: string, request: { readonly requestId: string; readonly baseVersion: number }): Promise<DevRegionEditHostResponse>;
+  projectEdit?(lineageId: string, request: {
+    readonly projectId: string; readonly timelineId: string; readonly clipId: string;
+    readonly previousRevisionId: string; readonly version: number; readonly applyRevisionId?: string;
+  }): Promise<DevRegionEditHostResponse>;
   /** Optional exact-version content read; without it the video cannot be played on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
@@ -313,6 +317,8 @@ export function describeRegionFailure(error: unknown): RegionFailure {
     return make("untrusted", `The tracks input is not trusted (${host.message}). Use a tracks artifact produced by this host's tracking for this lineage's original video. Nothing was rendered.`);
   }
   switch (code) {
+    case "REGION_PROJECT_CONFLICT": return make("conflict", "Check the project head, clip source and applied revision before retrying.");
+    case "REGION_RECEIPT_UNAVAILABLE": return make("unavailable", "This host cannot read project edit receipts.");
     case "REGION_EDIT_INVALID": return make("invalid", `The request is not valid${path ? ` at ${path}` : ""}: ${host.message} Nothing was rendered.`);
     case "TRACK_NOT_FOUND": case "TRACK_ID_NOT_FOUND": return make("notFound", `${host.message} Nothing was rendered.`);
     case "LINEAGE_NOT_FOUND": return make("notFound", "No such lineage in this tenant and owner scope.");

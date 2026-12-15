@@ -14,6 +14,8 @@ test("region edit routes are allow-listed with exact methods and canonical spell
     ["GET", "/dev/v1/region-edits/lineages/L1-0f8fad5b"],
     ["POST", "/dev/v1/region-edits/lineages/L1-0f8fad5b/edits"],
     ["POST", "/dev/v1/region-edits/lineages/L1-0f8fad5b/undo"],
+    ["POST", "/dev/v1/region-edits/lineages/L1-0f8fad5b/project-apply"],
+    ["POST", "/dev/v1/region-edits/lineages/L1-0f8fad5b/project-undo"],
     ["GET", "/dev/v1/artifacts/artifact-1/content"],
   ];
   for (const [method, path] of allowed) assert.equal(isAllowedDevProjectProxyRequest(method, path), true, `${method} ${path}`);
@@ -25,6 +27,8 @@ test("region edit routes are allow-listed with exact methods and canonical spell
     ["POST", "/dev/v1/region-edits/lineages/L1"],
     ["GET", "/dev/v1/region-edits/lineages/L1/edits"],
     ["GET", "/dev/v1/region-edits/lineages/L1/undo"],
+    ["GET", "/dev/v1/region-edits/lineages/L1/project-apply"],
+    ["GET", "/dev/v1/region-edits/lineages/L1/project-undo"],
     ["POST", "/dev/v1/region-edits/lineages/L1/redo"],
     ["POST", "/dev/v1/region-edits/lineages/a/b/edits"],
     ["GET", "/dev/v1/region-edits/lineages/bad%2fid"],

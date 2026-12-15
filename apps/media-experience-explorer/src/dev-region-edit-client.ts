@@ -46,6 +46,8 @@ export function createDevRegionEditClient(options: {
     getLineage: (id) => call("GET", lineage(id), undefined, false),
     edit: (id, request) => call("POST", `${lineage(id)}/edits`, request, true),
     undo: (id, request) => call("POST", `${lineage(id)}/undo`, request, true),
+    projectEdit: (id, request) => call("POST",
+      `${lineage(id)}/project-${request.applyRevisionId === undefined ? "apply" : "undo"}`, request, true),
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

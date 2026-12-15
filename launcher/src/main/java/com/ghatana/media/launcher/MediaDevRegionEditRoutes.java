@@ -38,6 +38,7 @@ final class MediaDevRegionEditRoutes {
     static final String LINEAGES = PREFIX + "/lineages";
     private static final Pattern LINEAGE = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)$");
     private static final Pattern EDITS = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/edits$");
+    private static final Pattern PROJECT = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/project-(apply|undo)$");
     private static final Pattern UNDO = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/undo$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
@@ -48,6 +49,14 @@ final class MediaDevRegionEditRoutes {
     private final MediaDevRegionEditRuntime edits;
     private final MediaRuntime runtime;
     private final RegistrationContextResolver registrationContextResolver;
+    private final ProjectCommitter projectHost;
+
+    @FunctionalInterface
+    interface ProjectCommitter {
+        Map<String, Object> commitRegionSelection(HttpExchange exchange, String tenantId, String principalId,
+                MediaDevRegionEditRuntime.ProjectSelection selection, String projectId, String timelineId,
+                String clipId, String previousRevisionId, String applyRevisionId);
+    }
 
     interface RegistrationContextResolver {
         MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
@@ -55,11 +64,12 @@ final class MediaDevRegionEditRoutes {
     }
 
     MediaDevRegionEditRoutes(MediaDevRegionEditRuntime edits, MediaRuntime runtime) {
-        this(edits, runtime, null);
+        this(edits, runtime, null, null);
     }
 
     MediaDevRegionEditRoutes(MediaDevRegionEditRuntime edits, MediaRuntime runtime,
-                             RegistrationContextResolver registrationContextResolver) {
+                             RegistrationContextResolver registrationContextResolver, ProjectCommitter projectHost) {
+        this.projectHost = projectHost;
         this.edits = edits;
         this.runtime = runtime;
         this.registrationContextResolver = registrationContextResolver;
@@ -152,6 +162,24 @@ final class MediaDevRegionEditRoutes {
                 return;
             }
             out.json(exchange, 200, lineageView(tenantId, principalId, id));
+            return;
+        }
+        Matcher project = PROJECT.matcher(path);
+        if (project.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!artifactPermitted(exchange, false, out)) return;
+            if (projectHost == null) throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            boolean restore = "undo".equals(project.group(2));
+            var command = body(exchange, maxBody);
+            requireKeys(command, restore
+                    ? Set.of("projectId", "timelineId", "clipId", "version", "previousRevisionId", "applyRevisionId")
+                    : Set.of("projectId", "timelineId", "clipId", "version", "previousRevisionId"), Set.of(), "project edit");
+            var selection = edits.projectSelection(tenantId, principalId, pathSegment(project.group(1)),
+                    integer(command.get("version"), "$.version"));
+            out.json(exchange, 200, projectHost.commitRegionSelection(exchange, tenantId, principalId, selection,
+                    string(command.get("projectId"), "$.projectId"), string(command.get("timelineId"), "$.timelineId"),
+                    string(command.get("clipId"), "$.clipId"), string(command.get("previousRevisionId"), "$.previousRevisionId"),
+                    restore ? string(command.get("applyRevisionId"), "$.applyRevisionId") : null));
             return;
         }
         Matcher edit = EDITS.matcher(path);

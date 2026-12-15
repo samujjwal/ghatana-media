@@ -208,7 +208,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     }
 
     /**
-     * Null unless {@link #ENABLED} is true; requires profile=dev, the DEV identity, the shared request ledger and an
+     * Null unless {@link #ENABLED} is true; requires profile=dev, one development auth mode, the shared request ledger and an
      * absolute FFmpeg and FFprobe pair. The edit history is PostgreSQL when the canonical datasource is configured, else
      * a process-local ledger that is logged as non-durable.
      */
@@ -221,9 +221,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         if (!"true".equalsIgnoreCase(flag)) return null;
         String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                 environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(Locale.ROOT);
-        if (!"dev".equals(profile)
-                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
-            throw new IllegalArgumentException("DEV_ONLY region edit requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+        if (!"dev".equals(profile) || !MediaDevRuntimeAuthentication.hasSingleDevelopmentMode(environment)) {
+            throw new IllegalArgumentException("DEV_ONLY region edit requires profile=dev and exactly one development "
+                    + "auth mode (MEDIA_DEV_IDENTITY_ENABLED or MEDIA_OIDC_REQUIRED)");
         }
         String ffmpeg = environment.getOrDefault(MediaDevProjectRenderRuntime.FFMPEG_ENV, "").trim();
         String ffprobe = environment.getOrDefault(MediaDevProjectRenderRuntime.FFPROBE_ENV, "").trim();
@@ -569,6 +569,26 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                     "no such lineage in this tenant and owner scope", Map.of());
         }
         return rows;
+    }
+
+    record ProjectSelection(Version edit, MediaArtifact original, MediaArtifact rendered) { }
+
+    ProjectSelection projectSelection(String tenantId, String principalId, String lineageId, int number) {
+        var rows = existing(tenantId, principalId, lineageId);
+        if (number < 2 || number > rows.size() || rows.get(number - 1).kind() != Kind.EDIT) {
+            throw new RegionEditRefusedException(409, "REGION_VERSION_MISMATCH",
+                    "Select an existing rendered edit version", Map.of());
+        }
+        Version edit = rows.get(number - 1);
+        Version parent = rows.get(edit.parentVersionNumber() - 1);
+        var original = exact(tenantId, principalId, parent.artifactId(), parent.artifactVersionId());
+        var rendered = exact(tenantId, principalId, edit.artifactId(), edit.artifactVersionId());
+        if (!original.sha256().equals(parent.contentSha256()) || !rendered.sha256().equals(edit.contentSha256())) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        requireProcessing(tenantId, principalId, original);
+        requireProcessing(tenantId, principalId, rendered);
+        return new ProjectSelection(edit, original, rendered);
     }
 
     private MediaArtifact exact(String tenantId, String principalId, String artifactId, String versionId) {

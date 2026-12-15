@@ -95,7 +95,7 @@ class MediaDevRegionEditIT {
                 Path.of(System.getProperty("java.io.tmpdir"), "ghatana-media-vision-model-digests.json").toString()));
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-region-" + run;
-        String principal = "media-dev-region-" + run;
+        String subject = "media-dev-region-" + run;
         String bucket = "media-dev-region-" + run;
         String schema = "media_dev_region_" + run;
         int port;
@@ -111,7 +111,14 @@ class MediaDevRegionEditIT {
         Process sidecar = null;
         Process launcher = null;
         boolean passed = false;
-        try {
+        var scopes = java.util.Set.of("media.operation-slice.create-project.v1",
+                "media.operation.project-timeline.read.v1", "media.operation.project-timeline.write.v1",
+                "media.operation.artifact.derive.v1", "media.operation.vision-analysis.v1");
+        var permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:project:dev:create", "media:project:dev:read", "media:project:dev:write", "media:artifact:derive");
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"),
+                run, tenant, subject, scopes)) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
             }
@@ -125,6 +132,7 @@ class MediaDevRegionEditIT {
             // The launcher gets a wrapper that execs the real FFmpeg unless a mode file asks for a fault on an encode.
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, ffmpeg);
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Disposable PostgreSQL and LocalStack.
             environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", models.toString());
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_URL", "http://127.0.0.1:" + sidecarPort);
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_TOKEN", sidecarToken);
@@ -134,9 +142,13 @@ class MediaDevRegionEditIT {
             environment.put("MEDIA_LOCAL_MODEL_DIGEST_CACHE", digestCache.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
-            String token = issueDevToken(tenant, principal);
+            environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
+            auth.configure(environment);
+            // Isolated issuer for synthetic video tests only. This grants no real-world rights.
+            String token = auth.syntheticHumanExplorerToken(permissions, 600);
             launcher = startLauncher(classpath, environment, log);
             awaitReadyPatiently(launcher, port);
+            auth.selectWorkspaceContext(port, token);
 
             // ---- real input: a VFR video of a moving car (analytic ground truth) uploaded over HTTP ----
             byte[] video = TrackingVideoFixture.generate(ffmpeg, work, true);
@@ -146,7 +158,7 @@ class MediaDevRegionEditIT {
             long[] sourcePts = probe.pts().stream().mapToLong(Long::longValue).toArray();
             assertThat(irregular(sourcePts)).as("the clip is genuinely variable frame rate").isTrue();
             String videoId = upload(port, tenant, principal, token, run + "-video", "motion.mp4", "video/mp4", video);
-            String version = "sha256:" + sha256(video);
+            String version = storedArtifact(POSTGRES, tenant, principal, videoId).versionId();
             String otherVideoId = upload(port, tenant, principal, token, run + "-other", "other.mp4", "video/mp4",
                     TrackingVideoFixture.generate(ffmpeg, Files.createDirectory(work.resolve("other")), false));
 
@@ -155,7 +167,7 @@ class MediaDevRegionEditIT {
             assertThat(status.path("history").path("ledgerId").asString()).isEqualTo("postgresql-media-region-edit-ledger");
 
             // ---- rights: no PROCESSING statement, nothing runs (the lineage can still name the video) ----
-            post(port, tenant, token, LINEAGES, lineage("L-norights-" + run, otherVideoId, otherVersion(port, tenant, token, otherVideoId)), 201);
+            post(port, tenant, token, LINEAGES, lineage("L-norights-" + run, otherVideoId, storedArtifact(POSTGRES, tenant, principal, otherVideoId).versionId()), 201);
             String attestationId = attest(port, tenant, token, videoId, version, "first");
 
             // ---- the REAL vision lane produces the track; GPU contention is retried, the track is never faked ----
@@ -224,13 +236,17 @@ class MediaDevRegionEditIT {
             assertThat(staleError.path("details").path("expectedVersion").asInt()).isEqualTo(1);
             assertThat(staleError.path("details").path("headVersion").asInt()).isEqualTo(2);
             assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(artifactsBefore);
-            String otherPrincipalToken = issueDevToken(tenant, "someone-else-" + run);
+            var otherMember = auth.addMember(tenant, "someone-else-" + run, scopes);
+            String otherPrincipalToken = auth.tokenForTenant(tenant, otherMember.subject(), permissions);
+            auth.selectWorkspaceContext(port, otherPrincipalToken, tenant, otherMember.workspace());
             assertThat(send(port, tenant, otherPrincipalToken, "GET", LINEAGES + "/" + lineage1, null).statusCode()).isEqualTo(404);
             assertThat(send(port, tenant, otherPrincipalToken, "POST", LINEAGES + "/" + lineage1 + "/edits",
                     JSON.writeValueAsString(edit("x-" + run, 2, tracksId, tracksVersion, carTrack, Map.of("type", "FILL"), 6, 0)))
                     .statusCode()).isEqualTo(404);
             String otherTenant = tenant + "-b";
-            String otherTenantToken = issueDevToken(otherTenant, principal);
+            var foreignMember = auth.addMember(otherTenant, subject, scopes);
+            String otherTenantToken = auth.tokenForTenant(otherTenant, subject, permissions);
+            auth.selectWorkspaceContext(port, otherTenantToken, otherTenant, foreignMember.workspace());
             assertThat(send(port, otherTenant, otherTenantToken, "GET", LINEAGES + "/" + lineage1, null).statusCode())
                     .as("wrong tenant").isEqualTo(404);
             assertThat(send(port, otherTenant, otherTenantToken, "POST", LINEAGES + "/" + lineage1 + "/undo",
@@ -259,7 +275,7 @@ class MediaDevRegionEditIT {
                     "application/json", forgedDoc, Map.of("visionSchema", "media.dev.vision-output.v1",
                             "kind", "LOCAL_VISION_TRACKS", "requestId", "track-" + run,
                             "source", Map.of("artifactId", videoId, "artifactVersionId", version, "sha256", sha256(video))));
-            String forgedVersion = "sha256:" + sha256(forgedDoc);
+            String forgedVersion = storedArtifact(POSTGRES, tenant, principal, forgedId).versionId();
             HttpResponse<String> forged = send(port, tenant, token, "POST", LINEAGES + "/" + lineage1 + "/edits",
                     JSON.writeValueAsString(edit("forged-" + run, 2, forgedId, forgedVersion, carTrack, Map.of("type", "FILL"), 6, 0)));
             assertThat(forged.statusCode()).as(forged.body()).isEqualTo(422);
@@ -353,7 +369,8 @@ class MediaDevRegionEditIT {
             stopLauncher(launcher);
             launcher = startLauncher(classpath, environment, log);
             awaitReadyPatiently(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = auth.syntheticHumanExplorerToken(permissions, 600);
+            auth.selectWorkspaceContext(port, token);
             JsonNode afterRestart = get(port, tenant, token, LINEAGES + "/" + lineage1, 200);
             assertThat(afterRestart.path("headVersion").asInt()).isEqualTo(6);
             assertThat(afterRestart.path("versions").get(1).path("artifact").path("sha256").asString()).isEqualTo(sha256(edited));
@@ -406,7 +423,8 @@ class MediaDevRegionEditIT {
             wrapper.mode("ok");
             launcher = startLauncher(classpath, environment, log);
             awaitReadyPatiently(launcher, port);
-            token = issueDevToken(tenant, principal);
+            token = auth.syntheticHumanExplorerToken(permissions, 600);
+            auth.selectWorkspaceContext(port, token);
             assertThat(versionRows(tenant, lineage1)).as("the killed render appended nothing").hasSize(7);
             JsonNode afterCrash = post(port, tenant, token, LINEAGES + "/" + lineage1 + "/edits", crashEdit, 201);
             assertThat(afterCrash.path("replayed").asBoolean()).isFalse();
@@ -626,12 +644,6 @@ class MediaDevRegionEditIT {
         body.put("paddingPx", padding);
         body.put("encoder", Map.of("crf", crf));
         return body;
-    }
-
-    private static String otherVersion(int port, String tenant, String token, String artifactId) throws Exception {
-        JsonNode artifact = get(port, tenant, token, "/api/v1/artifacts/" + artifactId, 200);
-        String sha = artifact.path("sha256").asString();
-        return "sha256:" + sha;
     }
 
     /** The artifact record's metadata exactly as the canonical artifact route returns it. */

@@ -127,6 +127,12 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
   const [lineageId, setLineageId] = React.useState("");
   const [videoId, setVideoId] = React.useState("");
   const [videoVersion, setVideoVersion] = React.useState("");
+  const [projectId, setProjectId] = React.useState("");
+  const [timelineId, setTimelineId] = React.useState("");
+  const [clipId, setClipId] = React.useState("");
+  const [prior, setPrior] = React.useState("");
+  const [applied, setApplied] = React.useState("");
+  const [selection, setSelection] = React.useState("");
   const [tracksId, setTracksId] = React.useState("");
   const [tracksVersion, setTracksVersion] = React.useState("");
   const [trackId, setTrackId] = React.useState("");
@@ -273,6 +279,27 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     });
   };
 
+  const projectVersion = lineage?.versions.find(v => v.kind === "EDIT" && String(v.versionNumber) === selection);
+  const projectReady = !busy && !!projectVersion && [projectId, timelineId, clipId, prior].every(value => value.trim());
+  const commitProject = (undo: boolean): Promise<void> => guard(async () => {
+    if (!regionEdit.projectEdit || !lineage || !projectVersion || !projectReady) return;
+    const request = { projectId: projectId.trim(), timelineId: timelineId.trim(), clipId: clipId.trim(),
+      previousRevisionId: prior.trim(), version: projectVersion.versionNumber, ...(undo ? { applyRevisionId: applied.trim() } : {}) };
+    const response = await regionEdit.projectEdit(lineage.lineageId, request);
+    const receipt = response.body as Record<string, unknown> | null;
+    if (response.status !== 200 || !receipt || receipt.lineageId !== lineage.lineageId || receipt.restored !== undo
+        || Object.entries(request).some(([key, value]) => receipt[key] !== value)
+        || typeof receipt.revisionId !== "string" || !receipt.revisionId.trim()
+        || (!undo && receipt.applyRevisionId !== receipt.revisionId)
+        || receipt.revisionId === request.previousRevisionId || (undo && receipt.revisionId === applied.trim())) {
+      throw new DevRegionEditHostError("OUTCOME_UNKNOWN", 0, "Could not match the project receipt.");
+    }
+    if (alive.current) {
+      if (!undo) setApplied(receipt.revisionId);
+      setMessage(`${undo ? "Restored" : "Applied"} project revision ${receipt.revisionId}.`);
+    }
+  });
+
   const problemFor = (path: string): string | undefined => problems.find((problem) => problem.path === path)?.message;
   const field = (id: string, label: string, value: string, onChange: (value: string) => void, path: string): React.ReactElement => {
     const problem = problemFor(path);
@@ -324,6 +351,24 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
         <button type="button" disabled={busy || !ready} onClick={() => void openLineage(true)}>Reload lineage</button></p>
       {!lineage.undoAvailable && <p>Nothing to undo: the head is your original video.</p>}
     </section>}
+
+    {lineage && regionEdit.projectEdit && lineage.versions.some(v => v.kind === "EDIT") && <fieldset disabled={busy}>
+      <legend>Apply a rendered version to a project</legend>
+      <p>Use the clip’s exact previous revision. To restore after reopening, enter both revision IDs.</p>
+      <label htmlFor="region-selection">Rendered version</label>
+      <select id="region-selection" value={selection} onChange={event => setSelection(event.currentTarget.value)}>
+        <option value="">Choose a version</option>
+        {lineage.versions.filter(v => v.kind === "EDIT").map(v =>
+          <option key={v.versionNumber} value={v.versionNumber}>{v.versionNumber}</option>)}
+      </select>
+      {field("region-project", "Project ID", projectId, setProjectId, "$.projectId")}
+      {field("region-timeline", "Timeline ID", timelineId, setTimelineId, "$.timelineId")}
+      {field("region-clip", "Clip ID", clipId, setClipId, "$.clipId")}
+      {field("region-previous", "Previous revision ID", prior, setPrior, "$.previousRevisionId")}
+      <button type="button" disabled={!projectReady} onClick={() => void commitProject(false)}>Apply to project</button>
+      {field("region-applied", "Applied revision ID", applied, setApplied, "$.applyRevisionId")}
+      <button type="button" disabled={!projectReady || !applied.trim()} onClick={() => void commitProject(true)}>Restore project</button>
+    </fieldset>}
 
     {lineage && <form onSubmit={(event) => void submitEdit(event)} noValidate aria-labelledby="region-edit-title" data-base-version={head ?? undefined}>
       <h3 id="region-edit-title">2. Edit the tracked region</h3>

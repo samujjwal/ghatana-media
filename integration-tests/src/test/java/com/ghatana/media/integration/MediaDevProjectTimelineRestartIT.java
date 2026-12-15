@@ -685,7 +685,7 @@ class MediaDevProjectTimelineRestartIT {
                         "clock", "STORY")));
     }
 
-    private static void provisionTimelineSourceRights(
+    static void provisionTimelineSourceRights(
             Map<String, String> environment, String tenant, String principal, String workspaceId,
             String artifactId, String versionId, String sourceSha256, String provenanceRef, String run)
             throws Exception {
@@ -746,7 +746,7 @@ class MediaDevProjectTimelineRestartIT {
         environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
     }
 
-    private static Map<String, Object> timelineSourceUseConditions(
+    static Map<String, Object> timelineSourceUseConditions(
             String principal, String workspaceId, String projectId, String timelineId, String revisionId,
             String timelineSemanticVersionId, String artifactId, String sourceVersionId,
             String sourceSha256, String provenanceRef, String targetType, String targetId) {
@@ -776,7 +776,7 @@ class MediaDevProjectTimelineRestartIT {
         return Map.copyOf(conditions);
     }
 
-    private static Map<String, Object> timelineSourceUseRule(
+    static Map<String, Object> timelineSourceUseRule(
             String id, String tenant, String targetType, String targetId, String actionClass,
             Map<String, Object> conditions) {
         return Map.of("id", id, "name", "Development test exact synthetic source-use " + targetType,

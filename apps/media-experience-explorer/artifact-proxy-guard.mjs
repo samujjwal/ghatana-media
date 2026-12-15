@@ -130,7 +130,7 @@ const devProjectRoutes = [
   { method: "GET", path: /^\/dev\/v1\/region-edits\/status$/u },
   { method: "POST", path: /^\/dev\/v1\/region-edits\/lineages$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/region-edits/lineages/${OPAQUE_ID}$`, "u") },
-  { method: "POST", path: new RegExp(`^/dev/v1/region-edits/lineages/${OPAQUE_ID}/(edits|undo)$`, "u") },
+  { method: "POST", path: new RegExp(`^/dev/v1/region-edits/lineages/${OPAQUE_ID}/(edits|undo|project-apply|project-undo)$`, "u") },
   // DEV_ONLY stems, foley, mix and loudness master (J-17) used by the "Stems and master" page (status, build stem, master,
   // reopen; no DELETE).
   { method: "GET", path: /^\/dev\/v1\/masters\/status$/u },

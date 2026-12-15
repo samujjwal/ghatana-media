@@ -346,3 +346,21 @@ describe("DevRegionEditPanel", () => {
     for (const control of Array.from(document.querySelectorAll("input, select"))) expect((control as HTMLInputElement).labels!.length).toBeGreaterThan(0);
   });
 });
+
+it("binds project restoration to the rendered lineage version and exact applied revision", async () => {
+  const projectEdit = vi.fn<NonNullable<DevRegionEditPort["projectEdit"]>>(async (lineageId, request) =>
+    ok(200, { ...request, lineageId, restored: !!request.applyRevisionId,
+      applyRevisionId: "applied", revisionId: request.applyRevisionId ? "restored" : "applied" }));
+  await mounted(fakePort({ getLineage: () => ok(200, editBody()), projectEdit }));
+  fill("Lineage id", "L1");
+  fireEvent.click(screen.getByRole("button", { name: "Load lineage" }));
+  await screen.findByLabelText("Rendered version");
+  fill("Rendered version", "2");
+  fill("Project ID", "p"); fill("Timeline ID", "t"); fill("Clip ID", "c"); fill("Previous revision ID", "before");
+  fireEvent.click(screen.getByRole("button", { name: "Apply to project" }));
+  await screen.findByDisplayValue("applied");
+  fireEvent.click(screen.getByRole("button", { name: "Restore project" }));
+  await screen.findByText("Restored project revision restored.");
+  expect(projectEdit).toHaveBeenLastCalledWith("L1", { projectId: "p", timelineId: "t", clipId: "c",
+    previousRevisionId: "before", version: 2, applyRevisionId: "applied" });
+});

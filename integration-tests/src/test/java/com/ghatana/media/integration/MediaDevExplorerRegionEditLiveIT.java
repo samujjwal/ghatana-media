@@ -82,7 +82,7 @@ class MediaDevExplorerRegionEditLiveIT {
 
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-region-ui-" + run;
-        String principal = "media-dev-region-ui-" + run;
+        String subject = "media-dev-region-ui-" + run;
         String bucket = "media-dev-region-ui-" + run.substring(0, 12);
         String schema = "media_dev_region_ui_" + run;
         int port;
@@ -99,7 +99,14 @@ class MediaDevExplorerRegionEditLiveIT {
         Process launcher = null;
         Process browser = null;
         boolean passed = false;
-        try {
+        var scopes = java.util.Set.of("media.operation-slice.create-project.v1",
+                "media.operation.project-timeline.read.v1", "media.operation.project-timeline.write.v1",
+                "media.operation.artifact.derive.v1", "media.operation.vision-analysis.v1");
+        var permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:project:dev:create", "media:project:dev:read", "media:project:dev:write", "media:artifact:derive");
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"),
+                run, tenant, subject, scopes)) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             sidecar = startSidecar(python, script, models, home, sidecarPort, sidecarToken, digestCache);
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
@@ -108,18 +115,24 @@ class MediaDevExplorerRegionEditLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Disposable PostgreSQL and LocalStack.
             environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", models.toString());
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_URL", "http://127.0.0.1:" + sidecarPort);
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_TOKEN", sidecarToken);
             environment.put("MEDIA_LOCAL_VISION_TIMEOUT_SECONDS", "480");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_REGION_EDIT_ENABLED", "true");
+            environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
             environment.put("MEDIA_LOCAL_MODEL_DIGEST_CACHE", digestCache.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
-            String token = issueDevToken(tenant, principal);
+            environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
+            auth.configure(environment);
+            // Isolated issuer for synthetic video tests only. This grants no real-world rights.
+            String token = auth.syntheticHumanExplorerToken(permissions, 600);
             launcher = startLauncher(classpath, environment, log);
             awaitReadyPatiently(launcher, port);
+            auth.selectWorkspaceContext(port, token);
 
             // ---- real input and the REAL track (contention retried, never faked) ----
             byte[] video = TrackingVideoFixture.generate(ffmpeg, work, true);
@@ -166,21 +179,67 @@ class MediaDevExplorerRegionEditLiveIT {
             JsonNode last;
             try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                  BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                JsonNode rendered = readEvent(browser, output, "ready-for-project", log, 600);
+                String outputId = rendered.path("artifactId").asString();
+                StoredArtifact outputRow = storedArtifact(POSTGRES, tenant, principal, outputId);
+                assertThat(outputRow.sha256()).isEqualTo(rendered.path("sha256").asString());
+                attest(port, tenant, token, outputId, outputRow.versionId(), "rendered");
+                JsonNode empty = emptyTimeline(port, tenant, token);
+                stopLauncher(launcher);
+                String workspace = auth.workspace();
+                var source = new ProjectSource(videoId, version, sha256(video), "test-fixture:region-video:" + run);
+                var derivative = new ProjectSource(outputId, outputRow.versionId(), outputRow.sha256(),
+                        "test-fixture:region-derivative:" + run);
+                for (ProjectSource ref : List.of(source, derivative)) {
+                    MediaDevProjectTimelineRestartIT.provisionTimelineSourceRights(environment, tenant, principal,
+                            workspace, ref.id(), ref.version(), ref.sha(), ref.provenance(), ref.id());
+                }
+                Path policy = services.resolve("region-policy.json");
+                projectPolicy(policy, environment, tenant, principal, workspace, empty, empty, List.of(source));
+                launcher = startLauncher(classpath, environment, log);
+                awaitReadyPatiently(launcher, port);
+                auth.selectWorkspaceContext(port, token);
+                JsonNode before = projectClip(port, tenant, token, videoId, version, empty);
+                stopLauncher(launcher);
+                projectPolicy(policy, environment, tenant, principal, workspace, before, before, List.of(source, derivative));
+                launcher = startLauncher(classpath, environment, log);
+                awaitReadyPatiently(launcher, port);
+                auth.selectWorkspaceContext(port, token);
+                String projectPath = "/dev/v1/projects/" + before.path("projectId").asString();
+                input.write("project-ready " + JSON.writeValueAsString(Map.of("projectId", before.path("projectId").asString(),
+                        "previousRevisionId", before.path("revisionId").asString())) + "\n");
+                input.flush();
                 JsonNode restartEvent = readEvent(browser, output, "ready-for-restart", log, 600);
                 assertThat(restartEvent.path("digests")).hasSize(4);
+                JsonNode applied = get(port, tenant, token, projectPath, 200).path("currentRevision");
+                assertThat(applied.path("revisionId").asString()).isEqualTo(restartEvent.path("applyRevisionId").asString());
+                assertThat(applied.path("timelines").get(0).path("graph").path("clips").get(0)
+                        .path("source").path("artifactVersionId").asString()).isEqualTo(outputRow.versionId());
                 List<Map<String, Object>> rows = versionRows(tenant, lineageId);
                 assertThat(rows).extracting(r -> r.get("kind")).containsExactly("BASE", "EDIT", "UNDO", "EDIT");
                 assertThat(rows.get(2)).containsEntry("restores", 1);
                 assertThat(countArtifacts(tenant, principal, "video/mp4")).as("two edits registered two videos; the stale request none")
                         .isEqualTo(videosBefore + 2);
                 stopLauncher(launcher);
+                projectPolicy(policy, environment, tenant, principal, workspace, applied, before, List.of(source));
                 launcher = startLauncher(classpath, environment, log);
                 awaitReadyPatiently(launcher, port);
-                token = issueDevToken(tenant, principal);
+                token = auth.syntheticHumanExplorerToken(permissions, 600);
+                auth.selectWorkspaceContext(port, token);
                 input.write("host-restarted " + token + "\n");
                 input.flush();
 
-                readEvent(browser, output, "ready-for-revoke", log, 300);
+                JsonNode undo = readEvent(browser, output, "ready-for-revoke", log, 300);
+                JsonNode restored = get(port, tenant, token, projectPath, 200).path("currentRevision");
+                assertThat(restored.path("revisionId").asString()).isEqualTo(undo.path("restoredRevisionId").asString());
+                assertThat(restored.path("parentRevisionId")).isEqualTo(applied.path("revisionId"));
+                assertThat(restored.path("timelines")).hasSize(1);
+                assertThat(restored.path("timelines").get(0).path("graph"))
+                        .isEqualTo(before.path("timelines").get(0).path("graph"));
+                assertThat(restored.path("timelines").get(0).path("semanticVersionId"))
+                        .isNotEqualTo(before.path("timelines").get(0).path("semanticVersionId"));
+                assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, videoId)))
+                        .isEqualTo(video);
                 HttpResponse<String> revoke = send(port, tenant, token, "POST", "/dev/v1/rights/attestations/" + attestationId + "/revoke",
                         JSON.writeValueAsString(Map.of("reason", "TEST: revoked to prove fail-closed")));
                 assertThat(revoke.statusCode()).as(revoke.body()).isEqualTo(200);
@@ -320,6 +379,64 @@ class MediaDevExplorerRegionEditLiveIT {
             Thread.sleep(5_000L * attempt);
         }
         throw new AssertionError(path + " -> " + response.statusCode() + " " + response.body());
+    }
+
+    private record ProjectSource(String id, String version, String sha, String provenance) { }
+
+    // Restrict each disposable policy snapshot to the actual expected head and immutable source revision.
+    private static void projectPolicy(Path file, Map<String, String> environment, String tenant, String principal,
+            String workspace, JsonNode head, JsonNode revision, List<ProjectSource> sources) throws Exception {
+        var rules = new java.util.ArrayList<Map<String, Object>>();
+        String project = revision.path("projectId").asString();
+        String semantic = revision.path("timelines").get(0).path("semanticVersionId").asString();
+        for (var source : sources) {
+            for (String type : List.of("MEDIA_SOURCE_ARTIFACT", "MEDIA_PROJECT")) {
+                boolean read = type.equals("MEDIA_SOURCE_ARTIFACT");
+                String target = read ? source.id() : project;
+                var conditions = new HashMap<>(MediaDevProjectTimelineRestartIT.timelineSourceUseConditions(
+                        principal, workspace, project, "main", revision.path("revisionId").asString(), semantic,
+                        source.id(), source.version(), source.sha(), source.provenance(), type, target));
+                conditions.put("expectedHeadRevisionId", head.path("revisionId").asString());
+                rules.add(MediaDevProjectTimelineRestartIT.timelineSourceUseRule("region-rule-" + rules.size(),
+                        tenant, type, target, read ? "READ" : "WRITE_REVERSIBLE", conditions));
+            }
+        }
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of("schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:synthetic-region-video", "version", "region-" + head.path("revisionId").asString(),
+                "rules", rules));
+        Files.write(file, snapshot);
+        environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", file.toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
+    }
+
+    private static JsonNode emptyTimeline(int port, String tenant, String token)
+            throws Exception {
+        String workspace = get(port, tenant, token, "/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
+        JsonNode created = post(port, tenant, token, "/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspace,
+                "title", "Tracked region", "requestId", "region-project"), 201);
+        String path = "/dev/v1/projects/" + created.path("project").path("projectId").asString() + "/timelines";
+        return post(port, tenant, token, path, Map.of("expectedHeadRevisionId",
+                created.path("initialRevision").path("revisionId").asString(), "timelineId", "main",
+                "requestId", "region-timeline"), 201).path("revision");
+    }
+
+    private static JsonNode projectClip(int port, String tenant, String token, String videoId, String version,
+            JsonNode empty) throws Exception {
+        String path = "/dev/v1/projects/" + empty.path("projectId").asString() + "/timelines";
+        var clip = Map.of("clipId", "motion", "sceneId", "scene", "trackId", "video",
+                "source", Map.of("artifactId", videoId, "artifactVersionId", version),
+                "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(6, "SOURCE_PRESENTATION"),
+                "storyStart", time(3, "STORY"), "storyDuration", time(6, "STORY"));
+        return post(port, tenant, token, path + "/main/edits", Map.of("requestId", "region-source",
+                "expectedHeadRevisionId", empty.path("revisionId").asString(), "edits", List.of(
+                        Map.of("type", "addScene", "sceneId", "scene", "order", 0),
+                        Map.of("type", "addTrack", "trackId", "video", "sceneId", "scene", "trackKind", "VIDEO", "order", 0),
+                        Map.of("type", "putClip", "clip", clip))), 201).path("revision");
+    }
+
+    private static Map<String, String> time(int ticks, String clock) {
+        return Map.of("ticks", Integer.toString(ticks), "rateNumerator", "24", "rateDenominator", "1", "clock", clock);
     }
 
     private static String attest(int port, String tenant, String token, String artifactId, String version, String which)

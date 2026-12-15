@@ -1,6 +1,17 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
@@ -103,12 +114,16 @@ class MediaDevRegionEditHttpTest {
                            MediaArtifact video, byte[] videoBytes, long[] pts, MediaArtifact tracks) { }
 
     private Harness harness() throws Exception {
-        MediaRuntime runtime = runtime();
+        return harness(runtime(), false);
+    }
+
+    private Harness harness(MediaRuntime runtime, boolean workspaceBound) throws Exception {
         MediaDevRequestLedger requestLedger = MediaDevRequestLedger.inMemory();
         MediaDevRegionEditRuntime edits = regionEditRuntime(runtime, requestLedger);
         HttpServer server = server(runtime, edits);
         byte[] bytes = generateVfr();
-        MediaArtifact video = upload(runtime, "motion.mp4", "video/mp4", bytes);
+        MediaArtifact video = workspaceBound ? uploadProjectVideo(runtime, bytes)
+                : upload(runtime, "motion.mp4", "video/mp4", bytes);
         admitted.add(video.artifactId());
         long[] pts = probePts(root.resolve("clip.mp4"));
         MediaArtifact tracks = registerTrack(runtime, requestLedger, video, pts, "track-req-1", true);
@@ -116,6 +131,63 @@ class MediaDevRegionEditHttpTest {
     }
 
     // ------------------------------------------------------------------ tests
+
+    @Test
+    void projectApplyAndRestoreAfterHostReopenRequireExactOwnerReceipt() throws Exception {
+        Harness h = harness(MediaDevProjectRenderHttpTest.runtimeWithMetadataReferenceAuthority(
+                Files.createTempDirectory(root, "project-region-")), true);
+        HttpServer active = h.server();
+        try {
+            createLineage(h, "region-project");
+            String path = LINEAGES + "/region-project/";
+            var render = send(h.base(), "POST", path + "edits",
+                    editBody("render-project", 1, h, Map.of("type", "PIXELATE", "blockSize", 8), 4, 0), OWNER, PERMISSIONS);
+            assertThat(render.statusCode()).as(render.body()).isEqualTo(201);
+            String renderedId = (String) object(read(render.body()).get("headArtifact")).get("artifactId");
+            admitted.add(renderedId);
+            var owner = new MediaDevProjectTimelineRuntime(projectStore, true);
+            var created = owner.createProject(TENANT, OWNER, MediaDevProjectTimelineRuntime.developmentWorkspaceId(
+                    TENANT, OWNER), "Region test", "region-create");
+            String id = created.project().projectId();
+            var empty = owner.createTimeline(TENANT, OWNER, id, created.initialRevision().revisionId(), "timeline");
+            var clip = new Clip("clip", "scene", "video", new SourceVersion(h.video().artifactId(), h.video().versionId()),
+                    new RationalTime(1, 24, 1, Clock.SOURCE_PRESENTATION), new RationalTime(8, 24, 1, Clock.SOURCE_PRESENTATION),
+                    new RationalTime(3, 24, 1, Clock.STORY), new RationalTime(7, 24, 1, Clock.STORY));
+            var prior = owner.editTimeline(TENANT, OWNER, id, "timeline", empty.revisionId(), List.of(
+                    new AddScene(new Scene("scene", 0)), new AddTrack(new Track("video", "scene", TrackKind.VIDEO, 0)),
+                    new PutClip(clip)));
+            Map<String, Object> body = new LinkedHashMap<>(Map.of("projectId", id, "timelineId", "timeline",
+                    "clipId", "clip", "previousRevisionId", prior.revisionId(), "version", 2));
+            String applyBody = JSON.writeValueAsString(body);
+            var apply = send(h.base(), "POST", path + "project-apply", applyBody, OWNER, PERMISSIONS);
+            assertThat(apply.statusCode()).as(apply.body()).isEqualTo(200);
+            var applied = owner.currentRevision(TENANT, OWNER, id);
+            assertThat(applied.timelines().getFirst().graph().clips().getFirst().source().artifactId()).isEqualTo(renderedId);
+            assertThat(read(send(h.base(), "POST", path + "project-apply", applyBody, OWNER, PERMISSIONS).body()))
+                    .containsEntry("revisionId", applied.revisionId());
+            active.stop(0);
+            active = server(h.runtime(), h.edits());
+            body.put("applyRevisionId", prior.revisionId());
+            assertThat(send(base(active), "POST", path + "project-undo", JSON.writeValueAsString(body),
+                    OWNER, PERMISSIONS).statusCode()).isEqualTo(409);
+            body.put("applyRevisionId", applied.revisionId());
+            var restore = send(base(active), "POST", path + "project-undo", JSON.writeValueAsString(body), OWNER, PERMISSIONS);
+            assertThat(restore.statusCode()).as(restore.body()).isEqualTo(200);
+            var restored = owner.currentRevision(TENANT, OWNER, id);
+            assertThat(restored.parentRevisionId()).isEqualTo(applied.revisionId());
+            assertThat(restored.timelines()).hasSize(1);
+            assertThat(restored.timelines().getFirst().graph()).isEqualTo(prior.timelines().getFirst().graph());
+            assertThat(restored.timelines().getFirst().semanticVersionId())
+                    .isNotEqualTo(prior.timelines().getFirst().semanticVersionId());
+            assertThat(read(send(base(active), "POST", path + "project-undo", JSON.writeValueAsString(body),
+                    OWNER, PERMISSIONS).body())).containsEntry("revisionId", restored.revisionId());
+            assertThat(content(h.runtime(), clip.source().artifactId())).isEqualTo(h.videoBytes());
+            assertThat(send(base(active), "POST", path + "project-apply", applyBody, OWNER, PERMISSIONS).statusCode())
+                    .isEqualTo(409);
+        } finally {
+            active.stop(0);
+        }
+    }
 
     @Test
     void editUndoAndStaleBaseOverRealFfmpegWithMeasuredPixelsAndExactPts() throws Exception {
@@ -626,8 +698,10 @@ class MediaDevRegionEditHttpTest {
         return x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3];
     }
 
+    private final InMemoryManagedStore projectStore = new InMemoryManagedStore();
+
     private HttpServer server(MediaRuntime runtime, MediaDevRegionEditRuntime edits) throws Exception {
-        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(projectStore, true);
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects).withDevRegionEdit(edits);
@@ -659,6 +733,19 @@ class MediaDevRegionEditHttpTest {
         try (var files = Files.walk(Path.of(runtime.config().localStorageRoot().toString()))) {
             return (int) files.filter(Files::isRegularFile).count();
         }
+    }
+
+    private static MediaArtifact uploadProjectVideo(MediaRuntime runtime, byte[] bytes) throws Exception {
+        var actor = new AuthenticatedPrincipal(TENANT, OWNER, java.time.Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+        var upload = runtime.beginUpload(new UploadRequest(TENANT, OWNER, "motion.mp4", "video/mp4",
+                bytes.length, sha256(bytes), "INTERNAL", Duration.ofMinutes(30), Map.of()), "project-motion",
+                actor, "motion-origin", MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER));
+        int chunk = runtime.config().maximumChunkBytes();
+        for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
+            runtime.appendUploadChunk(actor, upload.uploadId(), index,
+                    java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
+        }
+        return runtime.completeUpload(actor, upload.uploadId());
     }
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes) throws Exception {

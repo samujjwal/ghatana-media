@@ -148,6 +148,7 @@ try {
     });
   };
   watch(page);
+  const lineageRoutePath = operation => `/dev/v1/region-edits/lineages/${lineageId}/${operation}`;
   const editsPath = `/dev/v1/region-edits/lineages/${lineageId}/edits`;
   const undoPath = `/dev/v1/region-edits/lineages/${lineageId}/undo`;
   const post = (target, path, timeout = 240_000) => target.waitForResponse((response) => new URL(response.url()).pathname === path
@@ -386,8 +387,25 @@ try {
   assert.equal(await page.locator('[data-failure-code]').count(), 0);
   const digestsAfter = await page.locator("[data-version-table] tbody code[title]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("title")));
 
+  emit({ event: "ready-for-project", artifactId: editedVersion.artifact.artifactId, sha256: editedVersion.artifact.sha256 });
+  const project = JSON.parse((await nextLine("project-ready ")).slice("project-ready ".length));
+  const chooseProject = async () => {
+    await page.getByLabel("Rendered version").selectOption("2");
+    await page.getByLabel("Project ID", { exact: true }).fill(project.projectId);
+    await page.getByLabel("Timeline ID", { exact: true }).fill("main");
+    await page.getByLabel("Clip ID", { exact: true }).fill("motion");
+    await page.getByLabel("Previous revision ID").fill(project.previousRevisionId);
+  };
+  await chooseProject();
+  const applying = post(page, lineageRoutePath("project-apply"));
+  await page.getByRole("button", { name: "Apply to project" }).click();
+  const appliedResponse = await applying;
+  assert.equal(appliedResponse.status(), 200, await appliedResponse.text());
+  const { applyRevisionId } = await appliedResponse.json();
+  await page.getByText(`Applied project revision ${applyRevisionId}.`).waitFor();
+
   // 7. Host restart: the history is durable; reconnect with a fresh token and reload.
-  emit({ event: "ready-for-restart", digests: digestsAfter });
+  emit({ event: "ready-for-restart", digests: digestsAfter, applyRevisionId });
   const restarted = await nextLine("host-restarted ");
   const freshToken = restarted.slice("host-restarted ".length).trim();
   await page.getByRole("button", { name: "Disconnect" }).click();
@@ -419,7 +437,15 @@ try {
   await reopenedPlayback.locator("video[data-verified-preview='mp4']").waitFor({ timeout: 5_000 });
 
   // 8. Rights revoked by the host test: the next edit is a typed denial and registers nothing.
-  emit({ event: "ready-for-revoke" });
+  await chooseProject();
+  await page.getByLabel("Applied revision ID").fill(applyRevisionId);
+  const restoring = post(page, lineageRoutePath("project-undo"));
+  await page.getByRole("button", { name: "Restore project" }).click();
+  const restoredResponse = await restoring;
+  assert.equal(restoredResponse.status(), 200, await restoredResponse.text());
+  const { revisionId: restoredRevisionId } = await restoredResponse.json();
+  await page.getByText(`Restored project revision ${restoredRevisionId}.`).waitFor();
+  emit({ event: "ready-for-revoke", restoredRevisionId });
   await nextLine("rights-revoked");
   await page.locator("#region-tracks-id").fill(tracksId);
   await page.locator("#region-tracks-version").fill(tracksVersion);
