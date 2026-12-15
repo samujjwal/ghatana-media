@@ -59,3 +59,13 @@ test("change selector avoids repeated unrelated test suites",()=>{
  assert.equal(ids(["runtime-contracts/src/main/java/Updated.java"]).length,8);
  assert.deepEqual(ids(["docs/implementation/old-run.md"]),["history-retention"]);
 });
+
+test("verified journeys retain one area and their exact registered task outside the open queue",()=>{
+ const verified=plan.journeys.find(j=>register.tasks.some(t=>t.id===j.taskId&&t.state==="VERIFIED"));
+ const copy=structuredClone(plan);
+ copy.areas.find(a=>a.id!==verified.primaryArea).journeyIds.push(verified.id);
+ assert.ok(validateSurfaceDelivery(copy,register,capabilities).includes("journey area mismatch "+verified.id));
+ const mismatched=structuredClone(plan);
+ mismatched.journeys.find(j=>j.id===verified.id).taskId=plan.journeys.find(j=>j.id!==verified.id).taskId;
+ assert.ok(validateSurfaceDelivery(mismatched,register,capabilities).includes("journey area mismatch "+verified.id));
+});

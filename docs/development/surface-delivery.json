@@ -24,8 +24,8 @@
   },
   "counts": {
     "tasks": 103,
-    "verified": 29,
-    "open": 73,
+    "verified": 61,
+    "open": 41,
     "optional": 1,
     "surfaces": 56,
     "journeys": 30,
@@ -90,16 +90,6 @@
         "Nonproduction preview outputs are legitimately usable libraries but do not imply Media job finality or source-rights admission."
       ],
       "taskIds": [
-        "media.dev.audio-repair-and-comparison",
-        "media.dev.foley-stems-mix-master",
-        "media.dev.spatial-and-interactive-export",
-        "media.dev.interactive-demo-player",
-        "media.dev.outcome-audio-restoration",
-        "media.dev.outcome-two-dimensional-animation",
-        "media.dev.outcome-three-dimensional-animation",
-        "media.dev.outcome-scientific-simulation",
-        "media.dev.outcome-validated-simulation-pass",
-        "media.dev.outcome-music-effects-master",
         "media.dev.outcome-spatial-interactive-delivery"
       ],
       "journeyIds": [
@@ -173,15 +163,8 @@
         "Data Cloud is optional downstream read-model and not on the upload/job critical path."
       ],
       "taskIds": [
-        "media.dev.transactional-event-outbox",
-        "media.dev.rights-aware-cache",
-        "media.dev.rights-and-policy",
         "media.dev.service-observability",
-        "media.dev.http-operation-parity",
-        "media.dev.structured-cli",
-        "media.dev.public-events",
         "media.dev.cross-surface-integration-harness",
-        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.outcome-durable-job-recovery",
         "media.dev.outcome-structured-command-batch",
         "media.dev.outcome-provider-outage-safe-path"
@@ -257,12 +240,6 @@
         "Do not label a local ACCEPT reviewer statement as a human approval or consent grant."
       ],
       "taskIds": [
-        "media.dev.web-host",
-        "media.dev.project-timeline-engine",
-        "media.dev.storyboard-and-shot-plan",
-        "media.dev.versioned-review-and-approval",
-        "media.dev.offline-reconnect",
-        "media.dev.outcome-first-use-project",
         "media.dev.outcome-version-specific-review",
         "media.dev.outcome-offline-conflict-reconnect"
       ],
@@ -398,7 +375,6 @@
         "Never fabricate licensed voice, speaker consent, output audio or model quality. Code, error, negative and source composition work can proceed without them."
       ],
       "taskIds": [
-        "media.dev.shared-engine-consolidation",
         "media.dev.stt-model-and-quality",
         "media.dev.stt-streaming-and-caption",
         "media.dev.tts-model-and-rights",
@@ -472,7 +448,6 @@
         "Media #23 is a Media code responsibility, not an undefined upstream provider granting frame authority; implement the canonical immutable video-frame reader in Media."
       ],
       "taskIds": [
-        "media.dev.grpc-operation-parity",
         "media.dev.vision-model-and-geometry",
         "media.dev.vision-document-intelligence",
         "media.dev.multimodal-child-orchestration",
@@ -546,18 +521,12 @@
         "Source-rights and quality references are genuine positive input gates; local render/undo and negative tests proceed immediately."
       ],
       "taskIds": [
-        "media.dev.video-restoration-and-comparison",
-        "media.dev.reference-guided-generation",
         "media.dev.tracked-region-reversible-edits",
-        "media.dev.multitrack-composition-render",
-        "media.dev.quality-comparison-and-optimization",
         "media.dev.production-studio-host",
-        "media.dev.outcome-video-enhancement",
         "media.dev.outcome-brief-to-reviewed-media",
         "media.dev.outcome-reference-continuity",
         "media.dev.outcome-reversible-tracked-edit",
-        "media.dev.outcome-multitrack-finished-master",
-        "media.dev.outcome-bounded-quality-improvement"
+        "media.dev.outcome-multitrack-finished-master"
       ],
       "journeyIds": [
         "J-08",
@@ -627,7 +596,6 @@
       ],
       "taskIds": [
         "media.dev.authorized-agent-delegation",
-        "media.dev.delivery-export-destination-ack",
         "media.dev.outcome-acknowledged-delivery",
         "media.dev.outcome-authorized-agent-outcome",
         "media.dev.outcome-retention-and-erasure"

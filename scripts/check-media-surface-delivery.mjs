@@ -24,7 +24,15 @@ export function validateSurfaceDelivery(plan, register, crosswalk) {
  const got=new Set(plan.journeys.map(j=>j.id));
  if(expected.size!==got.size||[...expected].some(id=>!got.has(id)))
    errors.push("journey coverage mismatch");
- for(const j of plan.journeys)if(ids.get(j.taskId)!==j.primaryArea)errors.push("journey area mismatch "+j.id);
+ // Verified journeys retain their original area without re-entering its open work queue.
+ const journeyTasks=new Map(register.journeys.map(j=>[j.id,j.taskId]));
+ if(got.size!==plan.journeys.length)errors.push("duplicate journey ID");
+ for(const j of plan.journeys) {
+   const owners=plan.areas.filter(a=>a.journeyIds.includes(j.id));
+   if(journeyTasks.get(j.id)!==j.taskId||!all.has(j.taskId)||owners.length!==1||
+      owners[0].id!==j.primaryArea||(open.has(j.taskId)&&ids.get(j.taskId)!==j.primaryArea))
+     errors.push("journey area mismatch "+j.id);
+ }
  const surfaceIds=new Set(register.surfaces.map(s=>s.id));
  const planSurfaceIds=new Set(plan.surfaces.map(s=>s.id));
  if(planSurfaceIds.size!==plan.surfaces.length)errors.push("duplicate surface ID");
