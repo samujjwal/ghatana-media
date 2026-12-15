@@ -58,7 +58,7 @@ final class BoundedDockerOutputTransfer {
             throw new IOException("Vision output volume identity is invalid");
         }
         return List.of(dockerCli, "run", "--name", helperName,
-                "--pull=never", "--platform=linux/arm64", "--network=none", "--read-only",
+                "--pull=never", HostOciVisionWorkerSupervisor.platformFlag(System.getenv()), "--network=none", "--read-only",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                 "--memory=134217728", "--memory-swap=134217728", "--pids-limit=4",
                 "--ulimit=nofile=64:64", "--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=16m,nr_inodes=256",

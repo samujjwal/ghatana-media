@@ -71,6 +71,25 @@ class TrackingCoreTest {
     }
 
     @Test
+    void rejectsCoercedGeometryAndConflictingRotationsWithoutLosingExactVfrTiming() {
+        String valid = probe("", -10, 9, 200);
+        for (String malformed : List.of(valid.replace("640", "640.9"), valid.replace("360", "4294967656"),
+                valid.replace("1/10240", "1/10240/"), valid.replace("\"pts\":9", "\"pts\":\"9\""),
+                valid.replace("\"pts\":9", "\"pts\":0,\"pts\":9"), valid + "{}",
+                probe(",\"side_data_list\":[{\"rotation\":89.9}]", 1),
+                probe(",\"side_data_list\":[{\"rotation\":45}]", 1),
+                probe(",\"side_data_list\":[{\"rotation\":0},{\"rotation\":90}]", 1))) {
+            assertThatThrownBy(() -> VideoTimeline.parse(malformed)).isInstanceOf(VideoTimeline.TimelineException.class);
+        }
+        VideoTimeline rotated = VideoTimeline.parse(probe(",\"side_data_list\":[{\"rotation\":270}]", -10, 9, 200)
+                .replace("\"pts\":9,", ""));
+        assertThat(rotated.width()).isEqualTo(360);
+        assertThat(rotated.height()).isEqualTo(640);
+        assertThat(rotated.variableFrameRate()).isTrue();
+        assertThat(rotated.frames()).extracting(VideoTimeline.FrameTime::pts).containsExactly(-10L, 9L, 200L);
+    }
+
+    @Test
     void samplingIsDeterministicBoundedAndStrictlyIncreasing() {
         long[] pts = new long[100];
         for (int i = 0; i < pts.length; i++) pts[i] = i * 100L;

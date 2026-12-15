@@ -37,7 +37,16 @@ import java.util.regex.Pattern;
  */
 final class HostOciVisionWorkerSupervisor {
     static final String IMAGE_ENV = "GHATANA_MEDIA_VISION_WORKER_IMAGE";
+    static final String PLATFORM_ENV = "GHATANA_MEDIA_VISION_WORKER_PLATFORM";
     static final String DOCKER_CLI_ENV = "GHATANA_MEDIA_VISION_DOCKER_CLI";
+
+    static String platformFlag(Map<String, String> environment) {
+        return switch (environment.getOrDefault(PLATFORM_ENV, "linux/arm64")) {
+            case "linux/arm64" -> "--platform=linux/arm64";
+            case "linux/amd64" -> "--platform=linux/amd64";
+            default -> throw new IllegalArgumentException("Unsupported Vision worker platform");
+        };
+    }
 
     private static final long MEMORY_BYTES = 1_610_612_736L;
     private static final long CPU_NANOS = 2_000_000_000L;
@@ -474,7 +483,7 @@ final class HostOciVisionWorkerSupervisor {
         String outputKeeperName = output == null ? null : "media-vision-keeper-" + invocationId;
         List<String> create = new ArrayList<>();
         create.add(dockerCli);
-        create.addAll(List.of("create", "--name", containerName, "--pull=never", "--platform=linux/arm64",
+        create.addAll(List.of("create", "--name", containerName, "--pull=never", platformFlag(System.getenv()),
                 "--label", "com.ghatana.media.vision.worker=true",
                 "--memory=" + MEMORY_BYTES, "--memory-swap=" + MEMORY_BYTES, "--cpus=2",
                 "--pids-limit=" + PID_LIMIT, "--ulimit=nofile=" + FILE_DESCRIPTOR_LIMIT + ":" + FILE_DESCRIPTOR_LIMIT,
@@ -813,17 +822,43 @@ final class HostOciVisionWorkerSupervisor {
                 plan.outputVolumeName());
     }
 
+    // On Linux AMD64 runc needs more than 16 descriptors to reopen the default masked /proc paths.
+    // Drop both limits before exec and verify PID 1 before the codec worker can start.
+    private static final String KEEPER_BOOTSTRAP = "ulimit -Sn 16 && ulimit -Hn 16 && "
+            + "while IFS= read -r row; do case \"$row\" in 'Max open files'*) echo \"$row\";; esac; "
+            + "done </proc/1/limits && exec /bin/sleep infinity";
+
+    private static boolean bootstrapKeeper() {
+        return "linux/amd64".equals(System.getenv(PLATFORM_ENV));
+    }
+
+    static boolean keeperBootstrapLimitsMatch(Object limits, long expected) {
+        if (!(limits instanceof List<?> rows)) return false;
+        List<Map<String, Object>> descriptors = rows.stream().map(HostOciVisionWorkerSupervisor::object)
+                .filter(row -> "nofile".equals(string(row, "Name"))).toList();
+        return descriptors.size() == 1 && number(descriptors.getFirst(), "Soft") == expected
+                && number(descriptors.getFirst(), "Hard") == expected;
+    }
+
+    static boolean keeperLimitsMatch(String limits) {
+        if (limits == null) return false;
+        List<String> rows = limits.lines().filter(line -> line.startsWith("Max open files")).toList();
+        return rows.size() == 1 && rows.getFirst().matches("Max open files\\s+16\\s+16\\s+files\\s*");
+    }
+
     static List<String> outputKeeperCreateCommand(LaunchPlan plan) {
         if (plan.outputVolumeName() == null || plan.outputKeeperName() == null) {
             throw new IllegalArgumentException("An output volume is required for its keeper");
         }
-        return List.of(plan.dockerCli(), "create", "--name", plan.outputKeeperName(),
-                "--pull=never", "--platform=linux/arm64", "--network=none", "--read-only",
+        var command = new ArrayList<>(List.of(plan.dockerCli(), "create", "--name", plan.outputKeeperName(),
+                "--pull=never", platformFlag(System.getenv()), "--network=none", "--read-only",
                 "--memory=67108864", "--memory-swap=67108864", "--pids-limit=4",
-                "--ulimit=nofile=16:16", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+                bootstrapKeeper() ? "--ulimit=nofile=64:64" : "--ulimit=nofile=16:16", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                 "--mount", "type=volume,source=" + plan.outputVolumeName() + ",target=/output,readonly,volume-nocopy",
-                "--user=" + plan.uid() + ":" + plan.gid(), "--entrypoint=/bin/sleep",
-                plan.imageDigest(), "infinity");
+                "--user=" + plan.uid() + ":" + plan.gid(),
+                bootstrapKeeper() ? "--entrypoint=/bin/sh" : "--entrypoint=/bin/sleep", plan.imageDigest()));
+        command.addAll(bootstrapKeeper() ? List.of("-ec", KEEPER_BOOTSTRAP) : List.of("infinity"));
+        return List.copyOf(command);
     }
 
     private static String createAndStartOutputKeeper(LaunchPlan plan) throws IOException {
@@ -847,6 +882,14 @@ final class HostOciVisionWorkerSupervisor {
             if (state.exitCode() != 0 || !"true".equals(state.output().trim())) {
                 throw new IOException("Vision native media processing is unavailable: output-volume keeper is not running");
             }
+            if (bootstrapKeeper()) {
+                // Read only PID 1's own kernel limit row. No extra process may consume the keeper's PID budget.
+                CommandResult limits = runAuxiliary(List.of(plan.dockerCli(), "logs", "--tail", "2", keeperId),
+                        Duration.ofSeconds(10));
+                if (limits.exitCode() != 0 || !keeperLimitsMatch(limits.output())) {
+                    throw new IOException("Vision output keeper descriptor limits could not be verified");
+                }
+            }
             return keeperId;
         } catch (IOException | RuntimeException failure) {
             try { removeContainer(plan.dockerCli(), keeperId); }
@@ -868,6 +911,7 @@ final class HostOciVisionWorkerSupervisor {
             return number(host, "Memory") == 67_108_864L
                     && number(host, "MemorySwap") == 67_108_864L
                     && number(host, "PidsLimit") == 4
+                    && keeperBootstrapLimitsMatch(host.get("Ulimits"), bootstrapKeeper() ? 64 : 16)
                     && "none".equals(string(host, "NetworkMode"))
                     && Boolean.TRUE.equals(host.get("ReadonlyRootfs"))
                     && Boolean.FALSE.equals(host.get("Privileged"))
@@ -881,8 +925,9 @@ final class HostOciVisionWorkerSupervisor {
                     && Boolean.TRUE.equals(configuredMount.get("ReadOnly"))
                     && Boolean.TRUE.equals(object(configuredMount.get("VolumeOptions")).get("NoCopy"))
                     && (plan.uid() + ":" + plan.gid()).equals(string(config, "User"))
-                    && stringArrayEquals(config.get("Entrypoint"), "/bin/sleep")
-                    && stringArrayEquals(config.get("Cmd"), List.of("infinity"))
+                    && stringArrayEquals(config.get("Entrypoint"), bootstrapKeeper() ? "/bin/sh" : "/bin/sleep")
+                    && stringArrayEquals(config.get("Cmd"), bootstrapKeeper()
+                            ? List.of("-ec", KEEPER_BOOTSTRAP) : List.of("infinity"))
                     && plan.imageDigest().equals(string(config, "Image"))
                     && mounts.size() == 1
                     && runtimeVolumeMountMatches(mounts, "/output", plan.outputVolumeName(), false);

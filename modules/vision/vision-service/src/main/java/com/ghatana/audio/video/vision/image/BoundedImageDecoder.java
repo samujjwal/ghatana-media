@@ -104,28 +104,31 @@ public final class BoundedImageDecoder {
 
     private static byte[] jpegExif(byte[] bytes) {
         if (bytes.length < 4 || u8(bytes, 0) != 0xFF || u8(bytes, 1) != 0xD8) return null;
+        byte[] exif = null;
         int offset = 2;
         while (offset + 4 <= bytes.length) {
             if (u8(bytes, offset) != 0xFF) throw metadataError("Malformed JPEG marker stream");
             while (offset < bytes.length && u8(bytes, offset) == 0xFF) offset++;
             if (offset >= bytes.length) throw metadataError("Truncated JPEG marker");
             int marker = u8(bytes, offset++);
-            if (marker == 0xD9 || marker == 0xDA) return null;
+            if (marker == 0xD9 || marker == 0xDA) return exif;
             if (marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) continue;
             if (offset + 2 > bytes.length) throw metadataError("Truncated JPEG segment length");
             int length = (u8(bytes, offset) << 8) | u8(bytes, offset + 1);
             if (length < 2 || offset + length > bytes.length) throw metadataError("Invalid JPEG segment length");
             int data = offset + 2;
             if (marker == 0xE1 && length >= 8 && ascii(bytes, data, "Exif\0\0")) {
-                return copyRange(bytes, data + 6, offset + length);
+                if (exif != null) throw metadataError("Duplicate JPEG EXIF segment");
+                exif = copyRange(bytes, data + 6, offset + length);
             }
             offset += length;
         }
-        return null;
+        return exif;
     }
 
     private static byte[] pngExif(byte[] bytes) {
         if (bytes.length < 8 || u8(bytes, 0) != 0x89 || !ascii(bytes, 1, "PNG\r\n\u001a\n")) return null;
+        byte[] exif = null;
         int offset = 8;
         while (offset + 12 <= bytes.length) {
             long length = u32be(bytes, offset);
@@ -133,10 +136,19 @@ public final class BoundedImageDecoder {
                 throw metadataError("Invalid PNG chunk length");
             }
             int data = offset + 8;
-            if (ascii(bytes, offset + 4, "eXIf")) return copyRange(bytes, data, data + (int) length);
+            if (ascii(bytes, offset + 4, "IEND")) break;
+            if (ascii(bytes, offset + 4, "eXIf")) {
+                if (exif != null) throw metadataError("Duplicate PNG EXIF chunk");
+                var crc = new java.util.zip.CRC32();
+                crc.update(bytes, offset + 4, 4 + (int) length);
+                if (crc.getValue() != u32be(bytes, data + (int) length)) {
+                    throw metadataError("Invalid PNG EXIF checksum");
+                }
+                exif = copyRange(bytes, data, data + (int) length);
+            }
             offset = data + (int) length + 4;
         }
-        return null;
+        return exif;
     }
 
     private static byte[] webpExif(byte[] bytes) {
@@ -147,6 +159,7 @@ public final class BoundedImageDecoder {
             throw metadataError("Invalid WebP RIFF container length");
         }
         int containerEnd = (int) containerEndLong;
+        byte[] exif = null;
         int offset = 12;
         while (offset < containerEnd) {
             if (containerEnd - offset < 8) throw metadataError("Truncated WebP chunk header");
@@ -160,11 +173,12 @@ public final class BoundedImageDecoder {
             if (ascii(bytes, offset, "EXIF")) {
                 int start = data;
                 if (length >= 6 && ascii(bytes, start, "Exif\0\0")) start += 6;
-                return copyRange(bytes, start, data + (int) length);
+                if (exif != null) throw metadataError("Duplicate WebP EXIF chunk");
+                exif = copyRange(bytes, start, data + (int) length);
             }
             offset = (int) paddedEnd;
         }
-        return null;
+        return exif;
     }
 
     private static int parseTiffOrientation(byte[] tiff) {
@@ -175,20 +189,21 @@ public final class BoundedImageDecoder {
         else throw metadataError("Unknown EXIF byte order");
         if (u16(tiff, 2, little) != 42) throw metadataError("Invalid EXIF TIFF signature");
         long ifd = u32(tiff, 4, little);
-        if (ifd + 2 > tiff.length) throw metadataError("EXIF IFD offset is out of bounds");
+        if (ifd < 8 || ifd + 2 > tiff.length) throw metadataError("EXIF IFD offset is out of bounds");
         int count = u16(tiff, (int) ifd, little);
         if (ifd + 2L + count * 12L > tiff.length) throw metadataError("EXIF IFD entries are truncated");
+        int orientation = 0;
         for (int index = 0; index < count; index++) {
             int entry = (int) ifd + 2 + index * 12;
             if (u16(tiff, entry, little) != 0x0112) continue;
             if (u16(tiff, entry + 2, little) != 3 || u32(tiff, entry + 4, little) != 1) {
                 throw metadataError("EXIF orientation has an unsupported representation");
             }
-            int orientation = u16(tiff, entry + 8, little);
+            if (orientation != 0) throw metadataError("Duplicate EXIF orientation");
+            orientation = u16(tiff, entry + 8, little);
             if (orientation < 1 || orientation > 8) throw metadataError("EXIF orientation is out of range");
-            return orientation;
         }
-        return 1;
+        return orientation == 0 ? 1 : orientation;
     }
 
     private static int u8(byte[] bytes, int offset) { return bytes[offset] & 0xFF; }

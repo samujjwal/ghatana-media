@@ -1,5 +1,8 @@
 package com.ghatana.audio.video.vision.tracking;
 
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -29,7 +32,9 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
                             boolean variableFrameRate) {
     /** Hard ceiling on frames considered, bounding memory and probe time. */
     public static final int MAX_FRAMES = 200_000;
-    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     /** One decoded frame: its ordinal in PTS order and its exact integer PTS in time-base ticks. */
     public record FrameTime(int frameIndex, long pts) { }
@@ -66,18 +71,29 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
         } catch (RuntimeException malformed) {
             throw new TimelineException("ffprobe output is not JSON");
         }
+        if (root == null || !root.isObject()) throw new TimelineException("no ffprobe document");
         JsonNode streams = root.path("streams");
-        if (!streams.isArray() || streams.isEmpty()) throw new TimelineException("no video stream");
+        if (!streams.isArray() || streams.size() != 1) throw new TimelineException("expected one selected video stream");
         JsonNode stream = streams.get(0);
         long[] base = parseTimeBase(stream.path("time_base").asString(""));
-        int width = stream.path("width").asInt(0);
-        int height = stream.path("height").asInt(0);
-        // ffmpeg applies the display-matrix rotation when decoding, so frames come out in displayed orientation.
-        long rotation = 0;
-        for (JsonNode side : stream.path("side_data_list")) {
-            if (side.has("rotation")) rotation = Math.round(side.path("rotation").asDouble(0));
+        int width = dimension(stream.path("width"));
+        int height = dimension(stream.path("height"));
+        // Decoding applies display rotation. Only quarter turns preserve the raster or swap its axes.
+        Integer rotation = null;
+        JsonNode sideData = stream.path("side_data_list");
+        if (!sideData.isMissingNode() && !sideData.isArray()) throw new TimelineException("malformed stream side data");
+        for (JsonNode side : sideData) {
+            if (!side.isObject()) throw new TimelineException("malformed stream side data");
+            if (!side.has("rotation")) continue;
+            JsonNode angle = side.path("rotation");
+            if (!angle.isIntegralNumber() || !angle.canConvertToLong() || angle.longValue() % 90 != 0) {
+                throw new TimelineException("unsupported display rotation");
+            }
+            int normalized = Math.floorMod(angle.longValue(), 360);
+            if (rotation != null && rotation != normalized) throw new TimelineException("conflicting display rotations");
+            rotation = normalized;
         }
-        if (Math.floorMod(rotation, 180L) == 90) {
+        if (rotation != null && rotation % 180 == 90) {
             int swap = width;
             width = height;
             height = swap;
@@ -87,9 +103,7 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
         if (frameNodes.size() > MAX_FRAMES) throw new TimelineException("too many frames");
         List<Long> stamps = new ArrayList<>();
         for (JsonNode frame : frameNodes) {
-            JsonNode pts = frame.has("pts") && frame.path("pts").isNumber() ? frame.get("pts")
-                    : frame.has("best_effort_timestamp") && frame.path("best_effort_timestamp").isNumber()
-                    ? frame.get("best_effort_timestamp") : null;
+            JsonNode pts = frame.has("pts") ? frame.get("pts") : frame.get("best_effort_timestamp");
             if (pts == null || !pts.isIntegralNumber() || !pts.canConvertToLong()) {
                 throw new TimelineException("a frame has no valid integer presentation timestamp");
             }
@@ -108,8 +122,15 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
         return new VideoTimeline(width, height, base[0], base[1], frames, variable);
     }
 
+    private static int dimension(JsonNode value) {
+        if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() <= 0) {
+            throw new TimelineException("stream dimensions must be positive integers");
+        }
+        return value.intValue();
+    }
+
     private static long[] parseTimeBase(String text) {
-        String[] parts = text.split("/");
+        String[] parts = text.split("/", -1);
         try {
             if (parts.length == 2) return new long[] {Long.parseLong(parts[0]), Long.parseLong(parts[1])};
         } catch (NumberFormatException ignored) {

@@ -25,7 +25,7 @@ class BoundedDockerOutputTransferTest {
                 "/usr/local/bin/docker", "media-vision-output-copy-" + "a".repeat(36),
                 "sha256:" + "b".repeat(64), "media-vision-output-" + "c".repeat(36), 501, 20);
 
-        assertThat(command).contains("--pull=never", "--platform=linux/arm64", "--network=none",
+        assertThat(command).contains("--pull=never", HostOciVisionWorkerSupervisor.platformFlag(System.getenv()), "--network=none",
                 "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                 "--memory=134217728", "--memory-swap=134217728", "--pids-limit=4", "--ulimit=nofile=64:64",
                 "--user=501:20", "type=volume,source=media-vision-output-" + "c".repeat(36)

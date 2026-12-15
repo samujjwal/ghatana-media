@@ -122,6 +122,37 @@ class HostOciVisionWorkerSupervisorTest {
     }
 
     @Test
+    void onlyExplicitPinnedLinuxWorkerArchitecturesAreSupported() {
+        assertThat(HostOciVisionWorkerSupervisor.platformFlag(Map.of())).isEqualTo("--platform=linux/arm64");
+        assertThat(HostOciVisionWorkerSupervisor.platformFlag(Map.of(
+                HostOciVisionWorkerSupervisor.PLATFORM_ENV, "linux/amd64"))).isEqualTo("--platform=linux/amd64");
+        assertThatThrownBy(() -> HostOciVisionWorkerSupervisor.platformFlag(Map.of(
+                HostOciVisionWorkerSupervisor.PLATFORM_ENV, "linux/amd64 --privileged")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void keeperBootstrapRequiresOneExactDescriptorPair() {
+        var row = Map.of("Name", "nofile", "Soft", 64, "Hard", 64);
+        assertThat(HostOciVisionWorkerSupervisor.keeperBootstrapLimitsMatch(List.of(row), 64)).isTrue();
+        assertThat(HostOciVisionWorkerSupervisor.keeperBootstrapLimitsMatch(List.of(row), 16)).isFalse();
+        assertThat(HostOciVisionWorkerSupervisor.keeperBootstrapLimitsMatch(List.of(row, row), 64)).isFalse();
+        assertThat(HostOciVisionWorkerSupervisor.keeperBootstrapLimitsMatch(null, 64)).isFalse();
+        assertThat(HostOciVisionWorkerSupervisor.keeperBootstrapLimitsMatch(
+                List.of(Map.of("Name", "nofile", "Soft", 64, "Hard", 128)), 64)).isFalse();
+    }
+
+    @Test
+    void keeperReadbackRequiresBothDescriptorLimitsAtSixteen() {
+        String row = "Max open files            16                   16                   files ";
+        assertThat(HostOciVisionWorkerSupervisor.keeperLimitsMatch(row)).isTrue();
+        for (String invalid : List.of("", row.replaceFirst("16", "64"), row.replace("16 ", "64 "),
+                row + "\n" + row, "Max open files 16 64 files")) {
+            assertThat(HostOciVisionWorkerSupervisor.keeperLimitsMatch(invalid)).isFalse();
+        }
+    }
+
+    @Test
     void launchPlanPinsTheWorkerAndLimitsItToPrivateSourceAndOutputMounts() throws Exception {
         Path workspace = privateDirectory("request");
         Path source = workspace.resolve("input.mp4");
@@ -137,7 +168,7 @@ class HostOciVisionWorkerSupervisorTest {
 
         assertThat(plan.imageDigest()).isEqualTo(IMAGE);
         assertThat(plan.createCommand()).contains(
-                "--pull=never", "--platform=linux/arm64", "--memory=1610612736",
+                "--pull=never", HostOciVisionWorkerSupervisor.platformFlag(System.getenv()), "--memory=1610612736",
                 "--memory-swap=1610612736", "--cpus=2", "--pids-limit=32", "--ulimit=nofile=64:64",
                 "--ulimit=fsize=536870912:536870912", "--network=none",
                 "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
@@ -150,7 +181,7 @@ class HostOciVisionWorkerSupervisorTest {
                 .isEqualTo("size=536870912,uid=" + uid + ",gid=" + gid
                         + ",mode=0700,nr_inodes=4097,nosuid,nodev,noexec");
         assertThat(HostOciVisionWorkerSupervisor.outputKeeperCreateCommand(plan))
-                .contains("--network=none", "--read-only", "--memory=67108864", "--memory-swap=67108864",
+                .contains(HostOciVisionWorkerSupervisor.platformFlag(System.getenv()), "--network=none", "--read-only", "--memory=67108864", "--memory-swap=67108864",
                         "--pids-limit=4", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                         "type=volume,source=media-vision-output-" + INVOCATION
                                 + ",target=/output,readonly,volume-nocopy")

@@ -111,6 +111,40 @@ class BoundedImageDecoderTest {
                 .isInstanceOf(BoundedImageDecoder.UnsupportedImageMetadataException.class);
     }
 
+    @Test void rejectsConflictingExifSegmentsAndDuplicateOrientationTags() throws Exception {
+        var jpeg = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(8, 6, BufferedImage.TYPE_INT_RGB), "jpeg", jpeg);
+        byte[] ambiguous = withExifOrientation(withExifOrientation(jpeg.toByteArray(), 8), 6);
+        assertThatThrownBy(() -> BoundedImageDecoder.decode(ambiguous))
+                .isInstanceOf(BoundedImageDecoder.UnsupportedImageMetadataException.class);
+        byte[] duplicateTags = new byte[] {
+                'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 2, 0,
+                0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0,
+                0x12, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0,
+                0, 0, 0, 0};
+        assertThatThrownBy(() -> BoundedImageDecoder.decode(withExifPayload(jpeg.toByteArray(), duplicateTags)))
+                .isInstanceOf(BoundedImageDecoder.UnsupportedImageMetadataException.class);
+    }
+
+    @Test void validatesPngExifCrcBeforeUsingTheRotation() throws Exception {
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(8, 6, BufferedImage.TYPE_INT_RGB), "png", png);
+        byte[] original = png.toByteArray();
+        byte[] tiff = new byte[] {'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1,
+                1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0};
+        var chunk = ByteBuffer.allocate(tiff.length + 12).putInt(tiff.length)
+                .put(new byte[]{'e', 'X', 'I', 'f'}).put(tiff);
+        var crc = new java.util.zip.CRC32();
+        crc.update(chunk.array(), 4, 4 + tiff.length);
+        chunk.putInt((int) crc.getValue());
+        byte[] image = ByteBuffer.allocate(original.length + chunk.capacity()).put(original, 0, 33)
+                .put(chunk.array()).put(original, 33, original.length - 33).array();
+        assertThat(BoundedImageDecoder.decode(image).getWidth()).isEqualTo(6);
+        image[33 + chunk.capacity() - 1] ^= 1;
+        assertThatThrownBy(() -> BoundedImageDecoder.decode(image))
+                .isInstanceOf(BoundedImageDecoder.UnsupportedImageMetadataException.class);
+    }
+
     @Test void ignoresExifChunkBytesOutsideDeclaredWebpRiffContainer() throws Exception {
         byte[] trailingExif = new byte[] {
                 'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P',

@@ -17,20 +17,32 @@ if [[ "$mode" == "stub" ]]; then
   command -v docker >/dev/null || { echo "Docker required on trusted host" >&2; exit 3; }
   # The test-only image must be built locally from the exact fixture image;
   # its Docker image ID, not a mutable tag, authorizes the subprocess.
-  docker build --platform linux/arm64 --network none -f "$test_dir/Dockerfile" \
-    -t ghatana-media-vision-oci-fixture:local-test "$test_dir"
-  image="$(docker image inspect --format '{{.Id}}' ghatana-media-vision-oci-fixture:local-test)"
+  platform="${GHATANA_MEDIA_VISION_WORKER_PLATFORM:-linux/arm64}"
+  case "$platform" in
+    linux/arm64) base=ubuntu@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c ;;
+    linux/amd64) base=ubuntu:24.04@sha256:78d4744ead1f5b19b04d0df558ab182a5300903900755e515b2ca4d10eb2044d ;;
+    *) echo "Unsupported fixture platform" >&2; exit 4 ;;
+  esac
+  tag="ghatana-media-vision-oci-fixture:local-test-${platform#linux/}"
+  docker build --platform "$platform" --network none --build-arg "STUB_BASE=$base" \
+    -f "$test_dir/Dockerfile" -t "$tag" "$test_dir"
+  image="$(docker image inspect --format '{{.Id}}' "$tag")"
+  [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == "${platform#linux/}" ]] || exit 4
+  export GHATANA_MEDIA_VISION_WORKER_PLATFORM="$platform"
   [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Pinned OCI fixture image unavailable" >&2; exit 4; }
   export GHATANA_MEDIA_VISION_WORKER_IMAGE="$image"
   unset GHATANA_MEDIA_VISION_REAL_CODEC_TEST
   selection="com.ghatana.audio.video.vision.video.HostOciVisionWorkerDockerIntegrationTest"
 elif [[ "$mode" == "real" ]]; then
-  [[ $# -eq 2 ]] || { echo "Real mode requires verified Linux ARM64 codec directory" >&2; exit 2; }
+  [[ $# -eq 2 ]] || { echo "Real mode requires verified Linux ARM64 or AMD64 codec directory" >&2; exit 2; }
   command -v docker >/dev/null || { echo "Docker required on trusted host" >&2; exit 3; }
   info="$(bash "$root/scripts/qualification/build-wave2-vision-real-oci-image.sh" "$2")"
   image="$(printf '%s\n' "$info" | sed -n 's/^GHATANA_MEDIA_VISION_WORKER_IMAGE=//p' | tail -n 1)"
   [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Pinned real-codec OCI image unavailable" >&2; exit 4; }
   export GHATANA_MEDIA_VISION_WORKER_IMAGE="$image"
+  platform="$(printf '%s\n' "$info" | sed -n 's/^GHATANA_MEDIA_VISION_WORKER_PLATFORM=//p' | tail -n 1)"
+  [[ "$platform" == linux/arm64 || "$platform" == linux/amd64 ]] || exit 4
+  export GHATANA_MEDIA_VISION_WORKER_PLATFORM="$platform"
   export GHATANA_MEDIA_VISION_REAL_CODEC_TEST=RUN
   selection="com.ghatana.audio.video.vision.video.HostOciVisionRealCodecIntegrationTest"
 elif [[ "$mode" == "png" ]]; then
@@ -40,6 +52,7 @@ elif [[ "$mode" == "png" ]]; then
   image="$(printf '%s\n' "$info" | sed -n 's/^GHATANA_MEDIA_VISION_WORKER_IMAGE=//p' | tail -n 1)"
   [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Pinned PNG-capable OCI image unavailable" >&2; exit 4; }
   export GHATANA_MEDIA_VISION_WORKER_IMAGE="$image"
+  export GHATANA_MEDIA_VISION_WORKER_PLATFORM=linux/arm64
   export GHATANA_MEDIA_VISION_PNG_CODEC_TEST=RUN
   selection="com.ghatana.audio.video.vision.video.HostOciVisionPngCodecIntegrationTest"
 elif [[ "$mode" == "broker" ]]; then

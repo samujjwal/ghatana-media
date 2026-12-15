@@ -1,6 +1,17 @@
 # Media testing
 
-> **Native G06 execution:** [One active Wave 2 implementation/test plan](implementation/MEDIA-WAVE2-ACTIVE-EXECUTION.md). On the trusted Docker Desktop ARM64 host run `bash scripts/qualification/run-wave2-vision-oci-checks.sh stub` (real OOM/PID + fixture) and separately `bash scripts/qualification/run-wave2-vision-oci-checks.sh real "$MEDIA_LINUX_CODECS_DIR"` (genuine pinned FFmpeg). They must never share the same worker-image variable in one JVM; these tests are committed but not yet executed on the current source cut. No real-model rights or VIS-03 task acceptance is inferred from an image build.
+**Native G06 execution.** Run the [Wave 2 vision checks](implementation/MEDIA-WAVE2-ACTIVE-EXECUTION.md) in separate JVMs on a trusted Docker host. The stub exercises isolation, OOM and PID limits. The real worker uses verified FFmpeg binaries and native libraries. Neither run establishes model rights or VIS-03 acceptance.
+
+For Linux AMD64 use the following commands. The Docker Desktop ARM64 equivalents use `linux-arm64`, `linux/arm64` and the provisioner's printed ARM64 package directory.
+
+```bash
+bash scripts/prepare-wave2-codecs.sh linux-amd64
+export MEDIA_LINUX_CODECS_DIR=/tmp/ghatana-media-codecs/v8.1.2-27-x86_64-unknown-linux-gnu
+GHATANA_MEDIA_VISION_WORKER_PLATFORM=linux/amd64 bash scripts/qualification/run-wave2-vision-oci-checks.sh stub
+bash scripts/qualification/run-wave2-vision-oci-checks.sh real "$MEDIA_LINUX_CODECS_DIR"
+```
+
+On AMD64 the read-only output volume keeper starts with 64 file descriptors so runc can configure its masked paths. PID 1 lowers both limits to 16 before executing sleep. The supervisor refuses to start the codec without the kernel limit readback. The codec worker's limits are unchanged.
 
 
 **Media-only implementation decision (2026-10-24):** Run all new Media runtime/contract/provider/security/messaging tests from this repository's standalone Gradle build. Legacy `ghatana/services/media` source and tests are read-only comparison inputs; they do not prove current Media implementation. Do not run both runtimes/migration runners against one database or outbox. Local source composites may consume separate platform public APIs. All legacy-only tests must be reconciled into Media under M01–M06 before claiming full backend readiness.

@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Optional *real FFmpeg* qualification boundary, distinct from the shell-based
- * OCI resource fixture. Use the pinned Linux ARM64 FFmpeg/FFprobe image produced
+ * OCI resource fixture. Use the pinned Linux ARM64 or AMD64 FFmpeg/FFprobe image produced
  * from the exact source-pinned archive in a dedicated JVM selection. That
  * archive disables PNG decode/encode, so the positive pixel-exact fixture uses
  * Java's lossless BMP encoder and compares the decoded BMP pixels exactly.
