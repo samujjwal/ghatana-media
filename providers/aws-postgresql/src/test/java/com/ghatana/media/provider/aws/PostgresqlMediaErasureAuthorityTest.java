@@ -250,7 +250,7 @@ class PostgresqlMediaErasureAuthorityTest {
                     new ReceiptItem("LOCAL_SPOOL_ENTRY", 0, List.of())));
             assertThat(receipt.phase()).isEqualTo(Phase.COMPLETED);
             assertThat(authority.eraseObjects(afterObjects).phase()).isEqualTo(Phase.COMPLETED);
-            assertThat(authority.complete(afterObjects, List.of()).items()).isEqualTo(receipt.items());
+            assertThat(authority.complete(afterObjects, List.of())).isEqualTo(receipt);
             assertThatThrownBy(() -> authority.complete(wrongOwner, List.of()))
                     .isInstanceOfSatisfying(ErasureRefusedException.class,
                             e -> assertThat(e.code()).isEqualTo("ERASURE_NOT_FOUND"));
@@ -266,7 +266,7 @@ class PostgresqlMediaErasureAuthorityTest {
             assertThat(transcriptItem.digests()).containsExactly(tree.transcript().sha256());
             assertThat(receipt.items().stream().filter(i -> i.kind().equals("REVIEW_RECORD")).findFirst().orElseThrow().count())
                     .as("one review case and its one record").isEqualTo(2);
-            assertThat(authority.receipt(tenant, OWNER, "erase-1").orElseThrow().items()).isEqualTo(receipt.items());
+            assertThat(authority.receipt(tenant, OWNER, "erase-1").orElseThrow()).isEqualTo(receipt);
             assertThat(authority.receipt(tenant, OTHER, "erase-1")).isEmpty();
             assertThat(receipt.toString()).doesNotContain("source-" + run).doesNotContain("RIFF");
 

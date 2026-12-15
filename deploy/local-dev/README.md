@@ -131,6 +131,32 @@ browser key custody. The disposable `j23-faults` selector covers the destructive
 fault cases without changing the installed project. The combined `J-23` selector
 requires the selected owner and runs both methods.
 
+### Isolated J-26 owner erasure
+
+With the selected private target running and Playwright Chromium available,
+run the following from the Media checkout. The Docker context must have the
+installed Media image, `postgres:16-alpine` and `localstack/localstack:3.8`.
+
+```sh
+python3 deploy/local-dev/stack.py --state-dir "$MEDIA_LOCAL_DEV_HOME" verify-j26-owner --owner-username "$MEDIA_J26_OWNER_USERNAME"
+```
+
+The command checks the installed target and uses the selected owner's PKCE
+login. It starts a separate Media process with the verified read-only launcher,
+fresh PostgreSQL and a versioned LocalStack bucket. It generates one noise WAV,
+checks a temporary test hold and its release, erases that file and verifies the
+receipt after restart. There is no existing artifact or API target argument.
+For a provider regression run before reinstallation, `--provider-sha256` pins
+the exact locally built aws-postgresql JAR to mount read-only in that process.
+The installed distribution stays unchanged.
+
+The restore check attempts to reinsert the original row while the journal is
+intact. It also restores two full database dumps into quarantined databases on
+temporary storage. Against the independent live journal, the pre-erasure dump
+must fail and the post-erasure dump must preserve the tombstone without the
+artifact. Neither database is served. This check depends on a surviving journal.
+It cannot recover a lost journal or recall copies exported to other systems.
+
 ### Optional J-22 receiver configuration
 
 The managed local target initializes delivery receiver settings as disabled and empty. `stack.py up` adds missing defaults to an older target's owner-only `.env` without replacing existing values. An absent receiver does not block unrelated local Media startup. Configuration is consumed only when an authorized operator explicitly enables `MEDIA_DELIVERY_DEV_ENABLED` and supplies a receiver URL.

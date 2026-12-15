@@ -387,7 +387,8 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 List<Map<String, Object>> local = new ArrayList<>();
                 for (ReceiptItem item : localItems) local.add(item(item.kind(), item.count(), item.digests()));
                 manifest.put("local", local);
-                Instant now = clock.instant();
+                // PostgreSQL stores microseconds. Return the same instant on creation and every replay.
+                Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
                 OperationRow finished = new OperationRow(row.tenantId(), row.erasureId(), row.principalId(),
                         row.rootArtifactId(), Phase.COMPLETED, manifest, row.requestedAt(), now, null);
                 ErasureReceipt receipt = receiptOf(finished);

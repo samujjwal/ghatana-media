@@ -4063,7 +4063,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J23"}:
+    if journey not in {"J06", "J23", "J26"}:
         raise StackError("unknown installed journey")
     target = _load_json(state / "target.json")
     shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
@@ -4310,6 +4310,9 @@ def parser() -> argparse.ArgumentParser:
     test.add_argument("selector", help="fixed selector name or exact journey ID J-01 through J-30")
     test.add_argument("--online", action="store_true",
                       help="allow Gradle to resolve declared dependencies from configured repositories")
+    j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
+    j26.add_argument("--owner-username", required=True)
+    j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
     sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
@@ -4346,6 +4349,13 @@ def main(argv: list[str] | None = None) -> int:
                          update_shared_scopes=args.update_shared_scopes)
         elif args.command == "lifecycle-subscriber":
             lifecycle_subscriber_target(state, shared_root, args.owner_username)
+        elif args.command == "verify-j26-owner":
+            _check_execution_target(state, shared_root)
+            import verify_j26
+            try:
+                verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
+            except verify_j26.stack.StackError as error:
+                raise StackError(str(error)) from error
         elif args.command == "prepare-j06-source":
             env = os.environ.copy()
             _configure_render_tool_environment(env)
