@@ -412,7 +412,9 @@ final class MediaDevReferenceSceneRuntime {
             Resolved known = cache.get(referenceId);
             if (known == null) {
                 MediaArtifact artifact = runtime.artifact(tenantId, principalId, (String) entry.get("artifactId"))
-                        .filter(found -> found.versionId().equals(entry.get("artifactVersionId")))
+                        .filter(found -> found.versionId().equals(entry.get("artifactVersionId"))
+                                && found.sha256().equals(entry.get("sha256"))
+                                && found.contentType().equals(entry.get("contentType")))
                         .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
                 checkImage(artifact, path);
                 known = new Resolved(entry, artifact, admit(tenantId, artifact, path, LANE_RUN));
@@ -456,6 +458,8 @@ final class MediaDevReferenceSceneRuntime {
                 || !(document.get("requestId") instanceof String requestId) || !requestId.equals(lineage.get("requestId"))
                 || !(document.get("specSha256") instanceof String specSha) || !specSha.equals(lineage.get("specSha256"))
                 || !(document.get("set") instanceof Map<?, ?> set) || !set.equals(lineage.get("set"))
+                || !(document.get("references") instanceof List<?> references) || references.isEmpty()
+                || !references.equals(lineage.get("sources"))
                 || !(document.get("scenes") instanceof List<?> entries) || entries.isEmpty()
                 || !(lineage.get("siblings") instanceof List<?> siblings) || siblings.size() != entries.size()) {
             return Optional.empty();
@@ -471,6 +475,10 @@ final class MediaDevReferenceSceneRuntime {
                             && requestId.equals(found.metadata().get("requestId"))
                             && specSha.equals(found.metadata().get("specSha256"))
                             && set.equals(found.metadata().get("set"))
+                            && references.equals(found.metadata().get("sources"))
+                            && found.sha256().equals(found.metadata().get("resultSha256"))
+                            && scene.get("pixelSha256") instanceof String pixels && pixels.equals(found.metadata().get("pixelSha256"))
+                            && scene.get("canonicalPngSha256") instanceof String png && png.equals(found.metadata().get("canonicalPngSha256"))
                             && scene.get("index").equals(found.metadata().get("sceneIndex")));
             if (artifact.isEmpty()) return Optional.empty();
             scenes.add(artifact.get());
@@ -808,7 +816,8 @@ final class MediaDevReferenceSceneRuntime {
             MediaDevReferenceSceneSpec.Parsed spec = MediaDevReferenceSceneSpec.parse(request.get("template"),
                     request.get("seed"), request.get("sceneCount"), request.get("parameters"), request.get("continuity"));
             @SuppressWarnings("unchecked") Map<String, Object> setRef = (Map<String, Object>) document.get("set");
-            RefSet set = reopenSet(tenantId, principalId, (String) setRef.get("artifactId")).orElseThrow(() ->
+            RefSet set = reopenSet(tenantId, principalId, (String) setRef.get("artifactId"))
+                    .filter(found -> referenceArtifactRef(found.artifact()).equals(setRef)).orElseThrow(() ->
                     new RefSceneRefusedException(404, "REFERENCE_SET_NOT_FOUND",
                             "The reference set is not available in this tenant and owner scope", Map.of()));
             List<Resolved> used = resolveUsed(tenantId, principalId, spec, set);

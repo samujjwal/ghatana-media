@@ -100,8 +100,13 @@ class MediaDevDeliveryHttpTest {
     void ownerGrantStopsWhenAnExactVersionReturnsDifferentDigest() {
         MediaRuntime runtime = mock(MediaRuntime.class);
         RightsConsentResolver rights = mock(RightsConsentResolver.class);
-        when(rights.resolve(any())).thenReturn(new Resolution(Verdict.ADMITTED, Set.of(),
-                List.of("test-rights"), "test-resolver"));
+        when(rights.resolve(any())).thenAnswer(call -> {
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest query = call.getArgument(0);
+            return query.scope() == Scope.EXTERNAL_DELIVERY
+                    && query.purpose().equals("media.dev.delivery.export:" + DESTINATION)
+                    ? new Resolution(Verdict.ADMITTED, Set.of(), List.of("test-rights"), "test-resolver")
+                    : Resolution.unavailable("test-resolver");
+        });
         Instant now = CLOCK.instant();
         String artifactId = "test-artifact";
         String versionId = "exact-version";
@@ -119,6 +124,10 @@ class MediaDevDeliveryHttpTest {
         var grant = authorization.authorize(request);
         assertThat(grant).isNotNull();
         assertThat(authorization.isCurrent(grant, now)).isTrue();
+
+        var redirected = new MediaDeliveryEngine.ExportRequest(TENANT, PRINCIPAL, "digest-redirect",
+                request.artifact(), MediaDevHttpReceiverDestination.DESTINATION_ID);
+        assertThat(authorization.authorize(redirected)).isNull();
 
         var rebound = new MediaArtifact(TENANT, PRINCIPAL, artifactId, versionId, source.fileName(),
                 source.contentType(), source.sizeBytes(), "a".repeat(64), source.objectReference(),

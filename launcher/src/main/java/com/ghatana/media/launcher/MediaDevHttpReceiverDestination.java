@@ -11,6 +11,10 @@ import com.ghatana.media.production.delivery.MediaDeliveryEngine.FencedDestinati
 import com.ghatana.media.production.delivery.MediaDeliveryEngine.FencedReconciliation;
 import com.ghatana.media.production.delivery.MediaDeliveryEngine.TransferAuthorization;
 import com.ghatana.media.runtime.MediaCreationContracts;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -67,7 +71,9 @@ final class MediaDevHttpReceiverDestination implements MediaDeliveryEngine.Fence
     private static final Pattern KEY = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern IDENTITY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
     private static final int MAX_OBSERVATIONS = 2048;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /** Why a receiver interaction did not yield usable evidence, or what it verifiably showed. */
@@ -354,7 +360,8 @@ final class MediaDevHttpReceiverDestination implements MediaDeliveryEngine.Fence
 
     /** Verifies the HMAC over the exact body, then binds identity, object key, kind and nonce. */
     private JsonNode signedBody(ExportRequest request, HttpResponse<byte[]> response, String nonce, String key, String kind) {
-        String header = response.headers().firstValue("X-Ack-Signature").orElse("");
+        var signatures = response.headers().allValues("X-Ack-Signature");
+        String header = signatures.size() == 1 ? signatures.getFirst() : "";
         byte[] body = response.body();
         if (!header.startsWith("v1=") || !MessageDigest.isEqual(
                 header.substring(3).getBytes(StandardCharsets.US_ASCII),

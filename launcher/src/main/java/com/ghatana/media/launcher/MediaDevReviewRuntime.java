@@ -174,12 +174,20 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     public record SubjectReviewStatus(String reviewCaseId, boolean caseExists, boolean acceptedByAssignedReviewer,
                                       String latestDecision, String currentness) { }
 
+    private Optional<ReviewCaseRef> exactCase(String tenantId, String owner, ExactVersionRef subject) {
+        String id = caseId(tenantId, owner, subject);
+        ReviewCaseRef expected = new ReviewCaseRef(tenantId, id, subject.reference(), subject, scopeRef(tenantId, owner));
+        Optional<ReviewCaseRef> registered = store.findCase(tenantId, id);
+        if (registered.isPresent() && !expected.equals(registered.get())) throw new ReviewCaseMismatchException();
+        return registered;
+    }
+
     public SubjectReviewStatus artifactReviewStatus(String tenantId, String ownerPrincipalId, String artifactId,
                                                     String versionId) {
         ensureOpen();
         ExactVersionRef subject = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifactId, versionId);
         String caseId = caseId(tenantId, ownerPrincipalId, subject);
-        Optional<ReviewCaseRef> registered = store.findCase(tenantId, caseId);
+        Optional<ReviewCaseRef> registered = exactCase(tenantId, ownerPrincipalId, subject);
         if (registered.isEmpty()) return new SubjectReviewStatus(caseId, false, false, "NONE", "NONE");
         ReviewSnapshot snapshot = engine.inspect(new Actor(tenantId, ownerPrincipalId), registered.get());
         RecordObservation latest = null;
@@ -613,7 +621,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             String caseId = caseId(tenantId, owner, subject);
             boolean isHead = version.versionNumber() == head;
             boolean superseded = !isHead;
-            Optional<ReviewCaseRef> registered = store.findCase(tenantId, caseId);
+            Optional<ReviewCaseRef> registered = exactCase(tenantId, owner, subject);
             boolean viewerOwns = viewer.equals(owner);
             if (registered.isEmpty()) {
                 out.add(new VersionReview(version.versionNumber(), version.artifactId(), version.artifactVersionId(),
@@ -709,7 +717,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                         standing.get().head());
             }
         }
-        Optional<ReviewCaseRef> registered = store.findCase(tenantId, caseId);
+        Optional<ReviewCaseRef> registered = exactCase(tenantId, ownerPrincipalId, subject);
         if (registered.isEmpty()) {
             return new DeliveryAdmission(false, "REVIEW_REQUIRED",
                     "This exact version has no review case; it must be reviewed and accepted before delivery", caseId);

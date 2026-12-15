@@ -141,6 +141,15 @@ class MediaDevHttpReceiverDestinationTest {
             assertThat(receiver.sendChunk(request, 0, bytes, artifact.digest(), authorization, claim).receipt().receiptRef())
                     .isEqualTo("dev-http-receiver-part:part-1");
 
+            for (String ambiguous : List.of(
+                    "\"state\":\"COMPLETE\",\"state\":\"ABSENT\"",
+                    "\"state\":\"ABSENT\"},{\"state\":\"COMPLETE\"")) {
+                fields.set(ambiguous);
+                assertThat(receiver.inspect(request).finding())
+                        .isEqualTo(MediaDevHttpReceiverDestination.Finding.ACK_SIGNATURE_INVALID);
+                assertThatThrownBy(() -> receiver.reconcile(request, claim))
+                        .isInstanceOf(MediaDevHttpReceiverDestination.ReceiverException.class);
+            }
             for (String partial : List.of("\"size\":3", "\"receivedBytes\":1.5,\"size\":3",
                     "\"receivedBytes\":1,\"size\":\"3\"", "\"receivedBytes\":3,\"size\":3")) {
                 fields.set("\"state\":\"PARTIAL\"," + partial);

@@ -113,7 +113,13 @@ export function createDevVoiceSynthesisClient(options: {
       const graph = current.currentRevision.timelines.find((candidate) => candidate.graph.timelineId === VOICE_TIMELINE_ID)?.graph;
       const existing = graph?.clips.find((clip) => clip.clipId === request.clipId);
       if (existing) {
-        // Idempotent: the same synthesis is already on the timeline at this head.
+        // Clip IDs survive edits. A matching ID alone cannot prove the selected audio is still placed.
+        if (existing.trackId !== VOICE_TRACK_ID || existing.sceneId !== VOICE_SCENE_ID
+          || existing.source.artifactId !== request.artifactId
+          || existing.source.artifactVersionId !== request.artifactVersionId) {
+          throw new DevVoiceHostError("REVISION_CONFLICT", 409,
+            "The timeline clip now refers to another track or source version. Review the current revision.");
+        }
         return { projectId, timelineId: VOICE_TIMELINE_ID, revisionId: head, clipId: request.clipId, trackId: VOICE_TRACK_ID };
       }
       let end = 0;

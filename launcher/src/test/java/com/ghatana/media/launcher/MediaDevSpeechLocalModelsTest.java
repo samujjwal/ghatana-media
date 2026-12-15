@@ -232,6 +232,21 @@ class MediaDevSpeechLocalModelsTest {
     }
 
     @Test
+    void stockSpeechRefusesRevokedUnavailableOrReplacedEvidenceAtCommit() {
+        var allowed = new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "decision-1");
+        MediaDevSpeechRuntime.requireCurrentSynthesis((t, p, op, source) -> allowed, TENANT, PRINCIPAL, "decision-1");
+        for (var decision : List.of(allowed, MediaDevSpeechRuntime.SpeechRightsGate.Decision.unavailable(),
+                new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                        MediaDevSpeechRuntime.SpeechRightsGate.Outcome.DENIED, "RIGHTS_DECISION_REVOKED", ""))) {
+            var refusal = org.junit.jupiter.api.Assertions.assertThrows(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                    () -> MediaDevSpeechRuntime.requireCurrentSynthesis((t, p, op, source) -> decision,
+                            TENANT, PRINCIPAL, "decision-2"));
+            assertThat(refusal.code()).isEqualTo(decision == allowed ? "RIGHTS_DECISION_STALE" : decision.code());
+        }
+    }
+
+    @Test
     void permissionsAndShapesAreEnforcedBeforeAnyInference() throws Exception {
         Path storage = Files.createTempDirectory("media-dev-speech-perm-");
         MediaRuntime runtime = runtime(storage);
@@ -243,6 +258,14 @@ class MediaDevSpeechLocalModelsTest {
             HttpResponse<byte[]> noWrite = send(server, "POST", "/dev/v1/speech/syntheses",
                     Map.of("requestId", "p-1", "text", "hello"), Set.of("media:artifact:create"));
             assertThat(noWrite.statusCode()).isEqualTo(403);
+            for (String field : List.of("voiceReference", "likenessReference")) {
+                var noRead = send(server, "POST", "/dev/v1/speech/syntheses",
+                        Map.of("requestId", "p-reference", "text", "hello", field,
+                                Map.of("artifactId", "hidden", "artifactVersionId", "hidden-version")),
+                        Set.of("media:project:dev:write", "media:artifact:create"));
+                assertThat(noRead.statusCode()).isEqualTo(403);
+                assertThat(new String(noRead.body(), StandardCharsets.UTF_8)).contains("ARTIFACT_PERMISSION_REQUIRED");
+            }
             HttpResponse<byte[]> extra = post(server, "/dev/v1/speech/syntheses",
                     Map.of("requestId", "p-2", "text", "hello", "voiceEmbedding", "AAAA"));
             assertThat(extra.statusCode()).isEqualTo(400);

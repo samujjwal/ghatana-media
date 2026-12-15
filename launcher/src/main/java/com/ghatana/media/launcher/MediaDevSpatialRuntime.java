@@ -135,7 +135,7 @@ final class MediaDevSpatialRuntime {
                 Integer.toString(declaration.pose().yawFixed()), Integer.toString(declaration.pose().pitchFixed()),
                 Integer.toString(declaration.pose().rollFixed()));
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(context, tenantId, principalId, outputs, source, resolution),
+                outputs -> replay(context, tenantId, principalId, outputs, source, resolution, declaration),
                 () -> produce(context, tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
                         result.artifact().versionId())),
@@ -164,7 +164,7 @@ final class MediaDevSpatialRuntime {
     private MediaDevVideoRuntime.VideoResult replay(
                                                     MediaDevProjectRenderRuntime.RegistrationContext context,
                                                     String tenantId, String principalId, List<OutputRef> outputs,
-                                                    MediaArtifact source, Resolution resolution) {
+                                                    MediaArtifact source, Resolution resolution, Declaration requested) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         if (outputs.size() != 1 || !"export".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
@@ -175,6 +175,7 @@ final class MediaDevSpatialRuntime {
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> {
                     requireExactLineage(found.artifact(), source);
+                    verifiedDeclaration(found.artifact(), requested);
                     return new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, resolution);
                 })
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
@@ -468,6 +469,7 @@ final class MediaDevSpatialRuntime {
         }
         MediaArtifact source = video.source(tenantId, principalId, id, version);
         requireExactLineage(export, source);
+        verifiedDeclaration(export, null);
         return video.admit(tenantId, source);
     }
 
@@ -479,6 +481,42 @@ final class MediaDevSpatialRuntime {
             throw refused(422, "SPATIAL_LINEAGE_INVALID",
                     "the export no longer binds the exact source and result digests", Map.of());
         }
+    }
+
+    /** Compare at the same 16.16 precision used by the request fingerprint and MP4 boxes. */
+    static Declaration verifiedDeclaration(MediaArtifact export, Declaration requested) {
+        if (export.metadata().get("declaration") instanceof Map<?, ?> declared
+                && "EQUIRECTANGULAR".equals(declared.get("projection")) && "MONO".equals(declared.get("stereoMode"))
+                && export.principalId().equals(declared.get("declaredBy"))
+                && declared.get("initialView") instanceof Map<?, ?> initial
+                && initial.get("yawDegrees") instanceof Number yaw && initial.get("pitchDegrees") instanceof Number pitch
+                && initial.get("rollDegrees") instanceof Number roll
+                && export.metadata().get("verification") instanceof Map<?, ?> checks
+                && checks.get("sideData") instanceof Map<?, ?> side
+                && "equirectangular".equals(side.get("projection")) && "MONO".equals(side.get("stereoMode"))
+                && "FULL_SPHERE".equals(side.get("projectionBounds"))) {
+            try {
+                var pose = new MediaDevMp4Spherical.Pose(yaw.doubleValue(), pitch.doubleValue(), roll.doubleValue());
+                if (fixedMatches(side.get("yawFixed1616"), pose.yawFixed())
+                        && fixedMatches(side.get("pitchFixed1616"), pose.pitchFixed())
+                        && fixedMatches(side.get("rollFixed1616"), pose.rollFixed())
+                        && (requested == null || (requested.projection().equals(declared.get("projection"))
+                            && requested.stereoMode().equals(declared.get("stereoMode"))
+                            && requested.pose().yawFixed() == pose.yawFixed()
+                            && requested.pose().pitchFixed() == pose.pitchFixed()
+                            && requested.pose().rollFixed() == pose.rollFixed()))) {
+                    return new Declaration("EQUIRECTANGULAR", "MONO", pose);
+                }
+            } catch (IllegalArgumentException invalidPose) {
+                // A malformed persisted declaration cannot be used as a viewer profile.
+            }
+        }
+        throw refused(422, "SPATIAL_LINEAGE_INVALID",
+                "the spatial declaration does not match the verified projection and orientation", Map.of());
+    }
+
+    private static boolean fixedMatches(Object value, int expected) {
+        return (value instanceof Integer || value instanceof Long) && ((Number) value).longValue() == expected;
     }
 
     // ------------------------------------------------------------------ viewer
@@ -512,6 +550,8 @@ final class MediaDevSpatialRuntime {
             }
             MediaDevVideoRuntime.Probe probe = video.probe(file, dir, MAX_PIXELS, MAX_FRAMES,
                     BoundedProcessRunner.CancellationToken.NEVER);
+            Map<String, Object> verified = sideDataMatches(inspected, verifiedDeclaration(export, null),
+                    probe.width, probe.height, Files.readAllBytes(file));
             int frames = probe.timeline.frames().size();
             if (request.frameIndex() < 0 || request.frameIndex() >= frames) {
                 throw refused(422, "FRAME_OUT_OF_RANGE", "frameIndex is outside the video",
@@ -539,10 +579,9 @@ final class MediaDevSpatialRuntime {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("projection", "equirectangular");
             metadata.put("source", "ffprobe and the boxes of the exported file");
-            MediaDevMp4Spherical.ReadBack boxes = MediaDevMp4Spherical.readBack(Files.readAllBytes(file));
-            metadata.put("yawDegrees", boxes.yawDegrees());
-            metadata.put("pitchDegrees", boxes.pitchDegrees());
-            metadata.put("rollDegrees", boxes.rollDegrees());
+            metadata.put("yawDegrees", verified.get("yawDegrees"));
+            metadata.put("pitchDegrees", verified.get("pitchDegrees"));
+            metadata.put("rollDegrees", verified.get("rollDegrees"));
             view.put("fileMetadata", metadata);
             view.put("frame", Map.of("index", request.frameIndex(), "count", frames, "width", probe.width,
                     "height", probe.height, "ptsMicros", probe.timeline.ptsMicros(

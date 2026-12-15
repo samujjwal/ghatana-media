@@ -237,7 +237,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         if (admission == null) throw reviewAuthorityUnavailable();
         if (!admission.admitted()) throw new ReviewNotAdmittedException(admission);
         Resolution resolution = externalDelivery(rights, request.tenantId(), request.artifact().artifactId(),
-                request.artifact().versionRef(), request.artifact().digest());
+                request.artifact().versionRef(), request.artifact().digest(), request.destinationRef());
         if (!resolution.admitted()) throw new RightsNotAdmittedException(resolution);
     }
 
@@ -300,7 +300,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
             throw new IllegalArgumentException("read-only reconciliation is only defined for the signed-ACK receiver");
         }
         Resolution resolution = externalDelivery(rights, tenantId, existing.artifactId(), existing.versionRef(),
-                existing.artifactDigest());
+                existing.artifactDigest(), existing.destinationRef());
         if (!resolution.admitted()) throw new RightsNotAdmittedException(resolution);
         ExportRequest snapshot = exportRequest(tenantId, principalId, export);
         var observed = receiver.inspect(snapshot);
@@ -363,7 +363,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
                     request.artifact().versionRef())) return null;
             // Re-resolved for every operation (including retries and reconciliation): a revocation stops the transfer.
             if (!externalDelivery(rights, request.tenantId(), request.artifact().artifactId(),
-                    request.artifact().versionRef(), request.artifact().digest()).admitted()) {
+                    request.artifact().versionRef(), request.artifact().digest(), request.destinationRef()).admitted()) {
                 return null;
             }
             return new TransferAuthorization("dev-owner-read:" + request.requestId(), request.tenantId(),
@@ -377,7 +377,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
             return readable(grant.tenantId(), grant.principalId(), grant.artifactId(), grant.versionRef(),
                             grant.artifactDigest())
                     && externalDelivery(rights, grant.tenantId(), grant.artifactId(), grant.versionRef(),
-                            grant.artifactDigest()).admitted();
+                            grant.artifactDigest(), grant.destinationRef()).admitted();
         }
 
         private boolean readable(String tenantId, String principalId, String artifactId, String versionRef,
@@ -392,10 +392,11 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
 
     /** Resolves EXTERNAL_DELIVERY for the exact bytes; the digest is the engine's prefixed {@code sha256:} form. */
     private static Resolution externalDelivery(RightsConsentResolver rights, String tenantId, String artifactId,
-                                               String versionRef, String prefixedDigest) {
+                                               String versionRef, String prefixedDigest, String destinationRef) {
         try {
             String digest = prefixedDigest.startsWith("sha256:") ? prefixedDigest.substring("sha256:".length()) : prefixedDigest;
-            return rights.resolve(new ResolutionRequest(tenantId, artifactId, versionRef, digest, Scope.EXTERNAL_DELIVERY));
+            return rights.resolve(new ResolutionRequest(tenantId, artifactId, versionRef, digest, Scope.EXTERNAL_DELIVERY,
+                    "media.dev.delivery.export:" + destinationRef));
         } catch (RuntimeException failure) {
             return Resolution.unavailable(rights.resolverId());
         }

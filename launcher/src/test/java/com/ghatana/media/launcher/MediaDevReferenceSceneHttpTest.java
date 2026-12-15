@@ -407,6 +407,18 @@ class MediaDevReferenceSceneHttpTest {
                             crossedUpload, "fixture-crossed-reference-scene", crossedBytes).artifact();
             assertThat(send(base, "GET", RUNS + "/" + crossed.artifactId(), null, OWNER, PERMISSIONS).statusCode())
                     .isEqualTo(404);
+            var changedPixels = new LinkedHashMap<>(object(scenesDoc.getFirst()));
+            changedPixels.put("pixelSha256", "0".repeat(64));
+            crossedScenes.set(0, changedPixels);
+            byte[] alteredBytes = JSON.writeValueAsBytes(crossedManifest);
+            var alteredUpload = new UploadRequest(TENANT, OWNER, "altered-scene-digest.json", "application/json",
+                    alteredBytes.length, MediaDevReferenceSceneImaging.sha256(alteredBytes), "INTERNAL",
+                    Duration.ofMinutes(30), storedManifest.metadata());
+            var altered = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
+                    .register(registrationContext(sourceRequestId, new ArrayList<>(), true),
+                            alteredUpload, "fixture-altered-scene-digest", alteredBytes).artifact();
+            assertThat(send(base, "GET", RUNS + "/" + altered.artifactId(), null, OWNER, PERMISSIONS).statusCode())
+                    .isEqualTo(404);
             assertThat(send(base, "GET", RUNS + "/" + runId, null, OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
             assertThat(send(base, "POST", RUNS + "/" + runId + "/regenerations", "{}", OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
 

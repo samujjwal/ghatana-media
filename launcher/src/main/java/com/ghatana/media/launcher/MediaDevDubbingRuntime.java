@@ -42,6 +42,7 @@ import java.util.TreeSet;
  * registered, and a retry of the same requestId registers exactly once.</p>
  */
 final class MediaDevDubbingRuntime {
+    static final String DUB_PURPOSE = "media.dev.dub.create.v1";
     static final String SCHEMA = "media.dev.dub-output.v1";
     static final String TIMING_SCHEMA = "media.dev.dub-timing.v1";
     static final String KIND_AUDIO = "LOCAL_DUBBED_AUDIO";
@@ -265,6 +266,7 @@ final class MediaDevDubbingRuntime {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_NOT_A_TRANSLATION",
                     "dubbing requires a translated transcript artifact version");
         }
+        MediaDevDubSupport.Rights rights = support.requireProcessing(tenantId, principalId, base, DUB_PURPOSE);
         MediaDevTranslationRuntime.Translation translation = translations.readTranslation(tenantId, principalId, base);
         String target = translation.targetLanguage();
         if (!synthesizer.verifiedLanguages().contains(target) || "en".equals(target)) {
@@ -292,8 +294,7 @@ final class MediaDevDubbingRuntime {
                     gate.code().isBlank() ? "RIGHTS_AUTHORITY_UNAVAILABLE" : gate.code(),
                     "synthesis is not admitted for this profile");
         }
-        MediaDevDubSupport.Rights rights = support.requireProcessing(tenantId, principalId, base);
-        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.dub.create.v1", base.artifactId(),
+        String fingerprint = MediaDevRequestLedger.fingerprint(DUB_PURPOSE, base.artifactId(),
                 base.versionId(), base.sha256(), voice, request.overflowPolicy().name());
         return ledger.run(tenantId, principalId, LANE_DUB, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs),
@@ -312,11 +313,21 @@ final class MediaDevDubbingRuntime {
                         String tenantId, String principalId, DubRequest request, MediaArtifact base,
                         MediaDevTranslationRuntime.Translation translation, String voice,
                         MediaDevDubSupport.Rights rights, String ttsEvidence) {
+        Runnable reauthorize = () -> {
+            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+            MediaDevSpeechRuntime.requireCurrentSynthesis(ttsGate, tenantId, principalId, ttsEvidence);
+            MediaArtifact current = support.exact(tenantId, principalId, base.artifactId(), base.versionId());
+            if (!base.sha256().equals(current.sha256())
+                    || !rights.equals(support.requireProcessing(tenantId, principalId, current, DUB_PURPOSE))) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
+                        "the original dubbing source authorization changed");
+            }
+        };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
         String weights = "";
         long lastEnd = 0;
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
-            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+            reauthorize.run();
             Synthesized synthesized = synthesizer.synthesize(segment.text(), voice);
             weights = synthesized.weightsSha256();
             try {
@@ -379,7 +390,7 @@ final class MediaDevDubbingRuntime {
         MediaDevDubSupport.Output audio = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
                 tenantId, principalId, "INTERNAL", "dub.audio",
                 request.requestId(), wav, "audio/wav", "wav", "dub-" + translation.targetLanguage() + "-" + voice,
-                "dub-output", audioLineage);
+                "dub-output", audioLineage, reauthorize);
 
         List<WebVttWriter.Cue> cues = new ArrayList<>();
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
@@ -392,7 +403,7 @@ final class MediaDevDubbingRuntime {
         MediaDevDubSupport.Output captions = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
                 tenantId, principalId, "INTERNAL", "dub.captions",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
-                "dub-captions-" + translation.targetLanguage(), "dub-output", captionLineage);
+                "dub-captions-" + translation.targetLanguage(), "dub-output", captionLineage, reauthorize);
 
         Map<String, Object> timingDocument = new LinkedHashMap<>();
         timingDocument.put("schema", TIMING_SCHEMA);
@@ -424,7 +435,7 @@ final class MediaDevDubbingRuntime {
         MediaDevDubSupport.Output timing = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
                 tenantId, principalId, "INTERNAL", "dub.timing",
                 request.requestId(), MediaDevDubSupport.json(timingDocument), "application/json", "json",
-                "dub-timing-" + translation.targetLanguage(), "dub-output", timingLineage);
+                "dub-timing-" + translation.targetLanguage(), "dub-output", timingLineage, reauthorize);
         return new Dub(audio, captions, timing, timingDocument);
     }
 

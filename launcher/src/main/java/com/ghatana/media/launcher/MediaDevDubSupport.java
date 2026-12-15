@@ -104,9 +104,13 @@ final class MediaDevDubSupport {
         Set<String> seen = new LinkedHashSet<>();
         List<MediaArtifact> queue = new ArrayList<>(List.of(start));
         List<String> roles = new ArrayList<>(List.of("input"));
-        for (int hop = 0; hop < queue.size() && hop < MAX_CHAIN; hop++) {
+        for (int hop = 0; hop < queue.size(); hop++) {
             MediaArtifact artifact = queue.get(hop);
             if (!seen.add(artifact.artifactId() + "@" + artifact.versionId())) continue;
+            if (seen.size() > MAX_CHAIN) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "RIGHTS_CHAIN_LIMIT_EXCEEDED",
+                        "the full source chain could not be authorized within the supported limit");
+            }
             // The artifacts this one was derived from (an unknown one is a missing source version, never skipped).
             List<MediaArtifact> parents = new ArrayList<>();
             List<String> parentRoles = new ArrayList<>();
@@ -131,18 +135,13 @@ final class MediaDevDubSupport {
             subject.put("subject", roles.get(hop));
             subject.put("artifactId", artifact.artifactId());
             subject.put("artifactVersionId", artifact.versionId());
-            // The DEV rights authority answers DENIED (not UNAVAILABLE) for an artifact that has no statement at all, so for
-            // a derivative DENIED means "no statement of its own"; its rights come from its root source.
-            boolean noStatement = resolution == null
-                    || resolution.verdict() == MediaRightsConsentContracts.Verdict.UNAVAILABLE
-                    || (!root && resolution.verdict() == MediaRightsConsentContracts.Verdict.DENIED
-                            && resolution.reasons().equals(Set.of(MediaRightsConsentContracts.Reason.NO_ATTESTATION)));
-            if (noStatement && root) {
-                // The root source carries the rights statement; without it nothing derived from it is admitted.
+            // Only a definitive absence allows inheritance. An outage might conceal revocation.
+            if (resolution == null || resolution.verdict() == MediaRightsConsentContracts.Verdict.UNAVAILABLE) {
                 throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "RIGHTS_AUTHORITY_UNAVAILABLE",
-                        "source rights and consent cannot be established without a rights statement for the source",
-                        Map.of("subject", subject, "scope", "PROCESSING"));
+                        "current source rights could not be resolved", Map.of("subject", subject, "scope", "PROCESSING"));
             }
+            boolean noStatement = !root && resolution.verdict() == MediaRightsConsentContracts.Verdict.DENIED
+                    && resolution.reasons().equals(Set.of(MediaRightsConsentContracts.Reason.NO_ATTESTATION));
             if (!noStatement) {
                 if (resolution.verdict() != MediaRightsConsentContracts.Verdict.ADMITTED) {
                     throw new MediaDevSpeechRuntime.SpeechRefusedException(403,
@@ -158,6 +157,10 @@ final class MediaDevDubSupport {
             queue.addAll(parents);
             roles.addAll(parentRoles);
         }
+        if (attestations.isEmpty()) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "RIGHTS_AUTHORITY_UNAVAILABLE",
+                    "the source chain has no current rights evidence");
+        }
         return new Rights("rights-attestation:" + String.join(",", attestations), List.copyOf(subjects));
     }
 
@@ -167,6 +170,14 @@ final class MediaDevDubSupport {
                     String tenantId, String principalId, String classification, String lane, String requestId,
                     byte[] bytes, String contentType, String extension, String namePrefix, String purpose,
                     Map<String, Object> lineage) {
+        return register(context, registrationScope, tenantId, principalId, classification, lane, requestId, bytes,
+                contentType, extension, namePrefix, purpose, lineage, () -> { });
+    }
+
+    Output register(MediaDevProjectRenderRuntime.RegistrationContext context, String registrationScope,
+                    String tenantId, String principalId, String classification, String lane, String requestId,
+                    byte[] bytes, String contentType, String extension, String namePrefix, String purpose,
+                    Map<String, Object> lineage, Runnable reauthorize) {
         requireContext(context, tenantId, principalId, requestId);
         context.authorize(registrationScope);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -179,7 +190,12 @@ final class MediaDevDubSupport {
         MediaDevProjectRenderRuntime.Registered registered;
         try {
             registered = registrar.register(context, upload, idempotencyKey, bytes,
-                    () -> context.authorize(registrationScope));
+                    () -> {
+                        context.authorize(registrationScope);
+                        reauthorize.run();
+                    });
+        } catch (MediaDevSpeechRuntime.SpeechRefusedException refusal) {
+            throw refusal;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new MediaDevSpeechRuntime.SpeechRequestReusedException(conflict);

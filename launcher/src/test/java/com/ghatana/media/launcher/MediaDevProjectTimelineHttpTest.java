@@ -1383,6 +1383,86 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void fileNarrationSelectorsPreserveExactScriptAndRequireBothSourcesOnReplay() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-source-reference-authorized-");
+        RecordingTimelineSourceAuthority sourceAuthority = new RecordingTimelineSourceAuthority();
+        MediaRuntime mediaRuntime = runtimeWithSourceAuthority(root, sourceAuthority);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String workspaceId = projectRuntime.workspaceId(TENANT, PRINCIPAL);
+            String sourceWorkspaceId = "workspace-source-reference";
+            Map<String, Object> uploaded = registerFixtureArtifact(mediaRuntime, projectRuntime, PRINCIPAL, TENANT,
+                    "timeline-source-reference".getBytes(StandardCharsets.UTF_8), "source-reference-upload",
+                    sourceWorkspaceId);
+            String artifactId = (String) uploaded.get("artifactId");
+            String artifactVersionId = (String) uploaded.get("artifactVersionId");
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Source reference project");
+            String initialRevisionId = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            HttpResponse<String> timelineCreated = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-reference", "requestId", "source-reference-timeline")),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(timelineCreated.statusCode()).as(timelineCreated.body()).isEqualTo(201);
+            String timelineBaseRevisionId = (String) object(read(timelineCreated.body()).get("revision")).get("revisionId");
+            HttpResponse<String> nodesCreated = send(base, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-reference/edits",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineBaseRevisionId,
+                            "requestId", "source-reference-nodes", "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-reference", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "audio-reference",
+                                            "sceneId", "scene-reference", "trackKind", "AUDIO", "order", 0)))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(nodesCreated.statusCode()).as(nodesCreated.body()).isEqualTo(201);
+            String editHead = (String) object(read(nodesCreated.body()).get("revision")).get("revisionId");
+            Map<String, Object> clip = Map.of(
+                    "clipId", "clip-reference", "sceneId", "scene-reference", "trackId", "audio-reference",
+                    "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
+                    "sourceIn", Map.of("ticks", "0", "rateNumerator", "30", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                    "sourceOut", Map.of("ticks", "30", "rateNumerator", "30", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                    "storyStart", Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"),
+                    "storyDuration", Map.of("ticks", "24", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"));
+            var script = registerFixtureArtifact(mediaRuntime, projectRuntime, PRINCIPAL, TENANT,
+                    "script bytes".getBytes(StandardCharsets.UTF_8), "script-upload", sourceWorkspaceId);
+            var file = new java.util.LinkedHashMap<String, Object>(clip);
+            var selection = Map.of("narrationId", "n1", "approvedScript", Map.of("artifactId", script.get("artifactId"),
+                            "versionId", script.get("artifactVersionId")),
+                    "locale", "en-US", "purposeRef", "purpose1", "contentSha256", "a".repeat(64),
+                    "performanceApprovalRef", "approval+1", "voiceRightsRef", "voice1", "timeMapRef", "map1");
+            file.put("fileNarrationSource", selection);
+            String path = "/dev/v1/projects/" + projectId + "/timelines/timeline-reference/edits";
+            var permissions = new java.util.HashSet<>(PROJECT_PERMISSIONS);
+            permissions.add("media:artifact:read");
+            var edit = Map.of("expectedHeadRevisionId", editHead, "requestId", "narration-edit",
+                    "edits", List.of(Map.of("type", "putClip", "clip", file)));
+            var forged = new java.util.LinkedHashMap<String, Object>(selection);
+            forged.put("approved", true);
+            file.put("fileNarrationSource", forged);
+            assertThat(send(base, "POST", path, JSON.writeValueAsString(edit),
+                    PRINCIPAL, TENANT, permissions, true).statusCode()).isEqualTo(400);
+            file.put("fileNarrationSource", selection);
+            String body = JSON.writeValueAsString(edit);
+            var response = send(base, "POST", path, body, PRINCIPAL, TENANT, permissions, true);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            assertThat(JSON.readTree(response.body()).at("/revision/timelines/0/graph/clips/0/fileNarrationSource"))
+                    .isEqualTo(JSON.valueToTree(selection));
+            assertThat(sourceAuthority.resolveCalls()).isEqualTo(2);
+            var receipt = send(base, "POST", path + "/receipt", body, PRINCIPAL, TENANT, permissions, true);
+            assertThat(receipt.statusCode()).as(receipt.body()).isEqualTo(200);
+            assertThat(sourceAuthority.resolveCalls()).isEqualTo(4);
+            assertThat(sourceAuthority.revalidateCalls()).isEqualTo(4);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
     void timelineSourceReferenceBindsCurrentProjectAndRevalidatesRightsBeforeEditReplayAndRestore() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-source-reference-authorized-");
         RecordingTimelineSourceAuthority sourceAuthority = new RecordingTimelineSourceAuthority();
@@ -1845,8 +1925,13 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     /** Test-only owner rights and policy fixture; it does not represent a registered real source grant. */
-    private static final class RecordingTimelineSourceAuthority
+    static final class RecordingTimelineSourceAuthority
             implements MediaSourceAuthorizationContracts.Authority {
+        private final Clock clock;
+
+        RecordingTimelineSourceAuthority() { this(CLOCK); }
+        RecordingTimelineSourceAuthority(Clock clock) { this.clock = clock; }
+
         private final AtomicReference<MediaSourceAuthorizationContracts.Status> status =
                 new AtomicReference<>(MediaSourceAuthorizationContracts.Status.ALLOWED);
         private final AtomicInteger decisionSequence = new AtomicInteger();
@@ -1898,7 +1983,7 @@ class MediaDevProjectTimelineHttpTest {
                 MediaSourceAuthorizationContracts.Request request) {
             int sequence = decisionSequence.incrementAndGet();
             String decisionId = "fixture-rights-decision-" + sequence;
-            Instant verifiedAt = CLOCK.instant();
+            Instant verifiedAt = clock.instant();
             return new MediaSourceAuthorizationContracts.Evidence(
                     authorityId(), decisionId, request.tenantId(), request.principalId(), "fixture-source-owner",
                     request.artifactId(), request.sourceVersion(), request.sourceSha256(), request.operation(),

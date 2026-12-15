@@ -116,6 +116,29 @@ class MediaDevSpatialRoutesTest {
     }
 
     @Test
+    void spatialReplayBindsTheDeclaredPoseToTheVerifiedFileAndTheRequestedOrientation() {
+        var pose = new MediaDevMp4Spherical.Pose(2.5, 0, -1);
+        var expected = new MediaDevSpatialRuntime.Declaration("EQUIRECTANGULAR", "MONO", pose);
+        var declaration = Map.of("projection", "EQUIRECTANGULAR", "stereoMode", "MONO", "declaredBy", PRINCIPAL,
+                "initialView", Map.of("yawDegrees", 2.5, "pitchDegrees", 0, "rollDegrees", -1));
+        var side = new java.util.LinkedHashMap<String, Object>(Map.of("projection", "equirectangular",
+                "stereoMode", "MONO", "projectionBounds", "FULL_SPHERE", "yawFixed1616", pose.yawFixed(),
+                "pitchFixed1616", 0L, "rollFixed1616", pose.rollFixed()));
+        var output = artifact("export", "b".repeat(64), Map.of("declaration", declaration,
+                "verification", Map.of("sideData", Map.copyOf(side))));
+        assertThat(MediaDevSpatialRuntime.verifiedDeclaration(output, expected)).isEqualTo(expected);
+        var different = new MediaDevSpatialRuntime.Declaration("EQUIRECTANGULAR", "MONO",
+                MediaDevMp4Spherical.Pose.identity());
+        assertThatThrownBy(() -> MediaDevSpatialRuntime.verifiedDeclaration(output, different))
+                .isInstanceOf(MediaDevVideoRuntime.VideoRefusedException.class);
+        side.put("rollFixed1616", 0);
+        var changed = artifact("export", "b".repeat(64), Map.of("declaration", declaration,
+                "verification", Map.of("sideData", side)));
+        assertThatThrownBy(() -> MediaDevSpatialRuntime.verifiedDeclaration(changed, null))
+                .isInstanceOf(MediaDevVideoRuntime.VideoRefusedException.class);
+    }
+
+    @Test
     void spatialExportRequiresDeriveAuthorityBeforeSourceAccessOrRegistration() {
         for (RuntimeException failure : List.of(
                 new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException(),

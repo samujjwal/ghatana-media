@@ -64,12 +64,15 @@ class MediaDevTranslationDubbingHttpTest {
     /** New (non-replayed) outputs registered through the lane's registrar. */
     private final AtomicInteger registrations = new AtomicInteger();
     private final AtomicInteger translateCalls = new AtomicInteger();
+    private String revokeOnSynthesis;
+    private final Set<String> purposes = ConcurrentHashMap.newKeySet();
     private final AtomicInteger synthCalls = new AtomicInteger();
     private final AtomicInteger unknownSynthCalls = new AtomicInteger();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
+            purposes.add(request.purpose());
             Resolution override = overrides.get(request.artifactId());
             if (override != null) return override;
             Verdict verdict = verdicts.getOrDefault(request.artifactId(), Verdict.UNAVAILABLE);
@@ -101,6 +104,7 @@ class MediaDevTranslationDubbingHttpTest {
         @Override public String engine() { return "fake-kokoro"; }
         @Override public MediaDevDubbingRuntime.Synthesized synthesize(String text, String voice) {
             synthCalls.incrementAndGet();
+            if (revokeOnSynthesis != null) verdicts.put(revokeOnSynthesis, Verdict.REVOKED);
             if (text.contains("BOOM") && unknownSynthCalls.getAndIncrement() == 0) throw MediaDevDubbingRuntime.unknown();
             return new MediaDevDubbingRuntime.Synthesized(MediaDevDubTimingTest.tone(text.length() * 100L, (short) 3000),
                     "0".repeat(64));
@@ -438,6 +442,34 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     @Test
+    void revocationDuringTheLastSynthesisRefusesEveryDubOutput() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-dub-revoke-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 4000, "Hello there everyone")));
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            String host = base(server);
+            Map<String, Object> translated = read(translate(host, "tr-revoke", fixture.transcript, "en", "es").body());
+            Map<String, Object> artifact = object(object(translated.get("translation")).get("artifact"));
+            int before = registrations.get();
+            purposes.clear();
+            revokeOnSynthesis = fixture.source.artifactId();
+            var response = dub(host, "dub-revoke", (String) artifact.get("artifactId"),
+                    (String) artifact.get("artifactVersionId"), null, null);
+            assertCode(response, 403, "RIGHTS_DECISION_REVOKED");
+            assertThat(purposes).containsExactly(MediaDevDubbingRuntime.DUB_PURPOSE);
+            assertThat(synthCalls.get()).isOne();
+            assertThat(registrations.get()).isEqualTo(before);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void dubbingRightsAreRecheckedOnEveryCallAndAKilledWorkerIsUnknownThenRegistersOnce() throws Exception {
         Path root = Files.createTempDirectory("media-dev-dub-faults-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
@@ -506,6 +538,8 @@ class MediaDevTranslationDubbingHttpTest {
             // 1. No statement at all on the derivative (the DEV authority answers DENIED/NO_ATTESTATION), attested root: admitted.
             overrides.put(transcript, new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
             assertThat(translate(base, "dr-1", fixture.transcript, "en", "es").statusCode()).isEqualTo(201);
+            overrides.put(transcript, Resolution.unavailable("test-resolver"));
+            assertCode(translate(base, "dr-outage", fixture.transcript, "en", "es"), 422, "RIGHTS_AUTHORITY_UNAVAILABLE");
             // 2. The derivative's own statement does not cover PROCESSING: refused.
             overrides.put(transcript, new Resolution(Verdict.DENIED, Set.of(Reason.SCOPE_NOT_COVERED), List.of(), "test-resolver"));
             assertCode(translate(base, "dr-2", fixture.transcript, "en", "es"), 403, "RIGHTS_DECISION_DENIED");
@@ -553,7 +587,11 @@ class MediaDevTranslationDubbingHttpTest {
                     MediaDevProjectRenderRuntime.RegistrationContext context,
                     com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes) {
                 var registered = canonical.register(context, request, key, bytes);
-                if (!registered.replayed()) registrations.incrementAndGet();
+                if (!registered.replayed()) {
+                    registrations.incrementAndGet();
+                    overrides.put(registered.artifact().artifactId(),
+                            new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
+                }
                 return registered;
             }
             @Override public MediaDevProjectRenderRuntime.Registered register(
@@ -561,7 +599,11 @@ class MediaDevTranslationDubbingHttpTest {
                     com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes,
                     Runnable beforeCommit) {
                 var registered = canonical.register(context, request, key, bytes, beforeCommit);
-                if (!registered.replayed()) registrations.incrementAndGet();
+                if (!registered.replayed()) {
+                    registrations.incrementAndGet();
+                    overrides.put(registered.artifact().artifactId(),
+                            new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
+                }
                 return registered;
             }
         };

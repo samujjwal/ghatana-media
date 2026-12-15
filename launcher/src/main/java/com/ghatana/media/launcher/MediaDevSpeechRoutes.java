@@ -139,14 +139,31 @@ final class MediaDevSpeechRoutes {
                         Set.of("voice", "speakingRate", "locale", "voiceReference", "likenessReference"),
                         "synthesis request");
                 String requestId = string(body.get("requestId"), "requestId");
-                var context = selectedWorkspace(exchange, tenantId, principalId, requestId);
-                var result = speech.synthesize(context, tenantId, principalId, new MediaDevSpeechRuntime.SynthesizeRequest(
+                var voiceReference = reference(body.get("voiceReference"), "voiceReference");
+                var likenessReference = reference(body.get("likenessReference"), "likenessReference");
+                if ((voiceReference != null || likenessReference != null)
+                        && !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                    runtime.recordDeniedRequest();
+                    out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED",
+                            "Reading voice or likeness references requires artifact read permission", Map.of());
+                    return;
+                }
+                var request = new MediaDevSpeechRuntime.SynthesizeRequest(
                         requestId, string(body.get("text"), "text"),
                         body.get("voice") == null ? null : string(body.get("voice"), "voice"),
                         body.get("speakingRate") == null ? 1.0 : decimal(body.get("speakingRate"), "speakingRate"),
                         body.get("locale") == null ? null : string(body.get("locale"), "locale"),
-                        reference(body.get("voiceReference"), "voiceReference"),
-                        reference(body.get("likenessReference"), "likenessReference")));
+                        voiceReference, likenessReference);
+                var context = selectedWorkspace(exchange, tenantId, principalId, requestId);
+                for (var ref : new MediaDevSpeechRuntime.ArtifactVersionRef[]{voiceReference, likenessReference}) {
+                    if (ref == null) continue;
+                    var source = sourceWorkspace(exchange, tenantId, principalId, requestId,
+                            ref.artifactId(), ref.artifactVersionId());
+                    if (!source.workspaceId().equals(context.workspaceId())) {
+                        throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+                    }
+                }
+                var result = speech.synthesize(context, tenantId, principalId, request);
                 Map<String, Object> view = outputView(result);
                 view.put("schema", MediaDevSpeechRuntime.SCHEMA);
                 view.put("scope", "DEV_ONLY");

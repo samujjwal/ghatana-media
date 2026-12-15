@@ -351,7 +351,7 @@ public final class MediaDevSpeechRuntime {
     private record ResolutionRequestBuilder(String tenantId, MediaArtifact source) {
         MediaRightsConsentContracts.ResolutionRequest build() {
             return new MediaRightsConsentContracts.ResolutionRequest(tenantId, source.artifactId(),
-                    source.versionId(), source.sha256(), MediaRightsConsentContracts.Scope.PROCESSING);
+                    source.versionId(), source.sha256(), MediaRightsConsentContracts.Scope.PROCESSING, "transcription");
         }
     }
 
@@ -922,7 +922,7 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "no verified local text-to-speech model is installed for this server");
         }
-        refuseReferenceInputs(tenantId, principalId, request);
+        refuseReferenceInputs(tenantId, principalId, request, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         Set<String> verified = tts.install().manifest().verifiedLanguages();
         if (!verified.contains(request.language())) {
             throw new SpeechRefusedException(422, "LOCALE_NOT_ADMITTED",
@@ -1019,7 +1019,15 @@ public final class MediaDevSpeechRuntime {
                     "durationMillis", result.durationMillis(), "voiceCloning", "NOT_SUPPORTED"));
             lineage.put("note", "Synthesized with a stock Kokoro voice pack; no voice cloning. Synthesized-speech "
                     + "disclosure applies to downstream use; not a quality or approval claim.");
+            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+            requireCurrentSynthesis(ttsGate, tenantId, principalId, rights.evidenceRef());
             entry = spool.put(key, fingerprint, result.wav(), lineage);
+        }
+        if (!rights.evidenceRef().equals(entry.lineage().get("rightsDecision"))
+                || !(entry.lineage().get("model") instanceof Map<?, ?> model)
+                || !tts.install().manifestSha256().equals(model.get("manifestSha256"))) {
+            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
+                    "the cached synthesis does not match the current authorization and model");
         }
         return register(context, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
                 tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
@@ -1037,10 +1045,10 @@ public final class MediaDevSpeechRuntime {
     void refuseReferences(String tenantId, String principalId, ArtifactVersionRef voiceReference,
                           ArtifactVersionRef likenessReference) {
         refuseReferenceInputs(tenantId, principalId, new SynthesizeRequest("dub-reference-check", "x", null, 1.0, "en",
-                voiceReference, likenessReference));
+                voiceReference, likenessReference), MediaDevDubbingRuntime.DUB_PURPOSE);
     }
 
-    private void refuseReferenceInputs(String tenantId, String principalId, SynthesizeRequest request) {
+    private void refuseReferenceInputs(String tenantId, String principalId, SynthesizeRequest request, String purpose) {
         Map<String, ArtifactVersionRef> references = new LinkedHashMap<>();
         if (request.voiceReference() != null) references.put("voiceReference", request.voiceReference());
         if (request.likenessReference() != null) references.put("likenessReference", request.likenessReference());
@@ -1054,7 +1062,7 @@ public final class MediaDevSpeechRuntime {
             try {
                 resolution = referenceResolver.resolve(new MediaRightsConsentContracts.ResolutionRequest(tenantId,
                         artifact.artifactId(), artifact.versionId(), artifact.sha256(),
-                        MediaRightsConsentContracts.Scope.VOICE_OR_LIKENESS_USE));
+                        MediaRightsConsentContracts.Scope.VOICE_OR_LIKENESS_USE, purpose));
             } catch (RuntimeException unavailable) {
                 resolution = null;
             }
@@ -1076,6 +1084,20 @@ public final class MediaDevSpeechRuntime {
     }
 
     // ---- shared ----
+
+    static void requireCurrentSynthesis(SpeechRightsGate gate, String tenantId, String principalId, String evidence) {
+        SpeechRightsGate.Decision current;
+        try {
+            current = gate.authorize(tenantId, principalId, Operation.TEXT_TO_SPEECH, null);
+        } catch (RuntimeException unavailable) {
+            current = null;
+        }
+        if (current == null) current = SpeechRightsGate.Decision.unavailable();
+        requireAllowed(current, Operation.TEXT_TO_SPEECH);
+        if (!current.evidenceRef().equals(evidence)) {
+            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "the synthesis authorization changed");
+        }
+    }
 
     private static void requireAllowed(SpeechRightsGate.Decision rights, Operation operation) {
         if (rights.outcome() == SpeechRightsGate.Outcome.ALLOWED) return;
@@ -1163,7 +1185,18 @@ public final class MediaDevSpeechRuntime {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
+                context.authorize(operationScope);
+                if (MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE.equals(operationScope)) {
+                    requireCurrentSynthesis(ttsGate, tenantId, principalId, (String) lineage.get("rightsDecision"));
+                    if (!tts.install().stillCurrent()) {
+                        throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
+                                "the synthesis model changed before registration");
+                    }
+                }
+            });
+        } catch (SpeechRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException refusal) {
+            throw refusal;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new SpeechRequestReusedException(conflict);

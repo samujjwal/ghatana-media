@@ -3,6 +3,10 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.production.timeline.InMemoryProjectTimelineStore;
 import com.ghatana.media.production.review.InMemoryReviewStore;
 import com.ghatana.media.production.review.ManagedReviewStore;
+import com.ghatana.media.production.review.ReviewContracts.ExactVersionRef;
+import com.ghatana.media.production.review.ReviewContracts.ReviewCaseMismatchException;
+import com.ghatana.media.production.review.ReviewContracts.ReviewCaseRef;
+import com.ghatana.media.production.review.ReviewContracts.SubjectKind;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
@@ -129,6 +133,21 @@ class MediaDevReviewHttpTest {
         server.stop(0);
         runtime.close();
         boot();
+    }
+
+    @Test
+    void aCaseKeyCannotRedirectReviewOrDeliveryToAnotherExactVersion() {
+        var subject = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, "artifact-a", "version-a");
+        var other = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, "artifact-a", "version-b");
+        String id = MediaDevReviewRuntime.caseId(TENANT, PRINCIPAL, subject);
+        reviewStore.registerCase(new ReviewCaseRef(TENANT, id, other.reference(), other,
+                MediaDevReviewRuntime.scopeRef(TENANT, PRINCIPAL)));
+        var reviews = new MediaDevReviewRuntime(reviewStore, runtime,
+                new MediaDevProjectTimelineRuntime(projectStore), REVIEW_CLOCK);
+        assertThatThrownBy(() -> reviews.artifactReviewStatus(TENANT, PRINCIPAL, "artifact-a", "version-a"))
+                .isInstanceOf(ReviewCaseMismatchException.class);
+        assertThatThrownBy(() -> reviews.deliveryAdmission(TENANT, PRINCIPAL, "artifact-a", "version-a"))
+                .isInstanceOf(ReviewCaseMismatchException.class);
     }
 
     @Test
@@ -697,13 +716,17 @@ class MediaDevReviewHttpTest {
         return Map.of("ticks", Long.toString(ticks), "rateNumerator", "24", "rateDenominator", "1", "clock", clock);
     }
 
-    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+    private MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
                                         String key) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        String workspace = (String) read(get("/dev/v1/context", PRINCIPAL).body()).get("selectedAuthorizedWorkspaceId");
+        var actor = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, CLOCK.instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key);
-        runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, bytes);
-        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), key, actor, key, workspace);
+        runtime.appendUploadChunk(actor, session.uploadId(), 0, bytes);
+        return runtime.completeUpload(actor, session.uploadId());
     }
 
     private static byte[] png(int argb) throws Exception {
@@ -721,8 +744,11 @@ class MediaDevReviewHttpTest {
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(),
                 List.of(new NoEffectProvider()),
-                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
+                List.of(), new MediaDevProjectTimelineHttpTest.RecordingTimelineSourceAuthority(CLOCK), null, CLOCK);
     }
 
     private static String token(String principal, Set<String> permissions) throws Exception {

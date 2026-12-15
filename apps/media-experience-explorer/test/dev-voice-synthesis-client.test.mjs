@@ -57,7 +57,7 @@ async function loadClient(targetFailure, requests) {
     async getProject(projectId) {
       return {
         project: { projectId },
-        currentRevision: { revisionId: "revision-2", timelines: [] },
+        currentRevision: { revisionId: "revision-2", timelines: requests.timelines ?? [] },
       };
     }
   }
@@ -122,4 +122,24 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
     await client.addToTimeline({ ...request, clipId: "voice-synthesis-request-2" });
     assert.notEqual(requests.editTimeline.at(-1)?.requestId, firstEditId, "a different synthesis clip gets its own edit key");
   }
+});
+
+test("voice placement replay refuses replaced sources and moved clips without overwriting", async () => {
+  const requests = { createProject: [], createTimeline: [], editTimeline: [], timelines: [] };
+  const createClient = await loadClient(null, requests);
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: async () => assert.fail("unexpected request") });
+  const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
+    sha256: "a".repeat(64), durationMillis: 1000, sampleRate: 24000 };
+  await client.addToTimeline(request);
+  const clip = requests.editTimeline[0].edits[2].clip;
+  const graph = { timelineId: "timeline-main", clips: [clip] };
+  requests.timelines.push({ graph });
+  assert.equal((await client.addToTimeline(request)).revisionId, "revision-2");
+  for (const changed of [{ trackId: "other" }, { sceneId: "other" },
+    { source: { ...clip.source, artifactId: "other" } }, { source: { ...clip.source, artifactVersionId: "v2" } }]) {
+    graph.clips = [{ ...clip, ...changed }];
+    await assert.rejects(client.addToTimeline(request), (error) =>
+      error.code === "REVISION_CONFLICT" && error.status === 409);
+  }
+  assert.equal(requests.editTimeline.length, 1);
 });
