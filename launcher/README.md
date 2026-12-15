@@ -54,3 +54,27 @@ manual gate into approval: callers must not dispatch child steps from a skipped
 or unresolved gate. Source-specific rights and consent are separately checked
 at each effect boundary. A durable, dependency-aware production executor is
 still required before this plan can establish a real capture outcome.
+
+## Private capture provider
+
+A host with an authorized source can start `CaptureGrpcProvider.start` with a
+dedicated port, client trust roots, server certificate chain and private key,
+the canonical `MediaRuntime` and an owner-supplied `Authority`. The host owns
+the returned gRPC server and must shut it down. The launcher opens no capture
+listener by default.
+
+The resolver must match the verified peer certificate to an admitted workload
+and check current rights, consent, device version, workspace, purpose and clock
+before returning an independently resolved `Source`. The request supplies
+selectors only. The index contains exact byte ranges, SHA-256 digests and
+transport times, plus native rational PTS and keyframe flags for video. Keep
+the same first cursor and immutable prefix while a source grows. Mark it
+sealed only once the indexed data is complete. Replacing a source requires a
+new authorized binding.
+
+`CaptureGrpcClient.connect` requires client credentials and the provider trust
+roots. Pass the connected session to `captureAudio` or `captureVideo`. After
+backpressure or a lost response, resume from the canonical session. Reading
+the file or completing the RPC never acknowledges data. The existing session
+store commits the source cursor and Media sequence together after the
+streaming provider acknowledges and the source and consent checks pass.
