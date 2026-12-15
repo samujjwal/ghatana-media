@@ -9,6 +9,9 @@ import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.Roi;
 import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceCheck;
 import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceStatus;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -38,6 +41,41 @@ class MediaRuntimeSceneTextSourceTest {
 
     private static final String TENANT = "tenant-1";
     private static final String PRINCIPAL = "principal-1";
+
+    @Test
+    void groundedHumanSourceRequiresCurrentConsentOnTheExactOpaqueVersion() {
+        FakePort port = new FakePort();
+        String sha = "a".repeat(64);
+        var source = new MediaRuntimeSceneTextSource(port,
+                new MediaRuntimeSceneTextSource.LocalProcessingProfile("di.ocr.en", "2.4.1", Set.of(sha)));
+        SourceCheck check = new SourceCheck(TENANT, PRINCIPAL, "grounded-answer", "artifact-1", "sha256:" + sha,
+                "0", sha, "di.ocr.en", "2.4.1", new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()));
+        port.authDecision = localEvidence(check, port.versionId, false);
+        assertThat(source.verify(check).status()).isEqualTo(SourceStatus.DENIED);
+        port.authDecision = localEvidence(check, MediaArtifact.issueVersionId(), true);
+        assertThat(source.verify(check).status()).isEqualTo(SourceStatus.DENIED);
+        port.authDecision = localEvidence(check, port.versionId, true);
+        assertThat(source.verify(check).status()).isEqualTo(SourceStatus.ADMITTED);
+        port.authDecision = new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.DENIED, null);
+        assertThat(source.verify(check).status()).isEqualTo(SourceStatus.DENIED);
+    }
+
+    private static MediaSourceAuthorizationContracts.Decision localEvidence(
+            SourceCheck check, String versionId, boolean human) {
+        Instant now = Instant.now();
+        var evidence = new Evidence("authority-1", "decision-1", TENANT, PRINCIPAL, PRINCIPAL, "artifact-1",
+                new ArtifactVersion(check.sourceVersion()), "a".repeat(64), "VISION", check.purposeRef(),
+                check.dispatchProviderRef(), check.dispatchProviderVersion(), ProcessingBoundary.LOCAL, "local",
+                ProviderDataRetention.NONE, Set.of("VISION"), Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                "rights-1", "policy-1", "policy-v1",
+                human ? MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING
+                        : MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                human ? MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                        : MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                human ? "consent-1" : "", "clock-1", 0, now, now.plusSeconds(300), versionId);
+        return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+    }
 
     @Test
     void sourceProbeDoesNotAuthorizeDiEgressAndMapsOtherStatuses() throws Exception {
@@ -311,6 +349,14 @@ class MediaRuntimeSceneTextSourceTest {
     }
 
     private static final class FakePort implements MediaProcessingRuntimePort {
+        final String versionId = MediaArtifact.issueVersionId();
+
+        @Override public MediaSourceAuthorizationContracts.Decision resolveLocalSourceAuthorization(
+                MediaSourceAuthorizationContracts.Request request, AuthenticatedPrincipal authenticated) {
+            assertThat(request.sourceVersionId()).isEqualTo(versionId);
+            return authDecision;
+        }
+
         byte[] content;
         String receiptSha;
         ArtifactVersion receiptVersion;
@@ -336,7 +382,7 @@ class MediaRuntimeSceneTextSourceTest {
                     : content == null ? receiptSha : sha256(content); }
             catch (Exception impossible) { throw new AssertionError(impossible); }
             if (digest == null) digest = "a".repeat(64);
-            return Optional.of(new MediaArtifact(tenantId, principalId, artifactId, "source.png", "image/png",
+            return Optional.of(new MediaArtifact(tenantId, principalId, artifactId, versionId, "source.png", "image/png",
                     Math.max(1, content == null ? 1 : content.length), digest, "fixture-ref", "fixture",
                     Instant.now(), Instant.now().plusSeconds(300), java.util.Map.of()));
         }

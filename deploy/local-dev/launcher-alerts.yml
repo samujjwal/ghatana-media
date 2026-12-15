@@ -1,0 +1,11 @@
+groups:
+  - name: media.local.launcher
+    rules:
+      - alert: MediaLocalLauncherScrapeFailed
+        expr: up{job="media-launcher"} == 0
+        for: 15s
+        labels:
+          severity: critical
+          service: media-launcher
+        annotations:
+          summary: The local Media launcher metrics endpoint is unreachable.

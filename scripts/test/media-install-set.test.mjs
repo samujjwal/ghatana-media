@@ -208,3 +208,33 @@ test('real install set (MEDIA_INSTALL_SET) verifies and a copy with one flipped 
   const b = readFileSync(jar); b[b.length - 1] ^= 1; writeFileSync(jar, b);
   assert.equal(verifyInstallSet(copy).ok, false);
 });
+
+test('managed cache checks current sources in addition to artifact integrity', {
+  skip: !process.env.MEDIA_INSTALL_SET,
+}, async (t) => {
+  const { installInputs } = await import('../lib/media-install-inputs.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = build();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const verifier = fileURLToPath(new URL('../verify-media-install-set.mjs', import.meta.url));
+  const check = () => execFileSync(process.execPath, [verifier, dir, '--current-source'], { stdio: 'pipe' });
+  assert.throws(check, /does not match current Media/);
+  const pins = installInputs();
+  rewrite(dir, (m) => {
+    m.source = { repository: 'samujjwal/ghatana-media', sourceTreeFingerprint: pins.media, externalComponents: {
+      documentIntelligenceJavaClient: { repository: 'samujjwal/ghatana', path: 'services/document-intelligence/clients/java',
+        sourceTreeFingerprint: pins.client },
+    } };
+  });
+  check();
+  rewrite(dir, (m) => { m.source.sourceTreeFingerprint = 'stale'; });
+  assert.throws(check, /does not match current Media/);
+  rewrite(dir, (m) => {
+    m.source.sourceTreeFingerprint = pins.media;
+    m.source.externalComponents.documentIntelligenceJavaClient.sourceTreeFingerprint = 'stale';
+  });
+  assert.throws(check, /does not match current Media/);
+  rewrite(dir, (m) => { m.source.externalComponents.documentIntelligenceJavaClient.sourceTreeFingerprint = pins.client; });
+  writeFileSync(jarOf(dir), 'PKcacheCorruption');
+  assert.throws(check, /sha256 mismatch/);
+});

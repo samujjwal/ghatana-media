@@ -63,6 +63,61 @@ Open `http://127.0.0.1:4178/dev-project-timeline.html` and use its configured OI
 
 The lifecycle subscriber has a separate `media-lifecycle-subscriber` client and secret. Its explicit provisioning command uses the existing owner's workspace request and the target-bound Shared membership administrator to stage exactly `media.operation.lifecycle-events.checkpoint.ack.v1`, `media.operation.lifecycle-events.checkpoint.read.v1`, `media.operation.lifecycle-events.projection.apply.v1`, and `media.operation.lifecycle-events.read.v1`. It does not grant terminal-job readback or job execution. The command validates the current owner and subscriber membership readbacks, but leaves the subscriber disabled and its workspace unset in `.env`. To configure an owner-provided policy snapshot, set `MEDIA_POLICY_SNAPSHOT_HOST_PATH` to its absolute host file path and `MEDIA_POLICY_SNAPSHOT_SHA256` to its lowercase SHA-256 in the private `.env`; `stack.py up` accepts only an existing regular non-symlink file no larger than 1 MiB whose digest matches. When configured, Compose mounts it read-only at `/run/media/owner-policy-snapshot.json` and forwards that path and digest to Media. Both values are required before the subscriber can be enabled. The existing target remains disabled by default, and runtime startup also requires a healthy durable policy-audit sink; Media's provider and V070 readiness check enforce that condition. The protected projected-token file remains an alternative, mutually exclusive token source once the policy inputs are wired.
 
+### Protected inputs for installed journeys
+
+Use the selected target’s private environment and owner sign-in above. Supply the
+absolute path of the owner-issued Shared policy in `MEDIA_POLICY_SNAPSHOT_HOST_PATH`
+and its matching lowercase SHA-256 in `MEDIA_POLICY_SNAPSHOT_SHA256`. A workspace
+membership alone cannot authorize source processing. Each grant must bind the
+tenant, principal, workspace, exact immutable artifact version and digest, operation,
+purpose, provider, retention and expiry consumed by that operation.
+
+- For captions, Studio and version-specific review, assign a real reviewer to the
+  committed subject and revision. The reviewer must inspect that version and record
+  the decision. A later revision requires its own decision.
+- For narration, dubbing and synthesis, supply the applicable voice, language,
+  model and use rights. Bind FILE narration approval to the exact clip and credit.
+  For the multitrack master, the project owner must supply the original `ov-1`
+  PNG, attribution and placement along with lawful narration.
+- For private delivery, bind EXTERNAL_DELIVERY to the approved destination and
+  exact reviewed version. Configure the independent receiver below. Spatial delivery
+  also requires the approved coordinates, clock, viewer and output profile.
+- For capture and provider measurements, supply the authenticated physical source,
+  clock epoch, live consent, approved model and annotated reference data. Keep
+  Common Voice access under the accepted corpus terms. Run the prescribed load
+  tiers on their named host profiles only.
+
+Keep credentials, reviewer decisions and signing keys out of source control and
+test fixtures. The transcode and reconciliation roles are described separately below.
+
+### Optional J-06 grounded models
+
+On the recovered Linux x86_64 target, set `MEDIA_DEV_GROUNDED_MODELS_ENABLED=true`
+in its owner-only `.env` together with `MEDIA_DOCUMENT_INTELLIGENCE_ENABLED=true`
+before running the managed `up` command. The opt-in profile checks the installed
+manifests and Whisper executable under `~/.local/share/ghatana-media`. It uses
+the existing Python 3.12 vision environment, Florence and Qwen model directories,
+Whisper large-v3-turbo, and the exact local DI image ID. All host inputs mount
+read-only. No model download or production admission occurs.
+
+The sidecar shares Media's loopback namespace. Its bearer token stays in the
+private target's `secrets/vision-token` file and is loaded at startup. Reserve
+two CPUs and up to 20 GiB of unswapped RAM for vision in addition to Media,
+Whisper and DI. Startup checks the Whisper CLI and authenticated CPU health.
+These checks do not establish successful inference, source permission, model
+quality, or owner access to the multimodal operation.
+
+For the installed J-06 check, export `MEDIA_J06_OWNER_USERNAME` for the
+authorized owner. With permission to ingest the prepared Tears of Steel clip,
+`python3 stack.py prepare-j06-source` uploads the source and checks its license.
+It does not grant performer consent. The source-use authority also requires an
+owner-provided policy snapshot covering this exact version and principal for
+`VISION` and `grounded-answer`. Configure the snapshot and digest as above.
+After independent consent is recorded for the exact version, export `MEDIA_J06_SOURCE_ID` and `MEDIA_J06_SOURCE_VERSION`
+from the registered artifact and run `python3 stack.py test j06-installed`.
+This check restarts the pinned Media launcher and rejoins its vision sidecar
+to verify durable replay. Schedule it when that interruption is acceptable.
+
 ### Optional J-22 receiver configuration
 
 The managed local target initializes delivery receiver settings as disabled and empty. `stack.py up` adds missing defaults to an older target's owner-only `.env` without replacing existing values. An absent receiver does not block unrelated local Media startup. Configuration is consumed only when an authorized operator explicitly enables `MEDIA_DELIVERY_DEV_ENABLED` and supplies a receiver URL.
@@ -84,7 +139,7 @@ MEDIA_DELIVERY_DEV_DISPATCH_LEASE_MS=300000
 
 Replace the example values with values supplied through the receiver owner's protected provisioning channel. `PORT` must be a reachable loopback receiver port in the Media process network namespace. The URL must be a bare `http://` loopback origin; public or non-loopback destinations, URL credentials, non-root paths, queries and fragments are rejected. The receiver identity must be a bounded opaque ID, and the comma-separated tenants must be exact authorized tenant IDs. The ACK key must be at least 16 bytes. Credential and key values must contain only ASCII letters, digits, `.`, `_`, `~`, `+`, `/`, `=`, and `-` so Compose does not reinterpret them. Keep the `.env` file at mode `0600` inside the mode `0700` target directory. Do not put these values in shell commands, logs or chat.
 
-`MEDIA_DELIVERY_DEV_ENABLED` defaults to `false`. Receiver configuration remains inert when delivery is disabled or no URL is present. If delivery and a URL are configured, `stack.py up` fails closed for malformed loopback URLs, incomplete identity/tenant bindings, missing referenced secrets, or out-of-range timeouts. The existing Media delivery runtime retains its current authentication-mode guard: enabling delivery in this local PKCE/OIDC target still fails because it does not enable `MEDIA_DEV_IDENTITY_ENABLED`. This wiring does not change that auth requirement or establish real receiver authorization, a destination ACK, recipient readback or J-22 acceptance. The configured receiver values and an actual receiver ACK are still required before J-22 can close.
+`MEDIA_DELIVERY_DEV_ENABLED` defaults to `false`. Receiver configuration remains inert when delivery is disabled or no URL is present. If delivery and a URL are configured, `stack.py up` fails closed for malformed loopback URLs, incomplete identity/tenant bindings, missing referenced secrets, or out-of-range timeouts. In the DEV profile, delivery accepts either the explicitly enabled DEV identity or required and fully configured OIDC with the DEV identity disabled. Keep the managed PKCE target on required OIDC. Transfer rights are resolved against the exact artifact version and digest with purpose `media.dev.delivery.export:dev-http-receiver` for this receiver and `media.dev.delivery.export:dev-local-directory` for the local directory. A configured destination alone establishes no receiver authorization, destination ACK, recipient readback or J-22 acceptance. The configured receiver values and an actual receiver ACK are still required before J-22 can close.
 
 The Media runtime image is local and includes pinned Alpine FFmpeg and Socat packages. It mounts the already-built launcher distribution read-only and stores durable project/job state in PostgreSQL and S3. The DEV_ONLY timeline adapter requires a loopback PostgreSQL URL, so the Media entrypoint runs a private bridge on container loopback `127.0.0.1:15432` to the isolated Compose database; no extra host port is published. Timeline access uses a dedicated database role with `CONNECT` and `CREATE` on the Media database and a distinct random password. Its loopback TLS connection validates the private local CA; the primary Media database connection continues to validate both CA and `db` hostname.
 
@@ -150,3 +205,89 @@ Source-rights provisioning remains disabled unless a host administrator installs
 The private stack enables the existing DEV_ONLY Media rights-attestation store. A caller must still authenticate, read the exact artifact version, and submit its own statement; startup and owner provisioning do not create source-rights or `MEDIA_RIGHTS` attestations.
 
 Inspect or stop only this target with `stack.py status` and `stack.py down`. There is deliberately no volume-delete command.
+
+### PXD-291 profile decisions and recovery
+
+Use the isolated Media database with V079 in public. A protected database administrator
+must provision NOLOGIN groups named `media_pxd291_qualification`,
+`media_pxd291_destination` and `media_pxd291_profile` to the respective authorized
+individual logins. Use authenticated, individually attributable connections with
+certificate verification. Keep the schema owner separate from those logins and the
+launcher. Do not give the launcher or decision logins direct write access to either
+V079 table. Check existing ownership and inherited privileges before installing.
+Run `psql -X -v ON_ERROR_STOP=1 -f deploy/local-dev/transcode-authority.sql` once
+on that connection as the protected administrator. The installer creates no logins
+or decisions. Run `test-transcode-authority.sql` only in an empty disposable test database.
+
+A verified nonhuman license must explicitly include `media.deliver.transcode`
+for the exact source version, local FFmpeg provider and transient retention.
+A generic delivery purpose does not qualify. The registrar refuses to mix
+different retention policies in a single grant. Keep existing source registrations
+unchanged when their scope is different.
+
+The only supported target is WAV to mono FLAC at 8000 Hz,
+`media.dev.transcode.flac-8khz-mono` version 1 with
+`delivery-destination:media.dev.private-artifact-registration:1`. Each signer must
+independently check the three source decision references, the exact installed
+local-ffmpeg-transcode-v1 configuration including codec binaries and image, the target
+schema digest, the limits and the earliest expiry of those decisions. Prepare the
+same typed value on each authenticated connection using bound parameters in this order.
+
+```sql
+PREPARE record_decision AS
+SELECT media_pxd291.decide($1, ROW(
+  $2, $3, $4, $5,           -- decision, profile approval, qualification, destination approval
+  $6, $7, $8,               -- provider profile ref, provider version, profile version ref
+  $9, $10, $11,             -- configuration SHA-256, target schema SHA-256, absolute expiry
+  $12, $13, $14, $15, $16   -- input bytes, output bytes, attempts (1), cost units, duration ms
+)::media_pxd291.proposal);
+```
+
+Use `qualification` and `destination` for the first two decisions in either order.
+The profile owner checks both rows in `media_pxd291.endorsement` and explicitly
+executes the same statement with `profile`. Use short read-committed transactions.
+On a lost acknowledgement, inspect the exact decision before retrying. Bind
+`decision_ref` as a psql variable to the original immutable identifier.
+
+```sql
+SELECT * FROM media_pxd291.endorsement WHERE decision_ref = :'decision_ref';
+SELECT a.*, e.event_ref, e.occurred_at FROM public.media_transcode_profile_approvals a
+LEFT JOIN public.media_transcode_profile_approval_events e USING (decision_ref)
+WHERE a.decision_ref = :'decision_ref';
+```
+
+Any of the three authorities can call
+`SELECT media_pxd291.withdraw(:'decision_ref', :'event_ref', :'reason')` to cancel
+a pending proposal or revoke an applied decision. Use a fresh decision ID after withdrawal.
+For the approved target set `MEDIA_DEV_TRANSCODE_ENABLED=true` in the private target
+environment. Set `MEDIA_DEV_TRANSCODE_IMAGE_ID` to the qualified local image ID and
+`MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST`, `MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST`,
+`MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST` and `MEDIA_DEV_TRANSCODE_SCHEMA_DIGEST`
+to the independently verified `sha256:` values. Managed `up` disables image building
+and pulling for this service. The launcher checks the executables and both decision
+digests again before dispatch. The private transcode-spool directory retains receipts
+across launcher replacement. Include it in the target's copy and erasure checks.
+
+Reconciliation additionally requires a separate authenticated principal and current
+Shared policy for the exact tenant and job. Bind operation
+`media.operation-slice.reconcile-job-outcome`, permission `media:job:reconcile`,
+purpose `recovered-output package-finalization purpose`, target type `MEDIA_JOB`
+and equal jobId and policyTargetId. Use the protected owner policy snapshot mount.
+Profile approval neither grants source rights nor authorizes reconciliation.
+
+### Installed launcher monitoring
+
+With the recovered Docker context and state directory selected, run
+`python3 deploy/local-dev/stack.py monitor up`. The command verifies the daemon,
+database and Compose target before attaching the pinned Prometheus scraper to
+the existing launcher network. It starts a separate monitoring project with
+loopback-only API ports. Use `monitor status` to rediscover the URLs after a
+restart and `monitor down` to stop monitoring without deleting retained data.
+Prometheus keeps up to 48 hours or 256 MB of local series. Alertmanager exposes
+local alert state. No external receiver is configured.
+
+Run `python3 deploy/local-dev/test-monitoring.py --state-dir "$MEDIA_LOCAL_DEV_HOME"`
+to check the actual scrape, alert delivery and recovery. This deliberately
+disconnects the scraper from the launcher network, restores it and restarts the
+two monitoring containers. The launcher and its database remain in service.
+This check does not measure provider quality or qualify load budgets.

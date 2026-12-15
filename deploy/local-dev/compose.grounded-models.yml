@@ -1,0 +1,79 @@
+# Optional Linux x86_64 DEV profile. Keep the provider inside Media's loopback
+# namespace and the token out of the Compose environment and process arguments.
+services:
+  media:
+    entrypoint: ["/bin/sh", "-ec", 'export MEDIA_LOCAL_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/vision-token)" && exec /usr/local/bin/media-dev-entrypoint']
+    environment:
+      MEDIA_LOCAL_MODEL_ROOT: /opt/grounded
+      MEDIA_WHISPER_CPP_BIN: /opt/grounded/whisper-cli
+      MEDIA_WHISPER_CPP_THREADS: "2"
+      MEDIA_FFMPEG: /usr/bin/ffmpeg
+      MEDIA_LOCAL_VISION_MODELS_ROOT: /opt/grounded/models
+      # Bound cold CPU quantization by the existing client maximum.
+      MEDIA_LOCAL_VISION_TIMEOUT_SECONDS: "600"
+      MEDIA_LOCAL_VISION_SIDECAR_URL: http://127.0.0.1:18637
+    volumes:
+      - &vision-token ${MEDIA_LOCAL_DEV_ROOT}/secrets/vision-token:/run/secrets/vision-token:ro
+      - &qwen ${GROUNDED_ROOT}/models/qwen2.5-vl-7b-instruct:/opt/grounded/models/qwen2.5-vl-7b-instruct:ro
+      - &florence ${GROUNDED_ROOT:?managed model root required}/models/florence-2-large:/opt/grounded/models/florence-2-large:ro
+      - ${GROUNDED_ROOT}/models/whisper-large-v3-turbo:/opt/grounded/models/whisper-large-v3-turbo:ro
+      - ${GROUNDED_ROOT}/runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli:/opt/grounded/whisper-cli:ro
+      # The pinned executable is glibc-linked. Leave Alpine's musl loader intact.
+      - /lib64/ld-linux-x86-64.so.2:/lib64/ld-linux-x86-64.so.2:ro
+      - /usr/lib/x86_64-linux-gnu/libgomp.so.1:/lib/x86_64-linux-gnu/libgomp.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libvulkan.so.1:/lib/x86_64-linux-gnu/libvulkan.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libstdc++.so.6:/lib/x86_64-linux-gnu/libstdc++.so.6:ro
+      - /usr/lib/x86_64-linux-gnu/libm.so.6:/lib/x86_64-linux-gnu/libm.so.6:ro
+      - /usr/lib/x86_64-linux-gnu/libgcc_s.so.1:/lib/x86_64-linux-gnu/libgcc_s.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libc.so.6:/lib/x86_64-linux-gnu/libc.so.6:ro
+      - /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2:/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2:ro
+
+  vision-sidecar:
+    image: ${GROUNDED_IMAGE:?managed Python image digest required}
+    pull_policy: never
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    network_mode: service:media
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2
+    mem_limit: 20g
+    memswap_limit: 20g
+    pids_limit: 128
+    tmpfs: ["/tmp:size=256m,noexec,nosuid"]
+    environment:
+      HOME: /tmp
+      PYTHONPATH: /opt/vision
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "2"
+    volumes:
+      - *vision-token
+      - *florence
+      - *qwen
+      - ${GROUNDED_ROOT}/runtimes/vision-venv/lib/python3.12/site-packages:/opt/vision:ro
+      - ${MEDIA_ROOT}/tools/model-runtimes/vision/vision_sidecar.py:/opt/vision_sidecar.py:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export GHATANA_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/vision-token)"
+        exec /usr/local/bin/python -B /opt/vision_sidecar.py --device cpu --port 18637 --models-root /opt/grounded/models
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/python
+        - -c
+        - |
+          import json, urllib.request as u
+          token = open('/run/secrets/vision-token').read().strip()
+          request = u.Request('http://127.0.0.1:18637/v1/health', headers={'Authorization':'Bearer ' + token})
+          with u.urlopen(request, timeout=15) as response:
+              result = json.load(response)
+              if result['status'] != 'UP' or result['deviceInfo']['kind'] != 'CPU':
+                  raise SystemExit(1)
+      timeout: 20s
+      interval: 20s
+      start_interval: 3s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped

@@ -131,6 +131,36 @@ class SceneTextRecognitionServiceTest {
     }
 
     @Test
+    void videoContainerAuthorityAndTrustedFrameMustBothMatchBeforeDispatch() {
+        String container = "b".repeat(64);
+        String version = "sha256:" + container;
+        Roi roi = new Roi(400, 200, 800, 400);
+        var binding = new SceneTextRecognitionService.VideoFrameBinding("tenant-1", "principal-1", "artifact-1",
+                version, container, "artifact-local:" + "c".repeat(64), "0:v:0", 7, 96, 1, 24,
+                1600, 800, roi, ORIGINAL_SHA, sha(CROP));
+        var service = new SceneTextRecognitionService(Optional.of(httpClient()),
+                check -> new Decision(SourceStatus.ADMITTED, version, container, "decision-1"), POLICY,
+                Optional.of(request -> new SceneTextRecognitionService.ResolvedCrop(CROP, "image/png",
+                        ORIGINAL_SHA, 4_000_000L, 1600, 800, binding)), Optional.of(new MapReservation()));
+        var forged = new FrameRequest("op-1", "tenant-1", "principal-1", "caption", "artifact-1", version, "7",
+                4_000_000L, 1600, 800, roi, "image/png", null, "e".repeat(64), null, Optional.of("en"));
+        assertRejected(service.recognize(forged, Cancellation.none()), Code.SOURCE_FRAME_MISMATCH);
+        assertThat(calls).isEmpty();
+        var exact = new FrameRequest("op-1", "tenant-1", "principal-1", "caption", "artifact-1", version, "7",
+                4_000_000L, 1600, 800, roi, "image/png", null, ORIGINAL_SHA, null, Optional.of("en"));
+        assertThat(service.recognize(exact, Cancellation.none())).isInstanceOf(Recognized.class);
+        AtomicInteger checks = new AtomicInteger();
+        var changed = new SceneTextRecognitionService(Optional.of(httpClient()),
+                check -> new Decision(SourceStatus.ADMITTED, version,
+                        checks.incrementAndGet() == 1 ? container : ORIGINAL_SHA, "decision-2"), POLICY,
+                Optional.of(request -> new SceneTextRecognitionService.ResolvedCrop(CROP, "image/png",
+                        ORIGINAL_SHA, 4_000_000L, 1600, 800, binding)), Optional.of(new MapReservation()));
+        calls.clear();
+        assertRejected(changed.recognize(exact, Cancellation.none()), Code.SOURCE_DIGEST_MISMATCH);
+        assertThat(calls).containsExactly("providers");
+    }
+
+    @Test
     void recognizesThroughDiAndMapsCropBoxesToSourceFrameWithIdentity() {
         Outcome outcome = service(admitted()).recognize(request("tenant-1", ORIGINAL_SHA), Cancellation.none());
 

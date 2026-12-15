@@ -24,6 +24,110 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_monitor_refuses_drift_or_ambiguous_launcher_before_starting(self):
+        target = {"composeProject": "media-test", "databaseSystemIdentifier": "one"}
+        with (mock.patch.object(stack, "_load_json", return_value=target),
+              mock.patch.object(stack, "_database_identity", return_value="two") as database,
+              mock.patch.object(stack, "_compose", return_value=mock.Mock(stdout=b"")) as compose,
+              mock.patch.object(stack, "_run") as run):
+            with self.assertRaisesRegex(stack.StackError, "database changed"):
+                stack.monitor_target(stack.MEDIA_ROOT, stack.MEDIA_ROOT, "up")
+            compose.assert_not_called()
+            database.return_value = "one"
+            with self.assertRaisesRegex(stack.StackError, "one installed"):
+                stack.monitor_target(stack.MEDIA_ROOT, stack.MEDIA_ROOT, "up")
+            run.assert_not_called()
+
+    def test_monitor_rejects_public_port_and_targets_separate_project(self):
+        with (mock.patch.object(stack, "_load_json", return_value={"composeProject": "media-test"}),
+              mock.patch.object(stack, "_run", return_value=mock.Mock(stdout=b"0.0.0.0:9090")) as run,
+              mock.patch.object(stack, "_wait_http") as wait):
+            with self.assertRaisesRegex(stack.StackError, "loopback"):
+                stack.monitor_target(stack.MEDIA_ROOT, stack.MEDIA_ROOT, "status")
+            self.assertIn("media-test-monitor", run.call_args.args[0])
+            wait.assert_not_called()
+
+
+    def test_recovered_target_daemon_binding_requires_matching_database_and_refuses_drift(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"DOCKER_HOST": ""}):
+            state = pathlib.Path(temp).resolve()
+            target = {"mediaRoot": str(stack.MEDIA_ROOT), "sharedRoot": str(state),
+                      "composeProject": "private", "databaseSystemIdentifier": "123"}
+            stack._write_private(state / "target.json", json.dumps(target))
+            stack._save_env(state, {"MEDIA_ROOT": str(stack.MEDIA_ROOT), "MEDIA_LOCAL_DEV_ROOT": str(state),
+                                    "COMPOSE_PROJECT_NAME": "private"})
+            with (mock.patch.object(stack, "_docker_context_endpoint", return_value="unix:///local"),
+                  mock.patch.object(stack, "_run", return_value=mock.Mock(stdout=b"daemon-one")) as run,
+                  mock.patch.object(stack, "_database_identity", return_value="other") as identity):
+                with self.assertRaisesRegex(stack.StackError, "database"):
+                    stack._check_execution_target(state, state, pin=True)
+                self.assertNotIn("dockerBinding", stack._load_json(state / "target.json"))
+                identity.return_value = "123"
+                stack._check_execution_target(state, state, pin=True)
+                stack._check_execution_target(state, state)
+                run.return_value.stdout = b"daemon-two"
+                with self.assertRaisesRegex(stack.StackError, "daemon"):
+                    stack._check_execution_target(state, state)
+                with self.assertRaisesRegex(stack.StackError, "checkout"):
+                    stack._check_execution_target(state, state.parent)
+
+
+    def test_grounded_models_require_private_target_di_and_pinned_assets(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(pathlib.Path, "home", return_value=pathlib.Path(temp)):
+            state = pathlib.Path(temp).resolve()
+            self.assertIsNone(stack._grounded_model_root(state, {}))
+            env = {"MEDIA_DEV_GROUNDED_MODELS_ENABLED": "true", "MEDIA_LOCAL_DEV_ROOT": str(state)}
+            with self.assertRaisesRegex(stack.StackError, "DI profile"):
+                stack._grounded_model_root(state, env)
+            env["MEDIA_DOCUMENT_INTELLIGENCE_ENABLED"] = "true"
+            with self.assertRaisesRegex(stack.StackError, "selected"):
+                stack._grounded_model_root(state / "other", env)
+            with self.assertRaises(stack.StackError):
+                stack._grounded_model_root(state, env)
+            self.assertFalse((state / "secrets/vision-token").exists())
+
+    def test_grounded_sidecar_requires_exact_running_image_and_auth_health(self):
+        image = "sha256:" + "a" * 64
+        for observation in (image + " healthy", image + " unhealthy", "other healthy"):
+            with self.subTest(observation=observation), mock.patch.object(stack, "_run") as run:
+                run.side_effect = [subprocess.CompletedProcess([], 0, stdout=value.encode())
+                                   for value in ("", "", "b" * 64, observation)]
+                if observation == image + " healthy":
+                    stack._start_grounded_sidecar(["docker", "compose"], {"GROUNDED_IMAGE": image})
+                else:
+                    with self.assertRaisesRegex(stack.StackError, "image or health"):
+                        stack._start_grounded_sidecar(["docker", "compose"], {"GROUNDED_IMAGE": image})
+                self.assertIn("/opt/grounded/whisper-cli", run.call_args_list[0].args[0])
+                self.assertIn("--wait", run.call_args_list[1].args[0])
+
+
+    def test_transcode_spool_is_opt_in_private_and_restart_stable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp).resolve()
+            spool = state / "transcode-spool"
+            self.assertIsNone(stack._transcode_override(state, {}))
+            self.assertFalse(spool.exists())
+            env = {"MEDIA_DEV_TRANSCODE_ENABLED": "true"}
+            with self.assertRaises(stack.StackError):
+                stack._transcode_override(state, env)
+            env["MEDIA_LOCAL_DEV_ROOT"] = str(state)
+            with self.assertRaisesRegex(stack.StackError, "IMAGE_ID"):
+                stack._transcode_override(state, env)
+            for suffix in ("IMAGE_ID", "FFMPEG_DIGEST", "FFPROBE_DIGEST", "CONFIGURATION_DIGEST", "SCHEMA_DIGEST"):
+                env["MEDIA_DEV_TRANSCODE_" + suffix] = "sha256:" + "a" * 64
+            self.assertTrue(stack._transcode_override(state, env).is_file())
+            (spool / "receipt").write_text("retained")
+            stack._transcode_override(state, env)
+            self.assertEqual("retained", (spool / "receipt").read_text())
+            spool.chmod(0o755)
+            with self.assertRaises(stack.StackError):
+                stack._transcode_override(state, env)
+            spool.rename(state / "original")
+            spool.symlink_to(state / "original")
+            with self.assertRaises(stack.StackError):
+                stack._transcode_override(state, env)
+
+
     def test_delivery_receiver_defaults_are_optional_and_private_env_upgrade_is_idempotent(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp) / "target"
@@ -1052,6 +1156,7 @@ class LocalStackTest(unittest.TestCase):
                  mock.patch.object(stack, "_compose", side_effect=compose), \
                  mock.patch.object(stack, "_run", side_effect=run) as run_mock, \
                  mock.patch.dict(os.environ, {"MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": "ambient-override"}), \
+                 mock.patch.object(stack, "_ensure_document_intelligence_identity"), \
                  mock.patch.object(stack, "_install_tls_target") as install_tls, \
                  mock.patch.object(stack, "_ensure_license_registrar_identity",
                                    return_value="license-registrar-sub") as ensure_registrar, \
@@ -1552,6 +1657,15 @@ class LocalStackTest(unittest.TestCase):
             }
             prior_path = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
             stack._write_private(prior_path, json.dumps(prior), 0o400, exclusive=True)
+            with (mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_verify_compose_paths"),
+                  mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)),
+                  mock.patch.object(stack, "_compose", return_value=self._membership_result(
+                      prior, target, status="REPLAYED")) as compose,
+                  contextlib.redirect_stdout(io.StringIO())):
+                stack.owner_target(state, shared, "media-owner", "media-local")
+            self.assertEqual(prior, json.loads(compose.call_args.kwargs["input_bytes"]))
+            self.assertFalse(owner_file.with_name(owner_file.stem + "-membership-request-r3.json").exists())
 
             request = stack._owner_scope_update_request(state, "media-owner", original)
             self.assertEqual("2", request["expectedRevision"])
@@ -1957,6 +2071,7 @@ class LocalStackTest(unittest.TestCase):
             def workspace(name):
                 root = base / name / "media"
                 root.mkdir(parents=True)
+                stack._save_env(root, {"MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": "false"})
                 wrapper = root / "gradlew"
                 wrapper.write_text(
                     "#!/bin/sh\n"
@@ -1974,7 +2089,7 @@ class LocalStackTest(unittest.TestCase):
                 return cleanup.enter_context(subprocess.Popen(
                     [sys.executable, "-c", script], cwd=root,
                     env=dict(os.environ, PYTHONPATH=str(STACK_PATH.resolve().parent),
-                             MEDIA_SHARED_ROOT=str(root.parent / "ghatana-shared"),
+                             MEDIA_LOCAL_DEV_HOME=str(root), MEDIA_SHARED_ROOT=str(root.parent / "ghatana-shared"),
                              JAVA_HOME=str(fake_jdk))))
 
             root, peer, other = map(workspace, ("one", "two", "three"))
@@ -2005,7 +2120,7 @@ class LocalStackTest(unittest.TestCase):
     def test_gradle_failure_never_consumes_previous_green_xml(self):
         with (mock.patch.object(stack, "_gradle_environment", return_value={}),
               mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
-              mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess([], 1)),
+              mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess([], 1, b"", b"")),
               mock.patch.object(stack, "_capture_junit_result") as capture):
             with self.assertRaisesRegex(stack.StackError, "exit 1"):
                 stack.run_test("j18-canonical")
@@ -2057,6 +2172,101 @@ class LocalStackTest(unittest.TestCase):
                       "MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": "false"}),
                   mock.patch.object(stack, "DOCUMENT_INTELLIGENCE_MODEL_CACHE", model_cache)):
                 self.assertFalse(stack._document_intelligence_enabled(pathlib.Path(temp) / "target"))
+
+    def test_di_reuse_verifies_current_sources_and_never_packages_a_cache_hit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            repo = state / "artifacts/media-install-set"
+            repo.mkdir(parents=True)
+            with (mock.patch.object(stack.shutil, "which", return_value="/usr/bin/node"),
+                  mock.patch.object(stack, "_run", return_value=subprocess.CompletedProcess([], 0)) as run):
+                self.assertEqual(repo, stack._stage_document_intelligence_client_repository(state, {}))
+                run.assert_called_once()
+                self.assertEqual(["scripts/verify-media-install-set.mjs", str(repo), "--current-source"],
+                                 run.call_args.args[0][1:])
+
+    def test_di_failed_cache_refresh_preserves_prior_install(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            repo = state / "artifacts/media-install-set"
+            repo.mkdir(parents=True)
+            (repo / "old").touch()
+            with (mock.patch.object(stack.shutil, "which", return_value="/usr/bin/node"),
+                  mock.patch.object(stack, "_run", side_effect=[
+                      subprocess.CompletedProcess([], 1), stack.StackError("failed packaging")]) as run):
+                with self.assertRaisesRegex(stack.StackError, "failed packaging"):
+                    stack._stage_document_intelligence_client_repository(state, {})
+                self.assertEqual("scripts/package-media-install-set.mjs", run.call_args.args[0][1])
+                self.assertTrue((repo / "old").exists())
+                self.assertEqual([repo], list(repo.parent.iterdir()))
+
+    def test_installed_dispatch_rejects_unhealthy_foreign_and_retagged_services(self):
+        target = {"composeProject": "media-target", "databaseSystemIdentifier": "123"}
+        env = {"WORKSPACE_OIDC_ISSUER": stack.ISSUER}
+        image = "sha256:" + "a" * 64
+        state = pathlib.Path("/tmp/j06-test")
+        with (mock.patch.object(stack, "_load_json", return_value=target),
+              mock.patch.object(stack, "_env_values", return_value=env),
+              mock.patch.object(stack, "_expected_source_rights_target"),
+              mock.patch.object(stack, "_database_identity", return_value="123") as db,
+              mock.patch.object(stack, "_compose", return_value=mock.Mock(stdout=b"c" * 64)),
+              mock.patch.object(stack, "_run") as run):
+            for project, health in (("wrong", "healthy"), ("media-target", "starting")):
+                run.return_value.stdout = f"{project}|keycloak|{image}|local|running|{health}".encode()
+                with self.assertRaisesRegex(stack.StackError, "ownership or health"):
+                    stack._verify_installed_dispatch(state, state)
+            run.side_effect = [mock.Mock(stdout=f"media-target|keycloak|{image}|local|running|healthy".encode()),
+                               mock.Mock(stdout=b"sha256:" + b"b" * 64)]
+            with self.assertRaisesRegex(stack.StackError, "image changed"):
+                stack._verify_installed_dispatch(state, state)
+            db.return_value = "replacement"
+            with self.assertRaisesRegex(stack.StackError, "database identity"):
+                stack._verify_installed_dispatch(state, state)
+
+    def test_j06_installed_requires_explicit_owner_scope_and_preexisting_consent_coordinates(self):
+        target = {"mediaRoot": str(stack.MEDIA_ROOT), "tenant": "media-local",
+                  "sharedRoot": str((stack.MEDIA_ROOT.parent / "ghatana-shared").resolve())}
+        with (mock.patch.object(stack, "_load_json", return_value=target),
+              mock.patch.object(stack, "_document_intelligence_enabled", return_value=True),
+              mock.patch.object(stack, "_owner_workspace_request") as membership,
+              mock.patch.object(stack, "_docker_context_endpoint") as docker):
+            state = pathlib.Path("/tmp/j06-test")
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_J06_OWNER_USERNAME"):
+                stack._j06_installed_environment(state, {})
+            membership.return_value = {"scopes": stack.PRE_MULTIMODAL_OWNER_SCOPES}
+            with self.assertRaisesRegex(stack.StackError, "multimodal workspace grant"):
+                stack._j06_installed_environment(state, {"MEDIA_J06_OWNER_USERNAME": "test"})
+            membership.return_value = {"scopes": stack.OWNER_SCOPES}
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_J06_SOURCE_VERSION"):
+                stack._j06_installed_environment(state, {
+                    "MEDIA_J06_OWNER_USERNAME": "test", "MEDIA_J06_SOURCE_ID": "source"})
+            docker.assert_not_called()
+
+    def test_j06_restart_refuses_a_replaced_launcher(self):
+        def installed(state, env):
+            env["MEDIA_J06_CONTAINER"] = "b" * 64
+        with (mock.patch.dict(os.environ, {"MEDIA_J06_CONTAINER": "a" * 64}),
+              mock.patch.object(stack, "_j06_installed_environment", side_effect=installed),
+              mock.patch.object(stack, "_run") as run):
+            with self.assertRaisesRegex(stack.StackError, "container changed"):
+                stack._restart_j06_media(pathlib.Path("/tmp/j06-test"))
+            run.assert_not_called()
+
+    def test_di_image_must_be_running_and_match_selected_build(self):
+        expected = "sha256:" + "b" * 64
+        with (mock.patch.object(stack, "_compose", return_value=subprocess.CompletedProcess([], 0, b"a"*64)),
+              mock.patch.object(stack, "_run") as inspect, contextlib.redirect_stdout(io.StringIO())):
+            inspect.return_value.stdout = f"{expected} true 0 false healthy".encode()
+            stack._verify_di_container(None, None, expected)
+            with self.assertRaisesRegex(stack.StackError, "does not match"):
+                stack._verify_di_container(None, None, "sha256:" + "c" * 64)
+            for health in ("starting", "unhealthy", "missing"):
+                inspect.return_value.stdout = f"{expected} true 0 false {health}".encode()
+                with self.assertRaisesRegex(stack.StackError, "readiness probe"):
+                    stack._verify_di_container(None, None, expected)
+            inspect.return_value.stdout = f"{expected} false 137 true unhealthy".encode()
+            with self.assertRaisesRegex(stack.StackError, "exit=137, OOMKilled=true"):
+                stack._verify_di_container(None, None, expected)
 
     def test_di_client_repository_is_staged_from_and_validated_against_source_install_set(self):
         with tempfile.TemporaryDirectory() as temp:

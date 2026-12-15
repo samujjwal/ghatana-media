@@ -129,6 +129,7 @@ PROVISIONER_ROLE = "auth_gateway_workspace_provisioner"
 MAX_LIFETIME_SECONDS = 3600
 
 TEST_SELECTORS = {
+    "j06-installed": "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
     "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak-smoke": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
@@ -381,6 +382,38 @@ def _docker_context_endpoint() -> str:
     return endpoint
 
 
+def _check_execution_target(state: pathlib.Path, shared_root: pathlib.Path, *, pin: bool = False) -> None:
+    """Bind existing target state to the local daemon that owns its database."""
+    target = _load_json(state / "target.json")
+    env = _env_values(state)
+    if (state.resolve() != pathlib.Path(env.get("MEDIA_LOCAL_DEV_ROOT", "")).resolve()
+            or target.get("mediaRoot") != str(MEDIA_ROOT)
+            or target.get("sharedRoot") != str(shared_root.resolve())
+            or env.get("MEDIA_ROOT") != str(MEDIA_ROOT)
+            or not target.get("composeProject") or target["composeProject"] != env.get("COMPOSE_PROJECT_NAME")):
+        raise StackError("Media checkout, state directory or Compose project differs from the selected target")
+    if os.environ.get("DOCKER_HOST"):
+        raise StackError("select the local Docker context without a DOCKER_HOST override")
+    endpoint = _docker_context_endpoint()
+    daemon = _run(["docker", "info", "--format", "{{.ID}}"], timeout=20).stdout.decode().strip()
+    if not daemon or any(c.isspace() for c in daemon):
+        raise StackError("Docker daemon identity unavailable")
+    binding = {"endpoint": endpoint, "daemonId": daemon}
+    if "dockerBinding" in target:
+        if target["dockerBinding"] != binding:
+            raise StackError("Docker daemon or endpoint changed from the selected target")
+        return
+    # Do not adopt an arbitrary local daemon when upgrading a recovered target.
+    if target.get("databaseSystemIdentifier"):
+        if _database_identity(state, shared_root) != target["databaseSystemIdentifier"]:
+            raise StackError("Docker database does not match the recovered target")
+    elif target.get("targetBindingRef"):
+        raise StackError("bound target lacks its database identity")
+    if pin:
+        target["dockerBinding"] = binding
+        _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+
+
 def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
                   owner_policy_snapshot: bool = False,
                   source_rights_allowlist: bool = False) -> list[str]:
@@ -432,8 +465,10 @@ def _compose_process_environment() -> dict[str, str]:
     # Receiver identity and credentials are provisioned only in this target's
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
-    for name in DELIVERY_RECEIVER_ENV_DEFAULTS:
-        env.pop(name, None)
+    for name in list(env):
+        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
+                "MEDIA_ROOT", "MEDIA_LOCAL_DEV_ROOT", "COMPOSE_PROJECT_NAME"}:
+            env.pop(name, None)
     return env
 
 
@@ -2249,7 +2284,8 @@ def _validate_owner_membership_request(
         raise StackError("saved owner membership request is stale or malformed")
 
 
-def _owner_scope_update_request(state: pathlib.Path, username: str, original: dict) -> dict:
+def _owner_scope_update_request(state: pathlib.Path, username: str, original: dict, *,
+                                allow_new_revision: bool = True) -> dict:
     owner_stem = hashlib.sha256(username.encode()).hexdigest()[:16]
     prior_update_path = state / "owners" / f"{owner_stem}-membership-request-r2.json"
     next_update_path = state / "owners" / f"{owner_stem}-membership-request-r3.json"
@@ -2275,6 +2311,8 @@ def _owner_scope_update_request(state: pathlib.Path, username: str, original: di
         if prior_scopes == OWNER_SCOPES:
             if next_update_path.exists():
                 raise StackError("saved owner multimodal scope update has an unexpected extra revision")
+            return prior
+        if not allow_new_revision and not next_update_path.exists():
             return prior
         expected_revision = "2"
         update_path = next_update_path
@@ -3037,6 +3075,115 @@ def _preflight_compose_ports(state: pathlib.Path, shared_root: pathlib.Path) -> 
                              "verify the Docker context and existing target state directory") from exc
 
 
+def _di_image_id(project: str) -> str:
+    image = _run(["docker", "image", "inspect", "--format", "{{.Id}}",
+                  f"{project}-document-intelligence:local"], timeout=20).stdout.decode().strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise StackError("Document Intelligence image identity is unavailable")
+    return image
+
+
+def _verify_di_container(state: pathlib.Path, shared_root: pathlib.Path, expected: str, *,
+                         startup_timeout: int = 0) -> None:
+    container = _compose(state, shared_root, ["--profile", "document-intelligence", "ps", "--all",
+                                              "--quiet", "document-intelligence"],
+                         timeout=30).stdout.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{12,64}", container):
+        raise StackError("expected exactly one Document Intelligence container for this target")
+    deadline = time.monotonic() + startup_timeout
+    while True:
+        fields = _run(["docker", "inspect", "--type", "container", "--format",
+                       "{{.Image}} {{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} "
+                       "{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}", container],
+                      timeout=20).stdout.decode().split()
+        if len(fields) != 5 or fields[0] != expected:
+            raise StackError("running Document Intelligence image does not match the selected target image")
+        if fields[1] != "true":
+            raise StackError(f"Document Intelligence stopped (exit={fields[2]}, OOMKilled={fields[3]})")
+        if fields[4] == "healthy":
+            print(f"Document Intelligence readiness probe passed for image {expected}.")
+            return
+        if fields[4] != "starting" or time.monotonic() >= deadline:
+            raise StackError(f"Document Intelligence readiness probe has not passed ({fields[4]})")
+        time.sleep(3)
+
+
+def _transcode_override(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
+    enabled = env.get("MEDIA_DEV_TRANSCODE_ENABLED", "false")
+    if enabled == "false":
+        return None
+    if enabled != "true" or env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()):
+        raise StackError("transcode requires the exact selected private target")
+    for suffix in ("IMAGE_ID", "FFMPEG_DIGEST", "FFPROBE_DIGEST", "CONFIGURATION_DIGEST", "SCHEMA_DIGEST"):
+        if not re.fullmatch("sha256:[a-f0-9]{64}", env.get("MEDIA_DEV_TRANSCODE_" + suffix, "")):
+            raise StackError("transcode requires the qualified " + suffix + " pin")
+    spool = state / "transcode-spool"
+    spool.mkdir(mode=0o700, exist_ok=True)
+    info = spool.lstat()
+    if (spool.is_symlink() or not spool.is_dir() or info.st_uid != os.getuid()
+            or info.st_mode & 0o777 != 0o700):
+        raise StackError("transcode spool must be a private owner-only directory")
+    return COMPOSE_FILE.with_name("compose.transcode.yml")
+
+
+def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
+    enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
+    if enabled == "false":
+        return None
+    if (enabled != "true" or env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve())
+            or env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") != "true"
+            or os.uname().machine != "x86_64" or sys.platform != "linux"):
+        raise StackError("grounded models require the selected Linux x86_64 target and DI profile")
+    root = pathlib.Path.home() / ".local/share/ghatana-media"
+    pins = {
+        "models/whisper-large-v3-turbo/manifest.json":
+            "c555468e7cdb8fb49402e2948c37e5abadb01dd19ae58dafd0ba19a3ca2ad742",
+        "models/qwen2.5-vl-7b-instruct/ghatana-model-manifest.json":
+            "e863ee1c96f78c1aec826d88a59f71bdbdf14e4d926f5b116416f20e4253f53c",
+        "models/florence-2-large/ghatana-model-manifest.json":
+            "879a7da5d88ac4b651cf50275adf1673beaa6519e1a71e3e5a23513d82ec57aa",
+        "runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli":
+            "eea8da280ceb90fd6f8621314894a176646472cbbee27339bd68e8f7b5036c61",
+    }
+    for relative, digest in pins.items():
+        path = root / relative
+        if (not path.is_file() or path.resolve() != path or path.stat().st_size > 64 * 1024 * 1024
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise StackError("grounded model manifest or Whisper executable does not match the installed profile")
+    packages = root / "runtimes/vision-venv/lib/python3.12/site-packages"
+    if not packages.is_dir() or packages.resolve() != packages:
+        raise StackError("installed vision environment is missing or unsafe")
+    for library in ("libgomp.so.1", "libvulkan.so.1", "libstdc++.so.6", "libm.so.6",
+                    "libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"):
+        if not (pathlib.Path("/usr/lib/x86_64-linux-gnu") / library).is_file():
+            raise StackError("the installed Whisper ABI needs its Linux x86_64 runtime libraries")
+    if not pathlib.Path("/lib64/ld-linux-x86-64.so.2").is_file():
+        raise StackError("the installed Whisper ABI needs its glibc loader")
+    secret = state / "secrets/vision-token"
+    if secret.parent.is_symlink():
+        raise StackError("unsafe vision token directory")
+    if not secret.exists():
+        _write_private(secret, secrets.token_hex(32), exclusive=True)
+    if secret.stat().st_uid != os.getuid() or not re.fullmatch(rb"[0-9a-f]{64}", _read_private(secret, max_bytes=64)):
+        raise StackError("invalid target vision token")
+    return root
+
+
+def _start_grounded_sidecar(compose: list[str], env: dict[str, str]) -> None:
+    # Media has completed its last restart, so the sidecar joins its final network namespace.
+    _run(compose + ["exec", "-T", "media", "/opt/grounded/whisper-cli", "-h"],
+         env=env, timeout=30)
+    _run(compose + ["up", "--no-deps", "--wait", "--wait-timeout", "100", "vision-sidecar"],
+         env=env, timeout=120)
+    container = _run(compose + ["ps", "--quiet", "vision-sidecar"], env=env, timeout=20).stdout.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{12,64}", container):
+        raise StackError("expected exactly one grounded vision container")
+    actual = _run(["docker", "inspect", "--type", "container", "--format",
+                   "{{.Image}} {{.State.Health.Status}}", container], timeout=20).stdout.decode().split()
+    if actual != [env["GROUNDED_IMAGE"], "healthy"]:
+        raise StackError("grounded vision container failed image or health verification")
+
+
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     target = _load_json(state / "target.json")
     env = _env_values(state)
@@ -3049,6 +3196,8 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     if str(shared_root) != target.get("sharedRoot"):
         raise StackError("Shared Compose root changed from the initialized target")
     _verify_compose_paths(state, shared_root)
+    transcode_override = _transcode_override(state, env)
+    grounded_root = _grounded_model_root(state, env)
     _run(["docker", "info", "--format", "{{.Name}}"], timeout=20)
     _preflight_compose_ports(state, shared_root)
     # `compose up` reuses an existing image even when the Shared source has changed.
@@ -3067,16 +3216,32 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     compose = _compose_args(state, shared_root,
                             owner_policy_snapshot=owner_policy_snapshot is not None,
                             source_rights_allowlist=source_rights_allowlist is not None)
+    if transcode_override:
+        index = compose.index("-p")
+        compose[index:index] = ["-f", str(transcode_override)]
     if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
         # The launcher install is bind-mounted into the runtime container. Build the
         # explicitly enabled, source-free DI client profile before Compose can reuse it.
         run_gradle("install", shared_root, state=state)
+    di_image = None
     services = ["auth-gateway", "shared-https", "media"]
     if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
         _compose(state, shared_root, ["build", "document-intelligence"], timeout=2400)
+        di_image = _di_image_id(target["composeProject"])
         services.append("document-intelligence")
+    runtime_env = _compose_process_environment()
+    if grounded_root is not None:
+        index = compose.index("-p")
+        compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
+        runtime_env.update(GROUNDED_ROOT=str(grounded_root), GROUNDED_IMAGE=di_image)
     _run(compose + ["up", "-d", *services],
-         cwd=MEDIA_ROOT, timeout=1200, env=_compose_process_environment())
+         cwd=MEDIA_ROOT, timeout=1200, env=runtime_env)
+    if di_image is not None:
+        _verify_di_container(state, shared_root, di_image, startup_timeout=480)
+        # Compose cannot see changes to the bind-mounted nginx configuration.
+        # Reload only after nginx validates the private DI listener configuration.
+        _compose(state, shared_root, ["exec", "-T", "shared-https", "nginx", "-t"], timeout=30)
+        _compose(state, shared_root, ["exec", "-T", "shared-https", "nginx", "-s", "reload"], timeout=30)
     _wait_http("https://127.0.0.1:18443/health", timeout=180,
                ca_path=state / "certs/shared-https.crt")
     target = _load_json(state / "target.json")
@@ -3086,8 +3251,9 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
     # Media runs the installed distribution through a bind mount, which Compose
     # cannot fingerprint. Restart only Media so a fresh installDist takes effect.
-    _run(compose + ["restart", "media"], cwd=MEDIA_ROOT, timeout=120,
-         env=_compose_process_environment())
+    _run(compose + ["restart", "media"], cwd=MEDIA_ROOT, timeout=120, env=runtime_env)
+    if grounded_root is not None:
+        _start_grounded_sidecar(compose, runtime_env)
     # Pin the generated loopback server certificate for the host-side probe.
     # This keeps name and validity checks while avoiding dependence on platform
     # CA handling of the private, locally generated root certificate.
@@ -3201,9 +3367,9 @@ def owner_target(
     owner_update_request_file = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
     if owner_update_request_file.exists():
         original = _load_json(owner_request_file)
-        request = _owner_scope_update_request(state, username, original)
+        request = _owner_scope_update_request(state, username, original, allow_new_revision=update_shared_scopes)
         _validate_owner_membership_request(request, tenant, principal,
-                                           expected_revision=request["expectedRevision"], scopes=OWNER_SCOPES)
+                                           expected_revision=request["expectedRevision"], scopes=request["scopes"])
     elif owner_request_file.exists():
         original = _load_json(owner_request_file)
         original_scopes = original.get("scopes")
@@ -3783,33 +3949,24 @@ def _stage_document_intelligence_client_repository(state: pathlib.Path, env: dic
     if not node:
         raise StackError("Node.js is required to stage the source-free Document Intelligence client")
 
+    # Packaging invokes Gradle. Check the complete install set first, while the
+    # managed checkout lock protects both cache lookup and consumption.
+    env = {**env, "GHATANA_ROOT": str(MEDIA_ROOT.parent / "ghatana")}
+
+    def verify(candidate: pathlib.Path, *, required: bool) -> bool:
+        result = _run([node, "scripts/verify-media-install-set.mjs", str(candidate), "--current-source"],
+                      cwd=MEDIA_ROOT, env=env, timeout=120, check=required, capture=not required)
+        return result.returncode == 0
+
+    if repository.is_dir() and verify(repository, required=False):
+        return repository.resolve(strict=True)
+
     staging_root = pathlib.Path(tempfile.mkdtemp(prefix=".media-install-set-", dir=artifacts))
     staged_repository = staging_root / "repository"
     try:
         _run([node, "scripts/package-media-install-set.mjs", "--out", str(staged_repository)],
              cwd=MEDIA_ROOT, env=env, timeout=5400, capture=False)
-        _run([node, "scripts/verify-media-install-set.mjs", str(staged_repository)],
-             cwd=MEDIA_ROOT, env=env, timeout=120, capture=False)
-        manifest_path = staged_repository / "media-install-manifest.json"
-        if manifest_path.is_symlink() or not manifest_path.is_file():
-            raise StackError("staged Document Intelligence install-set manifest is not a regular file")
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as failure:
-            raise StackError("staged Document Intelligence install-set manifest is invalid") from failure
-        if not isinstance(manifest, dict):
-            raise StackError("staged Document Intelligence install-set manifest is invalid")
-        client_source = manifest.get("source", {}).get("externalComponents", {}).get(
-            "documentIntelligenceJavaClient", {})
-        client_coordinate = next((artifact for artifact in manifest.get("mavenArtifacts", [])
-                                  if artifact.get("groupId") == "dev.ghatana.documentintelligence"
-                                  and artifact.get("artifactId") == "document-intelligence-java-client"), None)
-        if (client_source.get("repository") != "samujjwal/ghatana"
-                or client_source.get("path") != "services/document-intelligence/clients/java"
-                or not client_source.get("sourceTreeFingerprint")
-                or client_coordinate is None
-                or client_coordinate.get("version") != "0.1.0-SNAPSHOT"):
-            raise StackError("staged Document Intelligence client provenance or coordinate is invalid")
+        verify(staged_repository, required=True)
 
         backup = artifacts / ".media-install-set-previous"
         if backup.is_symlink():
@@ -3869,6 +4026,98 @@ def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = Tru
         _execute_gradle(command, MEDIA_ROOT, env)
 
 
+def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dict[str, str]:
+    """Check the live process identities before any owner login or installed restart."""
+    target = _load_json(state / "target.json")
+    private = _env_values(state)
+    _expected_source_rights_target(target, private)
+    if (private.get("WORKSPACE_OIDC_ISSUER") != ISSUER or not target.get("databaseSystemIdentifier")
+            or _database_identity(state, shared) != target["databaseSystemIdentifier"]):
+        raise StackError("installed issuer or database identity changed")
+    containers = {}
+    for service in ("keycloak", "media", "minio", "db"):
+        container = _compose(state, shared, ["ps", "--quiet", service], timeout=20).stdout.decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container):
+            raise StackError(f"missing or ambiguous installed {service} container")
+        template = ('{{index .Config.Labels "com.docker.compose.project"}}|'
+                    '{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|{{.Config.Image}}|'
+                    '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}')
+        fields = _run(["docker", "inspect", "--format", template, container], timeout=20).stdout.decode().strip().split("|")
+        if (len(fields) != 6 or fields[:2] != [target["composeProject"], service]
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2])
+                or fields[4] != "running" or fields[5] not in {"healthy", "none"}):
+            raise StackError(f"installed {service} ownership or health changed")
+        image = private["S3_COMPATIBLE_IMAGE"] if service == "minio" else fields[3]
+        if service == "media":
+            image = (private.get("MEDIA_DEV_TRANSCODE_IMAGE_ID", "")
+                     if private.get("MEDIA_DEV_TRANSCODE_ENABLED") == "true"
+                     else target["composeProject"] + "-media-runtime:local")
+        if not image or image.startswith("-") or _run(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+                timeout=20).stdout.decode().strip() != fields[2]:
+            raise StackError(f"installed {service} image changed")
+        containers[service] = container
+    return containers
+
+
+def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prepare: bool = False) -> None:
+    target = _load_json(state / "target.json")
+    shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
+    if (target.get("mediaRoot") != str(MEDIA_ROOT) or target.get("sharedRoot") != str(shared)
+            or target.get("tenant") != "media-local" or not _document_intelligence_enabled(state)):
+        raise StackError("J-06 needs the selected installed Media target with DI enabled")
+    username = env.get("MEDIA_J06_OWNER_USERNAME", "")
+    if not username:
+        raise StackError("J-06 requires an explicitly selected MEDIA_J06_OWNER_USERNAME")
+    membership = _owner_workspace_request(state, username)
+    if "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
+        raise StackError("J-06 requires a current owner multimodal workspace grant")
+    for key in (() if prepare else ("MEDIA_J06_SOURCE_ID", "MEDIA_J06_SOURCE_VERSION")):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
+            raise StackError(f"J-06 needs {key} for the exact registered and consented source")
+    owner_file = state / "owners" / (hashlib.sha256(username.encode()).hexdigest()[:16] + ".json")
+    owner = _load_json(owner_file)
+    if (owner.get("username") != username or owner.get("issuer") != ISSUER
+            or owner.get("tenant") != "media-local" or owner.get("clientId") != "ghatana-media-explorer"
+            or not owner.get("subject") or membership["principalId"] != (
+                "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":" + owner["subject"])):
+        raise StackError("J-06 selected owner and membership do not match")
+    _check_execution_target(state, shared)
+    _preflight_compose_ports(state, shared)
+    _verify_di_container(state, shared, _di_image_id(target["composeProject"]))
+    containers = _verify_installed_dispatch(state, shared)
+    # Require positive ownership of both listeners before sending any credentials.
+    for service, port in (("keycloak", "18180"), ("media", "18090")):
+        container = containers[service]
+        bindings = _run(["docker", "port", container], timeout=20).stdout.decode().splitlines()
+        if not any(line.endswith(" -> 127.0.0.1:" + port) for line in bindings):
+            raise StackError(f"J-06 selected {service} does not own its loopback endpoint")
+        if service == "media":
+            env["MEDIA_J06_CONTAINER"] = container
+    env.update({"MEDIA_LOCAL_DEV_HOME": str(state), "MEDIA_J06_OWNER_FILE": str(owner_file),
+                "MEDIA_J06_PRINCIPAL": membership["principalId"], "MEDIA_J06_WORKSPACE": membership["workspaceId"]})
+
+
+def _restart_j06_media(state: pathlib.Path) -> None:
+    env = os.environ.copy()
+    expected = env.pop("MEDIA_J06_CONTAINER", None)
+    _j06_installed_environment(state, env)
+    if not expected or expected != env["MEDIA_J06_CONTAINER"]:
+        raise StackError("J-06 selected Media container changed before restart")
+    private = _env_values(state)
+    root = _grounded_model_root(state, private)
+    _run(["docker", "restart", expected], timeout=120)
+    if root is not None:
+        shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
+        compose = _compose_args(state, shared)
+        compose.extend(["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))])
+        runtime_env = _compose_process_environment()
+        runtime_env.update(GROUNDED_ROOT=str(root),
+                           GROUNDED_IMAGE=_di_image_id(_load_json(state / "target.json")["composeProject"]))
+        _start_grounded_sidecar(compose, runtime_env)
+    _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+
+
 def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None = None) -> None:
     if selector not in TEST_SELECTORS:
         if JOURNEY_SELECTOR_PATTERN.fullmatch(selector):
@@ -3877,14 +4126,10 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
         raise StackError("test selector is not in the local runner allowlist")
     gradle = _selector_gradle_command(selector, offline=offline)
     env = _gradle_environment()
-    if selector in VISION_DI_CLIENT_TEST_SELECTORS:
+    if selector == "j06-installed":
         if state is None:
-            raise StackError("Document Intelligence selectors require the selected persistent local target state")
-        repository = _stage_document_intelligence_client_repository(state, env)
-        gradle.extend([
-            "-Pghatana.media.documentIntelligenceClient=true",
-            f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}",
-        ])
+            raise StackError("J-06 needs the selected installed target")
+        _j06_installed_environment(state, env)
     if selector in LICENSED_SOURCE_TEST_SELECTORS:
         if state is None:
             raise StackError("verified-license selectors require the selected persistent local target state")
@@ -3892,6 +4137,14 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             state, env, include_product_license_registrar=selector in PRODUCT_LICENSE_TEST_SELECTORS)
     report = _selector_report_path(selector)
     with _gradle_lock():
+        if selector in VISION_DI_CLIENT_TEST_SELECTORS:
+            if state is None:
+                raise StackError("Document Intelligence selectors require the selected persistent local target state")
+            repository = _stage_document_intelligence_client_repository(state, env)
+            gradle.extend([
+                "-Pghatana.media.documentIntelligenceClient=true",
+                f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}",
+            ])
         previous_report = _report_signature(report)
         started_ns = time.time_ns()
         result = _execute_gradle(
@@ -3931,9 +4184,11 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
 
     gradle = _journey_selector_gradle_command(selectors, offline=offline)
     env = _gradle_environment()
-    if requires_verified_license_catalog:
+    if selection == "J-06":
+        _j06_installed_environment(state, env)
+    elif requires_verified_license_catalog:
         _licensed_source_test_environment(
-            state, env, include_product_license_registrar=selection in {"J-06", "J-07", "J-17", "J-19"})
+            state, env, include_product_license_registrar=selection in {"J-07", "J-17", "J-19"})
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
@@ -3974,6 +4229,33 @@ def status_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
             f"and confirm its port ownership ({exc})"
         ) from exc
     _compose(state, shared_root, ["ps"], timeout=30, capture=False)
+    if _env_values(state).get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
+        _verify_di_container(state, shared_root, _di_image_id(_load_json(state / "target.json")["composeProject"]))
+
+
+def monitor_target(state: pathlib.Path, shared: pathlib.Path, action: str) -> None:
+    target = _load_json(state / "target.json")
+    project = target["composeProject"]
+    env = _compose_process_environment()
+    env["MEDIA_TARGET_PROJECT"] = project
+    command = ["docker", "compose", "-p", project + "-monitor",
+               "-f", str(COMPOSE_FILE.with_name("compose.monitoring.yml"))]
+    if action == "down":
+        _run(command + ["down"], env=env, capture=False)
+        return
+    if action == "up":
+        if _database_identity(state, shared) != target.get("databaseSystemIdentifier"):
+            raise StackError("monitoring target database changed")
+        media = _compose(state, shared, ["ps", "--quiet", "media"]).stdout.decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", media):
+            raise StackError("monitoring needs one installed Media launcher")
+        _run(command + ["up", "-d", "--no-build"], env=env, capture=False)
+    for service, port in (("prometheus", "9090"), ("alertmanager", "9093")):
+        address = _run(command + ["port", service, port], env=env).stdout.decode().strip()
+        if not re.fullmatch(r"127[.]0[.]0[.]1:[0-9]+", address):
+            raise StackError("monitoring API must bind loopback only")
+        _wait_http("http://" + address + "/-/ready", timeout=60)
+        print(service + " http://" + address)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -3982,6 +4264,8 @@ def parser() -> argparse.ArgumentParser:
     default_shared = pathlib.Path(os.environ.get("MEDIA_SHARED_ROOT", MEDIA_ROOT.parent / "ghatana-shared"))
     p.add_argument("--shared-root", type=pathlib.Path, default=default_shared)
     sub = p.add_subparsers(dest="command", required=True)
+    monitor = sub.add_parser("monitor", help="manage the local launcher scrape and alert receiver")
+    monitor.add_argument("action", choices=("up", "status", "down"))
     managed = sub.add_parser("gradle", help="Run a managed build in the composite workspace (offline by default)")
     managed.add_argument("operation", choices=GRADLE_OPERATIONS)
     managed.add_argument("--online", action="store_true",
@@ -4011,6 +4295,8 @@ def parser() -> argparse.ArgumentParser:
     test.add_argument("selector", help="fixed selector name or exact journey ID J-01 through J-30")
     test.add_argument("--online", action="store_true",
                       help="allow Gradle to resolve declared dependencies from configured repositories")
+    sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
     down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     down.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4025,8 +4311,15 @@ def main(argv: list[str] | None = None) -> int:
     state = args.state_dir.expanduser().absolute()
     shared_root = args.shared_root.expanduser().absolute()
     try:
+        if args.command in {"monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
+            _check_execution_target(state, shared_root, pin=args.command != "status")
+        elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
+                or args.selector in {"j06-installed", "J-06", "J-07", "J-17", "J-19"}):
+            _check_execution_target(state, shared_root, pin=True)
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)
+        elif args.command == "monitor":
+            monitor_target(state, shared_root, args.action)
         elif args.command == "test":
             run_test(args.selector, offline=not args.online, state=state)
         elif args.command == "gradle":
@@ -4038,6 +4331,14 @@ def main(argv: list[str] | None = None) -> int:
                          update_shared_scopes=args.update_shared_scopes)
         elif args.command == "lifecycle-subscriber":
             lifecycle_subscriber_target(state, shared_root, args.owner_username)
+        elif args.command == "prepare-j06-source":
+            env = os.environ.copy()
+            _configure_render_tool_environment(env)
+            _j06_installed_environment(state, env, prepare=True)
+            _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs", "--prepare-source"],
+                 cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
+        elif args.command == "restart-j06-media":
+            _restart_j06_media(state)
         elif args.command == "down":
             down_target(state, shared_root)
         elif args.command == "status":

@@ -14,6 +14,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { installInputs } from './lib/media-install-inputs.mjs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,22 +63,7 @@ if (!existsSync(clientPath)) throw new Error(`active Ghatana Document Intelligen
 const clientCommit = ghatanaGit('rev-parse', 'HEAD');
 if (!clientCommit) throw new Error(`active Ghatana checkout not found: ${GHATANA_ROOT}`);
 const clientDirty = ghatanaGit('status', '--porcelain', '--', 'services/document-intelligence/clients/java');
-function sourceTreeFingerprint(root) {
-  const files = [];
-  const visit = (directory, prefix = '') => {
-    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!prefix && ['.gradle', 'build'].includes(entry.name)) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const absolute = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(absolute, relative);
-      else if (entry.isFile()) files.push({ path: relative, sha256: sha256Hex(readFileSync(absolute)) });
-      else throw new Error(`DI client source contains a non-regular entry: ${relative}`);
-    }
-  };
-  visit(root);
-  return fingerprintOf({ files });
-}
-const clientSourceFingerprint = sourceTreeFingerprint(clientPath);
+const { media: mediaSourceFingerprint, client: clientSourceFingerprint } = installInputs();
 const dirty = git('status', '--porcelain', '--', 'runtime-contracts',
   'providers/security-scanner', 'api/grpc-api', 'modules/speech/stt-service/src/main/proto',
   'modules/speech/tts-service/src/main/proto', 'modules/vision/vision-service/src/main/proto',
@@ -164,6 +150,7 @@ try {
     source: {
       repository: 'samujjwal/ghatana-media',
       commit,
+      sourceTreeFingerprint: mediaSourceFingerprint,
       uncommittedChangesInPackagedPaths: dirty.length > 0,
       externalComponents: {
         documentIntelligenceJavaClient: {

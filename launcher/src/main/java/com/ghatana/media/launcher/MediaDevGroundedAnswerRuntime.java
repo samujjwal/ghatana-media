@@ -140,6 +140,7 @@ public final class MediaDevGroundedAnswerRuntime {
     record Answered(String reply, Map<String, Object> model) { }
 
     interface Children {
+        void revalidateSource(MediaArtifact artifact, AuthenticatedPrincipal principal);
         /**
          * Generic OCR is owned by Document Intelligence. Implementations without the admitted DI binding must return
          * a typed UNAVAILABLE result; this required child is checked before any local speech or vision dispatch.
@@ -290,6 +291,7 @@ public final class MediaDevGroundedAnswerRuntime {
                 .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         Resolution admission = requireRights(tenantId, artifact);
+        children.revalidateSource(artifact, context.authenticatedPrincipal());
         if (!artifact.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
             throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
                     "a grounded answer requires a video/* source artifact version");
@@ -500,7 +502,9 @@ public final class MediaDevGroundedAnswerRuntime {
         }
 
         // Independent speech/vision attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
+        children.revalidateSource(artifact, source.authenticatedPrincipal());
         ChildResult speech = attempt("STT", () -> children.speech(source, clock, pin, request.language()));
+        children.revalidateSource(artifact, source.authenticatedPrincipal());
         ChildResult vision = attempt("VISION", () -> children.vision(source, clock, pin));
         List<ChildResult> results = new ArrayList<>(List.of(speech, vision, documentIntelligence));
 
@@ -575,6 +579,7 @@ public final class MediaDevGroundedAnswerRuntime {
         }
 
         MediaDevGroundedEvidence.Prompt prompt = MediaDevGroundedEvidence.prompt(request.question(), evidence);
+        children.revalidateSource(artifact, source.authenticatedPrincipal());
         final Answered answered;
         try {
             answered = children.answer(vision.frameForQuestion(), prompt.text());
@@ -653,6 +658,7 @@ public final class MediaDevGroundedAnswerRuntime {
         rightsDecision.put("productionGrant", false);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
+        children.revalidateSource(artifact, source.authenticatedPrincipal());
         return register(context, tenantId, principalId, request.requestId(), bytes, lineage, document, still);
     }
 

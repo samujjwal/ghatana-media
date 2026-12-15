@@ -71,12 +71,14 @@ public final class MediaDocumentIntelligenceClientFactoryImpl implements Documen
         DocumentIntelligenceV1 di = new MediaDocumentIntelligenceV1Adapter(client,
                 new DocumentIntelligenceClient.Scope(tenantId, serviceSubject));
         var policy = new SceneTextRecognitionService.Policy(PROVIDER_REF, PROVIDER_VERSION, MODEL_REF,
-                MODEL_VERSION, java.util.Set.of("image/png"), java.util.Set.of("en"), 45_000,
+                // CPU OCR can exceed 45 seconds under local model load. Stay below the 120s worker limit.
+                MODEL_VERSION, java.util.Set.of("image/png"), java.util.Set.of("en"), 110_000,
                 Map.of("maxPages", 1, "maxBlocks", 5_000, "maxLines", 2_000,
                         "maxTextCharacters", 8_192, "maxImageDimensionPx", 8_192,
                         "maxImageFrames", 1, "maxDecodedImageBytes", 67_108_864));
         var source = new MediaRuntimeSceneTextSource(mediaRuntimePort,
-                new MediaRuntimeSceneTextSource.LocalProcessingProfile(PROVIDER_REF, PROVIDER_VERSION));
+                new MediaRuntimeSceneTextSource.LocalProcessingProfile(PROVIDER_REF, PROVIDER_VERSION,
+                        MediaDevVerifiedLicenseCatalog.loadProduct(environment).consentRequiredDigests()));
         var recognition = new SceneTextRecognitionService(Optional.of(di), source, policy,
                 Optional.of(source), operationIdentityReservation);
         return Optional.of(new Binding(recognition, source));

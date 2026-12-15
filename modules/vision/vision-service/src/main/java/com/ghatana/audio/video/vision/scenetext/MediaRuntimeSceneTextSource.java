@@ -90,8 +90,13 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
     private final LocalProcessingProfile localProcessingProfile;
 
     /** Exact provider boundary for the offline DI worker inside Media's controlled local trust zone. */
-    public record LocalProcessingProfile(String providerId, String providerVersion) {
+    public record LocalProcessingProfile(String providerId, String providerVersion, Set<String> consentRequiredDigests) {
+        public LocalProcessingProfile(String providerId, String providerVersion) {
+            this(providerId, providerVersion, Set.of());
+        }
+
         public LocalProcessingProfile {
+            consentRequiredDigests = Set.copyOf(consentRequiredDigests);
             if (providerId == null || providerId.isBlank() || providerVersion == null || providerVersion.isBlank()) {
                 throw new IllegalArgumentException("local DI provider identity is required");
             }
@@ -447,13 +452,40 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
         return SourceStatus.ADMITTED;
     }
 
+    /** Recheck the exact admitted version before another child dispatch or result registration. */
+    public SourceStatus revalidateGroundedSource(MediaArtifact expected, AuthenticatedPrincipal principal) {
+        if (!trustedPrincipalMatches(principal, expected.tenantId(), expected.principalId())) {
+            return SourceStatus.DENIED;
+        }
+        return resolveLocalAuthorization(expected.tenantId(), expected.principalId(), expected.artifactId(),
+                expected.version(), com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                principal, expected.versionId()).status();
+    }
+
     private Decision resolveLocalAuthorization(String tenantId, String principalId, String artifactId,
                                                ArtifactVersion sourceVersion, String purpose,
                                                AuthenticatedPrincipal principal) {
+        return resolveLocalAuthorization(tenantId, principalId, artifactId, sourceVersion, purpose, principal, null);
+    }
+
+    private Decision resolveLocalAuthorization(String tenantId, String principalId, String artifactId,
+                                               ArtifactVersion sourceVersion, String purpose,
+                                               AuthenticatedPrincipal principal, String expectedVersionId) {
         if (localProcessingProfile == null
                 || !com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE
                         .equals(purpose)) {
             return Decision.of(SourceStatus.NOT_ADMITTED);
+        }
+        final MediaArtifact artifact;
+        try {
+            artifact = port.artifact(tenantId, principalId, artifactId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return Decision.of(SourceStatus.UNAVAILABLE);
+        }
+        if (artifact == null || !artifact.artifactId().equals(artifactId) || !artifact.tenantId().equals(tenantId)
+                || !artifact.principalId().equals(principalId) || !artifact.version().equals(sourceVersion)
+                || expectedVersionId != null && !expectedVersionId.equals(artifact.versionId())) {
+            return Decision.of(SourceStatus.DENIED);
         }
         final com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Request request;
         try {
@@ -462,7 +494,7 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                     sourceVersion.value().substring("sha256:".length()),
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
                     purpose, localProcessingProfile.providerId(), localProcessingProfile.providerVersion(),
-                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, "",
+                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId(),
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.UseMode.PROCESSING, null, null);
         } catch (RuntimeException malformed) {
             return Decision.of(SourceStatus.DENIED);
@@ -479,24 +511,15 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                     ? Decision.of(SourceStatus.UNAVAILABLE) : Decision.of(SourceStatus.DENIED);
         }
         var evidence = decision.evidence();
-        if (!evidence.tenantId().equals(tenantId)
-                || !evidence.principalId().equals(principalId)
-                || !evidence.artifactId().equals(artifactId)
-                || !evidence.sourceVersion().equals(sourceVersion)
-                || !evidence.sourceSha256().equals(request.sourceSha256())
-                || !evidence.operation().equals(request.operation())
-                || !evidence.purpose().equals(request.purpose())
-                || !evidence.providerId().equals(request.providerId())
-                || !evidence.providerVersion().equals(request.providerVersion())
-                || evidence.processingBoundary() != ProcessingBoundary.LOCAL
-                || !"local".equals(evidence.processingRegion())
-                || evidence.providerRetention() != ProviderDataRetention.NONE
-                || evidence.useMode() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.UseMode.PROCESSING
-                || evidence.sourceKind() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN
-                        && evidence.sourceKind() != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN
-                || evidence.humanConsentDisposition()
-                        != com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
-                || !evidence.currentAt(Clock.systemUTC())) {
+        // Evidence validates consent disposition and decision/attestation identity in its constructor.
+        // Only the live authority may establish current applicability of a human consent.
+        boolean permittedKind = switch (evidence.sourceKind()) {
+            case ORIGINAL_NONHUMAN, LICENSED_NONHUMAN ->
+                    !localProcessingProfile.consentRequiredDigests().contains(request.sourceSha256());
+            case HUMAN_RECORDING, THIRD_PARTY -> !evidence.consentDecisionId().isBlank();
+            default -> false;
+        };
+        if (!permittedKind || !evidence.matches(request) || !evidence.currentAt(Clock.systemUTC())) {
             return Decision.of(SourceStatus.DENIED);
         }
         return new Decision(SourceStatus.ADMITTED, sourceVersion.value(), request.sourceSha256(), evidence.decisionId());

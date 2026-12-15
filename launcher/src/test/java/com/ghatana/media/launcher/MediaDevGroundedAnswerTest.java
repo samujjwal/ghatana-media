@@ -75,6 +75,21 @@ class MediaDevGroundedAnswerTest {
     // ---------------- clock ----------------
 
     @Test
+    void diSamplesOnlyExactMicrosecondOrdinalsWithoutDroppingUnknownFrames() throws Exception {
+        var clock = MediaDevGroundedClock.parse(FFPROBE_OFFSET.replace("1/10240", "1/12288")
+                .getBytes(StandardCharsets.UTF_8), SHA);
+        assertThat(MediaDevGroundedLocalChildren.sampledFrames(
+                new long[] {0, 512, 1024, 1536, 2048, 2560, 3072, 3584}, clock.video()))
+                .containsExactly(0, 3, 6);
+        assertThat(MediaDevGroundedLocalChildren.parseFrameIndex(
+                "frames.frame.0.pts=0\nframes.frame.1.pts=512\n".getBytes(StandardCharsets.US_ASCII)))
+                .containsExactly(0, 512);
+        assertThatThrownBy(() -> MediaDevGroundedLocalChildren.parseFrameIndex(
+                "frames.frame.0.pts=0\nframes.frame.2.pts=512\n".getBytes(StandardCharsets.US_ASCII)))
+                .isInstanceOf(java.io.IOException.class);
+    }
+
+    @Test
     void clockIsDerivedFromContainerStartTimeAndExactStreamTimebases() {
         MediaDevGroundedClock clock = MediaDevGroundedClock.parse(FFPROBE_OFFSET.getBytes(StandardCharsets.UTF_8), SHA);
         assertThat(clock.containerStartMicros()).isZero();
@@ -396,6 +411,21 @@ class MediaDevGroundedAnswerTest {
             } finally {
                 f.close();
             }
+        }
+    }
+
+    @Test
+    void consentRevocationAfterVisionPreventsAnswerDispatchAndRegistration() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.afterVision = () -> f.children.sourceConsentCurrent = false;
+            HttpResponse<byte[]> refused = f.ask("consent-revoked", false);
+            assertThat(refused.statusCode()).isEqualTo(403);
+            assertThat(new String(refused.body())).contains("SOURCE_AUTHORIZATION_DENIED");
+            assertThat(f.children.answerCalls.get()).isZero();
+            assertThat(f.registrations.get()).isZero();
+        } finally {
+            f.close();
         }
     }
 
@@ -835,6 +865,12 @@ class MediaDevGroundedAnswerTest {
 
     /** FIXTURE children: controlled child results; external DI inference is not simulated as journey evidence. */
     private static final class FixtureChildren implements MediaDevGroundedAnswerRuntime.Children {
+        boolean sourceConsentCurrent = true;
+        @Override public void revalidateSource(com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact artifact,
+                com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+            if (!sourceConsentCurrent) throw new MediaDevGroundedAnswerRuntime.GroundedRefusedException(
+                    403, "SOURCE_AUTHORIZATION_DENIED", "consent revoked");
+        }
         final AtomicInteger documentIntelligenceCalls = new AtomicInteger();
         final AtomicInteger speechCalls = new AtomicInteger();
         final AtomicInteger visionCalls = new AtomicInteger();

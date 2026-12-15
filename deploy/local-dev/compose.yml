@@ -121,6 +121,7 @@ services:
       DOCUMENT_INTELLIGENCE_PROFILE_PATH: /opt/document-intelligence/profiles/increment4a.yaml
       DOCUMENT_INTELLIGENCE_PROFILE_ID: increment4a
       DOCUMENT_INTELLIGENCE_MODEL_CACHE: /run/document-intelligence-models
+      DOCUMENT_INTELLIGENCE_TESSERACT_RUNTIME: /run/document-intelligence-models/tesseract-runtime
       DOCUMENT_INTELLIGENCE_TEMP_ROOT: /tmp/document-intelligence
       PADDLE_PDX_CACHE_HOME: /tmp/document-intelligence/paddlex
       DOCUMENT_INTELLIGENCE_OIDC_ISSUER: ${DOCUMENT_INTELLIGENCE_OIDC_ISSUER:-}

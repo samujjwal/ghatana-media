@@ -323,7 +323,11 @@ public final class SceneTextRecognitionService {
                 || resolved.mediaType() == null || resolved.originalFrameSha256() == null) {
             return Rejected.of(Code.SOURCE_UNAVAILABLE);
         }
-        if (!resolved.originalFrameSha256().equals(decision.originalFrameSha256())
+        // For video, the authority identifies the encoded container. Only the trusted
+        // decoder can attest the distinct frame digest, ordinal, PTS and crop bytes.
+        if (!resolved.originalFrameSha256().equals(request.originalFrameSha256())
+                || (resolved.videoFrameBinding() == null
+                    && !resolved.originalFrameSha256().equals(decision.originalFrameSha256()))
                 || !SHA256.matcher(resolved.originalFrameSha256()).matches()) {
             return Rejected.of(Code.SOURCE_FRAME_MISMATCH);
         }
@@ -363,7 +367,7 @@ public final class SceneTextRecognitionService {
             // Re-resolve the exact source immediately before the external parse effect.
             if (cancellation.isCancelled()) return Rejected.of(Code.CANCELLED);
             Decision dispatchDecision = verifySource(request);
-            Code dispatchProblem = sourceProblem(request, dispatchDecision);
+            Code dispatchProblem = revalidationProblem(request, decision, dispatchDecision);
             if (dispatchProblem != null) return Rejected.of(dispatchProblem);
             if (cancellation.isCancelled()) return Rejected.of(Code.CANCELLED);
             String operationFingerprint = operationFingerprint(request, dispatchDecision, resolved);
@@ -401,7 +405,7 @@ public final class SceneTextRecognitionService {
             // binding the idempotency identity does not widen the authorization window.
             if (cancellation.isCancelled()) return Rejected.of(Code.CANCELLED);
             Decision finalDecision = verifySource(request);
-            Code finalSourceProblem = sourceProblem(request, finalDecision);
+            Code finalSourceProblem = revalidationProblem(request, decision, finalDecision);
             if (finalSourceProblem != null) return Rejected.of(finalSourceProblem);
             if (cancellation.isCancelled()) return Rejected.of(Code.CANCELLED);
             DocumentIntelligenceV1.ParseRequest parseRequest = new DocumentIntelligenceV1.ParseRequest(
@@ -423,7 +427,7 @@ public final class SceneTextRecognitionService {
             Decision resultDecision = verifySource(request);
             if (cancellation.isCancelled()) return cancelAfterDispatch(di, scope(request), diOperationId,
                     reservedGeneration);
-            Code resultSourceProblem = sourceProblem(request, resultDecision);
+            Code resultSourceProblem = revalidationProblem(request, decision, resultDecision);
             if (resultSourceProblem != null) return Rejected.of(resultSourceProblem);
             try {
                 return map(request, resultDecision, resolved, parsed, diOperationId);
@@ -480,12 +484,24 @@ public final class SceneTextRecognitionService {
         }
     }
 
+    private static Code revalidationProblem(FrameRequest request, Decision initial, Decision current) {
+        Code problem = sourceProblem(request, current);
+        if (problem != null) return problem;
+        // A later authority response must keep identifying the same admitted bytes.
+        // Switching between frame and container digests is not a fresh authorization.
+        return initial.originalFrameSha256().equals(current.originalFrameSha256())
+                ? null : Code.SOURCE_DIGEST_MISMATCH;
+    }
+
     private static Code sourceProblem(FrameRequest request, Decision decision) {
         if (decision == null || decision.status() == SourceStatus.DENIED
                 || decision.status() == SourceStatus.NOT_ADMITTED) return Code.SOURCE_DENIED;
         if (decision.status() != SourceStatus.ADMITTED) return Code.SOURCE_UNAVAILABLE;
         if (!request.sourceVersion().equals(decision.sourceVersion())) return Code.SOURCE_VERSION_MISMATCH;
-        if (!request.originalFrameSha256().equals(decision.originalFrameSha256())) return Code.SOURCE_DIGEST_MISMATCH;
+        if (!request.originalFrameSha256().equals(decision.originalFrameSha256())
+                && !request.sourceVersion().equals("sha256:" + decision.originalFrameSha256())) {
+            return Code.SOURCE_DIGEST_MISMATCH;
+        }
         if (decision.decisionRef() == null || !IDENTITY.matcher(decision.decisionRef()).matches()) {
             return Code.SOURCE_DENIED;
         }
@@ -494,7 +510,7 @@ public final class SceneTextRecognitionService {
 
     private static boolean videoFrameBindingMatches(FrameRequest request, ResolvedCrop resolved) {
         VideoFrameBinding binding = resolved.videoFrameBinding();
-        if (binding == null || binding.frameNumber() < 0
+        if (binding == null || !request.sourceVersion().matches("sha256:[0-9a-f]{64}") || binding.frameNumber() < 0
                 || !Objects.equals(binding.tenantId(), request.tenantId())
                 || !Objects.equals(binding.principalId(), request.principalId())
                 || !Objects.equals(binding.artifactId(), request.sourceArtifactId())

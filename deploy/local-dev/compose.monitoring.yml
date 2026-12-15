@@ -1,0 +1,44 @@
+# Separate Compose project. Scrape the installed launcher without replacing it.
+services:
+  prometheus:
+    image: prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+    pull_policy: never
+    command:
+      - --config.file=/etc/prometheus/media.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=48h
+      - --storage.tsdb.retention.size=256MB
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/media.yml:ro
+      - ../../infra/monitoring/alerts/audio-video.yml:/etc/prometheus/alerts.yml:ro
+      - ./launcher-alerts.yml:/etc/prometheus/launcher-alerts.yml:ro
+      - metrics:/prometheus
+    ports: ["127.0.0.1::9090"]
+    networks: [monitor, target]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1
+  alertmanager:
+    image: prom/alertmanager@sha256:286ad8838533a5a01d89bd09643f43d2b68b65203123b5700e54a8f80ff9c1f4
+    pull_policy: never
+    command: [--config.file=/etc/alertmanager/media.yml, --storage.path=/alertmanager, --cluster.listen-address=]
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/media.yml:ro
+      - alerts:/alertmanager
+    ports: ["127.0.0.1::9093"]
+    networks: [monitor]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+networks:
+  monitor: {}
+  target:
+    external: true
+    name: ${MEDIA_TARGET_PROJECT:?bound Media Compose project required}_default
+volumes:
+  metrics: {}
+  alerts: {}

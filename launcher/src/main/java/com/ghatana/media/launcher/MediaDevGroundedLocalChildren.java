@@ -109,6 +109,22 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         return MediaDevGroundedClock.parse(result.stdout(), source.artifact().sha256());
     }
 
+    @Override
+    public void revalidateSource(com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact artifact,
+            com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+        // No DI binding means the mandatory DI child itself reports UNAVAILABLE before any inference.
+        if (sceneTextSource == null) return;
+        var status = sceneTextSource.revalidateGroundedSource(artifact, principal);
+        if (status == SceneTextRecognitionService.SourceStatus.UNAVAILABLE) {
+            throw new MediaDevGroundedAnswerRuntime.GroundedRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
+                    "The exact source authorization could not be checked");
+        }
+        if (status != SceneTextRecognitionService.SourceStatus.ADMITTED) {
+            throw new MediaDevGroundedAnswerRuntime.GroundedRefusedException(403, "SOURCE_AUTHORIZATION_DENIED",
+                    "Current source rights and consent do not authorize this exact version and purpose");
+        }
+    }
+
     // ---- Document Intelligence child ----
 
     @Override
@@ -125,7 +141,11 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                         MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
             }
-            List<Integer> chosen = sampledFrames(ptsList.length);
+            List<Integer> chosen = sampledFrames(ptsList, clock.video());
+            if (chosen.isEmpty()) {
+                return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_TIME_NOT_REPRESENTABLE");
+            }
             List<MediaDevGroundedEvidence.Item> items = new ArrayList<>();
             Map<String, Object> model = Map.of("providerRef", "ghatana.paddleocr",
                     "providerVersion", "0.1.0", "modelRef", "PP-OCRv5-en",
@@ -207,12 +227,22 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         }
     }
 
-    private static List<Integer> sampledFrames(int frameCount) {
+    static List<Integer> sampledFrames(long[] pts, MediaDevGroundedClock.Stream stream) {
+        // The scene-text contract requires exact integer microseconds, including on VFR streams.
+        // Keep original ordinals and sample across only the representable PTS positions.
+        var scaled = java.math.BigInteger.valueOf(stream.timebaseNum()).multiply(java.math.BigInteger.valueOf(1_000_000));
+        var denominator = java.math.BigInteger.valueOf(stream.timebaseDen());
+        long step = denominator.divide(denominator.gcd(scaled)).longValueExact();
+        List<Integer> eligible = new ArrayList<>();
+        for (int i = 0; i < pts.length; i++) {
+            if (pts[i] >= 0 && pts[i] % step == 0) eligible.add(i);
+        }
+        int frameCount = eligible.size();
         int samples = Math.min(FRAME_SAMPLES, frameCount);
         List<Integer> chosen = new ArrayList<>();
         for (int i = 0; i < samples; i++) {
             int index = samples == 1 ? 0 : (int) Math.round(i * (frameCount - 1) / (double) (samples - 1));
-            if (!chosen.contains(index)) chosen.add(index);
+            chosen.add(eligible.get(index));
         }
         return chosen;
     }
@@ -326,7 +356,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
             List<Integer> chosen = new ArrayList<>();
             for (int i = 0; i < samples; i++) {
                 int index = samples == 1 ? 0 : (int) Math.round(i * (ptsList.length - 1) / (double) (samples - 1));
-                if (!chosen.contains(index)) chosen.add(index);
+                chosen.add(index);
             }
             List<MediaDevGroundedEvidence.Item> items = new ArrayList<>();
             Map<String, Object> model = null;
@@ -410,19 +440,24 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
     public long[] framePts(MediaDevGroundedAnswerRuntime.Source source, MediaDevGroundedClock clock)
             throws IOException {
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
-                "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=pts", "-of", "csv=p=0",
+                "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=pts:frame_side_data=", "-of", "flat",
                 source.file().toString()),
                 source.file().getParent(), Map.of(), FFMPEG_TIMEOUT, MAX_FRAME_INDEX_BYTES, 8192,
                 BoundedProcessRunner.CancellationToken.NEVER, source.file(), Long.MAX_VALUE);
         if (!result.succeeded()) throw new IOException("frame index unavailable");
+        return parseFrameIndex(result.stdout());
+    }
+
+    static long[] parseFrameIndex(byte[] output) throws IOException {
         List<Long> pts = new ArrayList<>();
-        for (String line : new String(result.stdout(), StandardCharsets.US_ASCII).split("\\R")) {
+        for (String line : new String(output, StandardCharsets.US_ASCII).split("\\R")) {
             String trimmed = line.strip();
-            if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("N/A")) {
+            String prefix = "frames.frame." + pts.size() + ".pts=";
+            if (!trimmed.startsWith(prefix)) {
                 throw new IOException("frame index contains a frame without PTS");
             }
             try {
-                pts.add(Long.parseLong(trimmed));
+                pts.add(Long.parseLong(trimmed.substring(prefix.length())));
             } catch (NumberFormatException invalidPts) {
                 throw new IOException("frame index contains an invalid PTS", invalidPts);
             }
