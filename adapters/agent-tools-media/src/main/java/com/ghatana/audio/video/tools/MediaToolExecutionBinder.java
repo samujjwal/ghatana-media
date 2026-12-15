@@ -361,7 +361,7 @@ public final class MediaToolExecutionBinder {
             if (prior == null || prior.isEmpty()) {
                 return Promise.ofException(new InvocationClaimUnavailableException());
             }
-            return replay(prior.get(), identity, boundEnvelope, contract, authenticated);
+            return replay(prior.get(), identity, boundEnvelope, contract, authenticated, workspaceId != null);
         }
         if (claim != ClaimResult.CLAIMED) {
             return Promise.ofException(new InvocationClaimUnavailableException());
@@ -380,7 +380,7 @@ public final class MediaToolExecutionBinder {
                 });
     }
 
-    private static ToolExecutionEnvelope snapshotEnvelope(ToolExecutionEnvelope envelope) {
+    static ToolExecutionEnvelope snapshotEnvelope(ToolExecutionEnvelope envelope) {
         var nodeCount = new int[1];
         @SuppressWarnings("unchecked")
         Map<String, Object> input = (Map<String, Object>) snapshotValue(envelope.input(), 0, nodeCount);
@@ -423,7 +423,7 @@ public final class MediaToolExecutionBinder {
 
     private Promise<ToolExecutionResult> replay(
             LogicalAction prior, RequestIdentity identity, ToolExecutionEnvelope envelope, ToolContract contract,
-            AuthenticatedPrincipal authenticated) {
+            AuthenticatedPrincipal authenticated, boolean workspaceBound) {
         if (!prior.invocationId().equals(envelope.invocationId()) || !wellFormed(prior)) {
             return Promise.ofException(new InvocationClaimUnavailableException());
         }
@@ -461,20 +461,40 @@ public final class MediaToolExecutionBinder {
                             // Authority was withdrawn: return the denial without recording it over the fence.
                             return Promise.of(established.get());
                         }
-                        try {
-                            return Promise.of(finishIfTerminal(established.get(), identity, envelope, authenticated));
-                        } catch (RuntimeException unacknowledged) {
-                            return Promise.<ToolExecutionResult>ofException(unknown(envelope, authenticated));
+                        var recovered = established.get();
+                        if (workspaceBound && recovered.status() == ToolExecutionStatus.SUCCESS) {
+                            // Reconciliation establishes the historical outcome, not current access.
+                            // Keep the UNKNOWN fence untouched until rights and actor are rechecked.
+                            if (revalidator == null) return Promise.<ToolExecutionResult>ofException(
+                                    unknown(envelope, authenticated));
+                            return revalidateSuccess(envelope, contract, authenticated, identity, () ->
+                                    completeRecovered(recovered, identity, envelope, authenticated));
                         }
+                        return completeRecovered(recovered, identity, envelope, authenticated);
                     }, failure -> Promise.<ToolExecutionResult>ofException(unknown(envelope, authenticated)));
         }
         if (prior.result() == null) {
             return Promise.ofException(new InvocationClaimUnavailableException());
         }
-        if (revalidator == null || prior.result().status() != ToolExecutionStatus.SUCCESS) {
-            return Promise.of(prior.result());
+        if (prior.result().status() != ToolExecutionStatus.SUCCESS) return Promise.of(prior.result());
+        if (revalidator == null) {
+            return workspaceBound ? Promise.ofException(new InvocationReplayDeniedException()) : Promise.of(prior.result());
         }
-        ToolExecutionResult recorded = prior.result();
+        return revalidateSuccess(envelope, contract, authenticated, identity, () -> Promise.of(prior.result()));
+    }
+
+    private Promise<ToolExecutionResult> completeRecovered(ToolExecutionResult recovered,
+            RequestIdentity identity, ToolExecutionEnvelope envelope, AuthenticatedPrincipal authenticated) {
+        try {
+            return Promise.of(finishIfTerminal(recovered, identity, envelope, authenticated));
+        } catch (RuntimeException unacknowledged) {
+            return Promise.ofException(unknown(envelope, authenticated));
+        }
+    }
+
+    private Promise<ToolExecutionResult> revalidateSuccess(ToolExecutionEnvelope envelope, ToolContract contract,
+            AuthenticatedPrincipal authenticated, RequestIdentity identity,
+            java.util.function.Supplier<Promise<ToolExecutionResult>> onAuthorized) {
         return Promise.ofBlocking(RECONCILE_EXECUTOR, () -> {
                     try {
                         return revalidator.revalidate(envelope, contract, authenticated);
@@ -482,13 +502,24 @@ public final class MediaToolExecutionBinder {
                         throw new java.io.IOException("replay re-check failed", unexpected);
                     }
                 })
-                .then(refusal -> refusal != null && refusal.isPresent()
-                                && envelope.invocationId().equals(refusal.get().invocationId())
-                                && refusal.get().status() != ToolExecutionStatus.SUCCESS
-                        ? Promise.of(refusal.get())
-                        : refusal != null && refusal.isEmpty() ? Promise.of(recorded)
-                        : Promise.<ToolExecutionResult>ofException(new InvocationClaimUnavailableException()),
-                        failure -> Promise.<ToolExecutionResult>ofException(new InvocationClaimUnavailableException()));
+                .then(refusal -> {
+                    if (refusal == null) return Promise.<ToolExecutionResult>ofException(new InvocationClaimUnavailableException());
+                    if (refusal.isPresent()) {
+                        var denied = refusal.get();
+                        return envelope.invocationId().equals(denied.invocationId())
+                                && denied.status().isTerminal() && denied.status() != ToolExecutionStatus.SUCCESS
+                                ? Promise.of(denied)
+                                : Promise.<ToolExecutionResult>ofException(new InvocationClaimUnavailableException());
+                    }
+                    try {
+                        if (!replayAuthorizer.mayReplay(authenticated, identity)) {
+                            return Promise.<ToolExecutionResult>ofException(new InvocationReplayDeniedException());
+                        }
+                    } catch (RuntimeException unavailable) {
+                        return Promise.<ToolExecutionResult>ofException(new InvocationReplayDeniedException());
+                    }
+                    return onAuthorized.get();
+                }, failure -> Promise.<ToolExecutionResult>ofException(new InvocationClaimUnavailableException()));
     }
 
     private static boolean wellFormed(LogicalAction action) {

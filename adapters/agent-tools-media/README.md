@@ -114,6 +114,10 @@ credential on every call. Caller-supplied arguments and workspace headers
 cannot establish that authority. The binder includes the principal and
 workspace in a scoped digest, so a previous unscoped claim conflicts and
 requires read-only reconciliation before reuse. No bearer enters the digest.
+The host snapshots nested inputs before Tools policy evaluation. Both recorded
+and read-only reconciled successes in a workspace require current rights
+revalidation and a fresh actor check before disclosure. A refusal leaves the
+original ledger entry intact, including any unresolved claim.
 
 Run the focused transport test from the Media checkout with
 `./gradlew -Pghatana.media.compositeScope=FULL -Pghatana.media.agentToolsGrpc=true :services:media:adapters:agent-tools-media:test --tests '*MediaAgentGrpcServiceTest'`.

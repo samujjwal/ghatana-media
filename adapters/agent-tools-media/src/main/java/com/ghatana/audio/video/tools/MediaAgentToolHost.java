@@ -117,6 +117,13 @@ public final class MediaAgentToolHost {
         if (!authenticated.tenantId().equals(envelope.tenantId())) {
             return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
         }
+        // Freeze nested source selectors before Tools evaluates policy or waits for approval.
+        // The envelope's own shallow copy would otherwise share caller-owned maps and lists.
+        try {
+            envelope = MediaToolExecutionBinder.snapshotEnvelope(envelope);
+        } catch (IllegalArgumentException invalidInput) {
+            return failure(envelope, "MEDIA_TOOL_INPUT_INVALID");
+        }
         String invocationId = envelope.invocationId();
         if (!activeInvocations.add(invocationId)) {
             return failure(envelope, "MEDIA_TOOL_INVOCATION_IN_PROGRESS");
@@ -163,7 +170,7 @@ public final class MediaAgentToolHost {
             return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
         }
         return handler.handleWithSubmissionContext(
-                envelope, contract, context.authenticated, context.submission);
+                context.envelope, context.contract, context.authenticated, context.submission);
     }
 
     private static Map<String, ToolContract> contracts(Map<String, ToolContract> supplied) {

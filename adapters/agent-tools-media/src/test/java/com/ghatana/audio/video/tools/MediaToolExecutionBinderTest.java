@@ -141,6 +141,36 @@ class MediaToolExecutionBinderTest extends EventloopTestBase {
     }
 
     @Test
+    void recoveredWorkspaceResultRequiresCurrentRightsBeforeReplacingUnknownFence() {
+        var ledger = new InMemoryLedger();
+        var request = envelope("av.vision-analysis");
+        var actor = new AuthenticatedPrincipal(request.tenantId(), "authenticated-user", Instant.now());
+        var identity = MediaToolExecutionBinder.RequestIdentity.from(request, actor, "workspace-a");
+        var fence = new LogicalAction(request.invocationId(), identity, LogicalOutcome.OUTCOME_UNKNOWN, null);
+        ledger.record(fence);
+        var recovered = ToolExecutionResult.succeeded(request.invocationId(), Map.of("private", "result"),
+                Map.of(), request.invocationId(), Instant.now(), Duration.ZERO);
+        var denial = ToolExecutionResult.denied(request.invocationId(), "RIGHTS_REVOKED", Instant.now());
+        var refusal = new AtomicReference<>(Optional.of(denial));
+        var reads = new AtomicInteger();
+        var binder = new MediaToolExecutionBinder(ledger, (principal, tenant, invocation) -> Optional.empty(),
+                (principal, bound) -> actor.equals(principal) && identity.equals(bound),
+                (e, c, principal) -> {
+                    reads.incrementAndGet();
+                    return Optional.of(recovered);
+                }, (e, c, principal) -> refusal.get());
+        com.ghatana.toolruntime.ToolHandler noDispatch = (e, c) -> { throw new AssertionError("redispatch"); };
+        assertThat(runPromise(() -> binder.execute(noDispatch, request, contractFor(request), actor, "workspace-a")))
+                .isSameAs(denial);
+        assertThat(ledger.find(request.invocationId())).contains(fence);
+        refusal.set(Optional.empty());
+        assertThat(runPromise(() -> binder.execute(noDispatch, request, contractFor(request), actor, "workspace-a")))
+                .isSameAs(recovered);
+        assertThat(ledger.find(request.invocationId()).orElseThrow().outcome()).isEqualTo(LogicalOutcome.SUCCESS);
+        assertThat(reads).hasValue(2);
+    }
+
+    @Test
     void sameInvocationIdReturnsOneLogicalAction() {
         InMemoryLedger ledger = new InMemoryLedger();
         var binder = binder(ledger, Map.of());
@@ -164,8 +194,10 @@ class MediaToolExecutionBinderTest extends EventloopTestBase {
 
     @Test
     void scopedClaimCannotReplayAcrossWorkspacesOrPrincipalsEvenWhenBothMayUseTheAgent() {
-        var binder = new MediaToolExecutionBinder(new InMemoryLedger(),
-                (principal, tenant, invocation) -> Optional.empty(), (principal, identity) -> true);
+        var ledger = new InMemoryLedger();
+        var binder = new MediaToolExecutionBinder(ledger,
+                (principal, tenant, invocation) -> Optional.empty(), (principal, identity) -> true,
+                null, (envelope, contract, principal) -> Optional.empty());
         var request = envelope("av.speech-to-text");
         var owner = new AuthenticatedPrincipal(request.tenantId(), "owner", Instant.now());
         var other = new AuthenticatedPrincipal(request.tenantId(), "other", Instant.now());
@@ -176,6 +208,10 @@ class MediaToolExecutionBinderTest extends EventloopTestBase {
                     e.invocationId(), Instant.now(), Duration.ZERO));
         };
         var first = runPromise(() -> binder.execute(delegate, request, contractFor(request), owner, "workspace-1"));
+        var unconfigured = new MediaToolExecutionBinder(ledger,
+                (principal, tenant, invocation) -> Optional.empty(), (principal, identity) -> true);
+        assertThatThrownBy(() -> runPromise(() -> unconfigured.execute(delegate, request,
+                contractFor(request), owner, "workspace-1"))).isInstanceOf(InvocationReplayDeniedException.class);
         assertThat(runPromise(() -> binder.execute(delegate, request, contractFor(request),
                 new AuthenticatedPrincipal(request.tenantId(), "owner", Instant.now()), "workspace-1"))).isSameAs(first);
         assertThatThrownBy(() -> runPromise(() -> binder.execute(delegate, request,

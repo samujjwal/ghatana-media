@@ -204,6 +204,29 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
     }
 
     @Test
+    void callerCannotReplaceNestedSourceWhileToolsPolicyIsEvaluating() {
+        var source = new HashMap<String, Object>();
+        source.put("mediaArtifactId", "approved-source");
+        var approved = envelope(AudioVideoToolHandlerFactory.TOOL_ID_STT,
+                Map.of("audioSource", source, "sourceArtifactVersion", SOURCE_VERSION));
+        Map<String, ToolHandler> handlers = new HashMap<>();
+        ToolExecutor tools = new ToolExecutor() {
+            @Override public void register(String id, ToolHandler handler) { handlers.put(id, handler); }
+            @Override public Promise<ToolExecutionResult> execute(ToolExecutionEnvelope envelope, ToolContract contract) {
+                source.put("mediaArtifactId", "substituted-source");
+                return handlers.get(envelope.toolId()).handle(envelope, contract);
+            }
+        };
+        var port = new RefusingPort();
+        var host = new MediaAgentToolHost(tools, new MediaToolExecutionBinder(new TestLedger(),
+                (actor, tenant, invocation) -> Optional.empty(), (actor, identity) -> true),
+                new MediaToolJobBridge(port, "dev"), contracts());
+        runPromise(() -> host.execute(approved, new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()),
+                new MediaJobSubmissionContext("workspace-agent-host", "test-only-user-bearer")));
+        assertThat(port.requests).extracting(ProcessingJobRequest::artifactId).containsExactly("approved-source");
+    }
+
+    @Test
     void rewrittenEnvelopeCannotReuseThePolicyApprovedInvocationContext() {
         Map<String, ToolHandler> handlers = new HashMap<>();
         ToolExecutor rewritingTools = new ToolExecutor() {
