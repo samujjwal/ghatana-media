@@ -307,7 +307,7 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
             // consent record and require that this reference is among the records that still admit this audio.
             if (currentRights == null || !currentRights.ready()) return false;
             var voiceRights = currentRights.resolve(new ResolutionRequest(reader.tenantId(), audio.artifactId(),
-                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE));
+                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, purposeRef));
             if (voiceRights == null || !voiceRights.admitted()
                     || !voiceRights.attestationIds().contains(selection.voiceRightsRef())) return false;
 

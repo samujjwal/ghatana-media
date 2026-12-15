@@ -26,6 +26,10 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
 import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader;
+import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalContracts.Approval;
+import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalContracts.Record;
+import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalContracts.Revocation;
+import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalContracts.Store;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authority;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
@@ -277,6 +281,40 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
         }
     }
 
+    @Test
+    void currentUseRequiresTheSameUnrevokedApprovalAfterConsentLookup(@TempDir Path root) throws Exception {
+        try (var fixture = narrationFixture(root)) {
+            var actor = fixture.actor();
+            var selection = fixture.clip().fileNarrationSource();
+            Instant now = Instant.now();
+            var approval = new Approval(actor.tenantId(), selection.performanceApprovalRef(),
+                    approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
+                    fixture.timelineVersion(), fixture.clip().clipId(), selection.narrationId(),
+                    fixture.script().artifactId(), fixture.script().versionId(), fixture.script().sha256(),
+                    fixture.audio().artifactId(), fixture.audio().versionId(), fixture.audio().sha256(),
+                    selection.locale(), fixture.purpose(), selection.voiceRightsRef(), selection.timeMapRef(),
+                    actor.principalId(), now, now.plusSeconds(30));
+            var original = new Record(approval, null);
+            var revoked = new Record(approval, new Revocation(actor.principalId(), now, "withdrawn"));
+            var store = mock(Store.class);
+            when(store.ready()).thenReturn(true);
+            when(store.find(actor.tenantId(), approval.performanceApprovalRef())).thenReturn(Optional.of(original));
+            var rights = mock(MediaDevRightsRuntime.class);
+            when(rights.resolver()).thenReturn(admittedVoiceRights(fixture));
+            try (var approvals = new MediaDevFileNarrationApprovalRuntime(fixture.runtime(), fixture.projects(), rights,
+                    store, java.time.Clock.systemUTC(), "ffmpeg version 8.1.2")) {
+                assertThat(approvals.currentlyAdmitted(actor, original)).isTrue();
+                assertThatThrownBy(() -> approvals.revoke(actor, approval.performanceApprovalRef(), "withdrawn"))
+                        .isInstanceOf(IllegalStateException.class);
+                when(store.find(actor.tenantId(), approval.performanceApprovalRef())).thenReturn(Optional.of(revoked));
+                assertThat(approvals.currentlyAdmitted(actor, original)).isFalse();
+                when(store.find(actor.tenantId(), "wrong-reference")).thenReturn(Optional.of(original));
+                assertThatThrownBy(() -> approvals.find(actor, "wrong-reference"))
+                        .isInstanceOf(MediaDevFileNarrationApprovalRuntime.RefusedException.class);
+            }
+        }
+    }
+
     private static NarrationFixture narrationFixture(Path root) throws Exception {
         var actor = new AuthenticatedPrincipal("tenant-narration", "principal-narration", Instant.now(),
                 AssuranceSource.DEV_ISSUED);
@@ -328,6 +366,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                         && request.artifactId().equals(fixture.audio().artifactId())
                         && request.artifactVersion().equals(fixture.audio().versionId())
                         && request.contentSha256().equals(fixture.audio().sha256())
+                        && request.purpose().equals(fixture.purpose())
                         && request.scope() == Scope.VOICE_OR_LIKENESS_USE) {
                     return new Resolution(Verdict.ADMITTED, java.util.Set.of(), List.of(rightsRef), resolverId());
                 }

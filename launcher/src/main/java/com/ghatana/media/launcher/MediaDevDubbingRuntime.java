@@ -316,12 +316,7 @@ final class MediaDevDubbingRuntime {
         Runnable reauthorize = () -> {
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
             MediaDevSpeechRuntime.requireCurrentSynthesis(ttsGate, tenantId, principalId, ttsEvidence);
-            MediaArtifact current = support.exact(tenantId, principalId, base.artifactId(), base.versionId());
-            if (!base.sha256().equals(current.sha256())
-                    || !rights.equals(support.requireProcessing(tenantId, principalId, current, DUB_PURPOSE))) {
-                throw new MediaDevSpeechRuntime.SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
-                        "the original dubbing source authorization changed");
-            }
+            support.requireCurrentProcessing(tenantId, principalId, base, DUB_PURPOSE, rights);
         };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
         String weights = "";

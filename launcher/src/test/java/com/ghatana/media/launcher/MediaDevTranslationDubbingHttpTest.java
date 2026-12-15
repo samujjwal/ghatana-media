@@ -65,6 +65,8 @@ class MediaDevTranslationDubbingHttpTest {
     private final AtomicInteger registrations = new AtomicInteger();
     private final AtomicInteger translateCalls = new AtomicInteger();
     private String revokeOnSynthesis;
+    private volatile String revokeOnTranslation;
+    private volatile String revokeBeforeCommit;
     private final Set<String> purposes = ConcurrentHashMap.newKeySet();
     private final AtomicInteger synthCalls = new AtomicInteger();
     private final AtomicInteger unknownSynthCalls = new AtomicInteger();
@@ -90,6 +92,7 @@ class MediaDevTranslationDubbingHttpTest {
         @Override public Map<String, Object> model() { return Map.of("modelId", "test/fake-translator", "mode", "TEXT_ONLY"); }
         @Override public String translate(String text, String source, String target) {
             translateCalls.incrementAndGet();
+            if (revokeOnTranslation != null) verdicts.put(revokeOnTranslation, Verdict.REVOKED);
             // Deterministic stand-in: "hello" -> "hola", anything else keeps its length (so durations stay exact).
             return text.equals("Hello there everyone") ? "Hola a todos ustedes" : "x".repeat(text.length());
         }
@@ -442,6 +445,75 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     @Test
+    void malformedOrSubstitutedSourceReferencesCannotTurnATranscriptIntoAnAuthorizedRoot() throws Exception {
+        MediaRuntime runtime = runtime(Files.createTempDirectory("media-dev-tr-lineage-"),
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 400, "Hello")));
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            for (int index = 0; index < 3; index++) {
+                var metadata = new LinkedHashMap<>(fixture.transcript.metadata());
+                if (index == 0) metadata.remove("source");
+                if (index == 1) metadata.put("source", Map.of("artifactId", fixture.source.artifactId()));
+                if (index == 2) metadata.put("source", Map.of("artifactId", fixture.source.artifactId(),
+                        "artifactVersionId", fixture.source.versionId(), "sha256", "0".repeat(64)));
+                var transcript = upload(runtime, "forged-" + index + ".json", "application/json",
+                        JSON.writeValueAsBytes(Map.of("language", "en", "segments",
+                                List.of(Map.of("startMillis", 0, "endMillis", 400, "text", "Forged " + index)))), metadata);
+                verdicts.put(transcript.artifactId(), Verdict.ADMITTED);
+                assertCode(translate(base(server), "tr-forged-" + index, transcript, "en", "es"),
+                        404, "SOURCE_VERSION_NOT_FOUND");
+            }
+            assertThat(translateCalls.get()).isZero();
+            assertThat(registrations.get()).isZero();
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void translationChecksPurposeBeforeEachSegmentAndRechecksAtCommit() throws Exception {
+        MediaRuntime runtime = runtime(Files.createTempDirectory("media-dev-tr-rights-"),
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 400, "First"), new Cue(500, 900, "Second")));
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            String source = fixture.source.artifactId();
+            verdicts.put(source, Verdict.ADMITTED);
+            revokeOnTranslation = source;
+            assertCode(translate(base(server), "tr-mid", fixture.transcript, "en", "es"), 403, "RIGHTS_DECISION_REVOKED");
+            assertThat(translateCalls.get()).isOne();
+            assertThat(registrations.get()).isZero();
+            assertThat(purposes).containsExactly("media.dev.translation.translate.v1");
+
+            revokeOnTranslation = null;
+            verdicts.put(source, Verdict.ADMITTED);
+            revokeBeforeCommit = source;
+            assertCode(translate(base(server), "tr-commit", fixture.transcript, "en", "es"), 403, "RIGHTS_DECISION_REVOKED");
+            assertThat(registrations.get()).isZero();
+            revokeBeforeCommit = null;
+            verdicts.put(source, Verdict.ADMITTED);
+            var translated = read(translate(base(server), "tr-ok", fixture.transcript, "en", "es").body());
+            var artifact = object(object(translated.get("translation")).get("artifact"));
+            purposes.clear();
+            revokeBeforeCommit = source;
+            assertCode(revise(base(server), "rev-commit", (String) artifact.get("artifactId"),
+                    (String) artifact.get("artifactVersionId"), List.of(seg("seg-0001", "Uno"), seg("seg-0002", "Dos"))),
+                    403, "RIGHTS_DECISION_REVOKED");
+            assertThat(purposes).containsExactly("media.dev.translation.revise.v1");
+            assertThat(registrations.get()).isOne();
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void revocationDuringTheLastSynthesisRefusesEveryDubOutput() throws Exception {
         Path root = Files.createTempDirectory("media-dev-dub-revoke-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
@@ -598,7 +670,10 @@ class MediaDevTranslationDubbingHttpTest {
                     MediaDevProjectRenderRuntime.RegistrationContext context,
                     com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest request, String key, byte[] bytes,
                     Runnable beforeCommit) {
-                var registered = canonical.register(context, request, key, bytes, beforeCommit);
+                var registered = canonical.register(context, request, key, bytes, () -> {
+                    if (revokeBeforeCommit != null) verdicts.put(revokeBeforeCommit, Verdict.REVOKED);
+                    beforeCommit.run();
+                });
                 if (!registered.replayed()) {
                     registrations.incrementAndGet();
                     overrides.put(registered.artifact().artifactId(),

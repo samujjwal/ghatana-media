@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
@@ -53,8 +54,9 @@ final class MediaDevDubSupport {
     }
 
     MediaArtifact exact(String tenantId, String principalId, String artifactId, String versionId) {
-        return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.versionId().equals(versionId))
+        return runtime.artifact(tenantId, principalId, new MediaArtifactVersionReference(artifactId, versionId))
+                .filter(found -> found.tenantId().equals(tenantId) && found.principalId().equals(principalId)
+                        && found.artifactId().equals(artifactId) && found.versionId().equals(versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
@@ -70,7 +72,11 @@ final class MediaDevDubSupport {
         } catch (IOException unreadable) {
             throw new IllegalStateException("artifact content could not be read", unreadable);
         }
-        return content.toByteArray();
+        byte[] bytes = content.toByteArray();
+        if (bytes.length != artifact.sizeBytes() || !artifact.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        return bytes;
     }
 
     JsonNode readDocument(String tenantId, String principalId, MediaArtifact artifact) {
@@ -101,12 +107,12 @@ final class MediaDevDubSupport {
     Rights requireProcessing(String tenantId, String principalId, MediaArtifact start, String purpose) {
         List<Map<String, Object>> subjects = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
+        Set<MediaArtifactVersionReference> seen = new LinkedHashSet<>();
         List<MediaArtifact> queue = new ArrayList<>(List.of(start));
         List<String> roles = new ArrayList<>(List.of("input"));
         for (int hop = 0; hop < queue.size(); hop++) {
             MediaArtifact artifact = queue.get(hop);
-            if (!seen.add(artifact.artifactId() + "@" + artifact.versionId())) continue;
+            if (!seen.add(MediaArtifactVersionReference.from(artifact))) continue;
             if (seen.size() > MAX_CHAIN) {
                 throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "RIGHTS_CHAIN_LIMIT_EXCEEDED",
                         "the full source chain could not be authorized within the supported limit");
@@ -115,14 +121,27 @@ final class MediaDevDubSupport {
             List<MediaArtifact> parents = new ArrayList<>();
             List<String> parentRoles = new ArrayList<>();
             for (String key : List.of("sourceTranscript", "source", "parent")) {
+                if (!artifact.metadata().containsKey(key)) continue;
                 Object ref = artifact.metadata().get(key);
-                if (ref instanceof Map<?, ?> map && map.get("artifactId") instanceof String id
-                        && map.get("artifactVersionId") instanceof String version) {
-                    parents.add(exact(tenantId, principalId, id, version));
-                    parentRoles.add(key);
+                if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
+                        || !(map.get("artifactVersionId") instanceof String version)
+                        || !(map.get("sha256") instanceof String digest)) {
+                    throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
                 }
+                MediaArtifact parent = exact(tenantId, principalId, id, version);
+                if (!parent.sha256().equals(digest)) {
+                    throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+                }
+                parents.add(parent);
+                parentRoles.add(key);
             }
             boolean root = parents.isEmpty();
+            if ((MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(artifact.metadata().get("kind"))
+                    && !artifact.metadata().containsKey("source"))
+                    || (MediaDevTranslationRuntime.SCHEMA.equals(artifact.metadata().get("translationSchema"))
+                    && (!artifact.metadata().containsKey("parent") || !artifact.metadata().containsKey("sourceTranscript")))) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
             Resolution resolution;
             try {
                 resolution = resolver.resolve(new MediaRightsConsentContracts.ResolutionRequest(tenantId,
@@ -162,6 +181,15 @@ final class MediaDevDubSupport {
                     "the source chain has no current rights evidence");
         }
         return new Rights("rights-attestation:" + String.join(",", attestations), List.copyOf(subjects));
+    }
+
+    void requireCurrentProcessing(String tenantId, String principalId, MediaArtifact base, String purpose, Rights expected) {
+        MediaArtifact current = exact(tenantId, principalId, base.artifactId(), base.versionId());
+        if (!base.sha256().equals(current.sha256()) || !base.metadata().equals(current.metadata())
+                || !expected.equals(requireProcessing(tenantId, principalId, current, purpose))) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
+                    "the original source authorization changed");
+        }
     }
 
     // ---- registration and readback ----

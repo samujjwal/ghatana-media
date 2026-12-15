@@ -41,7 +41,7 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
     private final String rendererProviderVersion;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private MediaDevFileNarrationApprovalRuntime(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
+    MediaDevFileNarrationApprovalRuntime(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
             MediaDevRightsRuntime rights, Store store, Clock clock, String rendererProviderVersion) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.projects = Objects.requireNonNull(projects, "projects");
@@ -122,7 +122,7 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
             throw refused("VOICE_RIGHTS_NOT_CURRENT", "the selected exact audio version lacks current confirmed voice consent");
         }
         var resolution = rights.resolver().resolve(new ResolutionRequest(actor.tenantId(), audio.artifactId(),
-                audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE));
+                audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, selection.purposeRef()));
         if (resolution == null || !resolution.admitted()
                 || !resolution.attestationIds().contains(selection.voiceRightsRef())) {
             throw refused("VOICE_RIGHTS_NOT_CURRENT", "the selected voice-rights record no longer admits this use");
@@ -142,15 +142,21 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
                 selection.purposeRef(), selection.voiceRightsRef(), selection.timeMapRef(), actor.principalId(), now,
                 expiresAt);
         store.append(approval);
-        return store.find(actor.tenantId(), approval.performanceApprovalRef())
-                .orElseThrow(() -> new IllegalStateException("FILE narration approval append could not be read back"));
+        Record recorded = find(actor, approval.performanceApprovalRef());
+        if (!recorded.approval().matches(actor, project.workspaceId(), projectId, revisionId, timelineVersion,
+                selection.purposeRef(), clip, script, audio, clock.instant())) {
+            throw new IllegalStateException("FILE narration approval append returned a different performance");
+        }
+        return recorded;
     }
 
     Record find(AuthenticatedPrincipal actor, String performanceApprovalRef) {
         ensureReady();
         Record record = store.find(actor.tenantId(), performanceApprovalRef)
                 .orElseThrow(() -> refused("APPROVAL_NOT_FOUND", "FILE narration approval was not found"));
-        if (!record.approval().approvedByPrincipalId().equals(actor.principalId())) {
+        if (!record.approval().tenantId().equals(actor.tenantId())
+                || !record.approval().performanceApprovalRef().equals(performanceApprovalRef)
+                || !record.approval().approvedByPrincipalId().equals(actor.principalId())) {
             throw refused("APPROVAL_NOT_FOUND", "FILE narration approval was not found");
         }
         return record;
@@ -161,9 +167,12 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
         try {
             Approval approval = record.approval();
             var project = projects.project(actor.tenantId(), actor.principalId(), approval.projectId());
-            if (!project.ownerPrincipalId().equals(actor.principalId())) return false;
+            if (!project.tenantId().equals(actor.tenantId()) || !project.projectId().equals(approval.projectId())
+                    || !project.ownerPrincipalId().equals(actor.principalId())) return false;
             Revision revision = projects.revision(actor.tenantId(), actor.principalId(), approval.projectId(),
                     approval.revisionId());
+            if (!revision.tenantId().equals(actor.tenantId()) || !revision.projectId().equals(approval.projectId())
+                    || !revision.revisionId().equals(approval.revisionId())) return false;
             List<TimelineSnapshot> timelines = revision.timelines().stream()
                     .filter(value -> value.semanticVersionId().equals(approval.timelineVersion())).toList();
             if (timelines.size() != 1) return false;
@@ -178,11 +187,19 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
             if (!approval.matches(actor, project.workspaceId(), approval.projectId(), approval.revisionId(),
                     approval.timelineVersion(),
                     approval.purposeRef(), clip, script, audio, clock.instant())) return false;
-            requireCurrentSourceRights(actor, script, approval.purposeRef());
-            requireCurrentSourceRights(actor, audio, approval.purposeRef());
+            Instant scriptExpiry = requireCurrentSourceRights(actor, script, approval.purposeRef());
+            Instant audioExpiry = requireCurrentSourceRights(actor, audio, approval.purposeRef());
             var consent = rights.resolver().resolve(new ResolutionRequest(actor.tenantId(), audio.artifactId(),
-                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE));
-            return consent != null && consent.admitted() && consent.attestationIds().contains(approval.voiceRightsRef());
+                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, approval.purposeRef()));
+            if (consent == null || !consent.admitted() || !consent.attestationIds().contains(approval.voiceRightsRef())) {
+                return false;
+            }
+            // A revoke can race the project, source and consent lookups. Never advertise a stale snapshot as current.
+            Record latest = find(actor, approval.performanceApprovalRef());
+            Instant observed = clock.instant();
+            return record.equals(latest) && latest.activeAt(observed)
+                    && scriptExpiry.isAfter(observed) && audioExpiry.isAfter(observed)
+                    && script.expiresAt().isAfter(observed) && audio.expiresAt().isAfter(observed);
         } catch (RuntimeException staleOrUnavailable) {
             return false;
         }
@@ -195,12 +212,19 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
             throw refused("APPROVAL_ALREADY_REVOKED", "FILE narration approval is already revoked");
         }
         store.revoke(actor.tenantId(), performanceApprovalRef, actor.principalId(), clock.instant(), reason);
-        return find(actor, performanceApprovalRef);
+        Record recorded = find(actor, performanceApprovalRef);
+        if (!recorded.approval().equals(current.approval()) || recorded.revocation() == null
+                || !actor.principalId().equals(recorded.revocation().revokedByPrincipalId())
+                || !reason.equals(recorded.revocation().reason())) {
+            throw new IllegalStateException("FILE narration revocation could not be confirmed");
+        }
+        return recorded;
     }
 
     private MediaArtifact exactArtifact(AuthenticatedPrincipal actor, MediaArtifactVersionReference reference) {
         return runtime.artifact(actor.tenantId(), actor.principalId(), reference)
-                .filter(value -> value.artifactId().equals(reference.artifactId())
+                .filter(value -> value.tenantId().equals(actor.tenantId()) && value.principalId().equals(actor.principalId())
+                        && value.artifactId().equals(reference.artifactId())
                         && value.versionId().equals(reference.versionId()))
                 .orElseThrow(() -> refused("SOURCE_VERSION_NOT_FOUND", "the exact source version is unavailable"));
     }
