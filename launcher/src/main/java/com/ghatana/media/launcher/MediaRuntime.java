@@ -935,6 +935,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             UploadRequest request, String idempotencyKey, String originCorrelationId,
             boolean deliveryPackage, String workspaceId, MediaOperationDeadline deadline) {
         requireIdempotencyKey(idempotencyKey);
+        if (idempotencyKey.strip().startsWith("mm-result:") || isCrossModalOutput(request.metadata())) {
+            throw new IllegalArgumentException("Cross-modal registration requires the parent dispatch");
+        }
         if (idempotencyKey.startsWith("recorder-render-output:")
                 || idempotencyKey.startsWith("recorder-render-companion:")
                 || RECORDER_OUTPUT_SCHEMA.equals(request.metadata().get("renderSchema"))) {
@@ -966,6 +969,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 request.tenantId(), session.uploadId(), request.contentType(), request.expectedSizeBytes(),
                 request.classification());
         return begin;
+    }
+
+    private static boolean isCrossModalOutput(Map<String, Object> metadata) {
+        return "media.multimodal.result-content.cross-modal.v1".equals(metadata.get("contentSchemaRef"));
     }
 
     private static void requireIdempotencyKey(String value) {
@@ -1292,7 +1299,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(session -> session.tenantId().equals(tenantId) && session.uploadId().equals(uploadId)
                         && session.principalId().equals(principalId))
                 .filter(session -> !RECORDER_OUTPUT_SCHEMA.equals(session.metadata().get("renderSchema")))
-                .filter(session -> !isLiveSessionOutput(session.metadata()));
+                .filter(session -> !isLiveSessionOutput(session.metadata()))
+                .filter(session -> !isCrossModalOutput(session.metadata()));
     }
 
     Optional<UploadSession> upload(String tenantId, String principalId, String uploadId,
@@ -1304,7 +1312,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(session -> session.tenantId().equals(tenantId) && session.uploadId().equals(uploadId)
                         && session.principalId().equals(principalId))
                 .filter(session -> !RECORDER_OUTPUT_SCHEMA.equals(session.metadata().get("renderSchema")))
-                .filter(session -> !isLiveSessionOutput(session.metadata()));
+                .filter(session -> !isLiveSessionOutput(session.metadata()))
+                .filter(session -> !isCrossModalOutput(session.metadata()));
     }
 
     /** Reads immutable workspace attribution for one authenticated principal's persisted upload session. */
@@ -12415,7 +12424,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             };
             ProcessingContext context = new ProcessingContext(
                     request, artifact, cancellation, consent, sourceContentReader, sourceAuthorization,
-                    new RuntimeChildJobDispatcher(request, authenticated, attempt), jobDeadline, jobBudget);
+                    new RuntimeChildJobDispatcher(request, authenticated, attempt, artifact, () -> {
+                        cancellation.throwIfCancelled();
+                        if (jobBudget.expired() || sourceAuthorization == null) {
+                            throw new SecurityException("Missing current multimodal source authority");
+                        }
+                        requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization, authenticated);
+                    }), jobDeadline, jobBudget);
             // Rights, Shared policy, source digest, and provider binding are refreshed at the
             // effect boundary. The source reader repeats this check before each content copy.
             requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization,
@@ -12526,14 +12541,108 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         private final ProcessingJobRequest parent;
         private final MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated;
         private final ProviderAttemptContext parentAttempt;
+        private final MediaArtifact source;
+        private final Runnable requireSourceRights;
 
         private RuntimeChildJobDispatcher(
                 ProcessingJobRequest parent,
                 MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
-                ProcessingAttempt parentAttempt) {
+                ProcessingAttempt parentAttempt, MediaArtifact source, Runnable requireSourceRights) {
+            this.source = source;
+            this.requireSourceRights = requireSourceRights;
             this.parent = java.util.Objects.requireNonNull(parent, "parent");
             this.authenticated = java.util.Objects.requireNonNull(authenticated, "authenticated");
             this.parentAttempt = parentAttempt == null ? null : ProviderAttemptContext.from(parentAttempt);
+        }
+
+        @Override
+        public CrossModalUpload beginCrossModalResult(UploadRequest upload, String key, ProviderAttemptContext attempt,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor, Runnable requireCurrentProfile) {
+            ensureOpen();
+            if (parentAttempt == null || !parentAttempt.equals(attempt) || !authenticated.equals(actor)
+                    || parent.jobType() != JobType.MULTIMODAL
+                    || !"media.operation.capability.media-multimodal-analyze-cross-modal".equals(
+                            parent.canonicalTargetOperationRef())
+                    || !Long.valueOf(1).equals(parent.canonicalTargetOperationVersion())
+                    || !authenticated.tenantId().equals(upload.tenantId())
+                    || !authenticated.principalId().equals(upload.principalId())
+                    || !source.classification().equals(upload.classification())
+                    || !isCrossModalOutput(upload.metadata()) || !"application/json".equals(upload.contentType())
+                    || !MediaArtifactVersionReference.from(source).canonicalRef().equals(upload.metadata().get("sourceRef"))
+                    || !attempt.jobId().equals(upload.metadata().get("parentJobId"))
+                    || !attempt.requestFingerprint().equals(upload.metadata().get("requestFingerprint"))
+                    || !("mm-result:" + sha256Hex(attempt.jobId() + "\u0000" + attempt.requestFingerprint())).equals(key)
+                    || upload.expectedSizeBytes() > config.maximumArtifactBytes()) {
+                throw new SecurityException("Cross-modal registration does not match the authenticated dispatch");
+            }
+            String tenant = actor.tenantId();
+            String principal = actor.principalId();
+            String workspace = jobStore.lifecycleWorkspaceId(tenant, attempt.jobId())
+                    .filter(id -> !id.isBlank()).orElseThrow(() -> new SecurityException("Missing parent workspace"));
+            Runnable guard = () -> {
+                ensureOpen();
+                requireCurrentProfile.run();
+                var job = jobStore.find(tenant, attempt.jobId())
+                        .filter(j -> j.status() == JobStatus.RUNNING && j.jobType() == JobType.MULTIMODAL
+                                && j.tenantId().equals(tenant) && j.principalId().equals(principal)
+                                && j.jobId().equals(attempt.jobId()) && j.requestId().equals(attempt.requestId())
+                                && j.requestFingerprint().equals(attempt.requestFingerprint())
+                                && j.artifactId().equals(source.artifactId())
+                                && j.expectedArtifactVersion().equals(source.version().value())
+                                && parent.canonicalTargetOperationRef().equals(j.canonicalTargetOperationRef())
+                                && parent.canonicalTargetOperationVersion().equals(j.canonicalTargetOperationVersion()))
+                        .orElseThrow(() -> new SecurityException("Cross-modal parent is no longer running"));
+                var persisted = jobStore.findProcessingAttempt(tenant, job.jobId(), attempt.attemptNumber())
+                        .filter(a -> ProviderAttemptContext.from(a).equals(attempt)
+                                && job.providerId().equals(a.providerId()) && a.finality() == AttemptFinality.UNKNOWN)
+                        .orElseThrow(() -> new SecurityException("Cross-modal attempt is no longer current"));
+                jobStore.latestAttempt(tenant, job.jobId())
+                        .filter(a -> a.attemptNumber() == attempt.attemptNumber()
+                                && a.fencingToken() == attempt.fencingToken()
+                                && a.requestId().equals(attempt.requestId()) && a.providerId().equals(job.providerId())
+                                && (a.status() == JobAttemptStatus.DISPATCHED || a.status() == JobAttemptStatus.RUNNING))
+                        .orElseThrow(() -> new SecurityException("Cross-modal attempt was superseded"));
+                if (!workspace.equals(jobStore.lifecycleWorkspaceId(tenant, job.jobId()).orElse(null))
+                        || !workspace.equals(artifactWorkspaceId(tenant, principal,
+                                source.artifactId(), source.versionId()).orElse(null))
+                        || clock.instant().plus(upload.retention()).isAfter(source.expiresAt())) {
+                    throw new SecurityException("Cross-modal workspace or source retention mismatch");
+                }
+                requireCurrentWorkloadDelegationBeforeArtifactEffect(job, persisted);
+                requireSourceRights.run();
+            };
+            guard.run();
+            var session = (artifactStore.supportsAtomicUploadStartedLifecycleEvent()
+                    ? artifactStore.beginWithLifecycleIntent(upload, key, acceptedEventClassification(upload.classification()),
+                            requireOriginCorrelationId(parent.correlationId()), workspace)
+                    : artifactStore.beginWithDisposition(upload, key, workspace)).session();
+            String id = session.uploadId();
+            if (!workspace.equals(uploadWorkspaceId(tenant, principal, id).orElse(null))
+                    || !upload.metadata().equals(session.metadata()) || !tenant.equals(session.tenantId())
+                    || !principal.equals(session.principalId())) throw new SecurityException("Upload workspace mismatch");
+            return new CrossModalUpload() {
+                @Override public UploadSession session() { return session; }
+                @Override public UploadSession append(int index, byte[] bytes) {
+                    guard.run();
+                    return appendChunkInternal(tenant, principal, id, index, bytes);
+                }
+                @Override public MediaArtifact complete() {
+                    if (!workspace.equals(uploadWorkspaceId(tenant, principal, id).orElse(null))) {
+                        throw new SecurityException("Upload workspace is no longer current");
+                    }
+                    guard.run();
+                    MediaArtifact stored = artifactStore.supportsAtomicArtifactCompletedLifecycleEvent()
+                            ? artifactStore.completeWithLifecycleIntent(tenant, principal, id,
+                                    acceptedEventClassification(upload.classification())).artifact()
+                            : artifactStore.completeWithDisposition(tenant, principal, id).artifact();
+                    if (!workspace.equals(artifactWorkspaceId(tenant, principal,
+                            stored.artifactId(), stored.versionId()).orElse(null))
+                            || stored.expiresAt().isAfter(source.expiresAt())) {
+                        throw new SecurityException("Registered cross-modal result scope mismatch");
+                    }
+                    return stored;
+                }
+            };
         }
 
         @Override

@@ -2360,6 +2360,24 @@ public final class MediaRuntimeContracts {
      */
     public interface MediaChildJobDispatcher {
         /**
+         * An internal upload capability bound to this dispatch, its authenticated actor and
+         * the persisted parent workspace. No public upload ID can authorize registration.
+         */
+        interface CrossModalUpload {
+            UploadSession session();
+            UploadSession append(int chunkIndex, byte[] bytes);
+            MediaArtifact complete();
+        }
+
+        /** The host rechecks source rights and fencing in addition to the owner's profile guard. */
+        default CrossModalUpload beginCrossModalResult(UploadRequest upload, String key,
+                ProviderAttemptContext attempt, MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
+                Runnable requireCurrentProfile) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL_OUTPUT");
+        }
+
+        /**
          * Submits one child job bound to the authenticated parent principal. The same
          * requestId with the same normalized submission resolves to the same durable job;
          * a mismatched resubmission conflicts rather than duplicating an effect.

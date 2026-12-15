@@ -1,0 +1,219 @@
+package com.ghatana.multimodal.engine;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaProcessingRuntimePort;
+import com.ghatana.media.runtime.MediaRuntimeContracts.*;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/** Port-boundary tests only. An abstention contains no fabricated claims or model evidence. */
+class SourceGroundedCrossModalResultPublisherTest {
+    private static final String SHA = "a".repeat(64);
+    private static final String OP = SourceGroundedCrossModalResultPublisher.OPERATION;
+    private static final Instant NOW = Instant.now();
+    private static final AuthenticatedPrincipal ACTOR = new AuthenticatedPrincipal("tenant", "owner", NOW);
+    private static final MediaArtifact SOURCE = new MediaArtifact("tenant", "owner", "src", "src-v1",
+            "test.mp4", "video/mp4", 4, SHA, "store", "CONFIDENTIAL", NOW, NOW.plusSeconds(3600), Map.of());
+    private static final MediaArtifactVersionReference REF = MediaArtifactVersionReference.from(SOURCE);
+    private static final ProviderAttemptContext ATTEMPT = new ProviderAttemptContext("tenant", "job", "req", 1, 1, SHA);
+    private static final Set<String> DIMENSIONS = Set.of("speech", "vision");
+    private static final String JSON = """
+            {"resultDisposition":"ABSTAINED","sourceRefs":["%s"],"claims":[],"reasonRefs":["unresolved.v1"]}
+            """.formatted(REF.canonicalRef());
+    private final MediaProcessingRuntimePort port = mock(MediaProcessingRuntimePort.class);
+    private final SourceGroundedCrossModalResultPublisher.Authority authority =
+            mock(SourceGroundedCrossModalResultPublisher.Authority.class);
+    private final SourceGroundedCrossModalResultPublisher publisher = new SourceGroundedCrossModalResultPublisher(
+            port, authority, 1024, 64, Duration.ofMinutes(5));
+    private final MediaChildJobDispatcher dispatcher = mock(MediaChildJobDispatcher.class);
+    private final MediaChildJobDispatcher.CrossModalUpload registration = mock(MediaChildJobDispatcher.CrossModalUpload.class);
+    private final ProcessingContext context = context();
+    private final List<ProcessingJob> children = List.of(child(JobType.SPEECH_TO_TEXT, "speech"),
+            child(JobType.VISION, "vision"));
+    private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    private UploadRequest upload;
+    private Runnable profileCheck;
+    private MediaArtifact stored;
+    private ProcessingJob parent = parent(JobStatus.RUNNING, Map.of());
+
+    @Test
+    void explicitlyWiredProviderReturnsOnlyTheReadBackPointerForAResolvedAbstention() throws Exception {
+        configure(JSON);
+        when(dispatcher.submitChild(any())).thenAnswer(call -> {
+            ProcessingJobRequest submitted = call.getArgument(0);
+            return children.stream().filter(child -> child.requestId().equals(submitted.requestId()))
+                    .findFirst().orElseThrow();
+        });
+        for (var job : children) when(dispatcher.findJob(job.jobId())).thenReturn(Optional.of(job));
+        var input = new ProcessingContext(context.request(), SOURCE, new Cancellation(), null, null, null, dispatcher);
+        try (var provider = new DelegatingMultimodalProvider(publisher)) {
+            var submission = provider.processAttempt(input, ATTEMPT).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(submission.result()).containsOnlyKeys("outputVersionRefs", "outputs");
+            assertThat(submission.result().get("outputVersionRefs"))
+                    .isEqualTo(List.of(MediaArtifactVersionReference.from(stored).canonicalRef()));
+            assertThat(provider.productionEligible()).isFalse();
+        }
+    }
+
+    @Test
+    void resumesPartialUploadAndReopensOnlyTheExactTerminalArtifact() throws Exception {
+        configure(JSON);
+        bytes.write(JSON.getBytes(StandardCharsets.UTF_8), 0, 64);
+        var result = publish().orElseThrow();
+        assertThat(bytes.toByteArray()).isEqualTo(JSON.getBytes(StandardCharsets.UTF_8));
+        verify(registration, never()).append(eq(0), any());
+        assertThat(result.get("outputVersionRefs")).isEqualTo(List.of(MediaArtifactVersionReference.from(stored).canonicalRef()));
+        assertThat(publish()).contains(result);
+        parent = parent(JobStatus.COMPLETED, result);
+        var reopened = new SourceGroundedCrossModalResultReader(port, 1024);
+        assertThat(reopened.readCompleted(ACTOR, "job", REF, DIMENSIONS).orElseThrow()
+                .content().resultDisposition()).isEqualTo(SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED);
+        assertThat(reopened.readCompleted(ACTOR, "job", REF, Set.of("other", "vision"))).isEmpty();
+        parent = parent(JobStatus.COMPLETED, Map.of("outputs", result.get("outputs"),
+                "outputVersionRefs", List.of(REF.canonicalRef())));
+        assertThat(reopened.readCompleted(ACTOR, "job", REF, DIMENSIONS)).isEmpty();
+    }
+
+    @Test
+    void refusesUnadmittedIncompleteAndMalformedResultsBeforeUpload() throws Exception {
+        assertThat(publish()).isEmpty();
+        configure(JSON.replace(REF.canonicalRef(), "other-source"));
+        assertThat(publish()).isEmpty();
+        configure(JSON.replace("\"claims\":[]", "\"claims\":[],\"claims\":[]"));
+        assertThat(publish()).isEmpty();
+        configure(JSON);
+        assertThat(publisher.publish(context, ATTEMPT, List.of(children.getFirst()), context.deadlineBudget())).isEmpty();
+        parent = parent(JobStatus.CANCELLED, Map.of());
+        assertThat(publish()).isEmpty();
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void revokedFenceWhileStagingWithholdsCompletion() throws Exception {
+        configure(JSON);
+        when(authority.current(any(), any(), any(), any())).thenReturn(true, true, false);
+        assertThat(publish()).isEmpty();
+        assertThat(bytes.size()).isEqualTo(64);
+        verify(registration, never()).complete();
+    }
+
+    @Test
+    void revocationAtTheHostRegistrationBoundaryPreventsCommit() throws Exception {
+        configure(JSON);
+        doAnswer(call -> {
+            when(authority.current(any(), any(), any(), any())).thenReturn(false);
+            profileCheck.run();
+            throw new AssertionError("revoked analysis was eligible for registration");
+        }).when(registration).complete();
+        assertThat(publish()).isEmpty();
+        verify(registration).complete();
+        verify(port, never()).completeUpload(any(), anyString());
+        assertThat(stored).isNull();
+    }
+
+    @Test
+    void unavailableWorkspaceCapabilityNeverFallsBackToPublicUpload() throws Exception {
+        configure(JSON);
+        doThrow(new SecurityException("workspace missing")).when(dispatcher)
+                .beginCrossModalResult(any(), anyString(), any(), any(), any());
+        assertThat(publish()).isEmpty();
+        verify(port, never()).beginUpload(any(), anyString(), any());
+        verifyNoInteractions(registration);
+    }
+
+    @Test
+    void refusesAChangedReceiptAfterRegistration() throws Exception {
+        configure(JSON);
+        doAnswer(call -> {
+            byte[] changed = bytes.toByteArray();
+            changed[0] ^= 1;
+            call.getArgument(4, OutputStream.class).write(changed);
+            return Optional.of(new ArtifactContentReadReceipt(stored.version(), stored.sha256(), changed.length));
+        }).when(port).copyArtifactContent(anyString(), anyString(), anyString(), any(), any(), anyLong());
+        assertThat(publish()).isEmpty();
+        verify(registration).complete();
+    }
+
+    private Optional<Map<String, Object>> publish() {
+        return publisher.publish(context, ATTEMPT, children, context.deadlineBudget());
+    }
+
+    private void configure(String json) throws Exception {
+        when(authority.resolve(any(), any(), any(), anyInt())).thenReturn(Optional.of(
+                new SourceGroundedCrossModalResultPublisher.Resolved(ACTOR, json.getBytes(StandardCharsets.UTF_8))));
+        when(authority.current(any(), any(), any(), any())).thenReturn(true);
+        when(port.job("tenant", "owner", "job")).thenAnswer(call -> Optional.of(parent));
+        when(port.artifact("tenant", "owner", "src")).thenReturn(Optional.of(SOURCE));
+        when(port.artifact("tenant", "owner", "result")).thenAnswer(call -> Optional.ofNullable(stored));
+        doAnswer(call -> {
+            upload = call.getArgument(0);
+            profileCheck = call.getArgument(4);
+            return registration;
+        }).when(dispatcher).beginCrossModalResult(any(), startsWith("mm-result:"), eq(ATTEMPT), eq(ACTOR), any());
+        doAnswer(call -> session(stored == null ? UploadStatus.OPEN : UploadStatus.COMPLETED)).when(registration).session();
+        doAnswer(call -> {
+            bytes.write(call.getArgument(1, byte[].class));
+            return session(UploadStatus.OPEN);
+        }).when(registration).append(anyInt(), any());
+        doAnswer(call -> {
+            stored = new MediaArtifact("tenant", "owner", "result", "v1", upload.fileName(), upload.contentType(),
+                    bytes.size(), SourceGroundedCrossModalResultReader.sha256(bytes.toByteArray()), "store-result",
+                    upload.classification(), NOW, NOW.plusSeconds(300), upload.metadata());
+            return stored;
+        }).when(registration).complete();
+        doAnswer(call -> {
+            bytes.writeTo(call.getArgument(4, OutputStream.class));
+            return Optional.of(new ArtifactContentReadReceipt(stored.version(), stored.sha256(), bytes.size()));
+        }).when(port).copyArtifactContent(anyString(), anyString(), anyString(), any(), any(), anyLong());
+    }
+
+    private UploadSession session(UploadStatus status) {
+        return new UploadSession("upload", "tenant", "owner", upload.fileName(), upload.contentType(),
+                upload.expectedSizeBytes(), upload.expectedSha256(), upload.classification(), upload.retention(),
+                NOW, NOW.plusSeconds(300), bytes.size(), (bytes.size() + 63) / 64, status, upload.metadata());
+    }
+
+    private static ProcessingJob parent(JobStatus status, Map<String, Object> result) {
+        return new ProcessingJob("job", "req", "tenant", "owner", "src", JobType.MULTIMODAL,
+                MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID, status, NOW, NOW,
+                status == JobStatus.RUNNING ? null : NOW, result, "", 1, "sha256:" + SHA, SHA, OP, 1L);
+    }
+
+    private static ProcessingJob child(JobType type, String key) {
+        return new ProcessingJob("job-" + key, "req:" + key, "tenant", "owner", key, type, "provider",
+                JobStatus.COMPLETED, NOW, NOW, NOW, Map.of(), "", 1, "sha256:" + SHA, "sha256:" + SHA);
+    }
+
+    private ProcessingContext context() {
+        var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.analyze.cross-modal", OP, 1, "src", SOURCE.version().value(), SHA,
+                List.of(new MultimodalOperationSpec.ChildOperationSpec("speech", JobType.SPEECH_TO_TEXT,
+                                "speech", "sha256:" + SHA, SHA, "", Map.of()),
+                        new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION,
+                                "vision", "sha256:" + SHA, SHA, "", Map.of())),
+                new MultimodalOperationSpec.SourceClockBinding("clock.v1", 1000, 0, "clock", 1000),
+                Map.of("analysisRequest", Map.of("dimensions", List.copyOf(DIMENSIONS),
+                        "criteria", Map.of("profileRef", "test-profile", "analysisMethodRef", "test-method",
+                                "subjectRefs", List.of("subject.v1"), "configurationDigest", "sha256:" + SHA,
+                                "purposeRef", "purpose.v1"))));
+        return new ProcessingContext(new ProcessingJobRequest("req", "tenant", "owner", "corr", "src",
+                SOURCE.version().value(), JobType.MULTIMODAL, "",
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), OP, 1L), SOURCE, new Cancellation(), null, null, null, dispatcher);
+    }
+}

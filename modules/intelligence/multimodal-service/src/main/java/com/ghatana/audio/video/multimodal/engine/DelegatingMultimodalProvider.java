@@ -13,6 +13,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapsh
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
+import com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext.MonotonicDeadline;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
@@ -75,6 +76,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     private static final Set<JobType> DELEGATED_CHILDREN =
             Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION);
 
+    private final SourceGroundedCrossModalResultPublisher resultPublisher;
     private final ScheduledExecutorService scheduler;
     private final boolean ownsScheduler;
     private final Duration operationDeadline;
@@ -86,11 +88,23 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
         this(newScheduler(), true, DEFAULT_OPERATION_DEADLINE, DEFAULT_POLL_INTERVAL);
     }
 
+    /** Explicit host wiring only. ServiceLoader has no PXD-239 analysis or publication authority. */
+    public DelegatingMultimodalProvider(SourceGroundedCrossModalResultPublisher publisher) {
+        this(newScheduler(), true, DEFAULT_OPERATION_DEADLINE, DEFAULT_POLL_INTERVAL,
+                Objects.requireNonNull(publisher, "publisher"));
+    }
+
     DelegatingMultimodalProvider(
             ScheduledExecutorService scheduler,
             boolean ownsScheduler,
             Duration operationDeadline,
             Duration pollInterval) {
+        this(scheduler, ownsScheduler, operationDeadline, pollInterval, null);
+    }
+
+    private DelegatingMultimodalProvider(ScheduledExecutorService scheduler, boolean ownsScheduler,
+            Duration operationDeadline, Duration pollInterval, SourceGroundedCrossModalResultPublisher publisher) {
+        this.resultPublisher = publisher;
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         this.ownsScheduler = ownsScheduler;
         this.operationDeadline = Objects.requireNonNull(operationDeadline, "operationDeadline");
@@ -371,7 +385,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 result.complete(OperationOutcome.unknown());
                 return;
             }
-            OperationOutcome terminal = evaluate(spec, current);
+            OperationOutcome terminal = evaluate(spec, current, context, attempt, deadline);
             if (terminal != null) {
                 result.complete(terminal);
                 return;
@@ -397,7 +411,9 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
      * dispatched provider had no effect. Anything else — including cancellation or a
      * child still running at the deadline — is UNKNOWN, never a partial success.
      */
-    private OperationOutcome evaluate(MultimodalOperationSpec spec, List<ProcessingJob> children) {
+    private OperationOutcome evaluate(MultimodalOperationSpec spec, List<ProcessingJob> children,
+                                      ProcessingContext context, ProviderAttemptContext attempt,
+                                      MonotonicDeadline deadline) {
         int completed = 0;
         int failed = 0;
         boolean anyUnknown = false;
@@ -415,11 +431,12 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
         if (completed == children.size()) {
             if (CROSS_MODAL_CAPABILITY_REF.equals(spec.capabilityRef())
                     && CROSS_MODAL_OPERATION_REF.equals(spec.operationRef())) {
-                // Completed child observations are not the canonical cross-modal result artifact.
-                // Until an owner-bound result writer/readback can bind and validate the exact typed
-                // content version, preserve UNKNOWN rather than committing generic fused observations
-                // as SUCCEEDED under the source-defined cross-modal contract.
-                return OperationOutcome.unknown();
+                // A generic child projection cannot establish the typed result. A durable
+                // attempt and the host's live analysis authority are both mandatory.
+                if (resultPublisher == null || attempt == null) return OperationOutcome.unknown();
+                return resultPublisher.publish(context, attempt, children, deadline)
+                        .filter(ignored -> !deadline.expired() && !context.cancellation().cancelled())
+                        .map(OperationOutcome::succeeded).orElseGet(OperationOutcome::unknown);
             }
             return OperationOutcome.succeeded(MultimodalOperationSpec.fusedResult(spec, children));
         }

@@ -54,8 +54,12 @@ public final class SourceGroundedCrossModalResultValidator {
     }
 
     static ValidatedArtifact validate(ArtifactPointer pointer, Map<?, ?> content, Set<String> requestedDimensions) {
-        ResultContent resultContent = parseContent(content, copyRequestedDimensions(requestedDimensions));
-        return new ValidatedArtifact(pointer, resultContent);
+        return new ValidatedArtifact(pointer, validateContent(content, requestedDimensions));
+    }
+
+    /** Validate bytes before registration without fabricating a not-yet-issued output pointer. */
+    static ResultContent validateContent(Map<?, ?> content, Set<String> requestedDimensions) {
+        return parseContent(content, copyRequestedDimensions(requestedDimensions));
     }
 
     /** Validator-issued immutable holder; callers cannot forge a successful validation result. */

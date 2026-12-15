@@ -8,6 +8,29 @@ The intended capability composes source-grounded audio and visual observations f
 
 The public `MultimodalGrpcService` composition currently has unavailable source authorization and no canonical operation executor. Runtime-port injection is an integration seam, not source authorization. Family processing remains `MULTIMODAL_FAMILY_NOT_ADMITTED` (`FAILED_PRECONDITION`) until canonical per-operation bindings exist. STT/Vision readiness probes return false because qualified provider readiness is not wired. The [RPC matrix](WAVE2-RPC-CAPABILITY-MATRIX.md) preserves the inventory, but its combined/partial response descriptions are historical observations; follow canonical MM-08 and the actual guards for current execution behavior.
 
+## Typed cross-modal publication
+
+A host with a current PXD-239 analysis authority can inject a
+`SourceGroundedCrossModalResultPublisher` into `DelegatingMultimodalProvider`.
+The authority resolves the authenticated actor and exact schema bytes from the
+approved method, profile and child evidence. Its `current` check must verify
+continued rights, evidence, scope and attempt fencing throughout publication.
+The default provider has no such authority. The launcher continues to refuse
+unadmitted operations before dispatch.
+
+For a running parent and completed bound children, the publisher validates the
+result and writes bounded chunks through the dispatcher's internal upload
+capability. The host derives the workspace from the durable parent, checks it
+against the exact source and the registered version, and rechecks source rights,
+delegation and fencing before registration. Public upload calls cannot resume
+or complete that session. The publisher checks the exact stored bytes through
+`MediaProcessingRuntimePort` before returning the typed `outputs` and
+`outputVersionRefs` manifest to the runtime finalizer. Reconciliation uses the
+same parent key. Once the parent is durably completed, an authorized caller can
+use `SourceGroundedCrossModalResultReader.readCompleted` with the exact source
+version and requested dimensions. An absent readback leaves the outcome
+unresolved. A stored abstention remains an abstention.
+
 ## Layer
 
 `product` — owns the cross-modal intelligence runtime; builds on top of `libs/java/common` and `modules/infrastructure/*`.

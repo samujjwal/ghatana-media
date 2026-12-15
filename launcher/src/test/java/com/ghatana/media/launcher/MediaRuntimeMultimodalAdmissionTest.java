@@ -124,6 +124,22 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     @Test
+    void publicUploadCannotImpersonateCrossModalResultRegistration() throws Exception {
+        var root = Files.createTempDirectory("media-mm-reserved-upload-");
+        try (var runtime = runtimeWithAuthority(root, new LocalMediaRuntimeSupport.JobStore(),
+                List.of(sttProvider()), allowAllAuthority())) {
+            assertThatThrownBy(() -> artifact(runtime, "tenant-a", "principal-a",
+                    Map.of("contentSchemaRef", "media.multimodal.result-content.cross-modal.v1"), "workspace-a"))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("parent dispatch");
+            var upload = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest("tenant-a",
+                    "principal-a", "result.json", "application/json", 2, "a".repeat(64),
+                    "CONFIDENTIAL", Duration.ofMinutes(1), Map.of());
+            assertThatThrownBy(() -> runtime.beginUpload(upload, "mm-result:" + "b".repeat(64)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("parent dispatch");
+        }
+    }
+
+    @Test
     void everyCanonicalMultimodalOperationRemainsNotAdmittedBeforeEffects() throws Exception {
         var root = Files.createTempDirectory("media-mm-canonical-operations-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
