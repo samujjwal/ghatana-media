@@ -2,80 +2,13 @@
 // credentials to Media and the authorization code never leaves this process.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chromium } from 'playwright';
-
-const issuer = 'http://127.0.0.1:18180/realms/ghatana-media';
-const redirect = 'http://127.0.0.1:4178/dev-project-timeline.html';
-const client = 'ghatana-media-explorer';
+import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
-const nonce = () => randomBytes(32).toString('base64url');
 const media = 'http://127.0.0.1:18090';
 const answers = '/dev/v1/grounded-answers';
 let step = 'configuration';
-
-async function signIn(owner) {
-  step = 'owner PKCE';
-  const verifier = nonce();
-  const state = nonce();
-  const query = new URLSearchParams({
-    client_id: client, redirect_uri: redirect, response_type: 'code', scope: 'openid', state,
-    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-  });
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    let callback;
-    await page.route('**/*', async route => {
-      const url = new URL(route.request().url());
-      if (url.origin === new URL(issuer).origin) {
-        // Playwright does not route every hop of an HTTP redirect chain. Consume
-        // the issuer's callback locally before it can reach another loopback process.
-        if (route.request().isNavigationRequest() && route.request().method() === 'POST') {
-          const response = await route.fetch({ maxRedirects: 0 });
-          const location = response.headers().location;
-          if (location && [302, 303].includes(response.status())) {
-            const next = new URL(location, issuer);
-            if (next.origin + next.pathname === redirect) {
-              callback = next.searchParams;
-              return route.fulfill({ status: 200, contentType: 'text/plain', body: 'Signed in' });
-            }
-            return route.abort();
-          }
-          return route.fulfill({ response });
-        }
-        return route.continue();
-      }
-      if (url.origin + url.pathname === redirect) return route.fulfill({ status: 200, body: 'Signed in' });
-      return route.abort();
-    });
-    await page.goto(issuer + '/protocol/openid-connect/auth?' + query);
-    assert.equal(new URL(page.url()).origin, new URL(issuer).origin);
-    await page.locator('#username').fill(owner.username);
-    await page.locator('#password').fill(owner.password);
-    await page.locator('#kc-login').click();
-    await page.getByText('Signed in', { exact: true }).waitFor();
-    const params = callback;
-    assert.ok(params);
-    assert.equal(params.get('state'), state);
-    assert.ok(params.get('code'));
-    const response = await fetch(issuer + '/protocol/openid-connect/token', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: client, redirect_uri: redirect,
-        code: params.get('code'), code_verifier: verifier }),
-    });
-    assert.equal(response.status, 200);
-    const { access_token: token } = await response.json();
-    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
-    assert.equal(claims.iss, issuer);
-    assert.equal(claims.sub, owner.subject);
-    assert.equal(claims.tenant_id, owner.tenant);
-    return token;
-  } finally {
-    await browser.close();
-  }
-}
 
 function validateDocument(document, source, request, frames) {
   step = 'source and evidence binding';
@@ -133,6 +66,7 @@ async function run() {
     '-show_entries', 'stream=time_base:frame=pts,pts_time,width,height', '-of', 'json', sourceFile],
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }));
   const workspaceId = env.MEDIA_J06_WORKSPACE;
+  step = 'owner PKCE';
   let token = await signIn(owner);
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
     step = method + ' ' + path.split('/').slice(0, 4).join('/');

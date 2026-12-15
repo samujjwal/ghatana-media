@@ -2242,6 +2242,36 @@ class LocalStackTest(unittest.TestCase):
                     "MEDIA_J06_OWNER_USERNAME": "test", "MEDIA_J06_SOURCE_ID": "source"})
             docker.assert_not_called()
 
+    def test_installed_offline_edit_requires_its_own_selected_owner_and_checks_the_listener(self):
+        state = pathlib.Path("/tmp/j23-selected")
+        owner = {"username": "offline-owner", "subject": "person", "tenant": "media-local",
+                 "issuer": stack.ISSUER, "clientId": "ghatana-media-explorer"}
+        shared = (stack.MEDIA_ROOT.parent / "ghatana-shared").resolve()
+        target = {"mediaRoot": str(stack.MEDIA_ROOT), "sharedRoot": str(shared), "tenant": "media-local"}
+        principal = "oidc:" + hashlib.sha256(stack.ISSUER.encode()).hexdigest()[:24] + ":person"
+        membership = {"principalId": principal, "workspaceId": "ws"}
+        env = {"MEDIA_J06_OWNER_USERNAME": "unrelated"}
+        with (mock.patch.object(stack, "_load_json", side_effect=lambda path: target if path.name == "target.json" else owner),
+              mock.patch.object(stack, "_owner_workspace_request", return_value=membership),
+              mock.patch.object(stack, "_check_execution_target"),
+              mock.patch.object(stack, "_preflight_compose_ports"),
+              mock.patch.object(stack, "_verify_installed_dispatch", return_value={"keycloak": "kc", "media": "media"}),
+              mock.patch.object(stack, "_verify_di_container") as di,
+              mock.patch.object(stack, "_run") as run):
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_J23_OWNER_USERNAME"):
+                stack._installed_owner_environment(state, env, "J23")
+            env["MEDIA_J23_OWNER_USERNAME"] = owner["username"]
+            run.return_value.stdout = b"8080/tcp -> 0.0.0.0:18180"
+            with self.assertRaisesRegex(stack.StackError, "loopback"):
+                stack._installed_owner_environment(state, env, "J23")
+            self.assertNotIn("MEDIA_J23_OWNER_FILE", env)
+            run.side_effect = [mock.Mock(stdout=b"8080/tcp -> 127.0.0.1:18180"),
+                               mock.Mock(stdout=b"8090/tcp -> 127.0.0.1:18090")]
+            stack._installed_owner_environment(state, env, "J23")
+            self.assertEqual(env["MEDIA_J23_WORKSPACE"], "ws")
+            self.assertEqual(env["MEDIA_J23_PRINCIPAL"], principal)
+            di.assert_not_called()
+
     def test_j06_restart_refuses_a_replaced_launcher(self):
         def installed(state, env):
             env["MEDIA_J06_CONTAINER"] = "b" * 64

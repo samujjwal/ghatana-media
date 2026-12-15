@@ -130,6 +130,8 @@ MAX_LIFETIME_SECONDS = 3600
 
 TEST_SELECTORS = {
     "j06-installed": "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
+    "j23-faults": "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT",
+    "j23-installed": "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT",
     "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak-smoke": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
@@ -4060,19 +4062,21 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
     return containers
 
 
-def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prepare: bool = False) -> None:
+def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
+    if journey not in {"J06", "J23"}:
+        raise StackError("unknown installed journey")
     target = _load_json(state / "target.json")
     shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
     if (target.get("mediaRoot") != str(MEDIA_ROOT) or target.get("sharedRoot") != str(shared)
-            or target.get("tenant") != "media-local" or not _document_intelligence_enabled(state)):
-        raise StackError("J-06 needs the selected installed Media target with DI enabled")
-    username = env.get("MEDIA_J06_OWNER_USERNAME", "")
+            or target.get("tenant") != "media-local" or (journey == "J06" and not _document_intelligence_enabled(state))):
+        raise StackError("selected installed Media target or required profile missing")
+    username = env.get(f"MEDIA_{journey}_OWNER_USERNAME", "")
     if not username:
-        raise StackError("J-06 requires an explicitly selected MEDIA_J06_OWNER_USERNAME")
+        raise StackError(f"explicitly select MEDIA_{journey}_OWNER_USERNAME")
     membership = _owner_workspace_request(state, username)
-    if "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
+    if journey == "J06" and "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
         raise StackError("J-06 requires a current owner multimodal workspace grant")
-    for key in (() if prepare else ("MEDIA_J06_SOURCE_ID", "MEDIA_J06_SOURCE_VERSION")):
+    for key in (() if prepare or journey != "J06" else (f"MEDIA_{journey}_SOURCE_ID", f"MEDIA_{journey}_SOURCE_VERSION")):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
             raise StackError(f"J-06 needs {key} for the exact registered and consented source")
     owner_file = state / "owners" / (hashlib.sha256(username.encode()).hexdigest()[:16] + ".json")
@@ -4081,21 +4085,26 @@ def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prep
             or owner.get("tenant") != "media-local" or owner.get("clientId") != "ghatana-media-explorer"
             or not owner.get("subject") or membership["principalId"] != (
                 "oidc:" + hashlib.sha256(ISSUER.encode()).hexdigest()[:24] + ":" + owner["subject"])):
-        raise StackError("J-06 selected owner and membership do not match")
+        raise StackError("installed target selected owner and membership do not match")
     _check_execution_target(state, shared)
     _preflight_compose_ports(state, shared)
-    _verify_di_container(state, shared, _di_image_id(target["composeProject"]))
+    if journey == "J06":
+        _verify_di_container(state, shared, _di_image_id(target["composeProject"]))
     containers = _verify_installed_dispatch(state, shared)
     # Require positive ownership of both listeners before sending any credentials.
     for service, port in (("keycloak", "18180"), ("media", "18090")):
         container = containers[service]
         bindings = _run(["docker", "port", container], timeout=20).stdout.decode().splitlines()
         if not any(line.endswith(" -> 127.0.0.1:" + port) for line in bindings):
-            raise StackError(f"J-06 selected {service} does not own its loopback endpoint")
+            raise StackError(f"installed target selected {service} does not own its loopback endpoint")
         if service == "media":
-            env["MEDIA_J06_CONTAINER"] = container
-    env.update({"MEDIA_LOCAL_DEV_HOME": str(state), "MEDIA_J06_OWNER_FILE": str(owner_file),
-                "MEDIA_J06_PRINCIPAL": membership["principalId"], "MEDIA_J06_WORKSPACE": membership["workspaceId"]})
+            env[f"MEDIA_{journey}_CONTAINER"] = container
+    env.update({"MEDIA_LOCAL_DEV_HOME": str(state), f"MEDIA_{journey}_OWNER_FILE": str(owner_file),
+                f"MEDIA_{journey}_PRINCIPAL": membership["principalId"], f"MEDIA_{journey}_WORKSPACE": membership["workspaceId"]})
+
+
+def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prepare: bool = False) -> None:
+    _installed_owner_environment(state, env, "J06", prepare=prepare)
 
 
 def _restart_j06_media(state: pathlib.Path) -> None:
@@ -4126,6 +4135,10 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
         raise StackError("test selector is not in the local runner allowlist")
     gradle = _selector_gradle_command(selector, offline=offline)
     env = _gradle_environment()
+    if selector == "j23-installed":
+        if state is None:
+            raise StackError("J-23 needs the selected installed target")
+        _installed_owner_environment(state, env, "J23")
     if selector == "j06-installed":
         if state is None:
             raise StackError("J-06 needs the selected installed target")
@@ -4184,7 +4197,9 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
 
     gradle = _journey_selector_gradle_command(selectors, offline=offline)
     env = _gradle_environment()
-    if selection == "J-06":
+    if selection == "J-23":
+        _installed_owner_environment(state, env, "J23")
+    elif selection == "J-06":
         _j06_installed_environment(state, env)
     elif requires_verified_license_catalog:
         _licensed_source_test_environment(
@@ -4314,7 +4329,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
-                or args.selector in {"j06-installed", "J-06", "J-07", "J-17", "J-19"}):
+                or args.selector in {"j23-installed", "j06-installed", "J-23", "J-06", "J-07", "J-17", "J-19"}):
             _check_execution_target(state, shared_root, pin=True)
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)

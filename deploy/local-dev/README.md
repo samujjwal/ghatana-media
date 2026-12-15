@@ -118,6 +118,19 @@ from the registered artifact and run `python3 stack.py test j06-installed`.
 This check restarts the pinned Media launcher and rejoins its vision sidecar
 to verify durable replay. Schedule it when that interruption is acceptable.
 
+### Installed J-23 offline scene edits
+
+Set `MEDIA_J23_OWNER_USERNAME` to the selected project owner and point
+`PLAYWRIGHT_BROWSERS_PATH` to the pinned Chromium cache. With loopback port
+4178 free, run `python3 deploy/local-dev/stack.py test j23-installed` from the
+Media checkout against the configured private target. The selector creates
+a dedicated empty project and leaves the committed revisions for readback.
+It uses two PKCE sessions, offline reload, explicit replay and a competing edit.
+It never attaches a source file. A device authority must separately qualify
+browser key custody. The disposable `j23-faults` selector covers the destructive
+fault cases without changing the installed project. The combined `J-23` selector
+requires the selected owner and runs both methods.
+
 ### Optional J-22 receiver configuration
 
 The managed local target initializes delivery receiver settings as disabled and empty. `stack.py up` adds missing defaults to an older target's owner-only `.env` without replacing existing values. An absent receiver does not block unrelated local Media startup. Configuration is consumed only when an authorized operator explicitly enables `MEDIA_DELIVERY_DEV_ENABLED` and supplies a receiver URL.
