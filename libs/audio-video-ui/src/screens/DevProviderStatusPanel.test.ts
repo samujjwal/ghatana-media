@@ -169,9 +169,14 @@ describe("DevProviderStatusPanel", () => {
     const uncacheable = { ...(catalog() as object), cacheTtlSeconds: 0 };
     observedAt = new Date(Date.now() + 60_000).toISOString();
     for (const body of [uncacheable, catalog()]) {
-      render(React.createElement(DevProviderStatusPanel, { catalog: port(async () => ({ status: 200, body })), live: false }));
+      const get = vi.fn().mockResolvedValueOnce({ status: 200, body });
+      render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
       await screen.findByText("UNKNOWN");
       expect(screen.queryByText("READY")).toBeNull();
+      observedAt = new Date().toISOString();
+      get.mockResolvedValueOnce({ status: 200, body: catalog() });
+      fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+      await screen.findByText("READY");
       cleanup();
     }
   });

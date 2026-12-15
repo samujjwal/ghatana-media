@@ -59,11 +59,14 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
       if (response.status !== 200) throw new DevProviderCatalogHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
       const next = parseDevProviderCatalog(response.body);
       if (!mounted.current) return;
+      const now = Date.now();
       if (previous.current && Date.parse(next.checkedAt) < Date.parse(previous.current.checkedAt)) {
         throw new DevProviderCatalogHostError("INVALID_RESPONSE", 200, "Provider observation moved backwards.");
       }
-      const changes = staleAt(next, Date.now()) ? [] : diffDevProviderStates(previous.current, next);
-      previous.current = next;
+      const staleObservation = staleAt(next, now);
+      const changes = staleObservation ? [] : diffDevProviderStates(previous.current, next);
+      // A stale or future-dated response must not become the baseline for later recovery.
+      if (!staleObservation) previous.current = next;
       setView(next);
       setFailure(null);
       setAnnounce("");
