@@ -14,6 +14,8 @@ This policy governs engineering scheduling and reporting across agent entrypoint
 
 ## Current feature delivery sources
 
+Start continued Media work at the [Luna handoff](docs/development/FEATURE-COMPLETE-EXECUTION.md#first-minute-after-resume). Select one open row and reuse its evidence. Retry waiting effects only when the recorded input changes.
+
 Use [feature-complete execution](docs/development/FEATURE-COMPLETE-EXECUTION.md), [the existing task register](docs/development/remaining-work.json) and [usable surface delivery](docs/development/USABLE-SURFACE-DELIVERY.md) for the affected task. The register is the single task authority. Consult [engineering decisions](docs/development/ENGINEERING-DECISIONS.md) and [surface feature acceptance](docs/development/SURFACE-FEATURE-ACCEPTANCE.md) only as relevant. Dated wave/backend plans and historical observations are references, not separate work selectors. No repeated full inventory or audit. FLEURS is deferred; do not download/process it. Document Intelligence is the sole OCR executor/public gateway; Media is its consumer, not a competing OCR provider.
 
 ## 3. One product meaning, one implementation owner, one public contract
