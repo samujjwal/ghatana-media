@@ -223,10 +223,10 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(overflowDetails.path("overflowSegments").get(0).path("segmentId").asString()).isEqualTo("seg-0001");
             assertThat(overflowDetails.path("overflowSegments").get(0).path("requiredTempoFactor").asDouble()).isGreaterThan(1.25);
             assertThat(overflowDetails.path("segments").size()).isEqualTo(revision.size());
+            assertThat(live.rows("dubSchema")).as("a refused dub registers nothing").isEqualTo(dubRows);
             HttpResponse<String> spill = live.owner("POST", "/dev/v1/dubs", dubBody("dub-spill-" + live.run,
                     overflowRevision.path("translationId").asString(),
                     overflowRevision.path("translation").path("artifact").path("artifactVersionId").asString(), null, "ALLOW_SPILL"));
-            assertThat(live.rows("dubSchema")).as("a refused dub registers nothing").isEqualTo(dubRows);
             // This fixture has one segment, so the explicit spill policy can keep the full audio.
             assertThat(spill.statusCode()).as(spill.body()).isEqualTo(201);
             JsonNode spilledTiming = JSON.readTree(spill.body()).path("timing");
