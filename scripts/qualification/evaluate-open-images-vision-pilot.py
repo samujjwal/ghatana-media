@@ -16,6 +16,13 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 PACK = ROOT / 'examples/media-reference-pack/open-images-vision-pilot-v1'
+HELD_OUT = ROOT / 'examples/media-reference-pack/open-images-vision-heldout-v1'
+HELD_OUT_MANIFEST_SHA = 'b648995f099101b15e1c7871b909ac3f73a3a0d2b8cad7f49154a1bb2240bc85'
+HELD_OUT_LICENSE_SHA = 'deeff0a993b1463f5968a61eb504c56ef3a1caf4930c40a38d29cf0855fba073'
+SIDECAR_SHA = 'd51e10c7be87da800813dd311b9e862f4fe832177788e04a8b339838a8b47c3f'
+MODEL_MANIFEST_SHA = '879a7da5d88ac4b651cf50275adf1673beaa6519e1a71e3e5a23513d82ec57aa'
+HELD_OUT_RUNTIME = {'torch': '2.15.0+cu132', 'transformers': '5.23.0', 'pillow': '13.0.0',
+                    'tokenizers': '0.23.3', 'safetensors': '0.8.0'}
 
 
 def digest(path):
@@ -85,8 +92,27 @@ def validate_pack(pack=PACK):
     return manifest
 
 
-def run(model_dir):
-    manifest = validate_pack()
+def held_out_preflight(model_dir):
+    import open_images_license
+    if (digest(HELD_OUT / 'manifest.json') != HELD_OUT_MANIFEST_SHA
+            or digest(HELD_OUT / 'license-admission.json') != HELD_OUT_LICENSE_SHA
+            or digest(ROOT / 'tools/model-runtimes/vision/vision_sidecar.py') != SIDECAR_SHA
+            or digest(model_dir / 'ghatana-model-manifest.json') != MODEL_MANIFEST_SHA):
+        raise ValueError('HELD_OUT_BINDING_MISMATCH')
+    open_images_license.verify_local(HELD_OUT)
+    manifest = validate_pack(HELD_OUT)
+    pilot = validate_pack(PACK)
+    if (len(manifest['samples']) != 8 or manifest['evaluation'] != pilot['evaluation']
+            or {s['imageId'] for s in manifest['samples']}.intersection(s['imageId'] for s in pilot['samples'])
+            or {s['targetLabel'].casefold() for s in manifest['samples']}.intersection(
+                s['targetLabel'].casefold() for s in pilot['samples'])):
+        raise ValueError('HELD_OUT_NOT_DISTINCT')
+    return manifest
+
+
+def run(model_dir, *, held_out=False):
+    pack = HELD_OUT if held_out else PACK
+    manifest = held_out_preflight(model_dir) if held_out else validate_pack(pack)
     local_manifest = json.loads((model_dir / 'ghatana-model-manifest.json').read_text())
     model = manifest['model']
     if (local_manifest['modelId'] != model['id'] or local_manifest['revision'] != model['revision']
@@ -96,6 +122,12 @@ def run(model_dir):
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     import torch
     from PIL import Image
+    if held_out:
+        import PIL, safetensors, tokenizers, transformers
+        versions = {'torch': torch.__version__, 'transformers': transformers.__version__, 'pillow': PIL.__version__,
+                    'tokenizers': tokenizers.__version__, 'safetensors': safetensors.__version__}
+        if versions != HELD_OUT_RUNTIME:
+            raise ValueError('HELD_OUT_RUNTIME_MISMATCH')
     torch.set_num_threads(3)
     torch.set_num_interop_threads(1)
     path = ROOT / 'tools/model-runtimes/vision/vision_sidecar.py'
@@ -107,7 +139,7 @@ def run(model_dir):
     totals = dict.fromkeys(('truePositive', 'falsePositive', 'falseNegative', 'ignoredPrediction'), 0)
     threshold = manifest['evaluation']['iouThreshold']
     for sample in manifest['samples']:
-        with Image.open(PACK / sample['file']) as image:
+        with Image.open(pack / sample['file']) as image:
             image = image.convert('RGB')
             width, height = image.size
             start = time.monotonic()
@@ -132,20 +164,27 @@ def run(model_dir):
     policy = manifest['evaluation']
     passed = (precision is not None and recall is not None
               and precision >= policy['minimumMicroPrecision'] and recall >= policy['minimumMicroRecall'])
-    return {'schemaVersion': 'ghatana.media.open-images-vision-pilot-result.v1',
-            'manifestSha256': digest(PACK / 'manifest.json'), 'model': model,
+    return {'schemaVersion': ('ghatana.media.open-images-vision-heldout-result.v1' if held_out
+                              else 'ghatana.media.open-images-vision-pilot-result.v1'),
+            'manifestSha256': digest(pack / 'manifest.json'), 'model': model,
             'device': 'CPU', 'torchVersion': torch.__version__, 'samples': results, 'counts': totals,
-            'microPrecision': precision, 'microRecall': recall, 'pilotThresholdsMet': passed,
+            'microPrecision': precision, 'microRecall': recall,
+            ('developmentThresholdsMet' if held_out else 'pilotThresholdsMet'): passed,
             'peakRssKiB': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-            'qualification': 'PILOT_ONLY_NOT_PRODUCTION_QUALIFICATION'}
+            'qualification': ('HELD_OUT_DEV_ONLY_NOT_PRODUCTION_QUALIFICATION' if held_out
+                              else 'PILOT_ONLY_NOT_PRODUCTION_QUALIFICATION'),
+            **({'sidecarSha256': SIDECAR_SHA, 'modelManifestSha256': MODEL_MANIFEST_SHA,
+                'licenseEvidenceSha256': HELD_OUT_LICENSE_SHA, 'precisionConfidence': 'UNAVAILABLE',
+                'runtimeVersions': versions, 'computeDtype': 'float32'} if held_out else {})}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--held-out', action='store_true', help='evaluate the frozen distinct development set')
     args = parser.parse_args()
-    result = json.dumps(run(args.model_dir), indent=2, allow_nan=False) + '\n'
+    result = json.dumps(run(args.model_dir, held_out=args.held_out), indent=2, allow_nan=False) + '\n'
     if args.output:
         args.output.write_text(result)
     else:

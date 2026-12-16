@@ -1,0 +1,190 @@
+{
+  "schemaVersion": "ghatana.media.open-images-license-admission.v1",
+  "manifestSha256": "b648995f099101b15e1c7871b909ac3f73a3a0d2b8cad7f49154a1bb2240bc85",
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)",
+    "humanLabelsUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-human-imagelabels-boxable.csv",
+    "humanLabelsSha256": "d5ff236d3cdbba36dac1ee6f7fdf9a26934205cbec5b933b0872722e2b6d3417"
+  },
+  "records": [
+    {
+      "imageId": "b3097e618ad7c428",
+      "sha256": "77960af1ed8c47e2ef5697f8d3c4f4f915b35de04c57b4b2e930ff5f58ccc348",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/b3097e618ad7c428.jpg",
+      "originalPage": "https://www.flickr.com/photos/automobileitalia/17145320001",
+      "originalUrl": "https://c1.staticflickr.com/9/8709/17145320001_8a219c441c_o.jpg",
+      "originalMd5Base64": "59AHtuuEtA5hoTutH/2bLg==",
+      "author": "Automobile Italia",
+      "title": "Risparmiare su bollo ed assicurazione con un'auto ecologica!",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Automobile Italia",
+        "creatorUrl": "https://www.flickr.com/photos/automobileitalia",
+        "canonicalPage": "https://www.flickr.com/photos/automobileitalia/17145320001",
+        "pageSha256": "bb1fcbb88029ad189b5e1c7802134e7bec3963e22166f921a30fdeab4ed46c00"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0k4j",
+      "boxesSha256": "b778d902d5a5d8404611fd9b23245dda8f14c1523a9a4427e22039506afad92b"
+    },
+    {
+      "imageId": "a6c7d5a6f8255267",
+      "sha256": "a734160f6e8d24688b551b4f4fa1706d0bb9df5d29fb7755d4c85eca55a5d164",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/a6c7d5a6f8255267.jpg",
+      "originalPage": "https://www.flickr.com/photos/eovemar/6268859286",
+      "originalUrl": "https://farm8.staticflickr.com/6092/6268859286_606a1cf098_o.jpg",
+      "originalMd5Base64": "cCf3RYsLtS019CW6id5+oQ==",
+      "author": "Emil Ovemar",
+      "title": "Breakfast with @fovemar @bjornjeffery @miriamolsson",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Emil Ovemar",
+        "creatorUrl": "https://www.flickr.com/photos/eovemar",
+        "canonicalPage": "https://www.flickr.com/photos/eovemar/6268859286",
+        "pageSha256": "97ec725a27171490155fd0c789dcbc73aace68f8f98d66eb3d67d37ddc004540"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/02p5f1q",
+      "boxesSha256": "62844310e6b9d297ded1956a14b32bde05c6c60e1473a1ac09d4ea057a50d550"
+    },
+    {
+      "imageId": "c1e3d0a2886a93c7",
+      "sha256": "cbb5b5704c47b8f31da873758d085aa2e804f1bd9c80c087b23dd370d09eccad",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c1e3d0a2886a93c7.jpg",
+      "originalPage": "https://www.flickr.com/photos/lunabazaar/5863692794",
+      "originalUrl": "https://farm8.staticflickr.com/5150/5863692794_046786a799_o.jpg",
+      "originalMd5Base64": "JgT9rRxz18PMh2AG5SN2cw==",
+      "author": "Dorothy Thompson",
+      "title": "Paper Parasols Resting",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Dorothy Thompson",
+        "creatorUrl": "https://www.flickr.com/photos/lunabazaar",
+        "canonicalPage": "https://www.flickr.com/photos/lunabazaar/5863692794",
+        "pageSha256": "415a9aba3f5bac796ca25dbe9e6142d5bbfd1510ae1c5e0f6b389ab5a637c61b"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0hnnb",
+      "boxesSha256": "5f5511d3eb80429585af04172619e1bfd6b76eddf20bdbd2b3352429a0c90b63"
+    },
+    {
+      "imageId": "aece65cdc2d9781b",
+      "sha256": "b9d1b1c3e60c3eef82f1e10d31f4523e4950f797ea72e0350251e22bed38053d",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/aece65cdc2d9781b.jpg",
+      "originalPage": "https://www.flickr.com/photos/50826080@N00/1259071963",
+      "originalUrl": "https://c4.staticflickr.com/2/1423/1259071963_66a047f6da_o.jpg",
+      "originalMd5Base64": "O1AmYdK6FqLY88VhR6MUDg==",
+      "author": "Stephen Bowler",
+      "title": "The cinema room",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Stephen Bowler",
+        "creatorUrl": "https://www.flickr.com/photos/50826080@N00",
+        "canonicalPage": "https://www.flickr.com/photos/50826080@N00/1259071963",
+        "pageSha256": "91f399d855e40c6a2a797b39241996719421ea7e0cd8971efe11f3f3930ecaa8"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0bt_c3",
+      "boxesSha256": "5dc941ebd597aece90c77feb8ee1c0165616e80a8677894b872e0f4b70259cd8"
+    },
+    {
+      "imageId": "dde53ade42ccb8bb",
+      "sha256": "3fffc0a048736a5160ba85355bcb869d2b5cdea903e565d53afe28650bc371c2",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/dde53ade42ccb8bb.jpg",
+      "originalPage": "https://www.flickr.com/photos/sirmildredpierce/39462444",
+      "originalUrl": "https://c4.staticflickr.com/1/27/39462444_12f4774e9b_o.jpg",
+      "originalMd5Base64": "8tcPEDXbjmebbPDZ+xQLyA==",
+      "author": "Sir Mildred Pierce",
+      "title": "Approaching FSS Alfa",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Sir Mildred Pierce",
+        "creatorUrl": "https://www.flickr.com/photos/sirmildredpierce",
+        "canonicalPage": "https://www.flickr.com/photos/sirmildredpierce/39462444",
+        "pageSha256": "44410fb16adc44627d24fc6f42c84fe7902506e740fa9ce2cbbfa4d8ea7fca08"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0k5j",
+      "boxesSha256": "6b328b62a74034edc25a556dd13648e92538735012b3ee1dce2d01985c947517"
+    },
+    {
+      "imageId": "002f8241bd829022",
+      "sha256": "ff98eb319e886f808d6b823f013ea4ced9bf790142304fb8b09aa9c0e26c654f",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/002f8241bd829022.jpg",
+      "originalPage": "https://www.flickr.com/photos/otherjoel/987060274",
+      "originalUrl": "https://farm3.staticflickr.com/1038/987060274_102e7b91b3_o.jpg",
+      "originalMd5Base64": "76PWFGiIMxlBBOKHgXjtig==",
+      "author": "Joel Dueck",
+      "title": "Aug02_005",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Joel Dueck",
+        "creatorUrl": "https://www.flickr.com/photos/otherjoel",
+        "canonicalPage": "https://www.flickr.com/photos/otherjoel/987060274",
+        "pageSha256": "2d6609f7e2b2fb911b9d5ae14f1cf5c7f7d9c024b9e48cb94fc2516f4ca62122"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/01bjv",
+      "boxesSha256": "7df65ee8327cbf8e719e5b0f9009a2b3d19d7377e455aa4ce4d3a4a2fcaa418c"
+    },
+    {
+      "imageId": "bc052e81ba63c54b",
+      "sha256": "0a4543cfbbcfae6b3b4f34ba09f01191effe6a717b56ad0d96b61bb86433bf4b",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/bc052e81ba63c54b.jpg",
+      "originalPage": "https://www.flickr.com/photos/jrgd/4890449528",
+      "originalUrl": "https://c4.staticflickr.com/5/4122/4890449528_299dc07aef_o.jpg",
+      "originalMd5Base64": "J/YRM8alF7ZVcMhmRIyeJw==",
+      "author": "jrgd",
+      "title": "exercise in learning my keys: masking the letters so i'm not tempted to look at them",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "jrgd",
+        "creatorUrl": "https://www.flickr.com/photos/jrgd",
+        "canonicalPage": "https://www.flickr.com/photos/jrgd/4890449528",
+        "pageSha256": "2bf649e66a3e8c405ab12ddfa761f1f76fa727e63db526c47207f89ef3570621"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/01c648",
+      "boxesSha256": "cd1c84d846b5692dfb031f5484b6b3d5a412866b0818dbf6e382e06ca3ad8142"
+    },
+    {
+      "imageId": "0f1ff2eae5a3c919",
+      "sha256": "942e2e1cd5a2394219fe5ce25a13394cb1efc8f5617adb9096469fa32215a48a",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0f1ff2eae5a3c919.jpg",
+      "originalPage": "https://www.flickr.com/photos/hucker/4108216449",
+      "originalUrl": "https://c2.staticflickr.com/3/2650/4108216449_805c11afd5_o.jpg",
+      "originalMd5Base64": "U9oJr363dJOiRlHFpLyHuA==",
+      "author": "Stephen Hucker",
+      "title": "15.11.2009 10-19-53 Great Ocean Road - Blanket Bay Fishing Trip",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Stephen Hucker",
+        "creatorUrl": "https://www.flickr.com/photos/hucker",
+        "canonicalPage": "https://www.flickr.com/photos/hucker/4108216449",
+        "pageSha256": "27b7c9aaf41f72fc620c121bf87b42c4e3127639d11d75657b4ccff202aba8f0"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/04_sv",
+      "boxesSha256": "82109c3f61c167a5e74d52d8db5397dcd6331a965378595c19f3fdfae5587b36"
+    }
+  ],
+  "excluded": [],
+  "scope": "LOCAL_VISION_EVALUATION_ONLY",
+  "qualification": "NOT_QUALIFIED"
+}

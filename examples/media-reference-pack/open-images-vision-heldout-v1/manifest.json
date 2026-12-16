@@ -1,0 +1,345 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-pilot.v1",
+  "purpose": "Held-out development evaluation; eight independently annotated non-person validation images, distinct from pilot",
+  "selection": {
+    "seed": "ghatana-florence-heldout-v1:",
+    "classes": [
+      "car",
+      "coffee cup",
+      "umbrella",
+      "book",
+      "aircraft",
+      "bus",
+      "laptop",
+      "motorcycle"
+    ],
+    "maxPublisherPages": 24,
+    "maxImages": 8,
+    "maxPageBytes": 1048576,
+    "maxImageBytes": 2097152
+  },
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)"
+  },
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "evaluation": {
+    "iouThreshold": 0.5,
+    "minimumMicroPrecision": 0.5,
+    "minimumMicroRecall": 0.5,
+    "matching": "Per image, target class only; greedy descending IoU one-to-one. Group/inside/depiction annotations excluded. Predictions overlapping excluded group boxes by IoU >= threshold are ignored. No confidence calibration is claimed.",
+    "scope": "One target class per image; no inference of generalization or production admission."
+  },
+  "samples": [
+    {
+      "imageId": "b3097e618ad7c428",
+      "file": "b3097e618ad7c428.jpg",
+      "sha256": "77960af1ed8c47e2ef5697f8d3c4f4f915b35de04c57b4b2e930ff5f58ccc348",
+      "sizeBytes": 84821,
+      "targetLabel": "car",
+      "labelId": "/m/0k4j",
+      "boxes": [
+        {
+          "xyxy": [
+            0.3203125,
+            0.2,
+            1.0,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/automobileitalia/17145320001",
+        "author": "Automobile Italia",
+        "originalImageUrl": "https://c1.staticflickr.com/9/8709/17145320001_8a219c441c_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/b3097e618ad7c428.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "a6c7d5a6f8255267",
+      "file": "a6c7d5a6f8255267.jpg",
+      "sha256": "a734160f6e8d24688b551b4f4fa1706d0bb9df5d29fb7755d4c85eca55a5d164",
+      "sizeBytes": 226669,
+      "targetLabel": "coffee cup",
+      "labelId": "/m/02p5f1q",
+      "boxes": [
+        {
+          "xyxy": [
+            0.18953069,
+            0.057761732,
+            0.34837544,
+            0.26534295
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/eovemar/6268859286",
+        "author": "Emil Ovemar",
+        "originalImageUrl": "https://farm8.staticflickr.com/6092/6268859286_606a1cf098_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/a6c7d5a6f8255267.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "c1e3d0a2886a93c7",
+      "file": "c1e3d0a2886a93c7.jpg",
+      "sha256": "cbb5b5704c47b8f31da873758d085aa2e804f1bd9c80c087b23dd370d09eccad",
+      "sizeBytes": 404336,
+      "targetLabel": "umbrella",
+      "labelId": "/m/0hnnb",
+      "boxes": [
+        {
+          "xyxy": [
+            0.49177632,
+            0.16865079,
+            0.59703946,
+            0.91468257
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.5756579,
+            0.15873016,
+            0.6875,
+            0.87896824
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.61513156,
+            0.17063493,
+            0.8042763,
+            0.86706346
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/lunabazaar/5863692794",
+        "author": "Dorothy Thompson",
+        "originalImageUrl": "https://farm8.staticflickr.com/5150/5863692794_046786a799_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c1e3d0a2886a93c7.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "aece65cdc2d9781b",
+      "file": "aece65cdc2d9781b.jpg",
+      "sha256": "b9d1b1c3e60c3eef82f1e10d31f4523e4950f797ea72e0350251e22bed38053d",
+      "sizeBytes": 415037,
+      "targetLabel": "book",
+      "labelId": "/m/0bt_c3",
+      "boxes": [
+        {
+          "xyxy": [
+            0.7140625,
+            0.0,
+            0.8984375,
+            0.33541667
+          ],
+          "group": true,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/50826080@N00/1259071963",
+        "author": "Stephen Bowler",
+        "originalImageUrl": "https://c4.staticflickr.com/2/1423/1259071963_66a047f6da_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/aece65cdc2d9781b.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "dde53ade42ccb8bb",
+      "file": "dde53ade42ccb8bb.jpg",
+      "sha256": "3fffc0a048736a5160ba85355bcb869d2b5cdea903e565d53afe28650bc371c2",
+      "sizeBytes": 159894,
+      "targetLabel": "aircraft",
+      "labelId": "/m/0k5j",
+      "boxes": [
+        {
+          "xyxy": [
+            0.5716312,
+            0.6758621,
+            0.67659575,
+            0.82988507
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/sirmildredpierce/39462444",
+        "author": "Sir Mildred Pierce",
+        "originalImageUrl": "https://c4.staticflickr.com/1/27/39462444_12f4774e9b_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/dde53ade42ccb8bb.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "002f8241bd829022",
+      "file": "002f8241bd829022.jpg",
+      "sha256": "ff98eb319e886f808d6b823f013ea4ced9bf790142304fb8b09aa9c0e26c654f",
+      "sizeBytes": 43712,
+      "targetLabel": "bus",
+      "labelId": "/m/01bjv",
+      "boxes": [
+        {
+          "xyxy": [
+            0.2578125,
+            0.48541668,
+            0.515625,
+            0.89166665
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.5359375,
+            0.34791666,
+            0.9078125,
+            0.99791664
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/otherjoel/987060274",
+        "author": "Joel Dueck",
+        "originalImageUrl": "https://farm3.staticflickr.com/1038/987060274_102e7b91b3_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/002f8241bd829022.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "bc052e81ba63c54b",
+      "file": "bc052e81ba63c54b.jpg",
+      "sha256": "0a4543cfbbcfae6b3b4f34ba09f01191effe6a717b56ad0d96b61bb86433bf4b",
+      "sizeBytes": 723720,
+      "targetLabel": "laptop",
+      "labelId": "/m/01c648",
+      "boxes": [
+        {
+          "xyxy": [
+            0.01875,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/jrgd/4890449528",
+        "author": "jrgd",
+        "originalImageUrl": "https://c4.staticflickr.com/5/4122/4890449528_299dc07aef_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/bc052e81ba63c54b.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "0f1ff2eae5a3c919",
+      "file": "0f1ff2eae5a3c919.jpg",
+      "sha256": "942e2e1cd5a2394219fe5ce25a13394cb1efc8f5617adb9096469fa32215a48a",
+      "sizeBytes": 348184,
+      "targetLabel": "motorcycle",
+      "labelId": "/m/04_sv",
+      "boxes": [
+        {
+          "xyxy": [
+            0.0,
+            0.0,
+            0.9703125,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/hucker/4108216449",
+        "author": "Stephen Hucker",
+        "originalImageUrl": "https://c2.staticflickr.com/3/2650/4108216449_805c11afd5_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0f1ff2eae5a3c919.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    }
+  ]
+}
