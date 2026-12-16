@@ -357,6 +357,15 @@ def verify_limits(container, tier):
     return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors}
 
 
+def reservation_within_limits(tier):
+    # PXD-296 reserves 0.5 CPU, 1024 MiB, 64 tasks and 128 descriptors,
+    # plus 0.1 CPU, 128 MiB and 8 descriptors for each active job.
+    cpu, memory, tasks, descriptors = PROFILES[tier]
+    reserved = (5 + tier, 1024 + 128 * tier, 64, 128 + 8 * tier)
+    hard = (10 * cpu, memory, tasks, descriptors)
+    return all(5 * used <= 4 * limit for used, limit in zip(reserved, hard))
+
+
 class Resources:
     def __init__(self, container):
         self.container = container
@@ -395,15 +404,20 @@ class Resources:
             return {"state": "NOT_MEASURED"}
         first, last = self.samples[0], self.samples[-1]
         cpu, memory, tasks, descriptors = PROFILES[tier]
-        if last[0] <= first[0] or last[1] < first[1]:
+        intervals = list(zip(self.samples, self.samples[1:]))
+        if any(b[0] <= a[0] or b[1] < a[1] for a, b in intervals):
             return {"state": "NOT_MEASURED"}
+        peak_cpu = max((b[1] - a[1]) / ((b[0] - a[0]) * 1_000_000 * cpu) for a, b in intervals)
         peak_memory = max(s[2] for s in self.samples)
         peak_tasks = max(s[3] for s in self.samples)
         peak_fds = max(s[4] for s in self.samples)
         return {"state": "MEASURED", "samples": len(self.samples), "peakMemoryBytes": peak_memory,
                 "peakTasks": peak_tasks, "peakFileDescriptors": peak_fds,
                 "meanCpuUtilization": (last[1] - first[1]) / ((last[0] - first[0]) * 1_000_000 * cpu),
-                "withinLimits": peak_memory < memory * 1024 * 1024 and peak_tasks < tasks and peak_fds < descriptors}
+                "peakCpuUtilization": peak_cpu, "reservationWithinLimits": reservation_within_limits(tier),
+                "withinLimits": reservation_within_limits(tier) and peak_cpu <= .8
+                    and 5 * peak_memory <= 4 * memory * 1024 * 1024
+                    and 5 * peak_tasks <= 4 * tasks and 5 * peak_fds <= 4 * descriptors}
 
 
 def provision(state, shared, tier, source):

@@ -237,6 +237,23 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(result["admission"]["latencyScope"], "ENDPOINT_RESPONSE")
         self.assertIsNotNone(result["admission"]["workflowLatency"]["p95Ms"])
 
+    def test_resource_qualification_checks_reservations_and_sampled_headroom(self):
+        self.assertTrue(all(profile.reservation_within_limits(tier) for tier in profile.PROFILES))
+        with patch.dict(profile.PROFILES, {64: (6, 16384, 256, 4096)}):
+            self.assertFalse(profile.reservation_within_limits(64))
+        resources = profile.Resources("container")
+        resources.thread = SimpleNamespace(join=lambda _: None, is_alive=lambda: False)
+        resources.samples = [(0, 0, 1024, 10, 20), (1, 1_800_000, 1024, 10, 20),
+                             (2, 2_000_000, 1024, 10, 20)]
+        measured = resources.finish(1)
+        self.assertAlmostEqual(measured["meanCpuUtilization"], .5)
+        self.assertAlmostEqual(measured["peakCpuUtilization"], .9)
+        self.assertFalse(measured["withinLimits"])
+        resources.samples = [(0, 0, 1024, 10, 20), (1, 1_000_000, 1024, 102, 20)]
+        self.assertTrue(resources.finish(1)["withinLimits"])
+        resources.samples[-1] = (1, 1_000_000, 1024, 102, 3277)
+        self.assertFalse(resources.finish(1)["withinLimits"])
+
     def test_local_client_reuses_connection_and_never_replays_failed_mutation(self):
         class Response:
             status = 200
