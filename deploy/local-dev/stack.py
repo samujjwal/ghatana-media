@@ -1487,6 +1487,125 @@ def _ensure_explorer_token_surface(token: str, client_id: str) -> None:
             raise StackError(f"local Explorer identity mapper readback does not match {expected['name']}")
 
 
+def _grounded_dev_client(target_id: str) -> dict:
+    if not isinstance(target_id, str) or not target_id:
+        raise StackError("isolated target identity is required for grounded verification")
+    binding = hashlib.sha256(target_id.encode()).hexdigest()[:16]
+    return {
+        "clientId": "ghatana-media-grounded-dev-" + binding,
+        "name": "Media isolated grounded verification " + binding,
+        "description": "Target-bound temporary PKCE client for Media grounded verification " + binding,
+        "enabled": True, "protocol": "openid-connect", "publicClient": True,
+        "standardFlowEnabled": True, "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False, "serviceAccountsEnabled": False,
+        "authorizationServicesEnabled": False,
+        "redirectUris": ["http://127.0.0.1:4178/dev-project-timeline.html"],
+        "webOrigins": ["http://127.0.0.1:4178"],
+        "attributes": {"pkce.code.challenge.method": "S256", "access.token.lifespan": "900"},
+        "defaultClientScopes": ["web-origins", "acr", "profile", "basic", "email"],
+        "optionalClientScopes": [], "protocolMappers": _explorer_mappers(),
+    }
+
+
+def _grounded_client_readback(token: str, expected: dict) -> dict | None:
+    client_name = expected["clientId"]
+    status, matches = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={client_name}", token)
+    if status != 200 or not isinstance(matches, list) or len(matches) > 1:
+        raise StackError("grounded DEV client lookup is unavailable or ambiguous")
+    if not matches:
+        return None
+    match = matches[0]
+    if not isinstance(match, dict) or match.get("clientId") != client_name or not re.fullmatch(
+            r"[A-Za-z0-9-]{1,128}", str(match.get("id", ""))):
+        raise StackError("grounded DEV client identity does not match")
+    client_id = match["id"]
+    base = f"/admin/realms/{REALM}/clients/{client_id}"
+    status, client = _api_json("GET", base, token)
+    if status != 200 or not isinstance(client, dict):
+        raise StackError("grounded DEV client readback is unavailable")
+    for key in ("clientId", "name", "description", "enabled", "protocol", "publicClient", "standardFlowEnabled",
+                "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled",
+                "redirectUris", "webOrigins"):
+        if client.get(key) != expected[key]:
+            raise StackError(f"grounded DEV client {key} differs from its target binding")
+    if client.get("authorizationServicesEnabled") not in (None, False):
+        raise StackError("grounded DEV client authorization services must be disabled")
+    if client.get("secret") not in (None, "") or any(
+            (client.get("attributes") or {}).get(k) != v for k, v in expected["attributes"].items()):
+        raise StackError("grounded DEV client authentication attributes differ")
+    for endpoint, key in (("default-client-scopes", "defaultClientScopes"),
+                          ("optional-client-scopes", "optionalClientScopes")):
+        status, scopes = _api_json("GET", base + "/" + endpoint, token)
+        if (status != 200 or not isinstance(scopes, list) or
+                sorted(s.get("name", "") for s in scopes if isinstance(s, dict)) != sorted(expected[key])):
+            raise StackError("grounded DEV client scopes differ")
+    status, mappers = _api_json("GET", base + "/protocol-mappers/models", token)
+    if status != 200 or not isinstance(mappers, list) or len(mappers) != len(expected["protocolMappers"]):
+        raise StackError("grounded DEV client identity mappers differ")
+    for mapper in expected["protocolMappers"]:
+        found = next((m for m in mappers if isinstance(m, dict) and m.get("name") == mapper["name"]), None)
+        if not _protocol_mapper_matches(found, mapper):
+            raise StackError("grounded DEV client identity mapper differs")
+    return client
+
+
+def _remove_grounded_client(token: str, expected: dict, known_id: str | None) -> None:
+    name = expected["clientId"]
+    status, matches = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={name}", token)
+    if status != 200 or not isinstance(matches, list) or len(matches) != 1:
+        raise StackError("grounded DEV client cleanup identity is unavailable")
+    match = matches[0]
+    client_id = match.get("id", "") if isinstance(match, dict) else ""
+    if not isinstance(client_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", client_id) or (
+            known_id is not None and client_id != known_id):
+        raise StackError("grounded DEV client changed before cleanup")
+    base = f"/admin/realms/{REALM}/clients/{client_id}"
+    status, client = _api_json("GET", base, token)
+    if status != 200 or not isinstance(client, dict) or any(
+            client.get(key) != expected[key] for key in ("clientId", "name", "description")):
+        raise StackError("grounded DEV client ownership changed before cleanup")
+    status, _ = _api_json("DELETE", base, token)
+    if status not in (200, 204) or _grounded_client_readback(token, expected) is not None:
+        raise StackError("grounded DEV client cleanup could not be verified")
+
+
+@contextlib.contextmanager
+def _grounded_verification_client(state: pathlib.Path):
+    """Provision only the target-bound public PKCE client, then remove it after verification."""
+    shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
+    _check_execution_target(state, shared)
+    target = _load_json(state / "target.json")
+    if target.get("tenant") != "media-local":
+        raise StackError("grounded verification requires the isolated Media tenant")
+    expected = _grounded_dev_client(target["id"])
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise StackError("another grounded verification owns this target") from exc
+        token = _keycloak_admin_token(_env_values(state))
+        current = _grounded_client_readback(token, expected)
+        owned = current is not None
+        try:
+            if current is None:
+                owned = True  # A lost create response is reconciled by target-bound identity during cleanup.
+                status, _ = _api_json("POST", f"/admin/realms/{REALM}/clients", token, expected)
+                if status != 201:
+                    owned = False
+                    raise StackError("grounded DEV client creation failed")
+                current = _grounded_client_readback(token, expected)
+                if current is None:
+                    raise StackError("grounded DEV client creation readback failed")
+            yield expected["clientId"]
+        finally:
+            if owned:
+                token = _keycloak_admin_token(_env_values(state))
+                _remove_grounded_client(token, expected, current["id"] if current is not None else None)
+    finally:
+        os.close(fd)
+
+
 def _ensure_worker_identity(state: pathlib.Path, env: dict[str, str]) -> str:
     token = _keycloak_admin_token(env)
     _, clients = _api_json("GET", f"/admin/realms/{REALM}/clients?clientId={WORKLOAD_CLIENT}", token)
@@ -4895,6 +5014,10 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    j06 = sub.add_parser("verify-j06-installed", help="verify grounded answers with a temporary isolated PKCE client")
+    j06.add_argument("--owner-username", required=True)
+    j06.add_argument("--source-id", required=True)
+    j06.add_argument("--source-version", required=True)
     sub.add_parser("prepare-j28-source", help="register the generated spherical source with the scoped registrar")
     sub.add_parser("verify-j28-source", help="verify the exact spherical source and current rights")
     j28 = sub.add_parser("verify-j28-installed", help="verify the installed spatial export and viewport")
@@ -5044,6 +5167,16 @@ def main(argv: list[str] | None = None) -> int:
                      "prepare-project-graphs" if args.prepare_project_graphs else
                      "bind-project" if args.bind_project else None)
             verify_j10.run(state.resolve(strict=True), args.owner_username, args.readback, project_stage=stage)
+        elif args.command == "verify-j06-installed":
+            env = os.environ.copy()
+            env.update(MEDIA_J06_OWNER_USERNAME=args.owner_username, MEDIA_J06_SOURCE_ID=args.source_id,
+                       MEDIA_J06_SOURCE_VERSION=args.source_version)
+            _configure_render_tool_environment(env)
+            _j06_installed_environment(state, env)
+            with _grounded_verification_client(state) as client:
+                env["MEDIA_J06_GROUNDED_CLIENT"] = client
+                _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs"],
+                     cwd=MEDIA_ROOT, env=env, timeout=1800, capture=False)
         elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)

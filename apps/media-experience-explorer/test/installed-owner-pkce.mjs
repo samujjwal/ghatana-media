@@ -6,11 +6,11 @@ export const issuer = 'http://127.0.0.1:18180/realms/ghatana-media';
 const redirect = 'http://127.0.0.1:4178/dev-project-timeline.html';
 export const client = 'ghatana-media-explorer';
 const nonce = () => randomBytes(32).toString('base64url');
-export async function signIn(owner) {
+export async function signIn(owner, selectedClient = client) {
   const verifier = nonce();
   const state = nonce();
   const query = new URLSearchParams({
-    client_id: client, redirect_uri: redirect, response_type: 'code', scope: 'openid', state,
+    client_id: selectedClient, redirect_uri: redirect, response_type: 'code', scope: 'openid', state,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   });
   const executablePath = process.env.MEDIA_DEV_CHROMIUM_EXECUTABLE;
@@ -53,7 +53,7 @@ export async function signIn(owner) {
     assert.ok(params.get('code'));
     const response = await fetch(issuer + '/protocol/openid-connect/token', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: client, redirect_uri: redirect,
+      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: selectedClient, redirect_uri: redirect,
         code: params.get('code'), code_verifier: verifier }),
     });
     assert.equal(response.status, 200);
@@ -62,6 +62,10 @@ export async function signIn(owner) {
     assert.equal(claims.iss, issuer);
     assert.equal(claims.sub, owner.subject);
     assert.equal(claims.tenant_id, owner.tenant);
+    if (selectedClient !== client) {
+      assert.equal(claims.azp, selectedClient);
+      assert.ok(claims.exp - claims.iat > 600 && claims.exp - claims.iat <= 900);
+    }
     return token;
   } finally {
     await browser.close();

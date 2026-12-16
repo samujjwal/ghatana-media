@@ -90,7 +90,8 @@ async function run() {
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }));
   const workspaceId = bbb ? env.MEDIA_A6_WORKSPACE : env.MEDIA_J06_WORKSPACE;
   step = 'owner PKCE';
-  let token = await signIn(owner);
+  const authenticate = () => signIn(owner, bbb ? undefined : env.MEDIA_J06_GROUNDED_CLIENT || undefined);
+  let token = await authenticate();
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
     step = method + ' ' + (path.startsWith('/api/v1/artifacts/uploads/')
       ? '/api/v1/artifacts/uploads/:id/' + path.split('/').slice(6).join('/')
@@ -193,7 +194,7 @@ async function run() {
   checkGroundedLineage(answer, source, request, 'create');
   validateDocument(answer.document, source, request, frames);
   // CPU OCR, speech and vision may outlive the original short-lived access token.
-  token = await signIn(owner);
+  token = await authenticate();
   await select();
   const output = answer.artifact;
   assert.equal(output.artifactId, answer.outputId);
@@ -209,7 +210,7 @@ async function run() {
   step = 'restart selected launcher';
   execFileSync('python3', ['deploy/local-dev/stack.py', '--state-dir', env.MEDIA_LOCAL_DEV_HOME, 'restart-j06-media'],
     { timeout: 320000, stdio: 'ignore' });
-  token = await signIn(owner);
+  token = await authenticate();
   await select();
   for (const mode of ['reopen', 'replay']) {
     const reopened = mode === 'reopen' ? await call(answers + '/' + encodeURIComponent(answer.outputId))

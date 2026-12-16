@@ -24,6 +24,33 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_grounded_dev_client_is_target_bound_and_narrow(self):
+        first = stack._grounded_dev_client("target-one")
+        second = stack._grounded_dev_client("target-two")
+        self.assertNotEqual(first["clientId"], second["clientId"])
+        self.assertEqual(first["attributes"]["access.token.lifespan"], "900")
+        self.assertEqual(first["redirectUris"], ["http://127.0.0.1:4178/dev-project-timeline.html"])
+        self.assertEqual(first["webOrigins"], ["http://127.0.0.1:4178"])
+        self.assertEqual(first["protocolMappers"], stack._explorer_mappers())
+        self.assertFalse(first["directAccessGrantsEnabled"])
+        self.assertFalse(first["serviceAccountsEnabled"])
+
+    def test_grounded_dev_client_is_removed_after_failed_verification(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(stack, "_check_execution_target"), \
+                mock.patch.object(stack, "_load_json", return_value={"id": "target", "tenant": "media-local"}), \
+                mock.patch.object(stack, "_env_values", return_value={}), \
+                mock.patch.object(stack, "_keycloak_admin_token", return_value="test"), \
+                mock.patch.object(stack, "_grounded_client_readback", side_effect=[None, {"id": "client-id"}]), \
+                mock.patch.object(stack, "_remove_grounded_client") as cleanup, \
+                mock.patch.object(stack, "_api_json", return_value=(201, None)) as api:
+            with self.assertRaisesRegex(ValueError, "test failure"):
+                with stack._grounded_verification_client(pathlib.Path(temp)) as client:
+                    self.assertTrue(client.startswith("ghatana-media-grounded-dev-"))
+                    raise ValueError("test failure")
+            self.assertEqual([call.args[0] for call in api.call_args_list], ["POST"])
+            self.assertEqual(cleanup.call_args.args[2], "client-id")
+
     def test_qwen_cpu_profile_has_a_fixed_resource_ceiling(self):
         stack._validate_qwen_cpu_profile({})
         stack._validate_qwen_cpu_profile({"MEDIA_DEV_QWEN_CPU_PROFILE": "fp32", "MEDIA_DEV_QWEN_MEMORY_LIMIT": "48g"})
