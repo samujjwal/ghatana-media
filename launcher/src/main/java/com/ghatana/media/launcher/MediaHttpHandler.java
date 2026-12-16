@@ -906,7 +906,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     || ("PUT".equals(method) && "/api/v1/lifecycle-events/checkpoint".equals(path))
                     || ("GET".equals(method) && LIFECYCLE_JOB_REF_PATH.matcher(path).matches());
             boolean canonicalInspectRead = "GET".equals(method) && CANONICAL_JOB_PATH.matcher(path).matches();
-            if (!nativeLifecycleAuthorizationRoute && !canonicalInspectRead && !runtime.ready()) {
+            if (!nativeLifecycleAuthorizationRoute && !canonicalInspectRead && !runtime.readyForRequest()) {
                 error(exchange, 503, "RUNTIME_NOT_READY", "Media Runtime is not ready");
                 return;
             }

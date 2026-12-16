@@ -396,6 +396,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final ConcurrentMap<String, Semaphore> tenantConcurrency = new ConcurrentHashMap<>();
     private final String workerId = "media-worker-" + UUID.randomUUID();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    // Only the coarse HTTP gate shares this observation. Operation authorization and
+    // provider admission continue to use their current authorities.
+    private final MediaRequestReadiness requestReadiness =
+            new MediaRequestReadiness(this::ready, System::nanoTime, Duration.ofSeconds(2));
     /** Coordinates verified artifact copies with shutdown of the underlying artifact store. */
     private final Object artifactReadLifecycle = new Object();
     private final String artifactReadStagingPrefix = "media-source-read-" + UUID.randomUUID() + "-";
@@ -10362,6 +10366,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     public boolean ready() {
         return readiness().ready();
+    }
+
+    boolean readyForRequest() {
+        return !closed.get() && requestReadiness.ready();
     }
 
     boolean coreExecutionReady() {
