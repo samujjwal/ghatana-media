@@ -26,7 +26,8 @@ test("camera frames decode independently, advance on the presented timeline and 
     const page = await context.newPage();
     await page.goto("https://camera.test/");
     await page.addScriptTag({ content: result[0].output[0].code });
-    const { frames, indicator } = await page.evaluate(async () => {
+    await page.exposeFunction("withdrawCameraPermission", () => context.clearPermissions());
+    const { frames, indicator, active, withdrawn, refusal } = await page.evaluate(async () => {
       const device = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === "videoinput");
       const request = {
         kind: "CAMERA", sourceIdentity: "camera:" + device.deviceId, purposeRef: "purpose/record/v1",
@@ -65,7 +66,23 @@ test("camera frames decode independently, advance on the presented timeline and 
       } finally {
         await session.close();
       }
-      return { frames, indicator: await host.indicator.readIndicator("camera") };
+      const indicator = await host.indicator.readIndicator("camera");
+      const second = await host.adapter.openSession(request);
+      try {
+        const active = await host.indicator.readIndicator("camera");
+        await window.withdrawCameraPermission();
+        const deadline = performance.now() + 3000;
+        let withdrawn;
+        do {
+          withdrawn = await host.indicator.readIndicator("camera");
+          if (withdrawn.permission !== "GRANTED" && withdrawn.trackObservation.streamClosed) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        } while (performance.now() < deadline);
+        const refusal = await second.nextFrame().then(() => "FRAME_RELEASED", error => error.code);
+        return { frames, indicator, active, withdrawn, refusal };
+      } finally {
+        await second.close();
+      }
     });
     assert.equal(frames.length, 3);
     frames.forEach(([width, height, ticks], i) => {
@@ -74,6 +91,12 @@ test("camera frames decode independently, advance on the presented timeline and 
     });
     assert.equal(indicator.trackObservation.selectedTrack.readyState, "ended");
     assert.equal(indicator.trackObservation.streamClosed, true);
+    assert.equal(active.permission, "GRANTED");
+    assert.equal(active.trackObservation.selectedTrack.readyState, "live");
+    assert.ok(["DENIED", "UNKNOWN"].includes(withdrawn.permission));
+    assert.equal(withdrawn.trackObservation.selectedTrack.readyState, "ended");
+    assert.equal(withdrawn.trackObservation.streamClosed, true);
+    assert.ok(["PERMISSION_DENIED", "PERMISSION_UNKNOWN"].includes(refusal), refusal);
   } finally {
     await browser.close();
   }

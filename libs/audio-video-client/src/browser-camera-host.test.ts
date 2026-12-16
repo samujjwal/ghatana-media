@@ -532,6 +532,15 @@ describe("concrete browser camera host", () => {
     expect(h.details()).toEqual({ plays: 0, creates: 0 });
   });
 
+  it("does not report a live track that ended while reading browser permission", async () => {
+    const h = setup();
+    const session = await h.adapter.openSession(request);
+    const indicator = h.port.readIndicator("camera");
+    h.unplug();
+    expect(await indicator).toMatchObject({ trackObservation: { selectedTrack: { readyState: "ended" } } });
+    await session.close();
+  });
+
   it("releases an idle camera stream as soon as the browser reports device removal", async () => {
     const h = setup();
     const session = await h.adapter.openSession(request);
@@ -547,10 +556,23 @@ describe("concrete browser camera host", () => {
     const rejected = expectCode(opening, "DEVICE_UNAVAILABLE");
     while (!h.details().plays) await new Promise((resolve) => setTimeout(resolve, 0));
     h.unplug();
-    h.resolvePlay();
     await rejected;
+    // The failed startup must not rely on playback ever settling.
+    h.resolvePlay();
     expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 0, draws: 0 });
     expect(h.details()).toEqual({ plays: 1, creates: 2 });
+  });
+
+  it("releases an idle camera when denial preceded the subscription callback", async () => {
+    const h = setup("granted", { pendingPermissionSubscription: true });
+    const session = await h.adapter.openSession(request);
+    expect(h.permissionListenerCount()).toBe(0);
+    h.revoke();
+    h.resolvePermissionSubscription();
+    await expect.poll(() => h.counts().stops).toBe(1);
+    await expectCode(session.nextFrame(), "PERMISSION_DENIED");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 0, draws: 0 });
+    expect(h.permissionListenerCount()).toBe(0);
   });
 
   it("rechecks host permission after device startup while the permission listener is still installing", async () => {

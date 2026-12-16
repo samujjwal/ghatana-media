@@ -225,11 +225,15 @@ export function createBrowserCameraMediaDevicePort(
         status = value as BrowserPermissionStatus;
         changed = () => {
           if (!active) return;
-          listener(status?.state === "granted" ? "GRANTED" : status?.state === "denied" ? "DENIED" : "UNKNOWN");
+          let state: PermissionState | undefined;
+          try { state = status?.state; } catch { /* unreadable permission is unknown */ }
+          listener(state === "granted" ? "GRANTED" : state === "denied" ? "DENIED" : "UNKNOWN");
         };
         listenerRegistrationAttempted = true;
         try {
           status.addEventListener("change", changed);
+          // A change before subscription completed will not be replayed by the browser.
+          changed();
         } catch {
           // Some host shims can attach before throwing. Remove the exact
           // listener even on partial registration, then fail closed as UNKNOWN.
@@ -304,6 +308,7 @@ export function createBrowserCameraMediaDevicePort(
         stopAllStreamTracks(stream, track);
         throw error;
       }
+      const ended = new AbortController();
       let stopped = false;
       let listenerRemovalAttempted = false;
       let cleanupFailure: Error | null = null;
@@ -314,6 +319,7 @@ export function createBrowserCameraMediaDevicePort(
       const stop = () => {
         if (!stopped) {
           stopped = true;
+          ended.abort();
           // Cleanup must reach every track even when a DOM cleanup operation
           // throws (for example, a detached or host-managed media element).
           try { video.pause(); } catch { recordCleanupFailure(); }
@@ -344,7 +350,7 @@ export function createBrowserCameraMediaDevicePort(
         // Browser playback startup may remain pending after the host permission
         // changes. Do not leave an already opened camera stream alive while
         // waiting for that promise to settle.
-        await awaitHostStartup(video.play(), signal);
+        await awaitHostStartup(video.play(), AbortSignal.any([signal, ended.signal]));
         // The track may end while play() is pending (for example, if the
         // camera is unplugged). Do not expose a device whose stream has
         // already been torn down by the ended handler.
@@ -381,7 +387,7 @@ export function createBrowserCameraMediaDevicePort(
           canvas.width = width; canvas.height = height; context.drawImage(video, 0, 0, width, height);
         };
         const presentationTicks = presentationClock
-          ? await drawPresentedFrame(video, draw, frameSignal, timeoutMillis)
+          ? await drawPresentedFrame(video, draw, AbortSignal.any([signal, frameSignal, ended.signal]), timeoutMillis)
           : undefined;
         if (!presentationClock) draw();
         const blob = await new Promise<Blob>((resolve, reject) => {
@@ -475,11 +481,9 @@ export function createBrowserCameraMediaDevicePort(
         // microphone readback, so never reuse camera data for the microphone UI.
         return { device, permission: "UNKNOWN", trackObservation: { status: "unknown" } };
       }
-      const [permissionState, trackObservation] = await Promise.all([
-        readCameraPermission(),
-        Promise.resolve(readSelectedTrackObservation()),
-      ]);
-      return { device: "camera", permission: permissionState, trackObservation };
+      const permissionState = await readCameraPermission();
+      // The track can end, switch or close while the Permissions query is pending.
+      return { device: "camera", permission: permissionState, trackObservation: readSelectedTrackObservation() };
     },
   });
 }
