@@ -477,6 +477,19 @@ class LocalStackTest(unittest.TestCase):
         self.assertEqual(0.5, urlopen.call_args.kwargs["timeout"])
         sleeper.assert_called_once_with(0.5)
 
+    def test_wait_media_readiness_allows_a_slow_bounded_probe(self):
+        response = mock.Mock(status=200)
+        response.read.return_value = json.dumps({
+            "status": "READY", "readinessScope": "CORE_EXECUTION",
+            "coreExecutionReady": True, "fullProductReady": False,
+        }).encode()
+        with mock.patch.object(stack.urllib.request, "urlopen",
+                               return_value=contextlib.nullcontext(response)) as urlopen:
+            stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertGreater(urlopen.call_args.kwargs["timeout"], 2)
+        self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 60)
+
     def _owner_target_fixture(self, root: pathlib.Path, username: str = "media-owner"):
         state = root / "operator-state"
         owners = state / "owners"

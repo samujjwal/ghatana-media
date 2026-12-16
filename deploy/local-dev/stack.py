@@ -2803,7 +2803,9 @@ def _wait_media_readiness(url: str, *, timeout: int = 180) -> dict:
         if remaining <= 0:
             break
         try:
-            with urllib.request.urlopen(url, timeout=min(2, remaining)) as response:
+            # Readiness probes may verify durable stores and multiple providers. Allow
+            # one bounded probe to finish before issuing another request.
+            with urllib.request.urlopen(url, timeout=min(60, remaining)) as response:
                 body = response.read(65_537)
                 if len(body) > 65_536:
                     raise StackError("Media readiness response exceeded its size limit")

@@ -439,6 +439,24 @@ disconnects the scraper from the launcher network, restores it and restarts the
 two monitoring containers. The launcher and its database remain in service.
 This check does not measure provider quality or qualify load budgets.
 
+For a private machine-controlled receipt drill, run
+`DOCKER_CONTEXT=default python3 deploy/local-dev/test-private-alerts.py --state-dir "$MEDIA_LOCAL_DEV_HOME"`
+against the bound Media target. It creates a separate monitoring project, disconnects
+only its own scraper, verifies matching firing and resolved receipts, restarts the
+receiver, and removes the temporary containers and volumes. Receipt records remain
+in the target's private `private-alert-receipts` directory. No external paging is used.
+
+The bounded control-plane diagnostic in `scripts/qualification/profile-control-plane.mjs`
+accepts a private JSON configuration containing `tenantId`, `principalId`,
+`statusJobId`, `requestTemplate`, `tokenFile` and `journalFile`. The template must
+be an authorized canonical transcode request for the selected immutable source and
+current profile. Use `--check` to validate the input and `--execute-diagnostic`
+to send up to 54 real admissions to the loopback target. The journal records request
+identities before dispatch and preserves uncertain outcomes for reconciliation.
+This diagnostic does not establish PXD-296 qualification. The full schedule requires
+verified hard-limit tiers, controlled durable in-flight jobs and exclusion of provider
+execution.
+
 ### Optional private capture peer
 
 Remote capture is disabled by default. For an authorized peer, configure only
@@ -484,3 +502,13 @@ Run `private_ack_target.py --state-dir <target> verify` to check the deployed
 receiver's signed partial and final receipts, replay, and credential denial.
 This verifies receiver transport only. A Media export still requires the
 current exact-version review and external-delivery rights enforced by Media.
+
+### Local transcode policy
+
+After the deployment-owned transcode workload registers a cataloged CC0 source,
+`transcode_policy.py --state-dir <target> <artifact> <version>` provisions one
+exact source, principal, workspace, purpose and local provider rule. It reads
+the current source and license records from the bound database, retains the
+existing Shared policy rules, and writes a new private snapshot. The original
+snapshot is preserved. Activate it through the managed Media restart. Processing
+workers have no access to this provisioning path or policy files.
