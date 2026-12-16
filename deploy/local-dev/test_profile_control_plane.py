@@ -187,6 +187,7 @@ class CapacityProfileTest(unittest.TestCase):
 
             def read(self, job, index):
                 self.assert_job(job)
+                return 1.0
 
             def assert_job(self, job):
                 if job is None:
@@ -205,6 +206,51 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(result["admission"]["succeeded"], 4)
         self.assertEqual(len(driver.cancelled), 4)
         self.assertEqual(lanes, ["new", "new"])
+        self.assertEqual(result["admission"]["latencyScope"], "ENDPOINT_RESPONSE")
+        self.assertIsNotNone(result["admission"]["workflowLatency"]["p95Ms"])
+
+    def test_local_client_reuses_connection_and_never_replays_failed_mutation(self):
+        class Response:
+            status = 200
+            will_close = False
+
+            def read(self, limit):
+                return b'{"ok":true}'
+
+        class Connection:
+            def __init__(self):
+                self.requests = []
+                self.closed = False
+
+            def request(self, method, path, **kwargs):
+                self.requests.append((method, path, kwargs))
+                if path == "/fail":
+                    raise OSError("lost response")
+
+            def getresponse(self):
+                return Response()
+
+            def close(self):
+                self.closed = True
+
+        connections = []
+        def factory():
+            connection = Connection()
+            connections.append(connection)
+            return connection
+
+        client = profile.LocalHttpClient(factory)
+        self.addCleanup(client.close)
+        self.assertEqual(client("token", "/one"), {"ok": True})
+        client("token", "/two", "POST", {"value": 1})
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(connections[0].requests[1][2]["headers"]["Authorization"], "Bearer token")
+        with self.assertRaises(profile.stack.StackError):
+            client("token", "/fail", "POST", {})
+        self.assertEqual(len(connections), 1)
+        self.assertTrue(connections[0].closed)
+        with self.assertRaises(profile.stack.StackError):
+            client("token", "//other-host")
 
     def test_journal_inspection_preserves_uncertain_originals(self):
         journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")

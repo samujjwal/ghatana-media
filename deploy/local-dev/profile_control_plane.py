@@ -9,6 +9,7 @@ only after every dispatched request has a known, terminal outcome.
 import argparse
 import concurrent.futures as futures
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,59 @@ def percentile(values, q):
 
 def summary(values):
     return {"p50Ms": percentile(values, .5), "p95Ms": percentile(values, .95), "p99Ms": percentile(values, .99)}
+
+
+class LocalHttpClient:
+    """Reuse a connection per worker against the fixed DEV origin. Never replay requests."""
+    def __init__(self, connection_factory=None):
+        self.factory = connection_factory or (lambda: http.client.HTTPConnection("127.0.0.1", 18090, timeout=60))
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.connections = set()
+
+    def discard(self, connection):
+        connection.close()
+        with self.lock:
+            self.connections.discard(connection)
+        self.local.connection = None
+
+    def __call__(self, token, path, method="GET", body=None, expected=200, headers=None):
+        if not path.startswith("/") or path.startswith("//") or "\r" in path or "\n" in path:
+            raise stack.StackError("invalid local destination path")
+        hdr = {"Authorization": "Bearer " + token, "X-Tenant-Id": "media-local", **(headers or {})}
+        if body is not None and not isinstance(body, bytes):
+            body = transcode.canonical(body)
+            hdr["Content-Type"] = "application/json"
+        elif isinstance(body, bytes):
+            hdr["Content-Type"] = "application/octet-stream"
+        connection = getattr(self.local, "connection", None)
+        if connection is None:
+            connection = self.factory()
+            self.local.connection = connection
+            with self.lock:
+                self.connections.add(connection)
+        try:
+            connection.request(method, path, body=body, headers=hdr)
+            response = connection.getresponse()
+            data = response.read(1048577)
+            if response.will_close or len(data) > 1048576:
+                self.discard(connection)
+            if response.status not in ((expected,) if isinstance(expected, int) else expected):
+                raise stack.StackError(f"destination {method} {path.split('?')[0]} returned HTTP {response.status}")
+            if len(data) > 1048576:
+                raise stack.StackError("destination response exceeds the bound")
+        except (OSError, http.client.HTTPException) as error:
+            self.discard(connection)
+            raise stack.StackError("destination request failed; outcome may be unknown") from error
+        return json.loads(data) if data else None
+
+    def close(self):
+        with self.lock:
+            connections = list(self.connections)
+            self.connections.clear()
+        for connection in connections:
+            connection.close()
+        self.local.connection = None
 
 
 class Journal:
@@ -92,14 +146,14 @@ class Backend:
             digest = transcode.digest(transcode.canonical(request))
             self.journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
             self.unknown.add(request_id)
-        started = time.monotonic()
         stage = "TOKEN"
         try:
             token = self.token()
             stage = "SUBMISSION"
+            started = time.monotonic()
             response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
             stage = "RECEIPT"
-            elapsed = (time.monotonic() - (started if arrival is None else arrival)) * 1000
+            elapsed = (time.monotonic() - started) * 1000
             receipt = response.get("durableAdmissionReceipt", {})
             if response.get("outcome") == "REJECTED" and response.get("requestId") == request_id:
                 with self.lock:
@@ -191,6 +245,7 @@ class Backend:
             self.cancel_pending.discard(job["jobId"])
 
     def read(self, job, index):
+        started = time.monotonic()
         if index % 2:
             result = self.call(self.token(), "/api/v1/artifacts/" + self.facts["artifactId"])
             if (result.get("artifactId") != self.facts["artifactId"] or result.get("sha256") != self.facts["sha256"]
@@ -198,6 +253,7 @@ class Backend:
                 raise RuntimeError("source metadata readback differs")
         else:
             self.get_job(job)
+        return (time.monotonic() - started) * 1000
 
 
 def run_window(backend, lanes, count, rate):
@@ -206,6 +262,7 @@ def run_window(backend, lanes, count, rate):
                       "peakInFlight": 0}
                for name in ("status", "admission")}
     samples = {"status": [], "admission": []}
+    workflows = {"status": [], "admission": []}
     lock = threading.Lock()
     active_lanes = set()
     in_flight = {"status": 0, "admission": 0}
@@ -216,14 +273,14 @@ def run_window(backend, lanes, count, rate):
         try:
             lane = index % len(lanes)
             if kind == "status":
-                backend.read(lanes[lane], index)
-                latency = (time.monotonic() - arrival) * 1000
+                latency = backend.read(lanes[lane], index)
             else:
                 backend.cancel(lanes[lane])
                 lanes[lane], latency = backend.submit(arrival)
             with lock:
                 results[kind]["succeeded"] += 1
                 samples[kind].append(latency)
+                workflows[kind].append((time.monotonic() - arrival) * 1000)
         except Rejected:
             with lock:
                 results[kind]["rejected"] += 1
@@ -266,6 +323,8 @@ def run_window(backend, lanes, count, rate):
             task.result()
     for kind in results:
         results[kind].update(summary(samples[kind]))
+        results[kind]["workflowLatency"] = summary(workflows[kind])
+        results[kind]["latencyScope"] = "ENDPOINT_RESPONSE"
         results[kind]["elapsedMs"] = (time.monotonic() - start) * 1000
     return results
 
@@ -531,7 +590,8 @@ def execute(state, shared):
     archive_recovered_journal(state, target, facts, shared)
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
-    backend = Backend(facts, Token(state, binding, initial), gate, journal)
+    client = LocalHttpClient()
+    backend = Backend(facts, Token(state, binding, initial), gate, journal, client)
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
               "externalWork": {"state": "NOT_MEASURED", "intervals": None},
@@ -558,10 +618,13 @@ def execute(state, shared):
             # The legacy gate also prevents effects if an older launcher is installed.
             with futures.ThreadPoolExecutor(max_workers=16) as pool:
                 seeded = list(pool.map(lambda _: backend.submit()[0], range(tier)))
+            client.close()
             lanes = seeded
             backend.verify_lanes(lanes)
+            client.close()
             for repetition in range(1, REPETITIONS + 1):
                 warm = run_window(backend, lanes, WARMUP, RATE)
+                client.close()
                 row = {"tier": tier, "repetition": repetition, "limits": limits, "warmup": warm}
                 report["tiers"].append(row)
                 if backend.halted.is_set():
@@ -570,10 +633,13 @@ def execute(state, shared):
                 if any(r["succeeded"] != WARMUP for r in warm.values()):
                     targets_passed = False
                 backend.verify_lanes(lanes)
+                client.close()
                 measured = run_window(backend, lanes, MEASURED, RATE)
+                client.close()
                 row["measured"] = measured
                 if not backend.halted.is_set():
                     backend.verify_lanes(lanes)
+                    client.close()
                     row["heldJobsReadback"] = len(lanes)
                 if (any(r["succeeded"] != MEASURED for r in measured.values())
                         or (measured["status"]["p95Ms"] or 0) > 300 or (measured["admission"]["p95Ms"] or 0) > 500):
@@ -616,6 +682,7 @@ def execute(state, shared):
             report["failure"] = backend.failure
         report["submitted"] = backend.sequence
         journal.close()
+        client.close()
         if can_restore:
             try:
                 if provision_attempted:
