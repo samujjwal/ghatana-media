@@ -287,6 +287,7 @@ class Backend:
 def run_window(backend, lanes, count, rate):
     """Offer both surfaces at fixed rate with bounded workers and no queued requests."""
     results = {name: {"scheduled": count, "offered": 0, "notOffered": 0,
+                      "startedWorkflows": 0, "clientShed": 0,
                       "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0,
                       "peakInFlight": 0}
                for name in ("status", "admission")}
@@ -344,8 +345,10 @@ def run_window(backend, lanes, count, rate):
                     results[kind]["offered"] += 1
                     lane_busy = key in active_lanes
                     if lane_busy or not slots[kind].acquire(blocking=False):
-                        results[kind]["rejected"] += 1
+                        # No request reached the server for this arrival.
+                        results[kind]["clientShed"] += 1
                         continue
+                    results[kind]["startedWorkflows"] += 1
                     active_lanes.add(key)
                     in_flight[kind] += 1
                     results[kind]["peakInFlight"] = max(results[kind]["peakInFlight"], in_flight[kind])
@@ -946,6 +949,170 @@ def inspect_submission(state, shared, request_id):
     return observation
 
 
+def recovery_job_readback(state, shared, target, facts, job_id):
+    """Read the exact job and all effect fences in one database snapshot."""
+    query = f"""SELECT json_build_object('jobId',j.job_id,'requestId',j.request_id,'tenantId',j.tenant_id,
+      'principalId',j.principal_id,'artifactId',j.artifact_id,'workspaceId',j.workspace_id,
+      'fingerprint',j.request_fingerprint,'status',j.status,'version',j.version,
+      'cancel',j.result_json::jsonb->'cancellationRequest',
+      'attempts',coalesce((SELECT json_agg(json_build_object('number',a.attempt_number,'state',a.state,
+         'effect',a.transcode_effect_started IS NOT NULL OR a.provider_operation_id IS NOT NULL
+            OR a.provider_receipt_id IS NOT NULL OR a.outputs_recorded) ORDER BY a.attempt_number)
+         FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id),'[]'::json),
+      'delegations',(SELECT count(*) FROM media_job_workload_delegation_refs d WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id),
+      'outputs',(SELECT count(*) FROM media_processing_attempt_outputs o WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id),
+      'otherActive',(SELECT count(*) FROM media_processing_jobs x WHERE x.tenant_id=j.tenant_id AND x.job_id<>j.job_id
+         AND x.status IN ('ACCEPTED','RUNNING')))
+      FROM media_processing_jobs j WHERE j.tenant_id={transcode.sql_text(facts['tenantId'])}
+      AND j.job_id={transcode.sql_text(job_id)};"""
+    try:
+        value = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    except (ValueError, TypeError) as error:
+        raise stack.StackError("capacity recovery job is unavailable") from error
+    if not isinstance(value, dict):
+        raise stack.StackError("capacity recovery job is unavailable")
+    return value
+
+
+def require_recovery_binding(observation, job, facts, job_id, request_id):
+    """Only the original single undispatched attempt can enter cancellation recovery."""
+    if (observation.get("outcome") != "BOUND_JOB_OBSERVED_UNFENCED" or observation.get("jobId") != job_id
+            or observation.get("requestId") != request_id or job.get("jobId") != job_id
+            or job.get("requestId") != request_id or job.get("tenantId") != facts["tenantId"]
+            or job.get("principalId") != facts["principalId"] or job.get("artifactId") != facts["artifactId"]
+            or job.get("workspaceId") != facts["workspaceId"]
+            or job.get("fingerprint") != observation.get("requestFingerprint")
+            or type(job.get("version")) is not int or not 0 < job["version"] <= 9007199254740991
+            or job.get("delegations") != 0 or job.get("outputs") != 0 or job.get("otherActive") != 0
+            or len(job.get("attempts", [])) != 1 or job["attempts"][0].get("number") != 1
+            or job["attempts"][0].get("effect") is not False):
+        raise stack.StackError("capacity recovery is not bound to one effect-free original job")
+
+
+def recovery_token(state, binding, roles):
+    """Obtain a token for the existing bound client without provisioning anything."""
+    secret = stack._read_private(state / "secrets/transcode-submitter-client-secret", max_bytes=4096).decode().strip()
+    response = transcode.request_json("http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        {"grant_type": "client_credentials", "client_id": binding["clientId"], "client_secret": secret},
+        {"Content-Type": "application/x-www-form-urlencoded"})
+    token = response.get("access_token", "")
+    claims = stack._decode_jwt_claims(token)
+    now = time.time()
+    if (claims.get("sub") != binding["subject"] or claims.get("azp") != binding["clientId"]
+            or claims.get("iss") != stack.ISSUER or claims.get("tenant_id") != "media-local"
+            or claims.get("tenantId") != "media-local" or claims.get("typ") != "Bearer"
+            or claims.get("purpose") != "workspace-membership"
+            or {r for r in claims.get("realm_access", {}).get("roles", []) if r.startswith("media:")} != roles
+            or claims.get("aud") not in (stack.AUDIENCE, [stack.AUDIENCE])
+            or type(claims.get("exp")) is not int or claims["exp"] <= now + 30
+            or type(claims.get("iat")) is not int or not 0 < claims["exp"] - claims["iat"] <= 300):
+        raise stack.StackError("capacity recovery workload token differs")
+    return token
+
+
+def recover_submission(state, shared, request_id, job_id):
+    """Cancel one proved-undispatched original request and fence it by managed restart. Never resubmit."""
+    if not ID.fullmatch(job_id):
+        raise stack.StackError("invalid capacity recovery job identity")
+    stack._check_execution_target(state, shared)
+    installed = stack._verify_installed_dispatch(state, shared)
+    require_installed_hold(installed["media"], state)
+    target = stack._load_json(state / "target.json")
+    facts = stack._load_json(state / "transcode-source.json")
+    if (facts.get("targetBindingRef") != target.get("targetBindingRef") or facts.get("tenantId") != "media-local"
+            or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
+        raise stack.StackError("exact bound transcode source required")
+    gate = state / "transcode-spool/fault-gates" / ("hold-before-effect-" + facts["sha256"][:16])
+    if stack._read_private(gate, max_bytes=16) != b"hold\n":
+        raise stack.StackError("capacity recovery hold differs")
+    journal = inspect_journal(state)
+    if set(journal["unknownSubmissions"]) != {request_id} or journal["unresolvedJobs"]:
+        raise stack.StackError("capacity recovery requires exactly one unresolved original request")
+    observation = inspect_submission(state, shared, request_id)
+    job = recovery_job_readback(state, shared, target, facts, job_id)
+    require_recovery_binding(observation, job, facts, job_id, request_id)
+    intent_path = state / ("capacity-profile-recovery-" + request_id + "-intent.json")
+    proof_path = state / ("capacity-profile-recovery-" + request_id + ".json")
+    if proof_path.exists():
+        raise stack.StackError("capacity recovery proof already exists; inspect it before any action")
+    cancellation_id = "pxd296-recovery-cancel-" + job_id
+    binding = stack._load_json(state / "secrets/transcode-submitter-binding.json")
+    base_roles = set(transcode.DESTINATION_ROLES) | {"media:job:create", "media:job:read", "media:job:reconcile"}
+    if (binding.get("targetBindingRef") != target["targetBindingRef"] or binding.get("principal") != facts["principalId"]
+            or binding.get("workspaceId") != facts["workspaceId"] or faults.source_media_roles(state, binding) != base_roles):
+        raise stack.StackError("capacity recovery submitter binding or roles differ")
+    if intent_path.exists():
+        intent = stack._load_json(intent_path)
+        if (intent.get("targetBindingRef") != target["targetBindingRef"] or intent.get("requestId") != request_id
+                or intent.get("requestDigest") != observation["requestDigest"] or intent.get("jobId") != job_id
+                or intent.get("requestFingerprint") != observation["requestFingerprint"]
+                or intent.get("cancellation", {}).get("requestId") != cancellation_id
+                or type(intent.get("cancellation", {}).get("expectedJobVersion")) is not int
+                or not 0 < intent["cancellation"]["expectedJobVersion"] <= 9007199254740991):
+            raise stack.StackError("capacity recovery intent differs")
+    else:
+        if job.get("status") != "ACCEPTED" or job["attempts"][0].get("state") != "DISPATCH_INTENDED" or job.get("cancel"):
+            raise stack.StackError("capacity recovery cannot prove undispatched admission")
+        token = recovery_token(state, binding, base_roles)
+        transcode.media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
+        public = transcode.media_call(token, "/api/v1/jobs/" + job_id)
+        if (any(public.get(k) != job.get(k) for k in ("jobId", "requestId", "tenantId", "principalId", "artifactId", "status", "version"))
+                or public.get("requestFingerprint") != job.get("fingerprint")):
+            raise stack.StackError("capacity recovery public job differs")
+        command = {"requestId": cancellation_id, "expectedJobVersion": job["version"]}
+        intent = {"targetBindingRef": target["targetBindingRef"], "requestId": request_id,
+                  "requestDigest": observation["requestDigest"], "jobId": job_id,
+                  "requestFingerprint": observation["requestFingerprint"], "cancellation": command}
+        try:
+            faults.cancel_role(state, binding, True)
+            if faults.source_media_roles(state, binding) != base_roles | {"media:job:cancel"}:
+                raise stack.StackError("temporary cancellation role was not confirmed")
+            cancel_token = recovery_token(state, binding, base_roles | {"media:job:cancel"})
+            stack._write_private(intent_path, json.dumps(intent, sort_keys=True) + "\n", 0o400, exclusive=True)
+            response = transcode.media_call(cancel_token, "/api/v1/jobs/" + job_id + "/cancel", "POST", command,
+                                            (200, 202), {"Idempotency-Key": cancellation_id})
+            if (response.get("jobId") != job_id or response.get("requestId") != cancellation_id
+                    or response.get("cancellationRequestId") != cancellation_id
+                    or response.get("state") not in ("CANCEL_REQUESTED", "ALREADY_TERMINAL")):
+                raise stack.StackError("capacity cancellation response is uncertain; do not resend")
+        finally:
+            faults.cancel_role(state, binding, False)
+            if faults.source_media_roles(state, binding) != base_roles:
+                raise stack.StackError("temporary cancellation role cleanup was not confirmed")
+    command = intent["cancellation"]
+    job = recovery_job_readback(state, shared, target, facts, job_id)
+    require_recovery_binding(observation, job, facts, job_id, request_id)
+    cancel = job.get("cancel") or {}
+    if (cancel.get("requestId") != cancellation_id or cancel.get("expectedJobVersion") != command["expectedJobVersion"]
+            or cancel.get("providerOutcome") not in ("NO_DISPATCH", "NO_DISPATCH_PROVEN")
+            or job.get("status") not in ("ACCEPTED", "CANCELLED")
+            or job["attempts"][0].get("state") not in ("DISPATCH_INTENDED", "NO_EFFECT_PROVEN")):
+        raise stack.StackError("capacity cancellation is not durably proven; do not resend")
+    # Restore the ordinary target only after the sole outstanding job has a
+    # durable no-dispatch cancellation. Startup reconciles its attempt.
+    if job["status"] == "CANCELLED":
+        require_idle(state, shared, target)
+    stack.recreate_media_target(state, shared)
+    job = recovery_job_readback(state, shared, target, facts, job_id)
+    require_recovery_binding(observation, job, facts, job_id, request_id)
+    cancel = job.get("cancel") or {}
+    if (job.get("status") != "CANCELLED" or job["attempts"][0].get("state") != "NO_EFFECT_PROVEN"
+            or cancel.get("requestId") != cancellation_id or cancel.get("providerOutcome") != "NO_DISPATCH_PROVEN"):
+        raise stack.StackError("capacity terminal no-effect readback differs")
+    require_idle(state, shared, target)
+    if gate.is_symlink():
+        raise stack.StackError("capacity hold is unsafe")
+    gate.unlink(missing_ok=True)
+    proof = {"targetBindingRef": target["targetBindingRef"], "requestId": request_id,
+             "requestDigest": observation["requestDigest"], "jobId": job_id,
+             "requestFingerprint": observation["requestFingerprint"], "cancellation": command,
+             "cancellationRequestId": cancellation_id, "outcome": "DURABLE_ADMISSION_CANCELLED_AFTER_MEDIA_FENCE",
+             "targetRestored": True, "redispatched": False,
+             "readback": {"status": "CANCELLED", "attemptState": "NO_EFFECT_PROVEN", "attempts": 1, "outputs": 0}}
+    stack._write_private(proof_path, json.dumps(proof, sort_keys=True, indent=2) + "\n", 0o400, exclusive=True)
+    return proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True, type=Path)
@@ -954,8 +1121,12 @@ def main():
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
     mode.add_argument("--inspect-submission", metavar="REQUEST_ID", help="read one original request without mutation")
+    mode.add_argument("--recover-submission", metavar="REQUEST_ID", help="cancel and fence one proved undispatched request")
     mode.add_argument("--execute-full", action="store_true", help="recreate only the bound Media service and run the full load")
+    parser.add_argument("--job-id", help="exact original job for --recover-submission")
     args = parser.parse_args()
+    if bool(args.recover_submission) != bool(args.job_id):
+        parser.error("--recover-submission and --job-id must be supplied together")
     if args.check:
         print(json.dumps({"profiles": PROFILES, "rate": RATE, "warmups": WARMUP, "measured": MEASURED,
                           "repetitions": REPETITIONS, "maximumSubmissions": MAX_SUBMISSIONS, "qualified": False}))
@@ -965,6 +1136,10 @@ def main():
         return
     if args.inspect_submission:
         print(json.dumps(inspect_submission(args.state_dir.resolve(), args.shared_root.resolve(), args.inspect_submission), sort_keys=True))
+        return
+    if args.recover_submission:
+        proof = recover_submission(args.state_dir.resolve(), args.shared_root.resolve(), args.recover_submission, args.job_id)
+        print(json.dumps({k: proof[k] for k in ("jobId", "outcome", "targetRestored", "redispatched", "readback")}, sort_keys=True))
         return
     report = execute(args.state_dir.resolve(), args.shared_root.resolve())
     print(json.dumps({"qualified": report["qualified"], "submitted": report["submitted"],
