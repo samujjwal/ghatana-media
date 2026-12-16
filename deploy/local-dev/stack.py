@@ -4801,7 +4801,6 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in {"prepare-j28-source", "verify-j28-source", "verify-j28-installed"}:
             env = os.environ.copy()
             _installed_owner_environment(state, env, "J28", prepare=True)
-            env["MEDIA_J28_REGISTRAR_SECRET_FILE"] = str(state / "secrets/media-license-source-registrar-client-secret")
             binding_path = state / "j28-source-binding.json"
             owner_binding = {"principal": env["MEDIA_J28_PRINCIPAL"], "workspace": env["MEDIA_J28_WORKSPACE"],
                              "target": _load_json(state / "target.json")["targetBindingRef"]}
@@ -4816,8 +4815,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", uploaded.get(field, "")):
                     raise StackError("J-28 source returned an invalid identity")
                 env["MEDIA_J28_" + name] = uploaded[field]
-            if args.command == "prepare-j28-source":
-                _run(command + ["--register"], cwd=MEDIA_ROOT, env=env, timeout=300)
+            # Completing the upload invokes the product's scoped license ingester.
+            # Read its exact binding instead of submitting it as a different registrar.
             _run(command + ["--verify"], cwd=MEDIA_ROOT, env=env, timeout=300)
             if args.command == "prepare-j28-source":
                 _write_private(binding_path, json.dumps({**uploaded, **owner_binding}) + "\n", 0o400)

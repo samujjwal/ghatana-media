@@ -33,7 +33,25 @@ try {
   const identity = await call('/dev/v1/context');
   assert.equal(identity.principalId, env.MEDIA_J23_PRINCIPAL);
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J23_WORKSPACE }, [204]);
-  if (process.argv.includes('--inspect-current')) {
+  if (process.argv.includes('--requalify-source')) {
+    const binding = JSON.parse(readFileSync(join(env.MEDIA_LOCAL_DEV_HOME, 'j23-clip-binding.json'), 'utf8'));
+    const key = 'j23-clip-' + sha(env.MEDIA_J23_WORKSPACE + ':' + digest);
+    const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant,
+      principalId: env.MEDIA_J23_PRINCIPAL, fileName: 'video-a.mp4', contentType: 'video/mp4',
+      expectedSizeBytes: bytes.length, expectedSha256: digest, classification: 'INTERNAL',
+      retention: 'PT1H', metadata: {} }, [201], { 'Idempotency-Key': key + '-requalification' });
+    const path = '/api/v1/artifacts/uploads/' + encodeURIComponent(upload.uploadId);
+    if (upload.bytesReceived === 0) await call(path + '/chunks/0', 'PUT', bytes, [200], { 'X-Chunk-SHA256': digest });
+    else assert.equal(upload.bytesReceived, bytes.length);
+    const artifact = await call(path + '/complete', 'POST', undefined, [201]);
+    assert.equal(artifact.artifactId, binding.source);
+    assert.equal(artifact.sha256, digest);
+    const source = await call('/dev/v1/projects/' + encodeURIComponent(binding.project)
+      + '/source-artifacts/' + encodeURIComponent(binding.source) + '/metadata');
+    assert.equal(source.artifactVersionId, binding.version);
+    assert.equal(source.sha256, digest);
+    console.log('Exact J-23 source format verified');
+  } else if (process.argv.includes('--inspect-current')) {
     const binding = JSON.parse(readFileSync(join(env.MEDIA_LOCAL_DEV_HOME, 'j23-clip-binding.json'), 'utf8'));
     const selected = await call('/dev/v1/projects/' + encodeURIComponent(binding.project));
     assert.equal(selected.project.ownerPrincipalId, env.MEDIA_J23_PRINCIPAL);

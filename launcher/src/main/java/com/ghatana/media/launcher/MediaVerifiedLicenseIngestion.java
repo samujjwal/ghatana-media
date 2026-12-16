@@ -30,6 +30,7 @@ import java.util.Set;
 
 /** Shared exact-version license registration used by explicit DEV tooling and automatic product ingestion. */
 final class MediaVerifiedLicenseIngestion {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaVerifiedLicenseIngestion.class);
     static final String REGISTRATION_PERMISSION = "media:source-rights:license-register";
 
     @FunctionalInterface
@@ -350,6 +351,7 @@ final class MediaVerifiedLicenseIngestion {
         try {
             registered = authority.registerVerifiedLicense(registrar.toAuthenticatedPrincipal(), registration);
         } catch (MediaRightsConsentAuthority.RightsConsentException refused) {
+            LOG.warn("Verified license registration could not establish the license binding");
             throw new RegistrationException(Code.SOURCE_RIGHTS_UNAVAILABLE);
         }
         if (registered.record().revocation() != null) {
@@ -406,6 +408,7 @@ final class MediaVerifiedLicenseIngestion {
             var record = sourceRights.record(artifact.tenantId(), artifact.artifactId(), artifact.versionId())
                     .orElseThrow(() -> new RegistrationException(Code.SOURCE_RIGHTS_UNAVAILABLE));
             if (!registered.equals(record)) {
+                LOG.warn("Licensed source registration differs from its durable readback");
                 throw new RegistrationException(Code.SOURCE_RIGHTS_UNAVAILABLE);
             }
             if (!record.tenantId().equals(artifact.tenantId())
@@ -419,11 +422,20 @@ final class MediaVerifiedLicenseIngestion {
                     || !record.allowedOperationPurposePairs().equals(pairs)
                     || !record.provenanceRef().equals(provenanceRef)
                     || !record.expiresAt().equals(sourceExpiresAt)) {
+                LOG.warn("Licensed source binding readback mismatch: tenant={} artifact={} version={} digest={} "
+                                + "principal={} owner={} workspace={} license={} scope={} provenance={} expiry={}",
+                        !record.tenantId().equals(artifact.tenantId()), !record.artifactId().equals(artifact.artifactId()),
+                        !record.sourceVersion().equals(artifact.versionId()), !record.sourceSha256().equals(artifact.sha256()),
+                        !record.principalId().equals(artifact.principalId()), !record.sourceOwnerId().equals(provenance.sourceOwner()),
+                        !record.sourceWorkspaceId().equals(workspaceId), !record.licenseAttestationId().equals(attestationId),
+                        !record.allowedOperationPurposePairs().equals(pairs), !record.provenanceRef().equals(provenanceRef),
+                        !record.expiresAt().equals(sourceExpiresAt));
                 throw new RegistrationException(Code.SOURCE_RIGHTS_UNAVAILABLE);
             }
         } catch (RegistrationException failure) {
             throw failure;
         } catch (RuntimeException unavailable) {
+            LOG.warn("Licensed source registration failed with {}", unavailable.getClass().getSimpleName());
             throw new RegistrationException(Code.SOURCE_RIGHTS_UNAVAILABLE);
         }
     }

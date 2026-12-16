@@ -1,4 +1,4 @@
-// Two independently authenticated sessions. Only an empty, dedicated project is eligible.
+// Authenticated offline edits in a dedicated project with exact source binding.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';

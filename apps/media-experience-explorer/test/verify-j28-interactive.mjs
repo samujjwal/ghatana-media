@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { chromium } from 'playwright';
@@ -12,7 +12,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 export async function verifyInteractive(call, token, tenant, source, digest, key) {
   const video = { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId };
   const request = { requestId: key + '-demo', title: 'Generated panorama choices', startNodeId: 'intro',
-    sourceTruth: { kind: 'CURATED', curationNote: 'Programmatically generated nonhuman panorama.' },
+    sourceTruth: { kind: 'CURATED', curationNote: 'Ghatana Media development generator assembled the nonhuman panorama.' },
     nodes: [
       { id: 'intro', label: 'Panorama', video, choices: [
         { id: 'left', label: 'Left branch', to: 'left' }, { id: 'right', label: 'Right branch', to: 'right' }] },
@@ -87,11 +87,24 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
     await page.waitForSelector('#demo[data-state=ready]');
     assert.equal(await page.locator('#scene-heading').innerText(), 'Left ending');
     assert.deepEqual(external, []);
+    const asset = join(dir, manifest.nodes[0].video.path);
+    const original = readFileSync(asset);
+    const changed = Buffer.from(original);
+    changed[0] ^= 1;
+    try {
+      writeFileSync(asset, changed);
+      await page.reload();
+      await page.waitForSelector('#demo[data-state=refused]');
+      assert.match(await page.locator('#fault').innerText(), /ASSET_DIGEST_MISMATCH/);
+      assert.equal(await page.locator('#play').isDisabled(), true);
+    } finally { writeFileSync(asset, original); }
     const replay = await call('/dev/v1/interactive-demos', 'POST', request);
     assert.equal(replay.demoId, result.demoId);
     assert.equal(replay.replayed, true);
     const reopened = await call('/dev/v1/interactive-demos/' + encodeURIComponent(result.demoId));
     assert.equal(reopened.artifact.sha256, result.artifact.sha256);
+    return { demoId: result.demoId, version: result.artifact.artifactVersionId,
+      sha256: result.artifact.sha256, zipSha256: sha(zip) };
   } finally {
     await browser?.close();
     if (server) await new Promise(resolve => server.close(resolve));

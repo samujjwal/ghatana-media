@@ -102,7 +102,8 @@ async function run() {
   assert.equal(conflict.error.code, 'VIDEO_REQUEST_ID_REUSED');
   const reopened = await call('/dev/v1/spatial/exports/' + encodeURIComponent(result.exportId));
   assert.equal(reopened.artifact.sha256, artifact.sha256);
-  await verifyInteractive(call, token, owner.tenant, sourceRef, digest, key);
-  console.log(JSON.stringify({ exportId: result.exportId, version: artifact.artifactVersionId, sha256: artifact.sha256 }));
+  const demo = await verifyInteractive(call, token, owner.tenant, sourceRef, digest, key);
+  console.log(JSON.stringify({ exportId: result.exportId, version: artifact.artifactVersionId,
+    sha256: artifact.sha256, demo }));
 }
 run().catch(error => { console.error('J-28 spatial check failed:', error.message); process.exitCode = 1; });
