@@ -3715,11 +3715,16 @@ finally:
     connection.close()
 """
 
+_WARM_FLORENCE_CLIENT = _WARM_QWEN_CLIENT.replace(b"qwen", b"florence")
 
-def _warm_qwen(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+
+def _warm_vision(state: pathlib.Path, shared_root: pathlib.Path, model: str) -> None:
+    clients = {"qwen": _WARM_QWEN_CLIENT, "florence": _WARM_FLORENCE_CLIENT}
+    if model not in clients:
+        raise StackError("unsupported vision warm-up model")
     root = _grounded_model_root(state, _env_values(state), provision=False)
     if root is None:
-        raise StackError("warm-qwen requires the enabled grounded model profile")
+        raise StackError(f"warm-{model} requires the enabled grounded model profile")
     project = _load_json(state / "target.json")["composeProject"]
     env = _compose_process_environment()
     env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=_di_image_id(project))
@@ -3727,12 +3732,20 @@ def _warm_qwen(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     compose.extend(["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))])
     container = _verified_grounded_sidecar(compose, env)
     result = _run(["docker", "exec", "-i", container, "/usr/local/bin/python", "-B", "-"],
-                  input_bytes=_WARM_QWEN_CLIENT, timeout=600, check=False)
+                  input_bytes=clients[model], timeout=600, check=False)
     if result.returncode == 9:
         raise StackError("vision engine busy; no warm-up was queued")
     if result.returncode:
-        raise StackError("Qwen warm-up could not be confirmed")
-    print("Qwen loaded in the selected CPU sidecar; no inference requested")
+        raise StackError(f"{model.capitalize()} warm-up could not be confirmed")
+    print(f"{model.capitalize()} loaded in the selected CPU sidecar; no inference requested")
+
+
+def _warm_qwen(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    _warm_vision(state, shared_root, "qwen")
+
+
+def _warm_florence(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    _warm_vision(state, shared_root, "florence")
 
 
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
@@ -5193,6 +5206,9 @@ def parser() -> argparse.ArgumentParser:
     warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
     warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    warm = sub.add_parser("warm-florence", help="load Florence in the running DEV CPU sidecar without inference")
+    warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     sub.add_parser("restart-j06-media", help="recreate the pinned J-06 launcher with current managed mounts")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
     down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -5208,9 +5224,9 @@ def main(argv: list[str] | None = None) -> int:
     state = args.state_dir.expanduser().absolute()
     shared_root = args.shared_root.expanduser().absolute()
     try:
-        if args.command == "warm-qwen":
+        if args.command in {"warm-qwen", "warm-florence"}:
             _check_execution_target(state, shared_root)
-            _warm_qwen(state, shared_root)
+            _warm_vision(state, shared_root, args.command.removeprefix("warm-"))
             return 0
         if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status", "test-batch"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")

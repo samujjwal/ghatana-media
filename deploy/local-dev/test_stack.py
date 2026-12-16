@@ -411,6 +411,62 @@ class LocalStackTest(unittest.TestCase):
                                                            headers={"Authorization": "Bearer test-only"})
                 connection.close.assert_called_once_with()
 
+    def test_warm_florence_checks_target_and_posts_only_empty_authenticated_request(self):
+        state = pathlib.Path("/private/test")
+        with (mock.patch.object(stack, "_check_execution_target") as check,
+              mock.patch.object(stack, "_grounded_model_root", return_value=None) as root,
+              mock.patch.object(stack, "_env_values", return_value={}),
+              mock.patch.object(stack, "_run") as run, contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(stack.main(["warm-florence", "--state-dir", str(state),
+                                         "--shared-root", str(state)]), 2)
+            check.assert_called_once_with(state, state)
+            root.assert_called_once_with(state, {}, provision=False)
+            run.assert_not_called()
+        for status, body, code in ((200, b'{"florenceLoaded":true}', 0),
+                                   (200, b'{"florenceLoaded":1}', 1),
+                                   (302, b"", 1), (409, b"", 9), (503, b"", 1)):
+            with (self.subTest(status=status), mock.patch("http.client.HTTPConnection") as connect,
+                  mock.patch.object(pathlib.Path, "read_text", return_value="test-only")):
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = status
+                response.read.return_value = body
+                if code:
+                    with self.assertRaises(SystemExit) as error:
+                        exec(stack._WARM_FLORENCE_CLIENT, {})
+                    self.assertEqual(error.exception.code, code)
+                else:
+                    exec(stack._WARM_FLORENCE_CLIENT, {})
+                connect.assert_called_once_with("127.0.0.1", 18637, timeout=600)
+                connection.request.assert_called_once_with(
+                    "POST", "/v1/warmup/florence", body=b"", headers={"Authorization": "Bearer test-only"})
+                connection.close.assert_called_once_with()
+
+    def test_warm_florence_pins_verified_container_and_never_retries(self):
+        state = pathlib.Path("/private/test")
+        image, container = "sha256:" + "a" * 64, "b" * 64
+        for code, error in ((0, None), (9, "busy"), (1, "could not be confirmed")):
+            with (self.subTest(code=code),
+                  mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_grounded_model_root", return_value=state),
+                  mock.patch.object(stack, "_load_json", return_value={"composeProject": "example"}),
+                  mock.patch.object(stack, "_di_image_id", return_value=image),
+                  mock.patch.object(stack, "_compose_args", return_value=["docker", "compose"]),
+                  mock.patch.object(stack, "_run") as run, contextlib.redirect_stdout(io.StringIO())):
+                run.side_effect = [subprocess.CompletedProcess([], 0, stdout=container.encode()),
+                                   subprocess.CompletedProcess([], 0, stdout=(image + " healthy").encode()),
+                                   subprocess.CompletedProcess([], code)]
+                if error:
+                    with self.assertRaisesRegex(stack.StackError, error):
+                        stack._warm_florence(state, state)
+                else:
+                    stack._warm_florence(state, state)
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual(run.call_args.args[0], ["docker", "exec", "-i", container,
+                                                       "/usr/local/bin/python", "-B", "-"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 600)
+                self.assertEqual(run.call_args.kwargs["input_bytes"], stack._WARM_FLORENCE_CLIENT)
+
     def test_warm_qwen_pins_exec_to_verified_container_and_handles_busy_or_unconfirmed_load(self):
         image = "sha256:" + "a" * 64
         container = "b" * 64

@@ -281,6 +281,8 @@ class FakeEngines:
         self.device = "cpu"
         self._florence = None
         self._qwen = None
+        self.florence_manifest = None
+        self.qwen_manifest = None
         self.entered = threading.Event()
         self.allow_return = threading.Event()
         self.hold = False
@@ -401,6 +403,53 @@ class VisionSidecarCancellationTest(unittest.TestCase):
             self.assertEqual(json.loads(failure.body), {"error": "MODEL_LOAD_FAILED"})
             self.assertFalse(self.engines.lock.locked())
             self.assertFalse(json.loads(self.request("GET", "/v1/health").body)["qwenLoaded"])
+
+    def test_warm_florence_is_authenticated_source_free_and_cpu_only(self):
+        path = "/v1/warmup/florence"
+        with patch.object(self.engines, "load_florence", create=True) as load:
+            self.assertEqual(self.request("GET", path).status, 404)
+            self.assertEqual(self.request("POST", path, token="wrong").status, 401)
+            self.assertEqual(self.request("POST", path, self.analyze_body()).status, 400)
+            self.assertEqual(self.request("POST", path + "?options=1").status, 404)
+            self.engines.device = "cuda:0"
+            self.assertEqual(self.request("POST", path).status, 404)
+            load.assert_not_called()
+
+    def test_warm_florence_is_single_flight_and_does_not_run_inference(self):
+        path = "/v1/warmup/florence"
+        def load_florence():
+            self.engines.entered.set()
+            self.engines.allow_return.wait(3)
+            self.engines._florence = object()
+
+        results = []
+        with patch.object(self.engines, "load_florence", side_effect=load_florence, create=True) as load:
+            worker = threading.Thread(target=lambda: results.append(self.request("POST", path)))
+            worker.start()
+            try:
+                self.assertTrue(self.engines.entered.wait(2))
+                self.assertEqual(self.request("POST", path).status, 409)
+                self.assertFalse(json.loads(self.request("GET", "/v1/health").body)["floren2Loaded"])
+            finally:
+                self.engines.allow_return.set()
+                worker.join(timeout=3)
+            self.assertEqual(results[0].status, 200)
+            self.assertEqual(json.loads(results[0].body), {"florenceLoaded": True})
+            self.assertEqual(self.request("POST", path).status, 200)
+            load.assert_called_once_with()
+            self.assertEqual(self.engines.calls, 0)
+
+    def test_warm_florence_failure_is_redacted_and_releases_lock(self):
+        path = "/v1/warmup/florence"
+        with patch.object(self.engines, "load_florence", side_effect=RuntimeError("private"), create=True) as load:
+            with self.engines.lock:
+                self.assertEqual(self.request("POST", path).status, 409)
+            load.assert_not_called()
+            response = self.request("POST", path)
+            self.assertEqual(response.status, 503)
+            self.assertEqual(json.loads(response.body), {"error": "MODEL_LOAD_FAILED"})
+            self.assertFalse(self.engines.lock.locked())
+            self.assertFalse(json.loads(self.request("GET", "/v1/health").body)["floren2Loaded"])
 
     @staticmethod
     def analyze_body():

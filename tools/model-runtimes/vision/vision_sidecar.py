@@ -612,31 +612,39 @@ def make_handler(engines, token):
                 return self._send(404, {"error": "OPERATION_NOT_FOUND"})
             return self._send(202, {"state": "CANCEL_REQUESTED"})
 
-        def _warm_qwen(self):
-            # No image, text, model selector or options. Never queue a second load behind
-            # inference, and leave health probes independent of the model lock.
+        def _warm_model(self, model):
+            # The route selects a fixed model. No content or options are accepted.
+            # Never queue a second load behind inference; health remains independent.
             if self.headers.get_all("Content-Length") != ["0"] or "Transfer-Encoding" in self.headers:
                 return self._send(400, {"error": "EMPTY_BODY_REQUIRED"})
             if not engines.lock.acquire(blocking=False):
                 return self._send(409, {"error": "ENGINE_BUSY"})
             try:
-                if engines._qwen is None:
-                    engines.load_qwen()
-                loaded = engines._qwen is not None
+                if model == "qwen":
+                    if engines._qwen is None:
+                        engines.load_qwen()
+                    loaded = engines._qwen is not None
+                    field = "qwenLoaded"
+                else:
+                    if engines._florence is None:
+                        engines.load_florence()
+                    loaded = engines._florence is not None
+                    field = "florenceLoaded"
             except Exception:
                 loaded = False
             finally:
                 engines.lock.release()
-            # The response must never race a retry or hold the engine behind a slow socket.
             if not loaded:
                 return self._send(503, {"error": "MODEL_LOAD_FAILED"})
-            return self._send(200, {"qwenLoaded": True})
+            return self._send(200, {field: True})
 
         def do_POST(self):
             if not self._authorized():
                 return self._send(401, {"error": "UNAUTHORIZED"})
             if self.path == "/v1/warmup/qwen" and engines.device == "cpu":
-                return self._warm_qwen()
+                return self._warm_model("qwen")
+            if self.path == "/v1/warmup/florence" and engines.device == "cpu":
+                return self._warm_model("florence")
             if self.path not in ("/v1/analyze", "/v1/ask", "/v1/translate"):
                 return self._send(404, {"error": "NOT_FOUND"})
             operation_id = self.headers.get(OPERATION_ID_HEADER)
