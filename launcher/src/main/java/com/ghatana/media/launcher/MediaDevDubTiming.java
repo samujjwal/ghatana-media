@@ -65,7 +65,9 @@ final class MediaDevDubTiming {
     }
 
     static long millis(int samples) {
-        return Math.round(samples * 1000.0 / SAMPLE_RATE);
+        // Round up so a fractional millisecond of PCM is never treated as fitting
+        // a shorter source window or omitted when allocating the assembled track.
+        return (samples * 1000L + SAMPLE_RATE - 1) / SAMPLE_RATE;
     }
 
     static int samplesFor(long millis) {

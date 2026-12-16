@@ -11,6 +11,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Pure fit/assembly rules of the DEV_ONLY dubbing lane; the audio is synthetic constant-amplitude samples. */
 class MediaDevDubTimingTest {
+    @Test
+    void aFractionalMillisecondBeyondTheWindowIsNeverSilentlyTruncated() throws Exception {
+        short[] samples = new short[24_001];
+        samples[24_000] = 1234;
+        var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("segment", 0, 1000, samples), null);
+        assertThat(placed.fit()).isEqualTo(Fit.OVERFLOW);
+        assertThat(placed.overflowMillis()).isEqualTo(1);
+        assertThat(MediaDevDubTiming.unaccommodated(List.of(placed), false)).hasSize(1);
+        assertThat(MediaDevDubTiming.assemble(List.of(placed), 1000)[24_000]).isEqualTo((short) 1234);
+    }
+
     /** Constant-amplitude audio of the given duration at 24 kHz. */
     static short[] tone(long millis, short amplitude) {
         short[] samples = new short[MediaDevDubTiming.samplesFor(millis)];
