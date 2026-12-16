@@ -196,3 +196,33 @@ describe("DevOfflineDraftsPanel", () => {
     await screen.findByText("No offline drafts.");
   });
 });
+
+it("inspects a scoped source online, then saves a clip offline without sending", async () => {
+  const source = { scope: "DEV_ONLY" as const, tenantId: "tenant-a", projectId: "project-a", principalId: "p",
+    artifactId: "artifact-a", artifactVersionId: "av1_source", sha256: "a".repeat(64), sizeBytes: 123,
+    fileName: "source.mp4", contentType: "video/mp4", observedAt: "2026-12-15T00:00:00Z" };
+  const client = {
+    getProject: vi.fn(async () => readOf("rev-1")),
+    getProjectSourceArtifact: vi.fn(async () => source),
+    editTimeline: vi.fn(async () => { throw new Error("unexpected write"); }),
+  };
+  const withTrack: DevProjectRevision = { ...revision, timelines: [{ semanticVersionId: "v1",
+    graph: { timelineId: "main", scenes: [{ sceneId: "scene-a" }],
+      tracks: [{ trackId: "track-a", sceneId: "scene-a", kind: "VIDEO", order: 0 }], clips: [] } }] };
+  render(React.createElement(DevOfflineDraftsPanel, { client, project, revision: withTrack, principalId: "p", indexedDB: new IDBFactory() }));
+  fireEvent.change(screen.getByLabelText("Edit"), { target: { value: "putClip" } });
+  fireEvent.change(screen.getByLabelText("Source artifact id"), { target: { value: "artifact-a" } });
+  await clickEnabled("Inspect source");
+  await screen.findByText("av1_source");
+  await act(async () => { window.dispatchEvent(new Event("offline")); });
+  fireEvent.change(screen.getByLabelText("Clip id"), { target: { value: "clip-a" } });
+  fireEvent.change(screen.getByLabelText("Track"), { target: { value: "track-a" } });
+  for (const [field, value] of Object.entries({ sourceOut: "24", sourceRate: "24", storyDuration: "24", storyRate: "24" })) {
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+  }
+  await clickEnabled("Save as offline draft");
+  await screen.findByText(/Saved offline draft/);
+  expect(client.getProjectSourceArtifact).toHaveBeenCalledTimes(1);
+  expect(client.editTimeline).not.toHaveBeenCalled();
+  expect(screen.getAllByText("av1_source", { selector: "code" })).toHaveLength(2);
+});

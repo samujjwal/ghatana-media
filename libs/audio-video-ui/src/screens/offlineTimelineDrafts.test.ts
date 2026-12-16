@@ -621,3 +621,60 @@ describe("offline timeline drafts", () => {
     expect(isConnectivityFailure(new Error("x"))).toBe(false);
   });
 });
+
+describe("source-bound offline clips", () => {
+  const source = { scope: "DEV_ONLY" as const, tenantId: "tenant-a", projectId: "project-a", principalId: "principal-a",
+    artifactId: "artifact-a", artifactVersionId: "av1_source", sha256: "a".repeat(64), sizeBytes: 123,
+    fileName: "source.mp4", contentType: "video/mp4", observedAt: "2026-12-15T00:00:00Z" };
+  const time = { ticks: "0", rateNumerator: "24", rateDenominator: "1" };
+  const clip = { clipId: "clip-a", sceneId: "scene-a", trackId: "track-a",
+    source: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId },
+    sourceIn: { ...time, clock: "SOURCE_PRESENTATION" as const },
+    sourceOut: { ...time, ticks: "24", clock: "SOURCE_PRESENTATION" as const },
+    storyStart: { ...time, clock: "STORY" as const },
+    storyDuration: { ...time, ticks: "24", clock: "STORY" as const } };
+  const edits = [{ type: "putClip" as const, clip }];
+
+  it("requires scoped metadata and rechecks the exact source after reopening before sending", async () => {
+    const f = fixture();
+    let current = source;
+    const port = { ...f.port, getProject: vi.fn(async () => {
+      const result = read("rev-1");
+      return { ...result, project: { ...result.project, ownerPrincipalId: scope.principalId } };
+    }), getProjectSourceArtifact: vi.fn(async () => current) };
+    const db = new IDBFactory();
+    const drafts = await open(db, port, f.newId);
+    await expect(drafts.capture({ timelineId: "main", edits, baseRevisionId: "rev-1" })).rejects.toThrow(/scoped source/);
+    await expect(drafts.capture({ timelineId: "main", edits, baseRevisionId: "rev-1",
+      sources: [{ ...source, principalId: "other" }] })).rejects.toThrow(/scoped source/);
+    const saved = await drafts.capture({ timelineId: "main", edits, baseRevisionId: "rev-1", sources: [source] });
+    await drafts.close();
+    const reopened = await open(db, port, f.newId);
+    expect((await reopened.list())[0]?.sources).toEqual([source]);
+    current = { ...source, sha256: "b".repeat(64) };
+    const review = await reopened.review(saved.editId);
+    expect((await reopened.replay(review)).kind).toBe("RETRYABLE");
+    expect(port.editTimeline).not.toHaveBeenCalled();
+    current = source;
+    const fresh = await reopened.review(saved.editId);
+    expect((await reopened.replay(fresh)).kind).toBe("APPLIED");
+    expect(port.editTimeline).toHaveBeenCalledTimes(1);
+    expect(port.editTimeline).toHaveBeenCalledWith("project-a", "main",
+      { expectedHeadRevisionId: "rev-1", edits, requestId: saved.requestId });
+    await reopened.close();
+  });
+
+  it("keeps the source-bound draft when the fresh source read is denied", async () => {
+    const f = fixture();
+    const port = { ...f.port, getProject: vi.fn(async () => {
+      const result = read("rev-1");
+      return { ...result, project: { ...result.project, ownerPrincipalId: scope.principalId } };
+    }), getProjectSourceArtifact: vi.fn(async () => { throw new MediaDevProjectTimelineError("FORBIDDEN", 403, "revoked"); }) };
+    const drafts = await open(new IDBFactory(), port, f.newId);
+    const saved = await drafts.capture({ timelineId: "main", edits, baseRevisionId: "rev-1", sources: [source] });
+    expect((await drafts.replay(await drafts.review(saved.editId))).kind).toBe("REFUSED");
+    expect(port.editTimeline).not.toHaveBeenCalled();
+    expect((await drafts.list())[0]?.sources).toEqual([source]);
+    await drafts.close();
+  });
+});

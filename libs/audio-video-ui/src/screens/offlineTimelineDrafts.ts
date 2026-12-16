@@ -4,6 +4,7 @@ import { OfflineReconnectCoordinator, type OfflineReconnectOperations } from "@a
 import {
   MediaDevProjectTimelineError,
   type DevProjectRead,
+  type DevProjectSourceArtifact,
   type DevProjectRevision,
   type DevRevisionRead,
   type DevTimelineEdit,
@@ -39,6 +40,8 @@ export interface TimelineDraftPayload {
   readonly timelineId: string;
   readonly edits: readonly DevTimelineEdit[];
   readonly capturedAt: string;
+  /** Exact source metadata observed before disconnect. */
+  readonly sources?: readonly DevProjectSourceArtifact[];
 }
 
 export interface TimelineDraft {
@@ -50,11 +53,13 @@ export interface TimelineDraft {
   readonly baseRevisionId: string;
   readonly capturedAt: string;
   readonly state: OfflineEditState;
+  readonly sources?: readonly DevProjectSourceArtifact[];
 }
 
 export type OfflineDraftsPort = {
   getProject(projectId: string, signal?: AbortSignal): Promise<DevProjectRead>;
   editTimeline(projectId: string, timelineId: string, request: EditDevTimelineRequest, signal?: AbortSignal): Promise<DevRevisionRead & { readonly replayed?: boolean }>;
+  getProjectSourceArtifact?(projectId: string, artifactId: string): Promise<DevProjectSourceArtifact>;
   readEditReceipt?(projectId: string, timelineId: string, request: EditDevTimelineRequest): Promise<DevTimelineEditReceipt>;
   /** Exact revision reads provide comparison context. */
   getRevision?(projectId: string, revisionId: string, signal?: AbortSignal): Promise<DevRevisionRead>;
@@ -176,19 +181,23 @@ export class OfflineTimelineDrafts {
   }
 
   /** Stores an inert encrypted draft bound to the exact base head revision. Never sends anything. */
-  public async capture(input: { timelineId: string; edits: readonly DevTimelineEdit[]; baseRevisionId: string }): Promise<TimelineDraft> {
+  public async capture(input: { timelineId: string; edits: readonly DevTimelineEdit[]; baseRevisionId: string; sources?: readonly DevProjectSourceArtifact[] }): Promise<TimelineDraft> {
     if (!ID.test(input.timelineId) || !ID.test(input.baseRevisionId) || !Array.isArray(input.edits) || input.edits.length < 1) {
       throw new TypeError("A draft needs a timeline, a base head revision and at least one edit.");
+    }
+    const sources = input.sources ?? [];
+    if (!validDraftSources(input.edits, sources, this.editScope, this.options.scope.principalId)) {
+      throw new TypeError("A clip draft requires exact, scoped source metadata.");
     }
     const newId = this.options.newId ?? randomId;
     const requestId = newId();
     const editId = `draft-${newId()}`;
     const capturedAt = (this.options.now?.() ?? new Date()).toISOString();
-    const payload: TimelineDraftPayload = { requestId, timelineId: input.timelineId, edits: input.edits, capturedAt };
+    const payload: TimelineDraftPayload = { requestId, timelineId: input.timelineId, edits: input.edits, capturedAt, ...(sources.length ? { sources } : {}) };
     await this.guard(() => this.queue.enqueue<TimelineDraftPayload>({
       ...this.editScope, editId, idempotencyKey: requestId, expectedVersion: input.baseRevisionId, payload,
     }));
-    return { editId, requestId, timelineId: input.timelineId, edits: input.edits, baseRevisionId: input.baseRevisionId, capturedAt, state: "PENDING" };
+    return { editId, requestId, timelineId: input.timelineId, edits: input.edits, baseRevisionId: input.baseRevisionId, capturedAt, state: "PENDING", ...(sources.length ? { sources } : {}) };
   }
 
   public async list(): Promise<readonly TimelineDraft[]> {
@@ -270,7 +279,8 @@ export class OfflineTimelineDrafts {
   private async rearmSame(draft: TimelineDraft): Promise<void> {
     await this.guard(() => this.queue.rearmUnknown<TimelineDraftPayload>({
       ...this.editScope, editId: draft.editId, idempotencyKey: draft.requestId, expectedVersion: draft.baseRevisionId,
-      payload: { requestId: draft.requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt },
+      payload: { requestId: draft.requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt,
+        ...(draft.sources ? { sources: draft.sources } : {}) },
     }, true));
   }
 
@@ -337,7 +347,22 @@ export class OfflineTimelineDrafts {
       reauthorize: async (edit) => {
         if (edit.editId !== editId) return { ...scope, disposition: "UNKNOWN" };
         // A fresh read with the CURRENT token. A 401/403/404 is a typed refusal, never a reason to drop the draft.
-        try { assertScope(await port.getProject(scope.projectId)); return { ...scope, disposition: "AUTHORIZED" }; }
+        try {
+          const project = await port.getProject(scope.projectId);
+          assertScope(project);
+          const sources = edit.payload.sources ?? [];
+          if (!validDraftSources(edit.payload.edits, sources, scope, this.options.scope.principalId)) {
+            return { ...scope, disposition: "UNKNOWN" };
+          }
+          for (const source of sources) {
+            if (!port.getProjectSourceArtifact) return { ...scope, disposition: "UNKNOWN" };
+            const current = await port.getProjectSourceArtifact(scope.projectId, source.artifactId);
+            if (!sameDraftSource(source, current) || current.principalId !== project.project.ownerPrincipalId) {
+              return { ...scope, disposition: "UNKNOWN" };
+            }
+          }
+          return { ...scope, disposition: "AUTHORIZED" };
+        }
         catch (error) { note(error); return { ...scope, disposition: "UNKNOWN" }; }
       },
       readProjectVersion: async () => {
@@ -447,6 +472,25 @@ export class OfflineTimelineDrafts {
   }
 }
 
+/** Metadata pins identify the source; the host still decides source-use rights on write. */
+function sameDraftSource(a: DevProjectSourceArtifact, b: DevProjectSourceArtifact): boolean {
+  return b.scope === "DEV_ONLY" && a.tenantId === b.tenantId && a.projectId === b.projectId
+    && a.principalId === b.principalId && a.artifactId === b.artifactId
+    && a.artifactVersionId === b.artifactVersionId && a.sha256 === b.sha256 && a.sizeBytes === b.sizeBytes;
+}
+
+function validDraftSources(edits: readonly DevTimelineEdit[], sources: readonly DevProjectSourceArtifact[],
+  scope: { tenantId: string; projectId: string }, principalId: string): boolean {
+  const clips = edits.filter((edit) => edit.type === "putClip");
+  if (clips.length === 0) return sources.length === 0;
+  return sources.length > 0 && sources.every((source) =>
+    source.scope === "DEV_ONLY" && source.tenantId === scope.tenantId && source.projectId === scope.projectId
+    && source.principalId === principalId && ID.test(source.artifactId) && ID.test(source.artifactVersionId)
+    && /^[a-f0-9]{64}$/u.test(source.sha256) && Number.isSafeInteger(source.sizeBytes) && source.sizeBytes > 0)
+    && clips.every((clip) => sources.some((source) => source.artifactId === clip.clip.source.artifactId
+      && source.artifactVersionId === clip.clip.source.artifactVersionId));
+}
+
 interface Refusal { readonly status: number; readonly code: string; readonly reason: RefusalReason; readonly message: string }
 
 /** Maps a typed host refusal to a message. Only definite 4xx answers qualify: transport loss and 5xx are not refusals. */
@@ -501,5 +545,6 @@ function toDraft(entry: OfflineEditReviewEntry<TimelineDraftPayload>): TimelineD
   return {
     editId: edit.editId, requestId: edit.payload.requestId, timelineId: edit.payload.timelineId,
     edits: edit.payload.edits, baseRevisionId: edit.expectedVersion, capturedAt: edit.payload.capturedAt, state,
+    ...(edit.payload.sources ? { sources: edit.payload.sources } : {}),
   };
 }

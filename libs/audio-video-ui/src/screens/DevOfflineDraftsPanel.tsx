@@ -1,5 +1,5 @@
 import React from "react";
-import type { DevProject, DevProjectRevision, DevTimelineEdit } from "@audio-video/client/dev-project-timeline";
+import type { DevProject, DevProjectRevision, DevTimelineEdit, DevProjectSourceArtifact, DevTimelineClip } from "@audio-video/client/dev-project-timeline";
 import {
   OfflineTimelineDrafts, isConnectivityFailure, refusalFor,
   type DraftReplayOutcome, type DraftReview, type OfflineDraftsPort, type TimelineDraft,
@@ -68,7 +68,12 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
   // A newly observed head (for example after the workspace reopens the project) becomes the base of later drafts.
   React.useEffect(() => { setBase(revision.revisionId); }, [revision.revisionId]);
   const [timelineId, setTimelineId] = React.useState(revision.timelines[0]?.graph.timelineId ?? "");
-  const [kind, setKind] = React.useState<"addScene" | "removeScene" | "removeClip">("addScene");
+  const [kind, setKind] = React.useState<"addScene" | "removeScene" | "removeClip" | "putClip">("addScene");
+  const [sourceId, setSourceId] = React.useState("");
+  const [source, setSource] = React.useState<DevProjectSourceArtifact | null>(null);
+  const [trackId, setTrackId] = React.useState("");
+  const [clipId, setClipId] = React.useState("");
+  const [times, setTimes] = React.useState({ sourceIn: "0", sourceOut: "", sourceRate: "", sourceDenominator: "1", storyStart: "0", storyDuration: "", storyRate: "", storyDenominator: "1" });
   const [targetId, setTargetId] = React.useState("");
   const [order, setOrder] = React.useState("0");
 
@@ -139,19 +144,54 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
     finally { setBusy(false); }
   };
 
+  const inspectSource = async (): Promise<void> => {
+    if (!client.getProjectSourceArtifact || !ID.test(sourceId.trim()) || link === "offline") return;
+    setSource(null); setBusy(true);
+    try {
+      const item = await client.getProjectSourceArtifact(project.projectId, sourceId.trim());
+      if (item.scope !== "DEV_ONLY" || item.projectId !== project.projectId || item.tenantId !== project.tenantId
+        || item.principalId !== project.ownerPrincipalId || item.principalId !== principalId
+        || item.artifactId !== sourceId.trim() || !ID.test(item.artifactVersionId)
+        || !/^[a-f0-9]{64}$/u.test(item.sha256) || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 1) {
+        throw new Error("Source metadata does not match the current project owner.");
+      }
+      setSource(item);
+      setMessage("Source version inspected. Source-use rights must still be checked by the host on reconnect.");
+    } catch (error) { setMessage(noteFailure(error)); }
+    finally { setBusy(false); }
+  };
+
+  const clipTrack = revision.timelines.find((item) => item.graph.timelineId === (revision.timelines.some((item) => item.graph.timelineId === timelineId) ? timelineId : revision.timelines[0]?.graph.timelineId))?.graph.tracks.find((track) => track.trackId === trackId);
+  const validInteger = (value: string, positive = false): boolean => /^(0|[1-9][0-9]{0,18})$/u.test(value)
+    && BigInt(value) <= 9223372036854775807n && (!positive || BigInt(value) > 0n);
+  const clipDraft: DevTimelineClip | null = source && clipTrack && ID.test(clipId.trim())
+    && validInteger(times.sourceIn) && validInteger(times.sourceOut) && BigInt(times.sourceOut) > BigInt(times.sourceIn)
+    && validInteger(times.sourceRate, true) && validInteger(times.sourceDenominator, true)
+    && validInteger(times.storyStart) && validInteger(times.storyDuration, true)
+    && validInteger(times.storyRate, true) && validInteger(times.storyDenominator, true)
+    && BigInt(times.storyStart) + BigInt(times.storyDuration) <= 9223372036854775807n ? {
+      clipId: clipId.trim(), trackId: clipTrack.trackId, sceneId: clipTrack.sceneId,
+      source: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId },
+      sourceIn: { ticks: times.sourceIn, rateNumerator: times.sourceRate, rateDenominator: times.sourceDenominator, clock: "SOURCE_PRESENTATION" },
+      sourceOut: { ticks: times.sourceOut, rateNumerator: times.sourceRate, rateDenominator: times.sourceDenominator, clock: "SOURCE_PRESENTATION" },
+      storyStart: { ticks: times.storyStart, rateNumerator: times.storyRate, rateDenominator: times.storyDenominator, clock: "STORY" },
+      storyDuration: { ticks: times.storyDuration, rateNumerator: times.storyRate, rateDenominator: times.storyDenominator, clock: "STORY" },
+    } : null;
+
   const capture = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
     if (!controller) return;
     const id = targetId.trim();
     const parsedOrder = Number(order);
-    if (!ID.test(effectiveTimelineId) || !ID.test(id) || (kind === "addScene" && !(Number.isInteger(parsedOrder) && parsedOrder >= 0))) {
+    if (kind === "putClip" && !clipDraft) { setMessage("Inspect the source and enter a valid clip, track and time ranges."); return; }
+    if (kind !== "putClip" && (!ID.test(effectiveTimelineId) || !ID.test(id) || (kind === "addScene" && !(Number.isInteger(parsedOrder) && parsedOrder >= 0)))) {
       setMessage("Enter a timeline, a valid id and (for add scene) a non-negative integer order."); return;
     }
-    const edit: DevTimelineEdit = kind === "addScene" ? { type: "addScene", sceneId: id, order: parsedOrder }
+    const edit: DevTimelineEdit = kind === "putClip" ? { type: "putClip", clip: clipDraft! } : kind === "addScene" ? { type: "addScene", sceneId: id, order: parsedOrder }
       : kind === "removeScene" ? { type: "removeScene", sceneId: id } : { type: "removeClip", clipId: id };
     setBusy(true);
     try {
-      const draft = await controller.capture({ timelineId: effectiveTimelineId, edits: [edit], baseRevisionId: base });
+      const draft = await controller.capture({ timelineId: effectiveTimelineId, edits: [edit], baseRevisionId: base, ...(kind === "putClip" && source ? { sources: [source] } : {}) });
       await refresh(); setTargetId("");
       setMessage(`Saved offline draft ${draft.requestId} against base revision ${draft.baseRevisionId}. Nothing was sent.`);
     } catch (error) { setMessage(noteFailure(error)); }
@@ -234,9 +274,24 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
         {revision.timelines.map((item) => <option key={item.graph.timelineId} value={item.graph.timelineId}>{item.graph.timelineId}</option>)}
       </select></label>
       <label>Edit <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-        <option value="addScene">Add scene</option><option value="removeScene">Remove scene</option><option value="removeClip">Remove clip</option>
+        <option value="addScene">Add scene</option><option value="removeScene">Remove scene</option><option value="removeClip">Remove clip</option><option value="putClip">Attach source clip</option>
       </select></label>
-      <label>{kind === "removeClip" ? "Clip id" : "Scene id"} <input value={targetId} onChange={(event) => setTargetId(event.target.value)} /></label>
+      {kind !== "putClip" && <label>{kind === "removeClip" ? "Clip id" : "Scene id"} <input value={targetId} onChange={(event) => setTargetId(event.target.value)} /></label>}
+      {kind === "putClip" && <fieldset>
+        <legend>Source clip</legend>
+        <label>Source artifact id <input value={sourceId} onChange={(event) => { setSourceId(event.target.value); setSource(null); }} /></label>
+        <button type="button" onClick={() => void inspectSource()} disabled={busy || offline || !client.getProjectSourceArtifact}>Inspect source</button>
+        {source && <p>Version <code>{source.artifactVersionId}</code> · SHA-256 <code>{source.sha256}</code></p>}
+        <label>Clip id <input value={clipId} onChange={(event) => setClipId(event.target.value)} /></label>
+        <label>Track <select value={trackId} onChange={(event) => setTrackId(event.target.value)}>
+          <option value="">Select a track</option>
+          {revision.timelines.find((item) => item.graph.timelineId === effectiveTimelineId)?.graph.tracks.map((track) =>
+            <option key={track.trackId} value={track.trackId}>{track.trackId}</option>)}
+        </select></label>
+        {(Object.keys(times) as (keyof typeof times)[]).map((field) => <label key={field}>{field}
+          <input inputMode="numeric" value={times[field]} onChange={(event) => setTimes((previous) => ({ ...previous, [field]: event.target.value }))} />
+        </label>)}
+      </fieldset>}
       {kind === "addScene" && <label>Order <input inputMode="numeric" value={order} onChange={(event) => setOrder(event.target.value)} /></label>}
       <button type="submit" disabled={busy || !controller || unreadable !== null}>Save as offline draft</button>
     </form>
@@ -247,6 +302,7 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
         return <li key={draft.editId} data-draft-state={draft.state}>
           <p><strong>{draft.state}</strong> on {draft.timelineId}, base <code>{draft.baseRevisionId}</code>, request <code>{draft.requestId}</code></p>
           <ul>{draft.edits.map((edit, index) => <li key={index}>{describeEdit(edit)}</li>)}</ul>
+          {draft.sources?.map((item) => <p key={item.artifactId}>Source <code>{item.artifactId}</code> version <code>{item.artifactVersionId}</code> SHA-256 <code>{item.sha256}</code></p>)}
           {outcome && <p role="status">{describeOutcome(outcome)}</p>}
           {!reviewed && <button type="button" onClick={() => void review(draft)} disabled={busy || offline || unreadable !== null}>Review and replay</button>}
           {reviewed && <div aria-label="Draft review">
