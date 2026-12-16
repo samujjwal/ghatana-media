@@ -39,6 +39,22 @@ class J11ProjectPolicyTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(policy.stack.StackError):
                 policy.make_snapshot(self.original, self.source, self.owner, {**self.project, field: ""}, self.catalog)
 
+    def test_rendered_rules_require_exact_current_derived_source(self):
+        attestation = "att-derived-license-" + "c" * 64
+        provenance = "derived-license:" + attestation
+        rendered = {**self.source, "artifact": "render", "version": "render-version", "sha256": "d" * 64,
+                    "licenseOrigin": "DERIVED_LICENSE", "attestation": attestation,
+                    "sourceOwner": provenance, "provenance": provenance}
+        selected = {"artifactId": "render", "artifactVersionId": "render-version", "sha256": "d" * 64}
+        project = {**self.project, "rendered": selected}
+        result = policy.make_rendered_snapshot(self.original, self.source, self.owner, project, self.catalog, rendered)
+        self.assertTrue(any(r.get("conditions", {}).get("policyTargetId") == "render" for r in result["rules"]))
+        for field, value in (("revoked", True), ("sourceOwner", "another"), ("sha256", "e" * 64),
+                             ("principal", "other"), ("pairs", "PAIR_V1:other=other"), ("licenseOrigin", "VERIFIED_LICENSE")):
+            with self.subTest(field=field), self.assertRaises(policy.stack.StackError):
+                policy.make_rendered_snapshot(self.original, self.source, self.owner, project, self.catalog,
+                                              {**rendered, field: value})
+
 
 if __name__ == "__main__":
     unittest.main()
