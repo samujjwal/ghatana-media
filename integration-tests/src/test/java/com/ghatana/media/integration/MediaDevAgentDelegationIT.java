@@ -82,6 +82,102 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
     private AudioVideoToolHandlerFactory factory;
 
     @Test
+    void unavailableDelegationAndUnknownInvocationRetryNeverDispatchAgain(
+            @org.junit.jupiter.api.io.TempDir Path work) throws Exception {
+        try (var host = MediaDevStoryboardFaultIT.StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                Map.of("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"))) {
+            var posts = new java.util.concurrent.atomic.AtomicInteger();
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var client = HttpClient.newHttpClient();
+            // Simulate a lost dispatch acknowledgement at the boundary. The POST never
+            // reaches the launcher. Read-only outcome queries go to the real launcher.
+            var proxy = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            proxy.createContext("/", exchange -> {
+                try {
+                    if ("POST".equals(exchange.getRequestMethod())) {
+                        posts.incrementAndGet();
+                        exchange.sendResponseHeaders(500, -1);
+                        return;
+                    }
+                    if (!"GET".equals(exchange.getRequestMethod())
+                            || !exchange.getRequestURI().getPath().startsWith("/dev/v1/request-outcomes/")) {
+                        exchange.sendResponseHeaders(405, -1);
+                        return;
+                    }
+                    reads.incrementAndGet();
+                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + host.port
+                                    + exchange.getRequestURI()))
+                            .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                            .header("X-Tenant-Id", exchange.getRequestHeaders().getFirst("X-Tenant-Id"))
+                            .GET().build();
+                    var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                    exchange.sendResponseHeaders(response.statusCode(), response.body().length);
+                    exchange.getResponseBody().write(response.body());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    exchange.sendResponseHeaders(503, -1);
+                } finally {
+                    exchange.close();
+                }
+            });
+            proxy.start();
+            try {
+                var localLedger = ledger(work.resolve("ledger"));
+                var localGrants = new FileMediaDelegationGrantStore(work.resolve("grants"));
+                var delegate = delegate(URI.create("http://127.0.0.1:" + proxy.getAddress().getPort()), localGrants,
+                        (grant, authenticated) -> {
+                            if (!host.tenant.equals(authenticated.tenantId())
+                                    || !host.principal.equals(authenticated.principalId())) {
+                                throw new IOException("test credential unavailable");
+                            }
+                            return host.token;
+                        });
+                var localFactory = factory(binder(localLedger, delegate), delegate);
+                var envelope = envelope(TTS, "j25-unknown-" + host.run, host.tenant, AGENT, null, null);
+                var authenticated = principal(host.tenant, host.principal);
+                assertThatThrownBy(() -> runPromise(() -> localFactory.createAuthenticated(TTS)
+                        .handle(envelope, contract(envelope), authenticated), Duration.ofSeconds(20)))
+                        .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+                assertThat(localLedger.find(envelope.invocationId())).isEmpty();
+                assertThat(posts).hasValue(0);
+                assertThat(reads).hasValue(0);
+
+                var now = Instant.now();
+                localGrants.issue(new MediaDelegationGrant("j25-grant-" + host.run, host.tenant, host.principal,
+                        AGENT, TTS, Set.of("speech.synthesize"), Set.of(), now.minusSeconds(5),
+                        now.plusSeconds(300), null));
+                assertThatThrownBy(() -> runPromise(() -> localFactory.createAuthenticated(TTS)
+                        .handle(envelope, contract(envelope), principal("other-tenant", host.principal)),
+                        Duration.ofSeconds(20)))
+                        .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+                assertThat(posts).hasValue(0);
+                assertThat(localLedger.find(envelope.invocationId())).isEmpty();
+
+                assertThatThrownBy(() -> runPromise(() -> localFactory.createAuthenticated(TTS)
+                        .handle(envelope, contract(envelope), authenticated), Duration.ofSeconds(20)))
+                        .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+                assertThat(posts).hasValue(1);
+                // Reopen the persisted UNKNOWN fence as a fresh host would.
+                var restartedLedger = ledger(work.resolve("ledger"));
+                var restarted = factory(binder(restartedLedger, delegate), delegate);
+                assertThatThrownBy(() -> runPromise(() -> restarted.createAuthenticated(TTS)
+                        .handle(envelope, contract(envelope), authenticated), Duration.ofSeconds(20)))
+                        .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+                assertThat(restartedLedger.find(envelope.invocationId()).orElseThrow().outcome())
+                        .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
+                assertThat(posts).hasValue(1);
+                assertThat(reads).hasValue(1);
+                var outcome = host.ownerGet("/dev/v1/request-outcomes/speech.synthesize/"
+                        + MediaToolJobBridge.requestIdFor(envelope.invocationId()), 200);
+                assertThat(outcome.path("state").asString()).isEqualTo("ABSENT");
+                assertThat(outcome.path("outputs").size()).isZero();
+            } finally {
+                proxy.stop(0);
+            }
+        }
+    }
+
+    @Test
     void threeToolsDelegateToTheRealLauncherAndCanonicalMultimodalRefusesDispatch() throws Exception {
         Path home = Path.of(System.getProperty("user.home"));
         Path root = home.resolve(".local/share/ghatana-media");
