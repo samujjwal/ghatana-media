@@ -82,6 +82,20 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(backend.failure["code"], "AUTHORITY_UNAVAILABLE")
         self.assertEqual(len(backend.unknown), 1)
 
+    def test_source_preflight_requires_current_exact_license(self):
+        facts = {**self.facts, "artifactVersionId": "version", "licenseCatalogEntryId": "catalog"}
+        attestation = {"origin": "VERIFIED_LICENSE", "contentSha256": facts["sha256"],
+                       "artifactId": facts["artifactId"], "artifactVersionId": "version",
+                       "licenseProvenance": {"catalogEntryId": "catalog"}}
+        rights = {"processingAdmissionByPurpose": {"media.deliver.transcode": {"verdict": "ADMITTED"}},
+                  "attestations": [attestation]}
+        def call(token, path):
+            return facts if path.startswith("/api/v1/") else rights
+        profile.require_admitted_source(facts, "token", call)
+        attestation["artifactVersionId"] = "other"
+        with self.assertRaises(profile.stack.StackError):
+            profile.require_admitted_source(facts, "token", call)
+
     def test_recovered_journal_is_archived_only_with_matching_fence(self):
         target = {"targetBindingRef": "target"}
         request = "pxd296-" + "a" * 32 + "-1"

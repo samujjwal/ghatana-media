@@ -371,6 +371,22 @@ def require_idle(state, shared, target):
         raise stack.StackError("other Media jobs are active; capacity provisioning deferred")
 
 
+def require_admitted_source(facts, token, call=transcode.media_call):
+    """Check the actual runtime lookup and current exact rights before changing limits."""
+    artifact = call(token, "/api/v1/artifacts/" + facts["artifactId"])
+    if any(artifact.get(k) != facts[k] for k in ("tenantId", "principalId", "artifactId", "sha256")):
+        raise stack.StackError("capacity source metadata differs")
+    rights = call(token, "/dev/v1/rights/artifacts/" + facts["artifactId"] + "/versions/"
+                  + facts["artifactVersionId"] + "/attestations")
+    if (rights.get("processingAdmissionByPurpose", {}).get("media.deliver.transcode", {}).get("verdict") != "ADMITTED"
+            or not any(a.get("origin") == "VERIFIED_LICENSE" and a.get("contentSha256") == facts["sha256"]
+                       and a.get("artifactId") == facts["artifactId"]
+                       and a.get("artifactVersionId") == facts["artifactVersionId"]
+                       and a.get("licenseProvenance", {}).get("catalogEntryId") == facts["licenseCatalogEntryId"]
+                       for a in rights.get("attestations", []))):
+        raise stack.StackError("capacity source rights are not currently admitted")
+
+
 def archive_recovered_journal(state, target, facts):
     """Retain a fenced, read-only reconciled run before starting a fresh one."""
     journal = state / "capacity-profile-journal.jsonl"
@@ -472,10 +488,11 @@ def execute(state, shared):
         raise stack.StackError("insufficient private journal capacity")
     # Do not interrupt other journeys when changing the isolated Media container.
     require_idle(state, shared, target)
-    archive_recovered_journal(state, target, facts)
     binding, initial = transcode.destination_identity(state, shared, source=True, cancel=True)
     if binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]:
         raise stack.StackError("capacity source identity differs")
+    require_admitted_source(facts, initial)
+    archive_recovered_journal(state, target, facts)
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
     backend = Backend(facts, Token(state, binding, initial), gate, journal)

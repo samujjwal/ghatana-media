@@ -381,9 +381,9 @@ def reread_destination(state, shared, report, destination):
         raise stack.StackError("cached destination no longer reads back exactly")
 
 
-def prepare_source(state, shared, report, *, requalify=False):
+def prepare_source(state, shared, report, *, requalify=False, cancel=False):
     """Register the exact CC0 J17 kick under a dedicated submitter identity."""
-    binding, token = destination_identity(state, shared, source=True)
+    binding, token = destination_identity(state, shared, source=True, cancel=cancel)
     media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     if media_call(token, "/dev/v1/context").get("principalId") != binding["principal"]:
         raise stack.StackError("transcode submitter identity differs")
