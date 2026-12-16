@@ -1261,6 +1261,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         List<ProcessingJob> values = new ArrayList<>();
         String after = cursor == null ? "" : "AND (created_at>? OR (created_at=? AND tenant_id>?) "
                 + "OR (created_at=? AND tenant_id=? AND job_id>?)) ";
+        // A reserved transcode is normally preserved for authenticated delegation replay. An
+        // authenticated cancellation before dispatch must instead reach startup reconciliation.
+        // PostgreSQL inspects the exact nested object. H2 stores the same compact JSON text.
+        String cancellation = state.postgresqlConfigured()
+                ? "CAST(j.result_json AS jsonb) #>> '{cancellationRequest,operationRef}' = 'media.operation-slice.cancel-job' "
+                    + "AND CAST(j.result_json AS jsonb) #>> '{cancellationRequest,state}' = 'CANCEL_REQUESTED' "
+                    + "AND CAST(j.result_json AS jsonb) #>> '{cancellationRequest,providerOutcome}' = 'NO_DISPATCH' "
+                : "j.result_json LIKE '%\"cancellationRequest\"%' "
+                    + "AND j.result_json LIKE '%\"operationRef\":\"media.operation-slice.cancel-job\"%' "
+                    + "AND j.result_json LIKE '%\"state\":\"CANCEL_REQUESTED\"%' "
+                    + "AND j.result_json LIKE '%\"providerOutcome\":\"NO_DISPATCH\"%' ";
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,"
@@ -1271,7 +1282,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                              + "AND (lease_expires_at IS NULL OR lease_expires_at<=?) "
                              + "AND NOT EXISTS (SELECT 1 FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id "
                              + "AND a.job_id=j.job_id AND a.transcode_reservation IS NOT NULL "
-                             + "AND a.state='DISPATCH_INTENDED' AND a.transcode_effect_started IS NULL) "
+                             + "AND a.state='DISPATCH_INTENDED' AND a.transcode_effect_started IS NULL "
+                             + "AND NOT COALESCE((j.status='ACCEPTED' AND j.job_type='TRANSCODE' "
+                             + "AND j.canonical_target_operation_ref='media.operation.capability.media-deliver-transcode' "
+                             + "AND j.canonical_target_operation_version=1 AND a.provider_operation_id IS NULL "
+                             + "AND a.provider_receipt_id IS NULL AND COALESCE((" + cancellation + "), FALSE) "
+                             + "AND NOT EXISTS (SELECT 1 FROM media_job_workload_delegation_refs d "
+                             + "WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id)), FALSE)) "
                              + after + "ORDER BY created_at,tenant_id,job_id LIMIT ?")) {
             int parameter = 1;
             statement.setLong(parameter++, System.currentTimeMillis());

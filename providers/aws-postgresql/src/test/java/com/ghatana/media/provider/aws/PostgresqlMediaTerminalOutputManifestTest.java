@@ -1596,6 +1596,40 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void onlyExactUndispatchedCancellationReleasesReservedTranscodeForRecovery() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("cancel-reserved", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix, principal = "principal-" + suffix;
+            String sourceSha = sha256("source:" + suffix), artifact = "source-" + suffix;
+            String sourceVersion = insertArtifact(tenant, principal, artifact, sourceSha, bucket);
+            ProcessingJob accepted = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                    tenant, principal, artifact, sourceSha, Instant.now());
+            var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+            store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
+                    workspaceForTenant(tenant));
+            assertThat(store.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
+            try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword()); PreparedStatement update = connection.prepareStatement(
+                    "UPDATE media_processing_jobs SET result_json=? WHERE tenant_id=? AND job_id=?")) {
+                update.setString(2, tenant); update.setString(3, accepted.jobId());
+                update.setString(1, "{\"cancellationRequest\":{\"operationRef\":\"media.operation-slice.cancel-job\","
+                        + "\"state\":\"CANCEL_REQUESTED\",\"providerOutcome\":\"UNKNOWN\"}}");
+                update.executeUpdate();
+                assertThat(store.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
+                update.setString(1, "{\"cancellationRequest\":{\"operationRef\":\"media.operation-slice.cancel-job\","
+                        + "\"state\":\"CANCEL_REQUESTED\",\"providerOutcome\":\"NO_DISPATCH\"}}");
+                update.executeUpdate();
+                assertThat(store.recoverable(1_000)).anyMatch(job -> job.jobId().equals(accepted.jobId()));
+            }
+        }
+    }
+
+    @Test
     void reservesCanonicalTranscodeAttemptWithAcceptanceWithoutMakingItDispatchable() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("reserved-transcode", suffix);
