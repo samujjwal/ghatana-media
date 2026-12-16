@@ -1489,23 +1489,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } catch (UnsupportedOperationException unsupported) {
             return Optional.empty();
         }
-        if (receipt.isEmpty()) return Optional.empty();
-        var value = receipt.get();
-        if (!value.session().tenantId().equals(tenantId)
-                || !value.session().principalId().equals(principalId)
-                || !value.idempotencyKey().equals(idempotencyKey)
-                || value.session().status() != UploadStatus.COMPLETED) {
-            return Optional.empty();
-        }
-        MediaArtifact artifact = value.artifact().orElse(null);
-        if (artifact == null || !value.artifactId().equals(artifact.artifactId())
-                || !artifactWorkspaceId(tenantId, principalId, artifact.artifactId(), artifact.versionId())
-                        .filter(workspaceId::equals).isEmpty()
-                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, value.session().uploadId())
-                        .filter(workspaceId::equals).isPresent()) {
-            return Optional.empty();
-        }
-        return Optional.of(value);
+        return scopedCreativeReceipt(tenantId, principalId, workspaceId, idempotencyKey, receipt, null);
     }
 
     Optional<MediaRuntimeContracts.UploadReceipt> creativeUploadReceipt(
@@ -1519,24 +1503,32 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         var receipt = artifactStore.findUploadReceipt(tenantId, principalId, idempotencyKey, deadline);
         deadline.requireRemainingNanos();
+        return scopedCreativeReceipt(tenantId, principalId, workspaceId, idempotencyKey, receipt, deadline);
+    }
+
+    private Optional<MediaRuntimeContracts.UploadReceipt> scopedCreativeReceipt(
+            String tenantId, String principalId, String workspaceId, String idempotencyKey,
+            Optional<MediaRuntimeContracts.UploadReceipt> receipt, MediaOperationDeadline deadline) {
         if (receipt.isEmpty()) return Optional.empty();
         var value = receipt.get();
-        if (!value.session().tenantId().equals(tenantId)
-                || !value.session().principalId().equals(principalId)
-                || !value.idempotencyKey().equals(idempotencyKey)
-                || value.session().status() != UploadStatus.COMPLETED) {
+        var session = value.session();
+        if (!session.tenantId().equals(tenantId) || !session.principalId().equals(principalId)
+                || !value.idempotencyKey().equals(idempotencyKey) || session.status() != UploadStatus.COMPLETED) {
             return Optional.empty();
         }
-        MediaArtifact artifact = value.artifact().orElse(null);
-        if (artifact == null || !value.artifactId().equals(artifact.artifactId())
-                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifact.artifactId(),
-                        artifact.versionId(), deadline).filter(workspaceId::equals).isPresent()
-                || !artifactStore.lifecycleWorkspaceId(tenantId, principalId, value.session().uploadId(), deadline)
-                        .filter(workspaceId::equals).isPresent()) {
-            return Optional.empty();
-        }
-        deadline.requireRemainingNanos();
-        return Optional.of(value);
+        // UploadReceipt validates the completed artifact's identity, bytes and owner. Both
+        // independently recorded workspace bindings must also agree, even on replay.
+        var artifact = value.artifact().orElseThrow();
+        var artifactWorkspace = deadline == null
+                ? artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifact.artifactId(), artifact.versionId())
+                : artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifact.artifactId(), artifact.versionId(), deadline);
+        if (deadline != null) deadline.requireRemainingNanos();
+        if (artifactWorkspace.filter(workspaceId::equals).isEmpty()) return Optional.empty();
+        var uploadWorkspace = deadline == null
+                ? artifactStore.lifecycleWorkspaceId(tenantId, principalId, session.uploadId())
+                : artifactStore.lifecycleWorkspaceId(tenantId, principalId, session.uploadId(), deadline);
+        if (deadline != null) deadline.requireRemainingNanos();
+        return uploadWorkspace.filter(workspaceId::equals).isPresent() ? receipt : Optional.empty();
     }
 
     WorkspaceBoundSourceUse authorizeProjectRenderSourceUse(
