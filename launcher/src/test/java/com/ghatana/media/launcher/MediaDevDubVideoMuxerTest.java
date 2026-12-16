@@ -85,6 +85,33 @@ class MediaDevDubVideoMuxerTest {
         assertEquals(65, measured.get("videoFrameCount"));
     }
 
+    @Test void protectedDeploymentToolsMuxThePinnedJ16Source() throws Exception {
+        String ffmpeg = System.getenv("MEDIA_DEV_RECORDER_FFMPEG");
+        String ffprobe = System.getenv("MEDIA_DEV_RECORDER_FFPROBE");
+        String ffmpegPin = System.getenv("MEDIA_DEV_RECORDER_FFMPEG_SHA256");
+        String ffprobePin = System.getenv("MEDIA_DEV_RECORDER_FFPROBE_SHA256");
+        assumeTrue(ffmpeg != null && ffprobe != null && ffmpegPin != null && ffprobePin != null,
+                "protected deployment toolchain is not configured on this test host");
+        Path root = Path.of("").toAbsolutePath();
+        Path relative = Path.of("examples/media-reference-pack/j16-generated-stock-v2");
+        while (root != null && !Files.isDirectory(root.resolve(relative))) root = root.getParent();
+        assertNotNull(root, "J16 source root");
+        Path source = root.resolve(relative);
+        Path captions = work.resolve("captions.vtt");
+        Files.writeString(captions, "WEBVTT\n\n00:00:00.000 --> 00:00:06.000\nStock narration\n\n");
+        var muxer = new MediaDevDubVideoMuxer(Path.of(ffmpeg), Path.of(ffprobe), ffmpegPin, ffprobePin);
+        var measured = muxer.mux(source.resolve("source.mp4"), source.resolve("stock-speech.wav"),
+                source.resolve("stock-speech.wav"), captions, work.resolve("result.mp4"), "0".repeat(64), () -> { });
+        assertEquals("MATCHED", measured.get("videoTimelineReadback"));
+        assertEquals("MATCHED", measured.get("videoReadback"));
+        assertEquals("MATCHED", measured.get("audioReadback"));
+        assertEquals("MATCHED", measured.get("captionReadback"));
+        assertEquals(65, measured.get("videoFrameCount"));
+        var wrongPin = new MediaDevDubVideoMuxer(Path.of(ffmpeg), Path.of(ffprobe), "0".repeat(64), ffprobePin);
+        assertThrows(IOException.class, () -> wrongPin.mux(source.resolve("source.mp4"), source.resolve("stock-speech.wav"),
+                source.resolve("stock-speech.wav"), captions, work.resolve("rejected.mp4"), "0".repeat(64), () -> { }));
+    }
+
     @Test void productionMuxRejectsUnpinnedTools() {
         var muxer = new MediaDevDubVideoMuxer(Path.of("/usr/bin/ffmpeg"), Path.of("/usr/bin/ffprobe"), null, null);
         assertThrows(IOException.class, () -> muxer.mux(work.resolve("video"), work.resolve("source"),
