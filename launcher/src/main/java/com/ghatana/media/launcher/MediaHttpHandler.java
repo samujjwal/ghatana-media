@@ -125,6 +125,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern STREAM_PATH = Pattern.compile("^/api/v1/streams/([^/]+)$");
     private static final Pattern STREAM_SESSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern STREAM_CAPTURE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/capture/([0-9]+)$");
+    private static final Pattern STREAM_CAPTURE_RECEIPT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/capture/([0-9]+)/receipt$");
     private static final Pattern STREAM_CONNECT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/connect$");
     private static final Pattern STREAM_FRAME_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/frames/(-?\\d+)$");
     private static final Pattern STREAM_CLOSE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/close$");
@@ -1094,6 +1095,13 @@ public final class MediaHttpHandler implements HttpHandler {
             if ("/api/v1/streams".equals(path) || "/api/v1/streams/capture".equals(path) && "POST".equals(method)) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
                 openStream(exchange, tenantId, principalId, path.endsWith("/capture")); return;
+            }
+            Matcher captureReceipt = STREAM_CAPTURE_RECEIPT_PATH.matcher(path);
+            if (captureReceipt.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                readCaptureReceipt(exchange, tenantId, principalId, decodePathSegment(captureReceipt.group(1)),
+                        Long.parseLong(captureReceipt.group(2)));
+                return;
             }
             Matcher capture = STREAM_CAPTURE_PATH.matcher(path);
             if (capture.matches()) {
@@ -3440,6 +3448,27 @@ public final class MediaHttpHandler implements HttpHandler {
         var result = runtime.configuredCapture().pull(runtime, session, token, expectedSequence);
         operationStatusHeaders(exchange, "/api/v1/streams/" + sessionId);
         json(exchange, 200, result);
+    }
+
+    /** Read-only recovery for a lost capture response. This never submits or replays a frame. */
+    private void readCaptureReceipt(HttpExchange exchange, String tenantId, String principalId,
+            String sessionId, long sequence) throws IOException {
+        rejectQuery(exchange);
+        privateNoStore(exchange);
+        var session = runtime.stream(tenantId, principalId, sessionId).orElse(null);
+        if (session == null) {
+            error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found");
+            return;
+        }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        String token = requiredStreamToken(exchange);
+        if (!runtime.streamConnectionTokenMatches(tenantId, sessionId, token)) {
+            throw new SecurityException("Invalid stream token");
+        }
+        if (exchange.getRequestBody().read() != -1) throw new IllegalArgumentException("No receipt payload allowed");
+        var receipt = runtime.configuredCapture().committed(runtime, session, token, sequence);
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        json(exchange, 200, receipt);
     }
 
     private void connectStream(

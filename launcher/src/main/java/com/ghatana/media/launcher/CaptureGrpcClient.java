@@ -77,6 +77,22 @@ public final class CaptureGrpcClient implements AutoCloseable {
         return CaptureSourceGrpc.newBlockingStub(channel).withDeadlineAfter(timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
+    /** Read-only proof of an already committed data frame. No source payload is requested. */
+    Decision inspectCommitted(Scope scope, long sequence) {
+        Position requested = position(scope, -1, sequence);
+        Decision decision = stub().withMaxInboundMessageSize(16384).inspectCommitted(requested);
+        if (decision.getStatus() == Decision.Status.AUTHORIZED) {
+            Position observed = decision.getAuthorizedPosition();
+            require(observed.hasCursor() && observed.getCursor() >= 0 && observed.getCursor() < Long.MAX_VALUE
+                    && requested.toBuilder().setCursor(observed.getCursor()).build().equals(observed)
+                    && decision.hasEndOfStream() && !decision.getEndOfStream()
+                    && decision.hasFrameFingerprint() && decision.getFrameFingerprint().matches("[a-f0-9]{64}"));
+        } else {
+            require(!decision.hasAuthorizedPosition() && !decision.hasFrameFingerprint() && !decision.hasEndOfStream());
+        }
+        return decision;
+    }
+
     public GrpcAudioSourceCapture.Result captureAudio(MediaRuntime runtime, String tenant, String principal,
             String session, String token, String sourceVersion) {
         String workspace = runtime.streamWorkspaceId(tenant, principal, session).orElseThrow();

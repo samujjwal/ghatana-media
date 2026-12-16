@@ -8,6 +8,9 @@ option java_multiple_files = true;
 // Reading never advances a cursor. Only the canonical Media ACK advances it.
 service CaptureSource {
   rpc Readback(Position) returns (Decision);
+  // Read-only reconciliation of a committed data frame. The source verifies the
+  // complete durable prefix before returning the requested frame's identity.
+  rpc InspectCommitted(Position) returns (Decision);
   // Zero or more frames followed by exactly one completion and successful trailers.
   rpc ReadBatch(BatchRequest) returns (stream BatchItem);
 }

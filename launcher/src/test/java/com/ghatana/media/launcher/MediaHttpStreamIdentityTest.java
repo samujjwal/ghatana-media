@@ -78,6 +78,8 @@ class MediaHttpStreamIdentityTest {
         var membership = new StreamMembershipGateway();
         var source = new AtomicReference<CaptureGrpcProvider.Source>();
         var reads = new AtomicInteger();
+        var recheckCountdown = new AtomicInteger(-1);
+        var onRecheck = new AtomicReference<Runnable>();
         byte[] pcm = {1, 2, 3, 4};
         Path file = Files.write(root.resolve("capture.pcm"), pcm);
         long cursor = 9_007_199_254_740_993L; // Round-trips only as a decimal string in browser clients.
@@ -101,6 +103,10 @@ class MediaHttpStreamIdentityTest {
             var peer = CaptureGrpcProvider.start(0, root.resolve("client.pem"), root.resolve("server.pem"),
                     root.resolve("server.key"), runtime, (certificate, requested) -> {
                         reads.incrementAndGet();
+                        if (recheckCountdown.getAndDecrement() == 0) {
+                            Runnable action = onRecheck.getAndSet(null);
+                            if (action != null) action.run();
+                        }
                         var current = source.get();
                         if (!"CN=client".equals(certificate.getSubjectX500Principal().getName())
                                 || current == null || !requested.equals(current.scope())) {
@@ -195,6 +201,39 @@ class MediaHttpStreamIdentityTest {
                 assertThat(reads).hasValue(priorReads);
                 assertThat(provider.calls()).isEqualTo(1);
                 assertThat(store.find(TENANT, id)).contains(persisted);
+                // A caller that lost the successful HTTP response can inspect the exact committed
+                // prefix without sending the source payload or invoking the provider a second time.
+                String receiptPath = pull + "/receipt";
+                Response receiptRead = send(client, base, "GET", receiptPath, null, "subject-A", false, token, new byte[0]);
+                assertThat(receiptRead.status()).as(receiptRead.body()).isEqualTo(200);
+                var confirmed = JSON.readTree(receiptRead.body());
+                assertThat(confirmed.path("disposition").asString()).isEqualTo("ACKNOWLEDGED");
+                assertThat(confirmed.path("sequence").asLong()).isZero();
+                assertThat(confirmed.path("sourceCursor").asString()).isEqualTo(Long.toString(cursor));
+                assertThat(confirmed.path("sessionVersion").asLong()).isEqualTo(persisted.version());
+                assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false,
+                        "x".repeat(43), new byte[0]).status()).isEqualTo(403);
+                assertSameNotFoundEnvelope(
+                        send(client, base, "GET", receiptPath, null, "subject-B", true, token, new byte[0]),
+                        send(client, base, "GET", "/api/v1/streams/absent-session/capture/0/receipt",
+                                null, "subject-B", true, token, new byte[0]));
+                assertThat(send(client, base, "GET", path + "/capture/1/receipt", null, "subject-A",
+                        false, token, new byte[0]).status()).isEqualTo(409);
+                source.set(new CaptureGrpcProvider.Source(scope, cursor, file, List.of(new CaptureGrpcProvider.Segment(
+                        0, pcm.length, "0".repeat(64), 100, null)), false));
+                assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false, token, new byte[0])
+                        .status()).isEqualTo(409);
+                source.set(null);
+                assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false, token, new byte[0])
+                        .status()).isEqualTo(403);
+                assertThat(provider.calls()).isEqualTo(1);
+                assertThat(store.find(TENANT, id)).contains(persisted);
+                source.set(selected);
+                onRecheck.set(() -> runtime.connectStream(TENANT, PRINCIPAL_A, id, token));
+                recheckCountdown.set(1);
+                assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false, token, new byte[0])
+                        .status()).isEqualTo(403);
+                assertThat(provider.calls()).isEqualTo(1);
                 source.set(new CaptureGrpcProvider.Source(scope, cursor, file, List.of(segment), true));
                 Response eos = send(client, base, "POST", path + "/capture/1", null, "subject-A", false, token, new byte[0]);
                 assertThat(eos.status()).as(eos.body()).isEqualTo(200);

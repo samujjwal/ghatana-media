@@ -219,6 +219,62 @@ public final class CaptureGrpcProvider {
             }
         }
 
+        /**
+         * Reconcile a lost response against the durable source-bound prefix. This path never reads
+         * payload bytes or dispatches a provider. Unknown, EOS and changed generations stay closed.
+         */
+        @Override public void inspectCommitted(Position p, StreamObserver<Decision> out) {
+            try {
+                Decision decision = committed(p);
+                out.onNext(decision);
+                out.onCompleted();
+            } catch (RuntimeException failure) {
+                out.onError(Status.UNAVAILABLE.asRuntimeException());
+            }
+        }
+
+        private Decision committed(Position p) {
+            Scope s = p.getScope();
+            Decision denied = Decision.newBuilder().setStatus(Decision.Status.DENIED).build();
+            Decision unknown = Decision.newBuilder().setStatus(Decision.Status.UNKNOWN).build();
+            if (!p.hasSequence() || p.hasCursor() || !s.hasSequenceStart()
+                    || s.getTenant().isBlank() || s.getPrincipal().isBlank() || s.getSession().isBlank()
+                    || s.getWorkspace().isBlank() || s.getPurpose().isBlank() || s.getSource().isBlank()
+                    || s.getVersion().isBlank() || s.getClockEpoch().isBlank()) return denied;
+            var peer = Objects.requireNonNull(PEER.get());
+            Access access = authority.resolve(peer, s);
+            Source source = access.source();
+            if (source == null) return Decision.newBuilder().setStatus(access.status()).build();
+            if (!source.scope().equals(s)) return denied;
+            StreamSession session = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
+            if (session == null || !MediaGrpcCapture.configuredSession(session)
+                    || !MediaGrpcCapture.matchesVersion(session, s.getVersion())
+                    || session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
+                    || session.state() != StreamState.CONNECTED && session.state() != StreamState.DEGRADED
+                    || session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(runtime.currentTime())
+                    || session.reconnectCount() < 1 || !s.getKind().name().equals(session.streamKind().name())
+                    || !s.getSource().equals(session.sourceRef()) || !s.getVersion().equals(session.sourceVersion())
+                    || !s.getClockEpoch().equals(session.clockDomainRef())
+                    || !s.getPurpose().equals(session.metadata().get("governance.purpose"))
+                    || s.getSequenceStart() != session.sequenceStart()
+                    || !runtime.streamWorkspaceId(s.getTenant(), s.getPrincipal(), s.getSession())
+                            .filter(s.getWorkspace()::equals).isPresent()
+                    || !runtime.captureDisclosureAllowed(session)) return denied;
+            long first = session.sequenceStart(), head = session.lastSequence(), requested = p.getSequence();
+            if (requested < first || requested > head || head - first >= source.frames().size()
+                    || session.sourceCursor() == null
+                    || session.sourceCursor() != source.firstCursor() + (head - first)) return unknown;
+            if (!runtime.matchesCaptureHistory(session, sequence -> proof(source, sequence))) return unknown;
+            // Recheck the grant and exact session generation after the durable read.
+            Access current = authority.resolve(peer, s);
+            StreamSession refreshed = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
+            if (!source.equals(current.source()) || !session.equals(refreshed)
+                    || !runtime.captureDisclosureAllowed(refreshed)) return denied;
+            var position = p.toBuilder().setCursor(source.firstCursor() + (requested - first)).build();
+            return Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED).setAuthorizedPosition(position)
+                    .setFrameFingerprint(proof(source, requested).fingerprint()).setEndOfStream(false).build();
+        }
+
         @Override public void readBatch(BatchRequest request, StreamObserver<BatchItem> out) {
             var start = request.getStart();
             boolean video = start.getScope().getKind() == Scope.Kind.VIDEO;

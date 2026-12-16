@@ -62,6 +62,7 @@ public final class MediaRouteManifest {
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/connect", RouteCategory.APPLICATION, false, "Connect or reconnect stream"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/frames/{sequence}", RouteCategory.APPLICATION, false, "Submit ordered stream frame"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/capture/{sequence}", RouteCategory.APPLICATION, false, "Pull one bounded authenticated source batch"),
+            new RouteEntry("GET", "/api/v1/streams/{sessionId}/capture/{sequence}/receipt", RouteCategory.APPLICATION, false, "Read a verified committed capture receipt"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/close", RouteCategory.APPLICATION, false, "Close stream session"),
             new RouteEntry("GET", "/api/v1/providers", RouteCategory.APPLICATION, false, "Read provider readiness"),
             new RouteEntry("POST", "/api/v1/caption-versions", RouteCategory.APPLICATION, false, "Register immutable caption version"),
@@ -101,6 +102,7 @@ public final class MediaRouteManifest {
         if ("POST".equals(method) && ("/api/v1/streams".equals(path)
                 || "/api/v1/streams/capture".equals(path))) return "media:stream:create";
         if ("GET".equals(method) && path.matches("^/api/v1/streams/[^/]+$")) return "media:stream:read";
+        if ("GET".equals(method) && path.matches("^/api/v1/streams/[^/]+/capture/[^/]+/receipt$")) return "media:stream:read";
         if ("POST".equals(method) && path.matches("^/api/v1/streams/[^/]+/(?:connect|(?:frames|capture)/[^/]+)$")) return "media:stream:write";
         if ("POST".equals(method) && path.matches("^/api/v1/streams/[^/]+/close$")) return "media:stream:close";
         if ("GET".equals(method) && "/api/v1/providers".equals(path)) return "media:provider:read";

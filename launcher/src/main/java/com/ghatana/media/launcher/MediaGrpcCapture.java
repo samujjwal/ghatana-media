@@ -1,6 +1,8 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.audio.streaming.GrpcAudioSourceCapture;
+import com.ghatana.media.capture.v1.Decision;
+import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.video.streaming.GrpcVideoSourceCapture;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
@@ -112,6 +114,47 @@ final class MediaGrpcCapture implements AutoCloseable {
     }
 
     record BatchView(String disposition, int acknowledgedFrames, String lastSourceCursor) { }
+
+    record CommittedView(String disposition, long sequence, String sourceCursor, long sessionVersion) { }
+
+    /**
+     * Read-only recovery after a lost capture response. The peer verifies the complete durable
+     * prefix against its exact source index. An unknown provider outcome is never replayed here.
+     */
+    CommittedView committed(MediaRuntime runtime, StreamSession session, String token, long sequence) {
+        String tenant = session.tenantId(), owner = session.principalId(), id = session.sessionId();
+        if (!runtime.streamConnectionTokenMatches(tenant, id, token)) throw new SecurityException("Invalid stream token");
+        Source source = selected(session.streamKind());
+        String version = version(runtime, source, tenant, owner, id);
+        if (!configuredSession(session) || session.inFlightSequence() != null
+                || sequence < session.sequenceStart() || sequence > session.lastSequence()) {
+            throw new IllegalStateException("No committed capture frame at this sequence");
+        }
+        String workspace = runtime.streamWorkspaceId(tenant, owner, id).orElseThrow(Unavailable::new);
+        Scope scope = Scope.newBuilder().setKind(session.streamKind() == StreamKind.AUDIO ? Scope.Kind.AUDIO : Scope.Kind.VIDEO)
+                .setWorkspace(workspace).setTenant(tenant).setPrincipal(owner).setSession(id)
+                .setPurpose(String.valueOf(session.metadata().get("governance.purpose")))
+                .setSource(source.ref()).setVersion(version).setSequenceStart(session.sequenceStart())
+                .setClockEpoch(source.clock()).build();
+        final Decision decision;
+        try {
+            decision = client.inspectCommitted(scope, sequence);
+        } catch (RuntimeException unavailable) {
+            throw new Unavailable();
+        }
+        if (decision.getStatus() == Decision.Status.DENIED || decision.getStatus() == Decision.Status.REVOKED) {
+            throw new SecurityException("Capture receipt is not currently authorized");
+        }
+        if (decision.getStatus() != Decision.Status.AUTHORIZED) {
+            throw new IllegalStateException("Capture receipt could not be established");
+        }
+        var current = runtime.stream(tenant, owner, id).orElseThrow(() -> new SecurityException("Stream unavailable"));
+        if (current.version() != session.version() || !runtime.captureDisclosureAllowed(current)) {
+            throw new IllegalStateException("Capture session changed during receipt readback");
+        }
+        return new CommittedView("ACKNOWLEDGED", sequence,
+                Long.toString(decision.getAuthorizedPosition().getCursor()), current.version());
+    }
 
     BatchView pull(MediaRuntime runtime, StreamSession session, String token, long expectedSequence) {
         var source = selected(session.streamKind());
