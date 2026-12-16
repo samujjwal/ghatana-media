@@ -344,6 +344,26 @@ class MediaDevErasureJourneyIT {
             String firstSha = synth.path("artifact").path("sha256").asString();
             Inventory before = host.inventory(List.of(firstId));
             assertThat(before.objectKeys).hasSize(1);
+            // DEV-issued identities cannot create a human declaration. A processing denial must leave
+            // the exact generated source intact until the separate, explicit erasure below.
+            String firstVersion = before.versionIds.get(firstId);
+            var declaration = host.owner("POST", "/dev/v1/rights/attestations", Map.of(
+                    "artifactId", firstId, "artifactVersionId", firstVersion,
+                    "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"), "basis", PROVENANCE));
+            assertThat(declaration.statusCode()).as(declaration.body()).isEqualTo(403);
+            assertThat(JSON.readTree(declaration.body()).path("error").path("code").asString())
+                    .isEqualTo("HUMAN_ATTESTER_REQUIRED");
+            var denied = host.owner("POST", "/dev/v1/speech/transcriptions", Map.of(
+                    "requestId", "denied-" + host.run, "artifactId", firstId,
+                    "artifactVersionId", firstVersion, "language", "en"));
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+            assertThat(JSON.readTree(denied.body()).path("error").path("code").asString())
+                    .isEqualTo("RIGHTS_DECISION_DENIED");
+            assertThat(host.inventory(List.of(firstId)).sha256).isEqualTo(before.sha256);
+            try (var storage = s3(LOCALSTACK)) {
+                assertThat(sha256(storage.getObjectAsBytes(b -> b.bucket(host.bucket)
+                        .key(before.objectKeys.get(firstId))).asByteArray())).isEqualTo(firstSha);
+            }
             Path ownedSpool = host.spoolFilesWithDigest(sha256Of(firstSha)).getFirst();
             String foreignSpoolKey = sha256(("foreign-tenant" + "\u0000" + host.owner + "\u0000"
                     + "tts-crash-a-" + host.run).getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -371,11 +391,12 @@ class MediaDevErasureJourneyIT {
             assertThat(receipt.path("phase").asString()).isEqualTo("COMPLETED");
             assertThat(host.operationState("crash-a-" + host.run)).isEqualTo("COMPLETED");
             assertThat(host.s3Exists(before.objectKeys.get(firstId))).isFalse();
+            assertSpeechAbsence(host, receipt, "tts-crash-a-" + host.run);
             assertThat(ownedSpool).doesNotExist();
             assertThat(host.spoolFilesWithDigest(sha256Of(firstSha))).containsExactly(foreignSpool);
             Set<String> kinds = new java.util.TreeSet<>();
             for (JsonNode item : receipt.path("items")) kinds.add(item.path("kind").asString());
-            assertThat(kinds).contains("SYNTHESIZED_AUDIO", "S3_OBJECT", "LOCAL_SPOOL_ENTRY", "REQUEST_LEDGER_ROW");
+            assertThat(kinds).contains("SYNTHESIZED_AUDIO", "S3_OBJECT", "LOCAL_SPOOL_ENTRY", "SPEECH_SPOOL_ABSENCE", "REQUEST_LEDGER_ROW");
             assertThat(host.owner("GET", "/dev/v1/artifacts/" + firstId + "/content?versionId="
                     + before.versionIds.get(firstId), null,
                     Map.of("If-Match", "sha256:" + firstSha)).statusCode()).isEqualTo(410);
@@ -402,7 +423,9 @@ class MediaDevErasureJourneyIT {
             assertThat(host.inventory(List.of(secondId)).artifactRows).isZero();
             assertThat(host.spoolFilesWithDigest(sha256Of(secondSha))).as("the spool copy awaits the resume").isNotEmpty();
             host.restart(Map.of("MEDIA_DEV_ERASURE_CRASH_AT", ""));
-            assertThat(host.ownerGet("/dev/v1/erasures/crash-b-" + host.run, 200).path("complete").asBoolean()).isTrue();
+            JsonNode resumed = host.ownerGet("/dev/v1/erasures/crash-b-" + host.run, 200);
+            assertThat(resumed.path("complete").asBoolean()).isTrue();
+            assertSpeechAbsence(host, resumed, "tts-crash-b-" + host.run);
             assertThat(host.spoolFilesWithDigest(sha256Of(secondSha))).isEmpty();
             assertThat(host.operationState("crash-b-" + host.run)).isEqualTo("COMPLETED");
             host.passed = true;
@@ -432,6 +455,19 @@ class MediaDevErasureJourneyIT {
     }
 
     // ------------------------------------------------------------------------------------------ helpers
+
+    private static void assertSpeechAbsence(Host host, JsonNode receipt, String requestId) throws Exception {
+        String key = sha256((host.tenant + "\u0000" + host.owner + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
+        assertThat(host.spool.resolve(key + ".wav")).doesNotExist();
+        assertThat(host.spool.resolve(key + ".json")).doesNotExist();
+        List<JsonNode> entries = new ArrayList<>();
+        for (JsonNode item : receipt.path("items")) {
+            if ("SPEECH_SPOOL_ABSENCE".equals(item.path("kind").asString())) entries.add(item);
+        }
+        assertThat(entries).hasSize(1);
+        assertThat(entries.getFirst().path("count").asInt()).isEqualTo(1);
+        assertThat(entries.getFirst().path("digests")).isEqualTo(JSON.valueToTree(List.of(key)));
+    }
 
     private static Map<String, Object> erase(String id, String artifactId, Integer expected) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -499,6 +535,8 @@ class MediaDevErasureJourneyIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             classpath = services + java.io.File.pathSeparator + childClasspath;
             environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // Both stores are disposable. Unrelated production providers do not participate in these DEV checks.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.putAll(kokoroEnvironment(modelRoot()));
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
