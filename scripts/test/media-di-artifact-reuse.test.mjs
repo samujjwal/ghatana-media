@@ -28,7 +28,8 @@ function fixture(t) {
   for (const f of files) write(f.path + '.sha256', `${f.sha256}  ${f.name}\n`);
   const manifest = { schemaVersion: SCHEMA, mediaVersion: version,
     source: { externalComponents: { documentIntelligenceJavaClient: { repository: 'samujjwal/ghatana',
-      path: 'services/document-intelligence/clients/java', sourceTreeFingerprint: fingerprint } } },
+      path: 'services/document-intelligence/clients/java', sourceTreeFingerprint: fingerprint,
+      commit: 'c'.repeat(40), uncommittedChanges: true } } },
     mavenArtifacts: [{ groupId, artifactId, version, files }], npmPackages: [],
     providerAdmission: { 'security-scanner': 'NOT_ADMITTED: fixture',
       'document-intelligence': 'NOT_ADMITTED: fixture', 'media-stt': 'NOT_ADMITTED: fixture' } };
@@ -40,16 +41,17 @@ function fixture(t) {
 }
 
 test('copies only the exact verified DI artifacts for an unchanged source', (t) => {
-  const { prior, destination, files } = fixture(t);
+  const { prior, destination, files, manifest } = fixture(t);
   assert.ok(verifiedDocumentIntelligence(prior, fingerprint));
-  assert.equal(reuseDocumentIntelligence(prior, destination, fingerprint), true);
+  assert.deepEqual(reuseDocumentIntelligence(prior, destination, fingerprint),
+    manifest.source.externalComponents.documentIntelligenceJavaClient);
   for (const f of files) assert.deepEqual(readFileSync(path.join(destination, f.path)), readFileSync(path.join(prior, f.path)));
   assert.throws(() => readFileSync(path.join(destination, MANIFEST_NAME)));
 });
 
 test('changed source or missing prior set refuses reuse without writing', (t) => {
   const { prior, destination } = fixture(t);
-  assert.equal(reuseDocumentIntelligence(prior, destination, 'sha256:' + 'b'.repeat(64)), false);
+  assert.equal(reuseDocumentIntelligence(prior, destination, 'sha256:' + 'b'.repeat(64)), null);
   assert.equal(verifiedDocumentIntelligence(path.join(prior, 'missing'), fingerprint), null);
   assert.throws(() => readFileSync(destination));
 });
@@ -61,7 +63,21 @@ test('artifact, sidecar and manifest tampering all refuse reuse', (t) => {
     if (kind === 'sidecar') write(files[0].path + '.sha256', 'incorrect');
     if (kind === 'manifest') write(MANIFEST_NAME, '{}');
     if (kind === 'manifest-sidecar') write(MANIFEST_NAME + '.sha256', 'incorrect');
-    assert.equal(reuseDocumentIntelligence(prior, destination, fingerprint), false, kind);
+    assert.equal(reuseDocumentIntelligence(prior, destination, fingerprint), null, kind);
+  }
+});
+
+test('refuses missing or malformed original DI provenance even when the manifest is resealed', (t) => {
+  for (const [key, value] of [['commit', undefined], ['commit', 'not-a-commit'], ['uncommittedChanges', undefined],
+    ['uncommittedChanges', 'false']]) {
+    const { prior, destination, manifest, write } = fixture(t);
+    manifest.source.externalComponents.documentIntelligenceJavaClient[key] = value;
+    manifest.manifestFingerprint = fingerprintOf(manifest);
+    const raw = JSON.stringify(manifest);
+    write(MANIFEST_NAME, raw);
+    write(MANIFEST_NAME + '.sha256', `${sha256Hex(raw)}  ${MANIFEST_NAME}\n`);
+    assert.equal(reuseDocumentIntelligence(prior, destination, fingerprint), null);
+    assert.throws(() => readFileSync(destination));
   }
 });
 

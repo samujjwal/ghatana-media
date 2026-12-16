@@ -62,12 +62,16 @@ const SERIAL_GRADLE_ARGS = ['--offline', '--no-daemon', '--no-build-cache', '--n
 const VERSION = '0.1.0-SNAPSHOT';
 
 const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' }).stdout.trim();
-const ghatanaGit = (...a) => spawnSync('git', a, { cwd: GHATANA_ROOT, encoding: 'utf8' }).stdout.trim();
+const ghatanaGit = (...a) => {
+  const result = spawnSync('git', a, { cwd: GHATANA_ROOT, encoding: 'utf8' });
+  if (result.status !== 0 || typeof result.stdout !== 'string') throw new Error('cannot read Ghatana source provenance');
+  return result.stdout.trim();
+};
 const commit = git('rev-parse', 'HEAD');
 const clientPath = path.join(GHATANA_ROOT, 'services/document-intelligence/clients/java');
 if (!existsSync(clientPath)) throw new Error(`active Ghatana Document Intelligence Java client not found: ${clientPath}`);
 const clientCommit = ghatanaGit('rev-parse', 'HEAD');
-if (!clientCommit) throw new Error(`active Ghatana checkout not found: ${GHATANA_ROOT}`);
+if (!/^[0-9a-f]{40}$/u.test(clientCommit)) throw new Error(`active Ghatana checkout not found: ${GHATANA_ROOT}`);
 const clientDirty = ghatanaGit('status', '--porcelain', '--', 'services/document-intelligence/clients/java');
 const { media: mediaSourceFingerprint, client: clientSourceFingerprint } = installInputs();
 const dirty = git('status', '--porcelain', '--', 'runtime-contracts',
@@ -103,9 +107,10 @@ const rcCoord = place('com.ghatana.media', 'runtime-contracts', [
 // artifact set with the exact same source fingerprint. Otherwise run its normal build/tests.
 const di = clientPath;
 const dib = path.join(di, 'build');
-const reusedDi = reuseIndex >= 0 && reuseDocumentIntelligence(path.resolve(args[reuseIndex + 1]), OUT, clientSourceFingerprint);
+const reusedDiSource = reuseIndex >= 0
+  ? reuseDocumentIntelligence(path.resolve(args[reuseIndex + 1]), OUT, clientSourceFingerprint) : null;
 let diCoord;
-if (reusedDi) {
+if (reusedDiSource) {
   console.log('Reusing verified unchanged Document Intelligence client artifacts');
   diCoord = { groupId: 'dev.ghatana.documentintelligence', artifactId: 'document-intelligence-java-client', version: VERSION };
 } else {
@@ -167,7 +172,7 @@ try {
       sourceTreeFingerprint: mediaSourceFingerprint,
       uncommittedChangesInPackagedPaths: dirty.length > 0,
       externalComponents: {
-        documentIntelligenceJavaClient: {
+        documentIntelligenceJavaClient: reusedDiSource ?? {
           repository: 'samujjwal/ghatana',
           commit: clientCommit,
           path: 'services/document-intelligence/clients/java',

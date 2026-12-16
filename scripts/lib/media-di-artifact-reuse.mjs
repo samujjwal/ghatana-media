@@ -7,7 +7,7 @@ const DI = { groupId: 'dev.ghatana.documentintelligence', artifactId: 'document-
 const VERSION = '0.1.0-SNAPSHOT';
 const COMPONENT_PATH = 'services/document-intelligence/clients/java';
 
-/** Return the verified artifact descriptor, or null when the prior set cannot be reused. */
+/** Return the verified artifact and its original source provenance, or null. */
 export function verifiedDocumentIntelligence(root, sourceFingerprint) {
   if (!root || !/^sha256:[0-9a-f]{64}$/u.test(sourceFingerprint ?? '')) return null;
   try {
@@ -24,7 +24,9 @@ export function verifiedDocumentIntelligence(root, sourceFingerprint) {
     if (!verified.ok) return null;
     const client = manifest.source?.externalComponents?.documentIntelligenceJavaClient;
     if (manifest.mediaVersion !== VERSION || client?.repository !== 'samujjwal/ghatana'
-      || client.path !== COMPONENT_PATH || client.sourceTreeFingerprint !== sourceFingerprint) return null;
+      || client.path !== COMPONENT_PATH || client.sourceTreeFingerprint !== sourceFingerprint
+      || typeof client.commit !== 'string' || !/^[0-9a-f]{40}$/u.test(client.commit)
+      || typeof client.uncommittedChanges !== 'boolean') return null;
     const matches = manifest.mavenArtifacts.filter((a) => a.groupId === DI.groupId && a.artifactId === DI.artifactId);
     if (matches.length !== 1 || matches[0].version !== VERSION) return null;
     const artifact = matches[0];
@@ -39,16 +41,17 @@ export function verifiedDocumentIntelligence(root, sourceFingerprint) {
       if (!lstatSync(side).isFile() || lstatSync(side).isSymbolicLink()
         || readFileSync(side, 'utf8') !== `${f.sha256}  ${f.name}\n`) return null;
     }
-    return artifact;
+    return { artifact, source: client };
   } catch {
     return null;
   }
 }
 
-/** Copy only the verified DI files into a fresh staging set and recheck the copied bytes. */
+/** Copy verified DI files and return their original provenance, or null if reuse is refused. */
 export function reuseDocumentIntelligence(root, destination, sourceFingerprint) {
-  const artifact = verifiedDocumentIntelligence(root, sourceFingerprint);
-  if (!artifact) return false;
+  const verified = verifiedDocumentIntelligence(root, sourceFingerprint);
+  if (!verified) return null;
+  const { artifact, source } = verified;
   for (const file of artifact.files) {
     const output = path.join(destination, file.path);
     mkdirSync(path.dirname(output), { recursive: true });
@@ -58,5 +61,5 @@ export function reuseDocumentIntelligence(root, destination, sourceFingerprint) 
       throw new Error(`Document Intelligence artifact changed during reuse: ${file.path}`);
     }
   }
-  return true;
+  return source;
 }
