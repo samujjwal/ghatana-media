@@ -4339,6 +4339,17 @@ def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prep
 
 
 def _j23_clip_environment(state: pathlib.Path, env: dict[str, str]) -> None:
+    if env.get("MEDIA_J23_MANAGED_POLICY") == "1":
+        binding = _load_json(state / "j23-clip-binding.json")
+        fields = {"PROJECT_ID": "project", "HEAD_REVISION": "head", "TIMELINE_ID": "timeline",
+                  "TRACK_ID": "track", "SOURCE_ID": "source", "SOURCE_VERSION": "version",
+                  "SOURCE_SHA256": "sha256"}
+        values = {"MEDIA_J23_CLIP_" + key: binding.get(value, "") for key, value in fields.items()}
+        # The pinned J-18 source is 25 fps and the test selects its first second.
+        values.update(MEDIA_J23_CLIP_RATE="25", MEDIA_J23_CLIP_SOURCE_OUT_TICKS="25")
+        if any(key in env and env[key] != value for key, value in values.items()):
+            raise StackError("explicit J-23 clip inputs differ from the managed source binding")
+        env.update(values)
     # The owner selects the dedicated project, immutable source and empty track.
     # Validate before checking or contacting the installed services.
     for field in ("PROJECT_ID", "HEAD_REVISION", "TIMELINE_ID", "TRACK_ID", "SOURCE_ID", "SOURCE_VERSION"):
@@ -4369,6 +4380,37 @@ def _restart_j06_media(state: pathlib.Path) -> None:
         runtime_env = _compose_process_environment()
         runtime_env.update(GROUNDED_ROOT=str(root),
                            GROUNDED_IMAGE=_di_image_id(_load_json(state / "target.json")["composeProject"]))
+        _start_grounded_sidecar(compose, runtime_env)
+    _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+
+
+def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
+    """Recreate only the bound Media service with its current private configuration."""
+    _check_execution_target(state, shared)
+    _verify_installed_dispatch(state, shared)
+    _verify_compose_paths(state, shared)
+    env = _env_values(state)
+    owner_policy = _require_lifecycle_subscriber_policy_configuration(env)
+    target = _load_json(state / "target.json")
+    rights = _source_rights_allowlist_configuration(env, target)
+    compose = _compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
+                            source_rights_allowlist=rights is not None)
+    overrides = _capture_grpc_overrides(state, env)
+    transcode = _transcode_override(state, env)
+    if transcode is not None:
+        overrides += ["-f", str(transcode)]
+    index = compose.index("-p")
+    compose[index:index] = overrides
+    runtime_env = _compose_process_environment()
+    runtime_env.update({key: value for key, value in env.items() if key.startswith("MEDIA_DEV_TRANSCODE_")})
+    root = _grounded_model_root(state, env)
+    if root is not None:
+        index = compose.index("-p")
+        compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
+        runtime_env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=_di_image_id(target["composeProject"]))
+    _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
+         cwd=MEDIA_ROOT, env=runtime_env, timeout=180)
+    if root is not None:
         _start_grounded_sidecar(compose, runtime_env)
     _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
 

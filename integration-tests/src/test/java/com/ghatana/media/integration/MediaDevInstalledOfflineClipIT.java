@@ -21,7 +21,8 @@ class MediaDevInstalledOfflineClipIT {
         assertThat(root).as("installed journey driver root").isNotNull();
         Process process = new ProcessBuilder("node", script, "--source-clip").directory(root.toFile()).inheritIO().start();
         try {
-            assertThat(process.waitFor(4, TimeUnit.MINUTES)).as("bounded installed J-23 clip").isTrue();
+            int minutes = "1".equals(System.getenv("MEDIA_J23_MANAGED_POLICY")) ? 25 : 4;
+            assertThat(process.waitFor(minutes, TimeUnit.MINUTES)).as("bounded installed J-23 clip").isTrue();
             assertThat(process.exitValue()).as("source-bound offline replay and receipt").isZero();
         } finally {
             if (process.isAlive()) {

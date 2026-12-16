@@ -524,3 +524,12 @@ under one Gradle lock. It rejects installed and model-dependent journeys, and
 fails if selected JUnit cases are missing or skipped. Run installed journeys
 individually with their required target configuration. A passing selector only
 establishes the behavior exercised by its tests.
+
+For the managed J-23 clip check, run `prepare_j23_clip.py --state-dir <target>
+--owner-username <local-owner>` to prepare a dedicated project from the pinned
+licensed J-18 clip. Set `MEDIA_J23_OWNER_USERNAME` to that owner and
+`MEDIA_J23_MANAGED_POLICY=1`, then run `stack.py test j23-clip-installed` with
+the same target. The check refreshes the exact project-head policy and recreates
+only the isolated Media service as needed. Run it while no other installed
+journey is using the launcher. Existing explicitly selected clip inputs remain
+supported without the managed flag.

@@ -1,5 +1,6 @@
 // Two independently authenticated sessions. Only an empty, dedicated project is eligible.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -251,6 +252,16 @@ try {
     assert.equal(sent.length, count);
   }
   if (clipMode) {
+    async function refreshClipPolicy() {
+      if (env.MEDIA_J23_MANAGED_POLICY !== '1') return;
+      step = 'refresh exact clip policy';
+      execFileSync('python3', ['deploy/local-dev/prepare_j23_clip.py', '--state-dir', env.MEDIA_LOCAL_DEV_HOME,
+        '--owner-username', env.MEDIA_J23_OWNER_USERNAME, '--refresh', '--restart'],
+      { timeout: 420000, stdio: 'ignore' });
+      token = await signIn(owner);
+      await call('/api/v1/workspace-context', 'PUT', { workspaceId: workspace });
+      await connect();
+    }
     const clipItem = name => drafts.locator('li[data-draft-state]', { hasText: 'Put clip ' + name });
     const clipButton = (name, label) => clipItem(name).getByRole('button', { name: label, exact: true });
     const clipRequest = name => clipItem(name).locator('p').first().locator('code').last().innerText();
@@ -299,6 +310,7 @@ try {
       assert.equal(clip.sourceOut.ticks, duration);
       assert.equal(clip.sourceOut.rateNumerator, rate);
     }
+    await refreshClipPolicy();
     const first = await draftClip(names[0], 0);
     await reviewClip(names[0], first);
     await clipButton(names[0], 'Confirm replay').click();
@@ -324,6 +336,7 @@ try {
     const rebased = await clipRequest(names[1]);
     assert.notEqual(rebased, second);
     assert.equal(sent.length, 1);
+    await refreshClipPolicy();
     await clipButton(names[1], 'Review and replay').click();
     await clipButton(names[1], 'Confirm replay').click();
     await drafts.getByText('No offline drafts.').waitFor();
@@ -334,6 +347,7 @@ try {
     assert.equal(final.parentRevisionId, competing.revision.revisionId);
     checkClip(final, names[0]); checkClip(final, names[1]);
 
+    await refreshClipPolicy();
     const lost = await draftClip(names[2], 2);
     await reviewClip(names[2], lost);
     step = 'lose clip acknowledgement and receipt';

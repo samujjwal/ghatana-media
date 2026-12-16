@@ -24,6 +24,42 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_managed_clip_binding_rejects_conflicting_explicit_inputs(self):
+        binding = {"project": "project", "head": "head", "timeline": "offline", "track": "video",
+                   "source": "source", "version": "version", "sha256": "a" * 64}
+        with (mock.patch.object(stack, "_load_json", return_value=binding),
+              mock.patch.object(stack, "_installed_owner_environment") as installed):
+            with self.assertRaisesRegex(stack.StackError, "differ"):
+                stack._j23_clip_environment(pathlib.Path("/tmp/target"),
+                    {"MEDIA_J23_MANAGED_POLICY": "1", "MEDIA_J23_CLIP_SOURCE_ID": "other"})
+            installed.assert_not_called()
+            env = {"MEDIA_J23_MANAGED_POLICY": "1"}
+            stack._j23_clip_environment(pathlib.Path("/tmp/target"), env)
+            self.assertEqual(env["MEDIA_J23_CLIP_SOURCE_ID"], "source")
+            self.assertEqual(env["MEDIA_J23_CLIP_SOURCE_OUT_TICKS"], "25")
+            installed.assert_called_once()
+
+    def test_recreate_media_uses_current_bound_configuration_without_building(self):
+        state = pathlib.Path("/tmp/media-state")
+        shared = pathlib.Path("/tmp/shared")
+        with (mock.patch.object(stack, "_check_execution_target"),
+              mock.patch.object(stack, "_verify_installed_dispatch"),
+              mock.patch.object(stack, "_verify_compose_paths"),
+              mock.patch.object(stack, "_env_values", return_value={}),
+              mock.patch.object(stack, "_require_lifecycle_subscriber_policy_configuration", return_value=None),
+              mock.patch.object(stack, "_load_json", return_value={"composeProject": "test"}),
+              mock.patch.object(stack, "_source_rights_allowlist_configuration", return_value=None),
+              mock.patch.object(stack, "_compose_args", return_value=["docker", "compose", "-p", "test"]),
+              mock.patch.object(stack, "_capture_grpc_overrides", return_value=[]),
+              mock.patch.object(stack, "_transcode_override", return_value=None),
+              mock.patch.object(stack, "_grounded_model_root", return_value=None),
+              mock.patch.object(stack, "_private_ack_configuration", return_value=None),
+              mock.patch.object(stack, "_wait_media_readiness"), mock.patch.object(stack, "_run") as run):
+            stack.recreate_media_target(state, shared)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][-8:],
+                         ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"])
+
     def test_journey_union_deduplicates_and_class_subsumes_methods(self):
         self.assertEqual(stack._journey_union([
             (("a", "one"), ("b", "two")), (("a", "one"), ("b", None), ("a", "three"))]),
