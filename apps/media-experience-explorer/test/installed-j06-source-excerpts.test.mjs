@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkSourceExcerpts } from './installed-j06-source-excerpts.mjs';
+import { groundedRequestId } from './installed-grounded-lineage.mjs';
+
+test('excerpt scenario verifies exact observations and distinct request identity', () => {
+  const modalities = ['SPEECH', 'FRAME', 'SCREEN'];
+  const evidence = [
+    { evidenceId: 'T0', kind: 'TRANSCRIPT_SEGMENT', startMicros: 1000000, endMicros: 1500000, text: 'spoken' },
+    { evidenceId: 'F0', kind: 'FRAME', startMicros: 1000000, endMicros: 1000000, text: 'a scene' },
+    { evidenceId: 'D0', kind: 'FRAME_TEXT', startMicros: 1000000, endMicros: 1000000, text: 'TEXT' },
+  ];
+  const claims = [
+    { status: 'GROUNDED', evidenceIds: ['T0'], text: 'Speech transcript at 1–1.5 s: spoken' },
+    { status: 'GROUNDED', evidenceIds: ['F0'], text: 'Frame caption at 1 s: a scene' },
+    { status: 'GROUNDED', evidenceIds: ['D0'], text: 'On-screen OCR at 1 s: TEXT' },
+  ];
+  const doc = { excerptModalities: modalities, missingExcerptModalities: [], evidence,
+    evidenceOffered: ['T0', 'F0', 'D0'], answer: { status: 'GROUNDED', modelClaimCount: 0,
+      flaggedClaims: [], claims } };
+  checkSourceExcerpts(doc, modalities);
+  assert.throws(() => checkSourceExcerpts({ ...doc, missingExcerptModalities: ['SCREEN'] }, modalities));
+  assert.throws(() => checkSourceExcerpts({ ...doc, answer: { ...doc.answer,
+    claims: [{ ...claims[0], text: 'An invented fact' }, ...claims.slice(1)] } }, modalities));
+  const source = { artifactId: 'a', artifactVersionId: 'v', sha256: 'hash' };
+  assert.notEqual(groundedRequestId(false, source, true), groundedRequestId(false, source));
+  const reuse = { artifactId: 'prior', artifactVersionId: 'v1', sha256: 'digest' };
+  assert.notEqual(groundedRequestId(false, source, true, reuse), groundedRequestId(false, source, true));
+  assert.notEqual(groundedRequestId(false, source, true, reuse),
+    groundedRequestId(false, source, true, { ...reuse, artifactVersionId: 'v2' }));
+});

@@ -967,6 +967,110 @@ class MediaDevGroundedAnswerTest {
         return new Item(id, Kind.TRANSCRIPT_SEGMENT, startMicros, startMicros + 500_000L, null, null, text, "fixture");
     }
 
+    @Test
+    void excerptsQuoteOnlyRequestedBoundObservationsWithoutInventingRelations() {
+        var clock = fixtureClock();
+        var frame = new Frame(90_000, "1/90000", 640, 360, 24);
+        var items = List.of(transcript("T0", 3_000_000, "spoken words"),
+                new Item("F0", Kind.FRAME, 1_000_000, 1_000_000, frame, null, "a scene", "vision"),
+                new Item("D0", Kind.FRAME_TEXT, 1_000_000, 1_000_000, frame,
+                        new Box(1, 1, 20, 20), "VISIBLE TEXT", "di"),
+                new Item("bad", Kind.FRAME, 2_000_000, 2_000_000, frame, null, "wrong PTS", "vision"));
+        var excerpts = MediaDevGroundedEvidence.excerpts(List.of(MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH), items, clock);
+        assertThat(excerpts.offeredIds()).containsExactly("D0", "T0");
+        assertThat(excerpts.answer().claims()).extracting(MediaDevGroundedEvidence.Claim::text)
+                .containsExactly("On-screen OCR at 1 s: VISIBLE TEXT", "Speech transcript at 3–3.5 s: spoken words");
+        assertThat(excerpts.answer().modelClaimCount()).isZero();
+        var invalid = MediaDevGroundedEvidence.excerpts(List.of(MediaDevGroundedAnswerRuntime.ExcerptModality.FRAME),
+                List.of(items.get(3)), clock);
+        assertThat(invalid.answer().status()).isEqualTo("UNGROUNDED");
+    }
+
+    @Test
+    void excerptsDiscloseMissingModalitiesAndRejectDuplicateOrUnboundEvidence() {
+        var clock = fixtureClock();
+        var frame = new Frame(90_000, "1/90000", 640, 360, 24);
+        var items = List.of(transcript("duplicate", 3_000_000, "first"),
+                transcript("duplicate", 4_000_000, "second"),
+                transcript("too-early", 1_000_000, "before audio"),
+                new Item("F0", Kind.FRAME, 1_000_000, 1_000_000, frame, null, "a scene", "vision"),
+                new Item("D0", Kind.FRAME_TEXT, 1_000_000, 1_000_000, frame,
+                        new Box(Double.NaN, 1, 20, 20), "invalid box", "di"));
+        var result = MediaDevGroundedEvidence.excerpts(List.of(MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.FRAME,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN), items, clock);
+        assertThat(result.answer().status()).isEqualTo("PARTIALLY_GROUNDED");
+        assertThat(result.offeredIds()).containsExactly("F0");
+        assertThat(result.missingModalities()).containsExactly(MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN);
+    }
+
+    @Test
+    void explicitExcerptModeReplaysWithoutAnswerModelAndBindsModalities() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.documentIntelligenceItems = List.of(new Item("D0", Kind.FRAME_TEXT, 0, 0,
+                    new Frame(0, "1/90000", 640, 360, 0), new Box(40, 40, 300, 50), "GHATANA", "fixture-di"));
+            var body = new java.util.LinkedHashMap<String, Object>(Map.of("requestId", "excerpt-1",
+                    "artifactId", f.source.artifactId(), "artifactVersionId", f.source.versionId(),
+                    "question", "Quote the observed speech and screen text", "excerptModalities", List.of("SPEECH", "SCREEN")));
+            var created = f.post(body, PRINCIPAL);
+            assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
+            var document = castMap(map(created).get("document"));
+            assertThat(castMap(document.get("answerModel"))).containsEntry("execution", "DETERMINISTIC");
+            assertThat(castList(castMap(document.get("answer")).get("claims"))).hasSize(2);
+            assertThat(f.children.answerCalls.get()).isZero();
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
+            body.put("excerptModalities", List.of("FRAME"));
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(409);
+            body.put("excerptModalities", List.of("SPEECH", "SPEECH"));
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(400);
+            assertThat(f.children.answerCalls.get()).isZero();
+        } finally { f.close(); }
+    }
+
+    @Test
+    void ownedCompletedEvidenceCanBeExcerptedWithoutRepeatingChildren() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.documentIntelligenceItems = List.of(new Item("D0", Kind.FRAME_TEXT, 0, 0,
+                    new Frame(0, "1/90000", 640, 360, 0), new Box(40, 40, 300, 50), "GHATANA", "fixture-di"));
+            var original = f.ask("original-evidence", false);
+            assertThat(original.statusCode()).as(new String(original.body())).isEqualTo(201);
+            var output = castMap(map(original).get("artifact"));
+            var ref = Map.of("artifactId", output.get("artifactId"), "artifactVersionId", output.get("artifactVersionId"),
+                    "sha256", output.get("sha256"));
+            var body = new java.util.LinkedHashMap<String, Object>(Map.of("requestId", "reuse-evidence",
+                    "artifactId", f.source.artifactId(), "artifactVersionId", f.source.versionId(),
+                    "question", "Quote the observed modalities", "excerptModalities", List.of("SPEECH", "FRAME", "SCREEN"),
+                    "excerptSource", ref));
+            int speech = f.children.speechCalls.get(), vision = f.children.visionCalls.get();
+            int di = f.children.documentIntelligenceCalls.get(), answer = f.children.answerCalls.get();
+            var created = f.post(body, PRINCIPAL);
+            assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
+            var view = map(created);
+            assertThat(castMap(view.get("lineage"))).containsEntry("excerptSource", ref);
+            assertThat(castMap(view.get("document"))).containsEntry("excerptSource", ref);
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
+            assertThat(f.get("/dev/v1/grounded-answers/" + view.get("outputId"), PRINCIPAL).statusCode()).isEqualTo(200);
+            body.put("requestId", "wrong-frame-index");
+            f.indexedFramePts = new long[] { 1 };
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(409);
+            f.indexedFramePts = new long[] { 0 };
+            body.put("requestId", "wrong-evidence-digest");
+            body.put("excerptSource", Map.of("artifactId", output.get("artifactId"),
+                    "artifactVersionId", output.get("artifactVersionId"), "sha256", "0".repeat(64)));
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(409);
+            f.verdict.set(Verdict.REVOKED);
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(403);
+            assertThat(f.children.speechCalls.get()).isEqualTo(speech);
+            assertThat(f.children.visionCalls.get()).isEqualTo(vision);
+            assertThat(f.children.documentIntelligenceCalls.get()).isEqualTo(di);
+            assertThat(f.children.answerCalls.get()).isEqualTo(answer);
+        } finally { f.close(); }
+    }
+
     /** FIXTURE children: controlled child results; external DI inference is not simulated as journey evidence. */
     private static final class FixtureChildren implements MediaDevGroundedAnswerRuntime.Children {
         boolean sourceConsentCurrent = true;

@@ -4,10 +4,19 @@ import { createHash } from 'node:crypto';
 // The modality-scoped v4 prompt changes generation semantics. A new request ID is needed
 // to preserve the previous immutable result and avoid replaying its old answer.
 // A6 retains its existing request namespace and result.
-export function groundedRequestId(bbb, source) {
+export function groundedRequestId(bbb, source, excerpts = false, reuse = null) {
+  assert.ok(!bbb || !excerpts);
+  assert.ok(!reuse || excerpts);
+  if (reuse) {
+    const digest = createHash('sha256').update(JSON.stringify([
+      source.artifactId, source.artifactVersionId, source.sha256,
+      reuse.artifactId, reuse.artifactVersionId, reuse.sha256,
+    ])).digest('hex');
+    return 'j06-reuse-excerpts-v1-' + digest;
+  }
   const digest = createHash('sha256')
     .update(source.artifactId + ':' + source.artifactVersionId + ':' + source.sha256).digest('hex');
-  return (bbb ? 'a6-cited-v3-' : 'j06-cited-v6-') + digest;
+  return (bbb ? 'a6-cited-v3-' : excerpts ? 'j06-excerpts-v1-' : 'j06-cited-v6-') + digest;
 }
 
 const ANSWER_STATUSES = ['GROUNDED', 'UNGROUNDED', 'PARTIALLY_GROUNDED'];
@@ -89,7 +98,23 @@ export function checkGroundedLineage(view, source, request, mode) {
   assert.deepEqual(lineage.children, doc.children.map(({ kind, status }) => ({ kind, status })));
   const models = doc.children.filter(child => child.model).map(child => child.model);
   assert.ok(Object.keys(doc.answerModel).length > 0);
-  assert.deepEqual(lineage.models, [...models, doc.answerModel]);
+  if (request.excerptModalities) {
+    assert.deepEqual(doc.excerptModalities, request.excerptModalities);
+    assert.deepEqual(lineage.excerptModalities, request.excerptModalities);
+    assert.equal(doc.answerModel.execution, 'DETERMINISTIC');
+    assert.equal(doc.answerModel.generationContract, 'source-excerpts-v1');
+    assert.equal(doc.modelReply.applicable, false);
+    assert.deepEqual(lineage.models, models);
+    if (request.excerptSource) {
+      assert.deepEqual(doc.excerptSource, request.excerptSource);
+      assert.deepEqual(lineage.excerptSource, request.excerptSource);
+    } else {
+      assert.equal(doc.excerptSource, undefined);
+      assert.equal(lineage.excerptSource, undefined);
+    }
+  } else {
+    assert.deepEqual(lineage.models, [...models, doc.answerModel]);
+  }
   const rights = lineage.rightsDecision;
   assert.equal(rights.kind, 'RIGHTS_CONSENT_ATTESTATION');
   assert.equal(rights.scope, 'PROCESSING');

@@ -183,6 +183,82 @@ final class MediaDevGroundedEvidence {
         }
     }
 
+    /** Exact observations only. Selection is chronological within each explicitly requested modality. */
+    record Excerpts(Answer answer, List<String> offeredIds, int omitted,
+                    List<MediaDevGroundedAnswerRuntime.ExcerptModality> missingModalities) { }
+
+    static Excerpts excerpts(List<MediaDevGroundedAnswerRuntime.ExcerptModality> modalities,
+                             List<Item> items, MediaDevGroundedClock clock) {
+        Map<String, Long> idCounts = items.stream().filter(item -> item.id() != null).collect(java.util.stream.Collectors.groupingBy(
+                Item::id, java.util.stream.Collectors.counting()));
+        List<List<Item>> groups = new ArrayList<>();
+        List<MediaDevGroundedAnswerRuntime.ExcerptModality> missing = new ArrayList<>();
+        for (var modality : modalities) {
+            List<Item> group = items.stream().filter(item -> item.id() != null && item.kind() != null
+                            && idCounts.get(item.id()) == 1)
+                    .filter(item -> switch (modality) {
+                        case SPEECH -> item.kind() == Kind.TRANSCRIPT_SEGMENT;
+                        case FRAME -> item.kind() == Kind.FRAME || item.kind() == Kind.FRAME_OBJECT;
+                        case SCREEN -> item.kind() == Kind.FRAME_TEXT;
+                    }).filter(item -> excerptEligible(item, clock))
+                    .sorted(java.util.Comparator.comparingLong(Item::startMicros)
+                            .thenComparing(Item::kind).thenComparing(Item::id)).toList();
+            groups.add(group);
+            if (group.isEmpty()) missing.add(modality);
+        }
+        List<Claim> claims = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (int index = 0; claims.size() < MAX_CLAIMS; index++) {
+            boolean added = false;
+            for (List<Item> group : groups) {
+                if (index >= group.size() || claims.size() >= MAX_CLAIMS) continue;
+                Item item = group.get(index);
+                String label = switch (item.kind()) {
+                    case TRANSCRIPT_SEGMENT -> "Speech transcript";
+                    case FRAME -> "Frame caption";
+                    case FRAME_OBJECT -> "Detected object label";
+                    case FRAME_TEXT -> "On-screen OCR";
+                };
+                String start = java.math.BigDecimal.valueOf(item.startMicros(), 6).stripTrailingZeros().toPlainString();
+                String end = java.math.BigDecimal.valueOf(item.endMicros(), 6).stripTrailingZeros().toPlainString();
+                String time = start.equals(end) ? start : start + "–" + end;
+                claims.add(new Claim("C" + claims.size(), label + " at " + time + " s: " + item.text(),
+                        List.of(item.id())));
+                ids.add(item.id());
+                added = true;
+            }
+            if (!added) break;
+        }
+        String status = claims.isEmpty() ? "UNGROUNDED" : missing.isEmpty() ? "GROUNDED" : "PARTIALLY_GROUNDED";
+        return new Excerpts(new Answer(status, List.copyOf(claims), List.of(), 0), List.copyOf(ids),
+                items.size() - ids.size(), List.copyOf(missing));
+    }
+
+    private static boolean excerptEligible(Item item, MediaDevGroundedClock clock) {
+        if (item.id() == null || !item.id().matches("[A-Za-z0-9._:-]{1,40}")
+                || item.text() == null || item.text().isBlank() || item.text().length() > 360
+                || !inRange(item, clock) || item.startMicros() < clock.containerStartMicros()
+                || item.endMicros() > clock.containerEndMicros()) return false;
+        if (item.kind() == Kind.TRANSCRIPT_SEGMENT) {
+            return clock.audio().present() && item.startMicros() >= clock.audio().startMicros();
+        }
+        Frame frame = item.frame();
+        if (!clock.video().present() || frame == null || !clock.video().timebase().equals(frame.timebase())
+                || frame.width() <= 0 || frame.height() <= 0
+                || item.startMicros() != item.endMicros()
+                || ((item.kind() == Kind.FRAME_TEXT || item.kind() == Kind.FRAME_OBJECT) && item.box() == null)) {
+            return false;
+        }
+        Box box = item.box();
+        if (box != null && (!Double.isFinite(box.x()) || !Double.isFinite(box.y())
+                || !Double.isFinite(box.width()) || !Double.isFinite(box.height())
+                || box.width() <= 0 || box.height() <= 0)) return false;
+        try {
+            return MediaDevGroundedClock.ticksToMicros(frame.ptsTicks(), clock.video().timebaseNum(),
+                    clock.video().timebaseDen()) == item.startMicros();
+        } catch (ArithmeticException invalid) { return false; }
+    }
+
     /**
      * Validates the raw model reply. Claims without a valid citation are moved to {@code flagged} and are never
      * presented as grounded; an unparseable reply yields ANSWER_UNPARSEABLE with no claims.

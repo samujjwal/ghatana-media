@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkGroundedLineage, groundedPostMode, groundedRequestId, GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
 import { checkGeneratedGroundTruth } from './installed-j06-ground-truth.mjs';
+import { checkSourceExcerpts } from './installed-j06-source-excerpts.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const media = 'http://127.0.0.1:18090';
@@ -17,10 +18,15 @@ function validateDocument(document, source, request, frames) {
   step = 'source and evidence binding';
   assert.equal(document.requestId, request.requestId);
   assert.equal(document.question, request.question);
-  assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
-  assert.equal(document.answerModel.executionProfile,
-    bbb ? process.env.MEDIA_A6_EXPECTED_QWEN_PROFILE : process.env.MEDIA_J06_EXPECTED_QWEN_PROFILE);
-  assert.equal(document.answerModel.generationContract, bbb ? 'grounded-claims-v3' : 'grounded-claims-v4');
+  if (excerpts) {
+    assert.equal(document.answerModel.execution, 'DETERMINISTIC');
+    assert.equal(document.answerModel.generationContract, 'source-excerpts-v1');
+  } else {
+    assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
+    assert.equal(document.answerModel.executionProfile,
+      bbb ? process.env.MEDIA_A6_EXPECTED_QWEN_PROFILE : process.env.MEDIA_J06_EXPECTED_QWEN_PROFILE);
+    assert.equal(document.answerModel.generationContract, bbb ? 'grounded-claims-v3' : 'grounded-claims-v4');
+  }
   assert.equal(document.evidenceCompleteness, 'COMPLETE');
   for (const name of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(document.source[name], source[name]);
   assert.deepEqual(document.children.map(child => child.kind).sort(), ['DOCUMENT_INTELLIGENCE', 'STT', 'VISION']);
@@ -72,11 +78,13 @@ function validateDocument(document, source, request, frames) {
   assert.ok(cited.has('FRAME_TEXT') && cited.has('TRANSCRIPT_SEGMENT') && (cited.has('FRAME') || cited.has('FRAME_OBJECT')));
   if (!bbb) {
     const manifest = JSON.parse(readFileSync('examples/media-reference-pack/j06-generated-grounded-v1/manifest.json', 'utf8'));
+    if (excerpts) checkSourceExcerpts(document, request.excerptModalities);
     checkGeneratedGroundTruth(document, manifest, source.sha256);
   }
 }
 
 const bbb = process.argv[2] === '--prepare-a6-source';
+const excerpts = process.argv[2] === '--excerpts';
 async function run() {
   const env = process.env;
   const owner = JSON.parse(readFileSync(bbb ? env.MEDIA_A6_OWNER_FILE : env.MEDIA_J06_OWNER_FILE, 'utf8'));
@@ -196,14 +204,63 @@ async function run() {
       sha256: digest }));
     return;
   }
-  const request = { requestId: groundedRequestId(bbb, source),
+  const reuseValues = [env.MEDIA_J06_EXCERPT_SOURCE_ID, env.MEDIA_J06_EXCERPT_SOURCE_VERSION,
+    env.MEDIA_J06_EXCERPT_SOURCE_SHA256];
+  let reuse = reuseValues.some(Boolean) ? {
+    artifactId: reuseValues[0], artifactVersionId: reuseValues[1], sha256: reuseValues[2],
+  } : null;
+  let savedReuse;
+  if (excerpts && !reuse) {
+    // Read the exact prior v6 outcome. Never fall back to a new child dispatch.
+    const priorRequestId = groundedRequestId(false, source);
+    const outcome = await call('/dev/v1/request-outcomes/grounded.answer/' + encodeURIComponent(priorRequestId));
+    assert.equal(outcome.schema, 'media.dev.request-outcome.v1');
+    assert.equal(outcome.lane, 'grounded.answer');
+    assert.equal(outcome.requestId, priorRequestId);
+    assert.equal(outcome.state, 'COMPLETED');
+    assert.equal(outcome.outputs.length, 1);
+    const [ref] = outcome.outputs;
+    assert.equal(ref.role, 'answer');
+    savedReuse = await call(answers + '/' + encodeURIComponent(ref.artifactId));
+    assert.equal(savedReuse.artifact.artifactId, ref.artifactId);
+    assert.equal(savedReuse.artifact.artifactVersionId, ref.versionId);
+    reuse = { artifactId: ref.artifactId, artifactVersionId: ref.versionId, sha256: savedReuse.artifact.sha256 };
+  }
+  if (reuse) {
+    assert.ok(excerpts && !bbb && reuse.artifactId && reuse.artifactVersionId && /^[a-f0-9]{64}$/u.test(reuse.sha256));
+  }
+  let prior;
+  if (reuse) {
+    step = 'previous grounded evidence readback';
+    const saved = savedReuse ?? await call(answers + '/' + encodeURIComponent(reuse.artifactId));
+    assert.equal(saved.artifact.artifactId, reuse.artifactId);
+    assert.equal(saved.artifact.artifactVersionId, reuse.artifactVersionId);
+    assert.equal(saved.artifact.sha256, reuse.sha256);
+    assert.equal(saved.lineage.resultSha256, reuse.sha256);
+    for (const key of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(saved.document.source[key], source[key]);
+    assert.equal(saved.document.evidenceCompleteness, 'COMPLETE');
+    assert.deepEqual(saved.document.children.map(child => child.kind).sort(), ['DOCUMENT_INTELLIGENCE', 'STT', 'VISION']);
+    for (const child of saved.document.children) assert.equal(child.status, 'COMPLETED');
+    const query = new URLSearchParams({ versionId: reuse.artifactVersionId, version: 'sha256:' + reuse.sha256 });
+    const bytes = await call('/dev/v1/artifacts/' + encodeURIComponent(reuse.artifactId) + '/content?' + query,
+      'GET', undefined, 200, {}, true);
+    assert.equal(sha(bytes), reuse.sha256);
+    prior = JSON.parse(bytes);
+    assert.deepEqual(prior, saved.document);
+  }
+  const request = { requestId: groundedRequestId(bbb, source, excerpts, reuse),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
+  if (excerpts) request.excerptModalities = ['SPEECH', 'FRAME', 'SCREEN'];
+  if (reuse) request.excerptSource = reuse;
   const answer = await call(answers, 'POST', request, [200, 201]);
   step = 'development artifact lineage';
   checkGroundedLineage(answer, source, request, groundedMode);
   validateDocument(answer.document, source, request, frames);
+  if (prior) {
+    for (const key of ['sourceClock', 'children', 'evidence']) assert.deepEqual(answer.document[key], prior[key]);
+  }
   // CPU OCR, speech and vision may outlive the original short-lived access token.
   token = await authenticate();
   await select();

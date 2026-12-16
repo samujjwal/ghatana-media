@@ -72,6 +72,19 @@ test('historical GET and currently admitted replay are distinct', () => {
   checkGroundedLineage(view, source, request, 'reopen');
   assert.throws(() => checkGroundedLineage(view, source, request, 'replay'));
 });
+
+test('extractive provenance is bound independently of model-generated answers', () => {
+  const view = fixture();
+  const excerptRequest = { ...request, excerptModalities: ['SPEECH', 'SCREEN'] };
+  view.document.excerptModalities = excerptRequest.excerptModalities;
+  view.lineage.excerptModalities = excerptRequest.excerptModalities;
+  view.document.answerModel = { execution: 'DETERMINISTIC', generationContract: 'source-excerpts-v1' };
+  view.document.modelReply = { applicable: false };
+  view.lineage.models.pop();
+  checkGroundedLineage(view, source, excerptRequest, 'create');
+  view.lineage.excerptModalities = ['FRAME'];
+  assert.throws(() => checkGroundedLineage(view, source, excerptRequest, 'create'));
+});
 for (const [name, change] of Object.entries({
   digest: v => { v.lineage.resultSha256 = 'd'.repeat(64); },
   scope: v => { v.document.scope = 'PRODUCTION'; },

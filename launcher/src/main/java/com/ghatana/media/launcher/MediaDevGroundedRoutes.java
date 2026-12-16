@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -126,7 +127,7 @@ final class MediaDevGroundedRoutes {
                     new TypeReference<Map<String, Object>>() { });
             if (body == null) throw new IllegalArgumentException("request body is required");
             Set<String> allowed = Set.of("requestId", "artifactId", "artifactVersionId", "question", "language",
-                    "allowPartial", "sceneTextOnly");
+                    "allowPartial", "sceneTextOnly", "excerptModalities", "excerptSource");
             Set<String> required = Set.of("requestId", "artifactId", "artifactVersionId", "question");
             if (!body.keySet().containsAll(required) || !allowed.containsAll(body.keySet())) {
                 throw new IllegalArgumentException("grounded-answer request fields do not match its declared shape");
@@ -149,9 +150,31 @@ final class MediaDevGroundedRoutes {
                     artifactId, artifactVersionId);
             if (!(body.getOrDefault("sceneTextOnly", false) instanceof Boolean sceneTextOnly)
                     || sceneTextOnly && allowPartial) throw new IllegalArgumentException("Invalid scene-text mode");
+            List<MediaDevGroundedAnswerRuntime.ExcerptModality> excerpts = new java.util.ArrayList<>();
+            if (body.containsKey("excerptModalities")) {
+                if (sceneTextOnly || !(body.get("excerptModalities") instanceof List<?> values)
+                        || values.isEmpty() || values.size() > 3) {
+                    throw new IllegalArgumentException("Invalid excerpt modalities");
+                }
+                for (Object value : values) {
+                    if (!(value instanceof String name)) throw new IllegalArgumentException("Invalid excerpt modality");
+                    try { excerpts.add(MediaDevGroundedAnswerRuntime.ExcerptModality.valueOf(name)); }
+                    catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("Invalid excerpt modality"); }
+                }
+            }
+            MediaDevGroundedAnswerRuntime.ExcerptSource excerptSource = null;
+            if (body.containsKey("excerptSource")) {
+                if (sceneTextOnly || !(body.get("excerptSource") instanceof Map<?, ?> ref)
+                        || !ref.keySet().equals(Set.of("artifactId", "artifactVersionId", "sha256"))) {
+                    throw new IllegalArgumentException("Invalid excerpt source");
+                }
+                excerptSource = new MediaDevGroundedAnswerRuntime.ExcerptSource(
+                        string(ref.get("artifactId"), "artifactId"), string(ref.get("artifactVersionId"), "artifactVersionId"),
+                        string(ref.get("sha256"), "sha256"));
+            }
             var request = new MediaDevGroundedAnswerRuntime.AskRequest(
                     requestId, artifactId, artifactVersionId,
-                    string(body.get("question"), "question"), (String) language, allowPartial);
+                    string(body.get("question"), "question"), (String) language, allowPartial, excerpts, excerptSource);
             if (sceneTextOnly) {
                 out.json(exchange, 200, grounded.sceneText(context, tenantId, principalId, request));
                 return;

@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * DEV_ONLY grounded cross-modal answer lane. For one exact video source version it (1) requires current PROCESSING
@@ -60,7 +61,7 @@ public final class MediaDevGroundedAnswerRuntime {
     static final int MAX_CHILD_DROPPED_ITEMS = 5000;
     private static final List<String> LINEAGE_KEYS = List.of("groundedSchema", "scope", "kind", "requestId", "source",
             "question", "sourceClockId", "answerStatus", "children", "evidenceCompleteness", "models", "rightsDecision",
-            "resultSha256");
+            "resultSha256", "excerptModalities", "excerptSource");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     // ---- seams ----
@@ -165,8 +166,38 @@ public final class MediaDevGroundedAnswerRuntime {
 
     // ---- request / result ----
 
+    /**
+     * Optional {@code excerptModalities} selects chronological source observations for quotation.
+     * It does not evaluate the question, infer semantic identity, or establish that two observations
+     * describe the same event. Omit the list to retain the existing model-answer contract.
+     */
+    public enum ExcerptModality { SPEECH, FRAME, SCREEN }
+
+    /** Exact previously registered grounded answer whose evidence may be reused. */
+    public record ExcerptSource(String artifactId, String artifactVersionId, String sha256) {
+        public ExcerptSource {
+            if (artifactId == null || artifactId.isBlank() || artifactId.length() > 255
+                    || artifactVersionId == null || artifactVersionId.isBlank() || artifactVersionId.length() > 255
+                    || sha256 == null || !sha256.matches("[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("an exact excerpt source identity is required");
+            }
+        }
+        Map<String, Object> view() {
+            return Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId, "sha256", sha256);
+        }
+    }
+
     public record AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
-                             String language, boolean allowPartial) {
+                             String language, boolean allowPartial, List<ExcerptModality> excerptModalities,
+                             ExcerptSource excerptSource) {
+        public AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
+                          String language, boolean allowPartial) {
+            this(requestId, artifactId, artifactVersionId, question, language, allowPartial, List.of(), null);
+        }
+        public AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
+                          String language, boolean allowPartial, List<ExcerptModality> excerptModalities) {
+            this(requestId, artifactId, artifactVersionId, question, language, allowPartial, excerptModalities, null);
+        }
         public AskRequest {
             if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) {
                 throw new IllegalArgumentException("requestId must be a 1-128 character opaque id");
@@ -179,6 +210,13 @@ public final class MediaDevGroundedAnswerRuntime {
             }
             language = language == null || language.isBlank() ? "en" : language;
             if (!language.matches("[a-z]{2,3}")) throw new IllegalArgumentException("language must be a 2-3 letter tag");
+            excerptModalities = List.copyOf(excerptModalities);
+            if (Set.copyOf(excerptModalities).size() != excerptModalities.size()) {
+                throw new IllegalArgumentException("excerpt modalities must be distinct");
+            }
+            if (excerptSource != null && (excerptModalities.isEmpty() || allowPartial)) {
+                throw new IllegalArgumentException("evidence reuse requires complete explicit excerpts");
+            }
         }
     }
 
@@ -305,16 +343,34 @@ public final class MediaDevGroundedAnswerRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.grounded.answer.v1", artifact.artifactId(),
                 artifact.versionId(), artifact.sha256(), request.question(), request.language(),
                 request.allowPartial());
+        if (!request.excerptModalities().isEmpty()) {
+            fingerprint = MediaDevRequestLedger.fingerprint("media.dev.grounded.excerpts.v1", fingerprint,
+                    request.excerptModalities().stream().map(Enum::name).toList());
+        }
+        if (request.excerptSource() != null) {
+            fingerprint = MediaDevRequestLedger.fingerprint("media.dev.grounded.excerpt-reuse.v1", fingerprint,
+                    request.excerptSource().artifactId(), request.excerptSource().artifactVersionId(),
+                    request.excerptSource().sha256());
+        }
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> {
                     if (outputs.size() != 1 || !"answer".equals(outputs.getFirst().role())) {
                         throw MediaDevRequestLedger.outputUnavailable(LANE);
+                    }
+                    if (request.excerptSource() != null) {
+                        loadReusable(context, tenantId, principalId, artifact, request.excerptSource());
                     }
                     OutputRef ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
                             .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
                                     && request.requestId().equals(found.lineage().get("requestId"))
                                     && request.question().equals(found.lineage().get("question"))
+                                    && (request.excerptModalities().isEmpty()
+                                        ? !found.lineage().containsKey("excerptModalities")
+                                        : request.excerptModalities().stream().map(Enum::name).toList()
+                                                .equals(found.lineage().get("excerptModalities")))
+                                    && (request.excerptSource() == null ? !found.lineage().containsKey("excerptSource")
+                                        : request.excerptSource().view().equals(found.lineage().get("excerptSource")))
                                     && found.lineage().get("source") instanceof Map<?, ?> source
                                     && artifact.artifactId().equals(source.get("artifactId"))
                                     && artifact.versionId().equals(source.get("artifactVersionId"))
@@ -382,7 +438,191 @@ public final class MediaDevGroundedAnswerRuntime {
                                          String tenantId, String principalId, AskRequest request,
                                          MediaArtifact artifact, Resolution admission) {
         return withSource(context, tenantId, principalId, request, artifact,
-                source -> run(context, tenantId, principalId, request, admission, source));
+                source -> request.excerptSource() == null
+                        ? run(context, tenantId, principalId, request, admission, source)
+                        : reuseExcerpts(context, tenantId, principalId, request, source));
+    }
+
+    private static GroundedRefusedException reuseUnavailable() {
+        return new GroundedRefusedException(409, "GROUNDED_EVIDENCE_REUSE_UNAVAILABLE",
+                "the referenced grounded evidence cannot be verified for this source and workspace");
+    }
+
+    private record Reusable(GroundedResult result, com.ghatana.media.runtime.MediaRequestLedgerContracts.Entry entry) { }
+
+    private Reusable loadReusable(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+            String principalId, MediaArtifact artifact, ExcerptSource ref) {
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+        if (!context.workspaceId().equals(runtime.artifactWorkspaceId(tenantId, principalId,
+                artifact.artifactId(), artifact.versionId()).orElse(null))
+                || !context.workspaceId().equals(runtime.artifactWorkspaceId(tenantId, principalId,
+                        ref.artifactId(), ref.artifactVersionId()).orElse(null))) throw reuseUnavailable();
+        GroundedResult original = reopen(tenantId, principalId, ref.artifactId())
+                .filter(result -> result.artifact().versionId().equals(ref.artifactVersionId())
+                        && result.artifact().sha256().equals(ref.sha256())
+                        && result.artifact().expiresAt().isAfter(java.time.Instant.now()))
+                .orElseThrow(MediaDevGroundedAnswerRuntime::reuseUnavailable);
+        Map<String, Object> doc = original.document();
+        if (doc == null || !(doc.get("requestId") instanceof String originalRequestId)
+                || !(doc.get("source") instanceof Map<?, ?> originalSource)
+                || !artifact.artifactId().equals(originalSource.get("artifactId"))
+                || !artifact.versionId().equals(originalSource.get("artifactVersionId"))
+                || !artifact.sha256().equals(originalSource.get("sha256"))
+                || !"COMPLETE".equals(doc.get("evidenceCompleteness"))
+                || doc.containsKey("excerptSource")) throw reuseUnavailable();
+        var entry = ledger.find(tenantId, principalId, LANE, originalRequestId).orElseThrow(
+                MediaDevGroundedAnswerRuntime::reuseUnavailable);
+        if (entry.state() != com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED
+                || !entry.outputs().equals(List.of(new OutputRef("answer", ref.artifactId(), ref.artifactVersionId())))) {
+            throw reuseUnavailable();
+        }
+        return new Reusable(original, entry);
+    }
+
+    /** Reuses only evidence from an owned, completed ledger output. No child or answering model is invoked. */
+    private GroundedResult reuseExcerpts(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, AskRequest request, Source source) {
+        ExcerptSource ref = request.excerptSource();
+        MediaArtifact artifact = source.artifact();
+        Reusable reusable = loadReusable(context, tenantId, principalId, artifact, ref);
+        GroundedResult original = reusable.result();
+        Map<String, Object> doc = original.document();
+        Map<String, Object> lineage = original.lineage();
+        var entry = reusable.entry();
+        String originalRequestId = entry.key().requestId();
+        if (!(doc.get("children") instanceof List<?> childrenViews) || childrenViews.size() != 3
+                || !(lineage.get("children") instanceof List<?> childBindings) || childBindings.size() != 3
+                || !(doc.get("evidence") instanceof List<?> rawEvidence)
+                || !(doc.get("sourceClock") instanceof Map<?, ?> recordedClock)) throw reuseUnavailable();
+        Set<String> childKinds = new java.util.HashSet<>();
+        List<Object> models = new ArrayList<>();
+        for (Object raw : childrenViews) {
+            if (!(raw instanceof Map<?, ?> child) || !"COMPLETED".equals(child.get("status"))
+                    || !(child.get("kind") instanceof String kind) || !childKinds.add(kind)
+                    || !childBindings.contains(Map.of("kind", kind, "status", "COMPLETED"))
+                    || !(child.get("model") instanceof Map<?, ?> model) || model.isEmpty()) throw reuseUnavailable();
+            models.add(model);
+        }
+        if (!childKinds.equals(Set.of("STT", "VISION", "DOCUMENT_INTELLIGENCE"))) throw reuseUnavailable();
+        if (!(doc.get("answerModel") instanceof Map<?, ?> originalAnswerModel)) throw reuseUnavailable();
+        List<Object> originalModels = new ArrayList<>(models);
+        if (!doc.containsKey("excerptModalities")) originalModels.add(originalAnswerModel);
+        if (!com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(originalModels).equals(
+                com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(lineage.get("models")))) {
+            throw reuseUnavailable();
+        }
+
+        // The current source is staged and probed without running STT, vision, DI or Qwen.
+        verifyStagedDigest(source.file(), artifact.sha256());
+        MediaDevGroundedClock clock = sourceClock(source);
+        if (!MediaDevGroundedClock.digest(com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(clock.view()))
+                .equals(MediaDevGroundedClock.digest(com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(recordedClock)))) {
+            throw reuseUnavailable();
+        }
+        final long[] framePts;
+        try { framePts = probe.framePts(source, clock); }
+        catch (IOException | RuntimeException unavailable) { throw reuseUnavailable(); }
+        List<MediaDevGroundedEvidence.Item> evidence = new ArrayList<>();
+        try {
+            for (Object raw : rawEvidence) {
+                if (!(raw instanceof Map<?, ?> item)) throw reuseUnavailable();
+                var kind = MediaDevGroundedEvidence.Kind.valueOf((String) item.get("kind"));
+                long start = exactMicros(item.get("startMicros"));
+                long end = exactMicros(item.get("endMicros"));
+                MediaDevGroundedEvidence.Frame frame = null;
+                MediaDevGroundedEvidence.Box box = null;
+                if (item.get("frame") instanceof Map<?, ?> f) {
+                    int number = Math.toIntExact(exactMicros(f.get("frameNumber")));
+                    long pts = exactMicros(f.get("ptsTicks"));
+                    if (number < 0 || number >= framePts.length || framePts[number] != pts
+                            || !clock.video().timebase().equals(f.get("timebase"))
+                            || clock.video().width() != exactMicros(f.get("width"))
+                            || clock.video().height() != exactMicros(f.get("height"))) throw reuseUnavailable();
+                    frame = new MediaDevGroundedEvidence.Frame(pts, (String) f.get("timebase"),
+                            Math.toIntExact(exactMicros(f.get("width"))), Math.toIntExact(exactMicros(f.get("height"))), number);
+                }
+                if (item.get("box") instanceof Map<?, ?> b) {
+                    box = new MediaDevGroundedEvidence.Box(exactDouble(b.get("x")), exactDouble(b.get("y")),
+                            exactDouble(b.get("width")), exactDouble(b.get("height")));
+                }
+                evidence.add(new MediaDevGroundedEvidence.Item((String) item.get("evidenceId"), kind, start, end,
+                        frame, box, (String) item.get("text"), (String) item.get("origin")));
+            }
+        } catch (RuntimeException invalid) { throw reuseUnavailable(); }
+        var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock);
+        RuntimeException cleanup = cleanupStagedSource(source.file());
+        if (cleanup != null) throw cleanup;
+        children.revalidateSource(artifact, context.authenticatedPrincipal());
+        Resolution current = requireRights(tenantId, artifact);
+        // Recheck the source output's current ledger state and workspace before publishing derived bytes.
+        if (ledger.find(tenantId, principalId, LANE, originalRequestId).filter(e ->
+                e.state() == com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED
+                        && e.outputs().equals(entry.outputs())).isEmpty()
+                || !context.workspaceId().equals(runtime.artifactWorkspaceId(tenantId, principalId,
+                        artifact.artifactId(), artifact.versionId()).orElse(null))
+                || !context.workspaceId().equals(runtime.artifactWorkspaceId(tenantId, principalId,
+                        ref.artifactId(), ref.artifactVersionId()).orElse(null))
+                || runtime.artifact(tenantId, principalId, ref.artifactId()).filter(a ->
+                        a.versionId().equals(ref.artifactVersionId()) && a.sha256().equals(ref.sha256())
+                                && a.expiresAt().isAfter(java.time.Instant.now())).isEmpty()) throw reuseUnavailable();
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+        Map<String, Object> document = new LinkedHashMap<>(doc);
+        document.put("requestId", request.requestId());
+        document.put("question", request.question());
+        document.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
+        document.put("excerptSource", ref.view());
+        document.put("missingExcerptModalities", excerpts.missingModalities().stream().map(Enum::name).toList());
+        document.put("excerptSelection", "Chronological observations by requested modality; question semantics are not evaluated.");
+        document.put("evidenceOffered", excerpts.offeredIds());
+        document.put("evidenceOmittedForPromptBudget", 0);
+        document.put("evidenceOmittedForExcerptSelection", excerpts.omitted());
+        document.put("answer", excerpts.answer().view());
+        document.put("answerModel", Map.of("execution", "DETERMINISTIC", "generationContract", "source-excerpts-v1"));
+        document.put("modelReply", Map.of("applicable", false, "modelReplyChars", 0,
+                "modelReplySha256", MediaDevProjectRenderRuntime.sha256Hex("")));
+        document.put("claims", Map.of("quality", "NONE", "note", "Exact observed excerpts with source-clock times. "
+                + "No semantic identity, accuracy or production claim is made."));
+        final byte[] bytes;
+        try { bytes = JSON.writeValueAsBytes(document); }
+        catch (RuntimeException failure) { throw new GroundedRegistrationFailedException(failure); }
+        Map<String, Object> resultLineage = new LinkedHashMap<>(lineage);
+        resultLineage.put("requestId", request.requestId());
+        resultLineage.put("question", request.question());
+        resultLineage.put("excerptModalities", document.get("excerptModalities"));
+        resultLineage.put("excerptSource", ref.view());
+        resultLineage.put("answerStatus", excerpts.answer().status());
+        resultLineage.put("models", List.copyOf(models));
+        Map<String, Object> decision = new LinkedHashMap<>();
+        decision.put("kind", "RIGHTS_CONSENT_ATTESTATION");
+        decision.put("scope", Scope.PROCESSING.name());
+        decision.put("verdict", current.verdict().name());
+        decision.put("resolverId", current.resolverId());
+        decision.put("productionGrant", false);
+        resultLineage.put("rightsDecision", decision);
+        resultLineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
+        children.revalidateSource(artifact, context.authenticatedPrincipal());
+        return register(context, tenantId, principalId, request.requestId(), bytes, resultLineage, document, current);
+    }
+
+    private static long exactMicros(Object value) {
+        if (!(value instanceof Number n)) throw reuseUnavailable();
+        try { return new java.math.BigDecimal(n.toString()).longValueExact(); }
+        catch (ArithmeticException | NumberFormatException invalid) { throw reuseUnavailable(); }
+    }
+
+    private static double exactDouble(Object value) {
+        if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) throw reuseUnavailable();
+        return n.doubleValue();
+    }
+
+    private static void verifyStagedDigest(Path file, String expected) {
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            try (var input = new java.security.DigestInputStream(Files.newInputStream(file), digest)) {
+                input.transferTo(OutputStream.nullOutputStream());
+            }
+            if (!java.util.HexFormat.of().formatHex(digest.digest()).equals(expected)) throw reuseUnavailable();
+        } catch (IOException | java.security.NoSuchAlgorithmException failure) { throw reuseUnavailable(); }
     }
 
     private <T> T withSource(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -559,16 +799,29 @@ public final class MediaDevGroundedAnswerRuntime {
         MediaDevGroundedEvidence.Prompt prompt = MediaDevGroundedEvidence.prompt(request.question(), evidence);
         children.revalidateSource(artifact, source.authenticatedPrincipal());
         final Answered answered;
-        try {
-            answered = children.answer(vision.frameForQuestion(), prompt.text(), prompt.evidenceGroups());
-        } catch (GroundedRefusedException refused) {
-            throw refused;
-        } catch (RuntimeException failure) {
-            throw new GroundedRefusedException(502, "GROUNDED_ANSWER_FAILED",
-                    "the answering model failed; no answer was produced");
+        final MediaDevGroundedEvidence.Answer answer;
+        int excerptOmitted = 0;
+        List<ExcerptModality> missingExcerptModalities = List.of();
+        if (!request.excerptModalities().isEmpty()) {
+            // This mode quotes only the requested observed modalities. It does not run an
+            // answering model or infer that observations describe the same event.
+            var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock);
+            prompt = new MediaDevGroundedEvidence.Prompt("", excerpts.offeredIds(), 0, Map.of());
+            excerptOmitted = excerpts.omitted();
+            missingExcerptModalities = excerpts.missingModalities();
+            answered = new Answered("", Map.of("execution", "DETERMINISTIC", "generationContract", "source-excerpts-v1"));
+            answer = excerpts.answer();
+        } else {
+            try {
+                answered = children.answer(vision.frameForQuestion(), prompt.text(), prompt.evidenceGroups());
+            } catch (GroundedRefusedException refused) {
+                throw refused;
+            } catch (RuntimeException failure) {
+                throw new GroundedRefusedException(502, "GROUNDED_ANSWER_FAILED",
+                        "the answering model failed; no answer was produced");
+            }
+            answer = MediaDevGroundedEvidence.validate(answered.reply(), evidence, prompt.offeredIds(), clock);
         }
-        MediaDevGroundedEvidence.Answer answer = MediaDevGroundedEvidence.validate(answered.reply(), evidence,
-                prompt.offeredIds(), clock);
 
         // Rights are re-resolved after the (long) inference: a revocation during the run leaves no effect.
         Resolution still = requireRights(tenantId, artifact);
@@ -601,10 +854,18 @@ public final class MediaDevGroundedAnswerRuntime {
         document.put("droppedEvidenceItems", droppedEvidenceItems);
         document.put("answer", answer.view());
         document.put("answerModel", answered.model());
+        if (!request.excerptModalities().isEmpty()) {
+            document.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
+            document.put("evidenceOmittedForExcerptSelection", excerptOmitted);
+            document.put("missingExcerptModalities", missingExcerptModalities.stream().map(Enum::name).toList());
+            document.put("excerptSelection", "Chronological observations by requested modality; question semantics are not evaluated.");
+            reply.put("applicable", false);
+        }
         document.put("modelReply", reply);
         document.put("claims", Map.of("quality", "NONE", "note",
-                "Local open-model output. Citation integrity is validated server-side; entailment of a claim by its "
-                        + "cited evidence is not verified and no accuracy, rights or production claim is made."));
+                request.excerptModalities().isEmpty() ? "Local open-model output. Citation integrity is validated server-side; entailment of a claim by its "
+                        + "cited evidence is not verified and no accuracy, rights or production claim is made."
+                        : "Exact observed excerpts with source-clock times. No semantic identity, accuracy or production claim is made."));
         final byte[] bytes;
         try {
             bytes = JSON.writeValueAsBytes(document);
@@ -619,6 +880,9 @@ public final class MediaDevGroundedAnswerRuntime {
         lineage.put("requestId", request.requestId());
         lineage.put("source", sourceRef);
         lineage.put("question", request.question());
+        if (!request.excerptModalities().isEmpty()) {
+            lineage.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
+        }
         lineage.put("sourceClockId", clock.clockId());
         lineage.put("answerStatus", answer.status());
         lineage.put("children", childViews.stream().map(view -> Map.of("kind", view.get("kind"),
@@ -626,7 +890,7 @@ public final class MediaDevGroundedAnswerRuntime {
         lineage.put("evidenceCompleteness", completeness);
         List<Object> models = new ArrayList<>();
         for (ChildResult child : results) if (!child.model().isEmpty()) models.add(child.model());
-        models.add(answered.model());
+        if (request.excerptModalities().isEmpty()) models.add(answered.model());
         lineage.put("models", models);
         Map<String, Object> rightsDecision = new LinkedHashMap<>();
         rightsDecision.put("kind", "RIGHTS_CONSENT_ATTESTATION");
@@ -907,6 +1171,8 @@ public final class MediaDevGroundedAnswerRuntime {
                 && KIND.equals(document.get("kind")) && KIND.equals(lineage.get("kind"))
                 && document.get("requestId") instanceof String requestId && requestId.equals(lineage.get("requestId"))
                 && document.get("question") instanceof String question && question.equals(lineage.get("question"))
+                && Objects.equals(document.get("excerptModalities"), lineage.get("excerptModalities"))
+                && Objects.equals(document.get("excerptSource"), lineage.get("excerptSource"))
                 && document.get("source") instanceof Map<?, ?> source && source.equals(lineage.get("source"))
                 && document.get("sourceClock") instanceof Map<?, ?> clock
                 && clock.get("clockId") instanceof String clockId && clockId.equals(lineage.get("sourceClockId"))
