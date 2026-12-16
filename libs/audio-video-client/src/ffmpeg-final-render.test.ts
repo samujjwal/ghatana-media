@@ -279,7 +279,7 @@ fi
         resolver: {
           resolveSceneSource: (run) => paths.get(run.sceneId)!,
           resolveNarrationSource: () => narration,
-          resolveCaptionText: () => "Synthetic 440 Hz narration cue",
+          resolveCaptionText: () => "Café → 440 Hz narration cue --> end",
         },
         width: 160, height: 120, developmentLicenseProfileRef,
       });
@@ -297,6 +297,39 @@ fi
         captionTrackCount: 1,
         captionTimings: [{ captionRef: "captions/synthetic@v1", startTicks: 18_000, endTicks: 72_000 }],
       });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("rejects an encoded caption whose text changed despite matching timing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-caption-text-mismatch-"));
+    try {
+      const scene = join(root, "scene.mp4");
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=red:s=160x120:r=30:d=1", "-c:v", "libx264", scene]);
+      const wrapper = join(root, "altering-ffmpeg");
+      const script = `#!/bin/sh\nfor arg in "$@"; do\n  case "$arg" in */captions.srt) sed -i 's/Original caption/Altered caption/' "$arg" ;; esac\ndone\nexec ${JSON.stringify(ffmpegPath)} "$@"\n`;
+      await writeFile(wrapper, script, { mode: 0o700 });
+      const plan = orchestrateScenario({ scenarioId: "caption-text", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene", sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/30fps" },
+        actorRefs: [], narration: [], captionRefs: ["captions/synthetic@v1"], durationMillis: 1000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/caption-text/v1", plan,
+        frameRate: { numerator: 30, denominator: 1 }, variableFrameRate: false,
+        timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 90_000,
+        captions: [{ captionRef: "captions/synthetic@v1", startTicks: 18_000, endTicks: 72_000 }],
+        creditRefs: [], fileName: "caption-text.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const muxer = new PinnedFfmpegFinalRenderMuxer({
+        ffmpegPath: wrapper, ffmpegSha256: digest(script), ffprobePath, ffprobeSha256, expectedVersion,
+        sourceRoot: root, resolver: { resolveSceneSource: () => scene, resolveNarrationSource: () => scene,
+          resolveCaptionText: () => "Original caption" }, width: 160, height: 120, developmentLicenseProfileRef,
+      });
+      await expect(muxer.muxAndVerify(request)).rejects.toThrow("rendered caption text differs from the resolved source");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

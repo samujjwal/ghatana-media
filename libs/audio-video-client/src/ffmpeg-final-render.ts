@@ -13,6 +13,8 @@ import type {
 import type { SceneRun } from "./recorder-orchestrator.js";
 
 const MAX_TOOL_OUTPUT = 2 * 1024 * 1024;
+// FFprobe renders subtitle payloads as hex dumps, which expand the bounded caption text.
+const MAX_CAPTION_PROBE_OUTPUT = 12 * 1024 * 1024;
 const MAX_RENDER_OUTPUT = 64 * 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES = 256 * 1024 * 1024;
 const MAX_INPUTS = 64;
@@ -269,7 +271,7 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       if (captions.length > 0) {
         const content = captions.map((caption, index) => [String(index + 1),
           `${quoteSrtTime(captionTimes[index]!.startMillis)} --> ${quoteSrtTime(captionTimes[index]!.endMillis)}`,
-          caption.text.replace(/-->/gu, "—>"), ""].join("\n")).join("\n");
+          caption.text, ""].join("\n")).join("\n");
         await writeFile(subtitlePath, content, { encoding: "utf8", mode: 0o600 });
       }
       const args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
@@ -356,6 +358,9 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
         if (packet.start !== caption.startTicks || endTicks !== caption.endTicks) {
           throw new Error("rendered caption timing differs from the requested timeline");
         }
+        if (!readMovTextPacket(packet.data, packet.size).equals(Buffer.from(caption.text, "utf8"))) {
+          throw new Error("rendered caption text differs from the resolved source");
+        }
         return { captionRef: caption.captionRef, startTicks: packet.start, endTicks };
       });
       const container = metadata.format.format_name;
@@ -399,12 +404,13 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     outputPath: string,
     timeBase: RenderRational,
     signal?: AbortSignal,
-  ): Promise<readonly { readonly start: number | null; readonly duration: number | null }[]> {
+  ): Promise<readonly { readonly start: number | null; readonly duration: number | null;
+    readonly data: string | undefined; readonly size: string | undefined }[]> {
     // Restrict packet enumeration to the single bounded subtitle stream. Probing every video and
     // audio packet grows with render duration and can exceed the process output ceiling.
-    const result = await runBounded(ffprobe, ["-v", "error", "-select_streams", "s", "-show_packets",
-      "-show_entries", "packet=pts_time,dts_time,duration_time,size", "-of", "json", outputPath],
-    this.timeoutMillis, MAX_TOOL_OUTPUT, signal);
+    const result = await runBounded(ffprobe, ["-v", "error", "-select_streams", "s", "-show_packets", "-show_data",
+      "-show_entries", "packet=pts_time,dts_time,duration_time,size,data", "-of", "json", outputPath],
+    this.timeoutMillis, MAX_CAPTION_PROBE_OUTPUT, signal);
     if (result.code !== 0) throw new Error("FFprobe could not inspect rendered caption packets");
     const metadata = JSON.parse(result.stdout.toString("utf8")) as ProbePacketsDocument;
     if (!Array.isArray(metadata.packets) || metadata.packets.length > 256
@@ -419,6 +425,8 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     return metadata.packets.filter((packet) => Number(packet.size) > 2).map((packet) => ({
       start: parseProbeTicks(packet.pts_time ?? packet.dts_time ?? "", timeBase),
       duration: parseProbeTicks(packet.duration_time ?? "", timeBase),
+      data: packet.data,
+      size: packet.size,
     }));
   }
 
@@ -445,9 +453,33 @@ interface ProbeStream {
   readonly time_base?: string; readonly duration_ts?: string; readonly nb_read_frames?: string;
   readonly nb_frames?: string; readonly tags?: { readonly title?: string; readonly handler_name?: string };
 }
-interface ProbePacket { readonly size?: string; readonly pts_time?: string; readonly dts_time?: string; readonly duration_time?: string; }
+interface ProbePacket { readonly size?: string; readonly pts_time?: string; readonly dts_time?: string;
+  readonly duration_time?: string; readonly data?: string; }
 interface ProbeDocument { readonly streams: readonly ProbeStream[]; readonly format: { readonly format_name?: string }; }
 interface ProbePacketsDocument { readonly packets: readonly ProbePacket[]; }
+
+// MOV text packets start with a two-byte UTF-8 length and may include style boxes.
+// Check the entire dump's offsets and length before trusting its text payload.
+function readMovTextPacket(data: string | undefined, size: string | undefined): Buffer {
+  const invalid = () => new Error("rendered caption payload is invalid");
+  if (typeof data !== "string" || typeof size !== "string" || !/^\d+$/u.test(size)) throw invalid();
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  for (const line of data.split("\n").filter(Boolean)) {
+    const match = /^([0-9a-f]{8}): ([0-9a-f ]{39})  /u.exec(line);
+    if (!match || Number.parseInt(match[1]!, 16) !== offset) throw invalid();
+    const hex = match[2]!.replace(/ /gu, "");
+    if (!/^(?:[0-9a-f]{2}){1,16}$/u.test(hex)) throw invalid();
+    const chunk = Buffer.from(hex, "hex");
+    chunks.push(chunk);
+    offset += chunk.length;
+  }
+  if (offset !== Number(size) || offset < 2) throw invalid();
+  const packet = Buffer.concat(chunks);
+  const textLength = packet.readUInt16BE(0);
+  if (textLength > packet.length - 2) throw invalid();
+  return packet.subarray(2, 2 + textLength);
+}
 
 function parseProbeTicks(value: string, timeBase: RenderRational): number | null {
   const match = /^(\d+)(?:\.(\d+))?$/u.exec(value);
