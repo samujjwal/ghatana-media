@@ -200,7 +200,9 @@ class ProductionTtsGrpcServiceConfigTest {
                     return true;
                 }
             };
+            var withdrawn = new java.util.concurrent.atomic.AtomicBoolean();
             TtsProviderAdmission localFixtureResolver = candidate -> {
+                if (withdrawn.get()) return null;
                 assertThat(candidate.modelDigest()).isEqualTo(digest);
                 assertThat(candidate.voiceSidecarDigest()).isEqualTo(sidecarDigest);
                 assertThat(candidate.defaultVoiceId()).isEqualTo("piper-en");
@@ -263,6 +265,15 @@ class ProductionTtsGrpcServiceConfigTest {
                 org.mockito.Mockito.verify(engine, org.mockito.Mockito.never()).startStreaming(
                         org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any());
+                withdrawn.set(true);
+                assertThat(service.isProviderReady()).isFalse();
+                RecordingObserver<SynthesizeResponse> afterWithdrawal = new RecordingObserver<>();
+                service.synthesize(SynthesizeRequest.newBuilder().setText("withdrawn provider")
+                        .setOptions(com.ghatana.tts.core.grpc.proto.SynthesisOptions.newBuilder()
+                                .setLanguage("en-US").build()).build(), afterWithdrawal);
+                assertThat(Status.fromThrowable(afterWithdrawal.error.get()).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+                assertThat(afterWithdrawal.value.get()).isNull();
+                verifyNoInteractions(library, engine);
             } finally {
                 identityContext.detach(previousContext);
                 service.close();

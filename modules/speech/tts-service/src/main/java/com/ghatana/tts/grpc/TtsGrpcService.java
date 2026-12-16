@@ -332,6 +332,7 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                     try {
                         // Queueing can outlive the initial consent/rights snapshot. Recheck
                         // against the captured caller immediately before provider dispatch.
+                        requireAdmittedVoiceLanguage(options.voiceId(), options.language());
                         requireAuthorizedVoiceSelection(
                                 request, TtsRequestAuthorization.Operation.SYNTHESIZE, callerIdentity);
                         AudioData audio = library.getTtsEngine().synthesize(text, options);
@@ -434,6 +435,7 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                 // The provider may have been running when the voice was revoked.
                 // Check after PCM validation and copying, before any bytes leave the service.
                 try {
+                    requireAdmittedVoiceLanguage(options.voiceId(), options.language());
                     requireAuthorizedVoiceSelection(request, TtsRequestAuthorization.Operation.SYNTHESIZE,
                             callerIdentity);
                 } catch (TtsRequestAuthorization.AuthorizationException denied) {
@@ -849,6 +851,7 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                                 // the actual disclosure boundary, after backpressure has
                                 // cleared, so a revoked grant cannot leak another chunk.
                                 AudioChunk response = toGrpcChunk(chunkSnapshot, synthesisOptions, false);
+                                requireAdmittedStreamingProvider();
                                 requireAuthorizedVoiceSelection(
                                         request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE,
                                         streamIdentity);
@@ -967,6 +970,7 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                             // finishes or while downstream is backpressured. Revalidate
                             // immediately before exposing it as final.
                             AudioChunk response = toGrpcChunk(pendingFinalChunk.get(), synthesisOptions, true);
+                            requireAdmittedStreamingProvider();
                             requireAuthorizedVoiceSelection(
                                     request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE,
                                     streamIdentity);
@@ -1019,6 +1023,7 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                 startSubmission = streamStartDispatcher.submit(() -> {
                     TtsStreamingSession session;
                     try (Scope ignored = operationContext.makeCurrent()) {
+                        requireAdmittedStreamingProvider();
                         requireAuthorizedVoiceSelection(
                                 request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE, streamIdentity);
                         TtsEngine engine = library.getTtsEngine();

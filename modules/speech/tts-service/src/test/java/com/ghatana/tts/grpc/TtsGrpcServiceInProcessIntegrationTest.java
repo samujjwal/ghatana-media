@@ -177,29 +177,26 @@ class TtsGrpcServiceInProcessIntegrationTest {
                     "Bearer " + testJwt(secret));
             var stub = TTSServiceGrpc.newStub(guardedChannel).withInterceptors(
                     MetadataUtils.newAttachHeadersInterceptor(headers));
-            java.util.List<AudioChunk> chunks = new java.util.ArrayList<>();
-            java.util.concurrent.CountDownLatch terminal = new java.util.concurrent.CountDownLatch(1);
-            java.util.concurrent.atomic.AtomicReference<Throwable> failure =
-                    new java.util.concurrent.atomic.AtomicReference<>();
-
-            stub.streamSynthesize(com.ghatana.tts.core.grpc.proto.SynthesizeRequest.newBuilder()
-                    .setText("hello")
-                    .build(), new io.grpc.stub.StreamObserver<>() {
-                @Override public void onNext(AudioChunk value) { chunks.add(value); }
-                @Override public void onError(Throwable error) {
-                    failure.set(error);
-                    terminal.countDown();
+            assertStreamErrorWithoutChunks(stub, Status.Code.UNAVAILABLE, "TTS_VOICE_SELECTION_NOT_ADMITTED");
+            // Selecting a stock voice by name cannot create authorization, even under concurrent demand.
+            // Each call has independent transport state. This exercises refusal, not model throughput.
+            var stockRequest = SynthesizeRequest.newBuilder().setText("hello")
+                    .setVoiceId(com.ghatana.tts.local.LocalKokoroTtsProvider.DEFAULT_VOICE).build();
+            for (int clients : List.of(1, 16, 64)) {
+                var start = new java.util.concurrent.CyclicBarrier(clients);
+                try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    var calls = new java.util.ArrayList<java.util.concurrent.Future<Void>>();
+                    for (int index = 0; index < clients; index++) {
+                        calls.add(callers.submit(() -> {
+                            start.await(10, TimeUnit.SECONDS);
+                            assertStreamErrorWithoutChunks(stub.withDeadlineAfter(5, TimeUnit.SECONDS),
+                                    stockRequest, Status.Code.UNAVAILABLE, "TTS_VOICE_AUTH_NOT_ADMITTED");
+                            return null;
+                        }));
+                    }
+                    for (var call : calls) call.get(15, TimeUnit.SECONDS);
                 }
-                @Override public void onCompleted() { terminal.countDown(); }
-            });
-
-            assertThat(terminal.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            assertThat(chunks).isEmpty();
-            assertThat(failure.get()).isInstanceOf(StatusRuntimeException.class);
-            assertThat(Status.fromThrowable(failure.get()).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
-            assertThat(Status.fromThrowable(failure.get()).getDescription())
-                    .contains("TTS_VOICE_SELECTION_NOT_ADMITTED");
-
+            }
             verifyNoInteractions(guardedLibrary);
         } finally {
             if (guardedChannel != null) guardedChannel.shutdownNow();

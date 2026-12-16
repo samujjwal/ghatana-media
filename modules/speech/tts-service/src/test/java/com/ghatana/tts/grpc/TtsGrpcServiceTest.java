@@ -397,9 +397,8 @@ class TtsGrpcServiceTest {
         } while (System.nanoTime() < metricDeadline);
         assertThat(responseSuccess).isNotNull();
         assertThat(responseSuccess.count()).isEqualTo(1);
-        // Admission covers voice/profile, provider, initial rights, and each of the
-        // two disclosed chunks (partial plus final).
-        assertAdmissionBoundary("success", 5);
+        // Profile plus provider and voice rights at entry, dispatch and final disclosure.
+        assertAdmissionBoundary("success", 7);
         assertThat(responseSuccess.getId().getTags()).extracting("key")
                 .doesNotContain("tenant", "subject", "request", "text", "content");
         assertThat(registry.find("media.modality.boundary.duration")
@@ -702,7 +701,8 @@ class TtsGrpcServiceTest {
 
         assertThat(observer.error).isNull();
         assertThat(observer.value).isNotNull();
-        assertAdmissionBoundary("success", 3);
+        // Voice rights and provider qualification at entry, dispatch and disclosure.
+        assertAdmissionBoundary("success", 6);
         Timer provider = registry.find("media.modality.boundary.duration")
                 .tag("modality", "tts").tag("service", "tts")
                 .tag("boundary", "provider").tag("execution_class", "model")
@@ -1110,6 +1110,38 @@ class TtsGrpcServiceTest {
                 chunk.getAudioData().toByteArray()[0] == 3
                         && chunk.getTimestampMs() == 7 && chunk.getIsFinal()));
         verify(observer, org.mockito.Mockito.timeout(1_000)).onCompleted();
+    }
+
+    @Test
+    void providerWithdrawalStopsPartialAndBufferedFinalDisclosure() {
+        for (boolean bufferedFinal : new boolean[]{false, true}) {
+            AtomicBoolean streaming = new AtomicBoolean(true);
+            AtomicReference<TtsStreamSink> sinkRef = new AtomicReference<>();
+            AtomicBoolean cancelled = new AtomicBoolean();
+            CompletableFuture<Void> completion = new CompletableFuture<>();
+            when(engine.startStreaming(anyString(), any(), any())).thenAnswer(invocation -> {
+                sinkRef.set(invocation.getArgument(2));
+                return TtsStreamingSession.create(cancelled, completion);
+            });
+            @SuppressWarnings("unchecked")
+            StreamObserver<com.ghatana.tts.core.grpc.proto.AudioChunk> observer = mock(StreamObserver.class);
+            TtsGrpcService admitted = admittedService(() -> true, streaming::get);
+            admitted.streamSynthesize(SynthesizeRequest.newBuilder().setText("hello").build(), observer);
+            TtsStreamSink sink = sinkRef.get();
+            sink.onAudioFormat(monoPcm16Format());
+            sink.onChunk(new com.ghatana.media.common.AudioChunk(new byte[] {1, 2}, 0, false, 0));
+            if (!bufferedFinal) streaming.set(false);
+            sink.onChunk(new com.ghatana.media.common.AudioChunk(new byte[] {3, 4}, 1, bufferedFinal, 1));
+            streaming.set(false);
+            completion.complete(null);
+
+            var error = org.mockito.ArgumentCaptor.forClass(Throwable.class);
+            verify(observer, org.mockito.Mockito.timeout(2_000)).onError(error.capture());
+            assertThat(Status.fromThrowable(error.getValue()).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            verify(observer).onNext(any());
+            verify(observer, never()).onCompleted();
+            assertThat(cancelled).isTrue();
+        }
     }
 
     @Test

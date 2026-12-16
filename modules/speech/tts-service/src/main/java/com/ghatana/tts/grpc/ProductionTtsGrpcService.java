@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Production composition for {@link TtsGrpcService}.
@@ -52,19 +53,21 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
             String modelId, String modelVersion, String modelDigest, String voiceSidecarDigest, String defaultVoiceId,
             String license,
             String language, String region, String retention, String hardware,
-            String status, String reason, TtsProviderAdmission.Decision admission) {}
+            String status, String reason, TtsProviderAdmission.Decision admission,
+            TtsProviderAdmission.Candidate candidate) {}
 
     private record RuntimeConfiguration(
             TtsConfig config, TtsProviderAdmission.Decision admission, String language,
-            ModelSnapshot modelSnapshot) {}
+            ModelSnapshot modelSnapshot, TtsProviderAdmission.Candidate candidate) {}
     private record InitializedRuntime(
             AudioVideoLibrary library, TtsProviderAdmission.Decision admission,
-            String voiceId, String language) {}
+            String voiceId, String language, Supplier<TtsProviderAdmission.Decision> current) {}
     private record RuntimeAdmission(
             AudioVideoLibrary library, TtsProviderAdmission.Decision admission,
-            boolean compatiblePiperPhonemizer) {
+            boolean compatiblePiperPhonemizer, Supplier<TtsProviderAdmission.Decision> current) {
         private static RuntimeAdmission capture(
-                AudioVideoLibrary library, TtsProviderAdmission.Decision admission) {
+                AudioVideoLibrary library, TtsProviderAdmission.Decision admission,
+                Supplier<TtsProviderAdmission.Decision> current) {
             Objects.requireNonNull(library, "library");
             Objects.requireNonNull(admission, "admission");
             boolean admitted = admission.allows(TtsProviderAdmission.Capability.SYNTHESIS)
@@ -77,11 +80,20 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
                     phonemizerCompatible = false;
                 }
             }
-            return new RuntimeAdmission(library, admission, phonemizerCompatible);
+            return new RuntimeAdmission(library, admission, phonemizerCompatible, current);
         }
 
         private boolean allows(TtsProviderAdmission.Capability capability) {
-            return compatiblePiperPhonemizer && admission.allows(capability);
+            // The installed profile is a ceiling. A later grant cannot expand it or silently
+            // replace the authority that admitted the exact model and voice at startup.
+            if (!compatiblePiperPhonemizer || !admission.allows(capability)) return false;
+            try {
+                var latest = current.get();
+                return latest != null && admission.authorityReference().equals(latest.authorityReference())
+                        && latest.allows(TtsProviderAdmission.Capability.SYNTHESIS) && latest.allows(capability);
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
     }
 
@@ -123,8 +135,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
     }
 
     private final AudioVideoLibrary ownedLibrary;
-    private final TtsProviderAdmission.Decision admission;
-    private final boolean compatiblePiperPhonemizer;
+    private final RuntimeAdmission runtimeAdmission;
     private final String admittedVoiceId;
     private final String admittedLanguage;
     private final TtsRequestAuthorization requestAuthorization;
@@ -173,7 +184,8 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
     private ProductionTtsGrpcService(
             InitializedRuntime runtime, MeterRegistry metrics, TtsRequestAuthorization requestAuthorization,
             MediaProcessingRuntimePort mediaRuntimePort) {
-        this(runtime.library(), metrics, runtime.admission(), runtime.voiceId(), runtime.language(),
+        this(RuntimeAdmission.capture(runtime.library(), runtime.admission(), runtime.current()), metrics,
+                runtime.voiceId(), runtime.language(),
                 requestAuthorization, mediaRuntimePort);
     }
 
@@ -219,7 +231,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
             String admittedLanguage,
             TtsRequestAuthorization requestAuthorization,
             MediaProcessingRuntimePort mediaRuntimePort) {
-        this(RuntimeAdmission.capture(library, admission), metrics, admittedVoiceId, admittedLanguage,
+        this(RuntimeAdmission.capture(library, admission, () -> admission), metrics, admittedVoiceId, admittedLanguage,
                 requestAuthorization, mediaRuntimePort);
     }
 
@@ -238,8 +250,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
                 (requestedVoice, requestedLanguage) -> matchesAdmittedProfile(
                         admittedVoiceId, admittedLanguage, requestedVoice, requestedLanguage));
         this.ownedLibrary = runtimeAdmission.library();
-        this.admission = runtimeAdmission.admission();
-        this.compatiblePiperPhonemizer = runtimeAdmission.compatiblePiperPhonemizer();
+        this.runtimeAdmission = runtimeAdmission;
         this.admittedVoiceId = admittedVoiceId;
         this.admittedLanguage = admittedLanguage;
         this.requestAuthorization = Objects.requireNonNull(requestAuthorization, "requestAuthorization");
@@ -283,7 +294,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
         // A provider can be healthy while every request is guaranteed to fail. Keep readiness
         // down until the exact startup voice/language profile and the request-time owner/consent
         // resolver used by synthesis are both present.
-        if (!admission.allows(TtsProviderAdmission.Capability.SYNTHESIS)
+        if (!runtimeAdmission.allows(TtsProviderAdmission.Capability.SYNTHESIS)
                 || !matchesAdmittedProfile(
                         admittedVoiceId,
                         admittedLanguage,
@@ -294,7 +305,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
         try {
             if (!requestAuthorization.isConfigured() || !requestAuthorization.isReady()) return false;
             TtsEngine engine = ownedLibrary.getTtsEngine();
-            return engine.getStatus().isHealthy() && compatiblePiperPhonemizer;
+            return engine.getStatus().isHealthy();
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -481,16 +492,16 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
                     : decision.reason();
             return new ProviderProfile(modelId, version, digest, voiceSidecarDigest, defaultVoice, license,
                     language, region, retention, hardware,
-                    "NOT_ADMITTED", reason, decision);
+                    "NOT_ADMITTED", reason, decision, candidate);
         }
         return new ProviderProfile(modelId, version, digest, voiceSidecarDigest, defaultVoice, license,
                 language, region, retention, hardware,
-                "ADMITTED", decision.reason(), decision);
+                "ADMITTED", decision.reason(), decision, candidate);
     }
 
     private static ProviderProfile notAdmitted(String reason) {
         return new ProviderProfile(null, null, null, null, null, null, null, null, null, null, "NOT_ADMITTED", reason,
-                new TtsProviderAdmission.Decision(Set.of(), null, reason));
+                new TtsProviderAdmission.Decision(Set.of(), null, reason), null);
     }
 
     private static Path voiceSidecarPath(Path modelPath) {
@@ -768,8 +779,10 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
             runtime.modelSnapshot().verify();
             library.getTtsEngine().warmup();
             runtime.modelSnapshot().verify();
+            var candidate = runtime.candidate();
             InitializedRuntime initialized = new InitializedRuntime(
-                    library, runtime.admission(), runtime.config().defaultVoiceId(), runtime.language());
+                    library, runtime.admission(), runtime.config().defaultVoiceId(), runtime.language(),
+                    () -> admissionResolver.resolve(candidate));
             runtime.modelSnapshot().close();
             return initialized;
         } catch (RuntimeException | Error exception) {
@@ -826,7 +839,7 @@ public final class ProductionTtsGrpcService extends TtsGrpcService implements Au
                 effectiveAdmission = new TtsProviderAdmission.Decision(
                         effectiveCapabilities, effectiveAdmission.authorityReference(), effectiveAdmission.reason());
             }
-            return new RuntimeConfiguration(config, effectiveAdmission, provider.language(), snapshot);
+            return new RuntimeConfiguration(config, effectiveAdmission, provider.language(), snapshot, provider.candidate());
         } catch (RuntimeException | Error failure) {
             try {
                 snapshot.close();
