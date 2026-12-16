@@ -316,6 +316,12 @@ public final class DubbingOrchestrator {
         this.alignment = alignment;
     }
 
+    /** Compose the bounded local PCM clip-placement adapter with admitted translation and synthesis ports. */
+    public static DubbingOrchestrator withPcmWindowAlignment(RightsConsentPort rights, TranslationPort translation,
+                                                            SynthesisPort synthesis) {
+        return new DubbingOrchestrator(rights, translation, synthesis, new PcmWindowAlignment());
+    }
+
     public DubbingResult dub(Request request) {
         Objects.requireNonNull(request, "request");
         RightsScope sourceScope = sourceScope(request);
