@@ -7,6 +7,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+import { postInstalledInference } from './installed-grounded-http.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 const sourceDigest = '07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994';
@@ -86,9 +87,13 @@ async function run() {
   let token = await signIn(owner);
   async function call(path, method = 'GET', body, expected = 200, raw = false, headers = {}) {
     step = method + ' ' + path.split('/').slice(0, 4).join('/');
-    const response = await fetch('http://127.0.0.1:18090' + path, { method, redirect: 'error',
-      signal: AbortSignal.timeout(1200000), headers: { Authorization: 'Bearer ' + token,
-        'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const requestHeaders = { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
+      'Content-Type': 'application/json', ...headers };
+    const inference = method === 'POST' && (path === '/dev/v1/vision/tracks'
+      || /^\/dev\/v1\/region-edits\/lineages\/[A-Za-z0-9._:-]{1,128}\/edits$/u.test(path));
+    const response = inference ? await postInstalledInference(path, requestHeaders, JSON.stringify(body))
+      : await fetch('http://127.0.0.1:18090' + path, { method, redirect: 'error',
+        signal: AbortSignal.timeout(1200000), headers: requestHeaders, body: JSON.stringify(body) });
     if (![expected].flat().includes(response.status)) {
       const error = await response.json().catch(() => ({}));
       throw new Error('HTTP ' + response.status + ' ' + (error.error?.code ?? ''));
