@@ -20,6 +20,26 @@ class AudioQualityMetricsTest {
 
     private static final int SR = 22050;
 
+    @Test
+    void silenceAndPartialFramesCannotClaimIntelligibility() {
+        assertThat(AudioQualityMetrics.computeSnr(new float[0], new float[0]))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(AudioQualityMetrics.computeStoi(new float[0], new float[0], SR)).isZero();
+        assertThat(AudioQualityMetrics.computeStoi(new float[767], new float[767], SR)).isZero();
+        assertThat(AudioQualityMetrics.computeStoi(new float[SR], new float[SR], SR)).isZero();
+        assertThat(AudioQualityMetrics.computeStoi(sine(440, 0.5f, SR), new float[SR], SR)).isZero();
+    }
+
+    @Test
+    void invalidSampleRateAndNonFiniteSamplesAreRejected() {
+        assertThatThrownBy(() -> AudioQualityMetrics.computeStoi(new float[1], new float[1], 0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AudioQualityMetrics.computeSnr(new float[]{Float.NaN}, new float[1]))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AudioQualityMetrics.computeStoi(new float[1], new float[]{Float.POSITIVE_INFINITY}, SR))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     // -------------------------------------------------------------------------
     // SNR tests
     // -------------------------------------------------------------------------

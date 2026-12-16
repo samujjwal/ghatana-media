@@ -9,8 +9,8 @@ import java.util.Arrays;
  * signal. Two metrics are implemented:
  * <ul>
  *   <li><b>SNR</b> (Signal-to-Noise Ratio) – broad energy-based quality proxy.</li>
- *   <li><b>STOI</b> (Short-Time Objective Intelligibility) – frame-level correlation
- *       method aligned with Taal et al. 2010, normalised to [0, 1].</li>
+ *   <li><b>Intelligibility proxy</b> – frame-level waveform correlation.
+ *       This is not a standards-compliant STOI measurement.</li>
  * </ul>
  *
  * <p>All methods operate on 32-bit PCM float samples normalised to [-1, 1].
@@ -46,6 +46,8 @@ public final class AudioQualityMetrics {
                     "Arrays must be the same length (ref=%d, deg=%d)"
                             .formatted(reference.length, degraded.length));
         }
+        requireFinite(reference);
+        requireFinite(degraded);
         double signalEnergy = 0.0;
         double noiseEnergy  = 0.0;
         for (int i = 0; i < reference.length; i++) {
@@ -53,32 +55,37 @@ public final class AudioQualityMetrics {
             double err = reference[i] - degraded[i];
             noiseEnergy += err * err;
         }
-        if (noiseEnergy == 0.0) return Double.POSITIVE_INFINITY;
         if (signalEnergy == 0.0) return Double.NEGATIVE_INFINITY;
+        if (noiseEnergy == 0.0) return Double.POSITIVE_INFINITY;
         return 10.0 * Math.log10(signalEnergy / noiseEnergy);
     }
 
     /**
-     * Estimate Short-Time Objective Intelligibility (STOI).
+     * Estimate a waveform-correlation intelligibility proxy.
      *
-     * <p>The implementation follows the core of the Taal et al. algorithm:
+     * <p>This legacy API does not implement the frequency-band processing of STOI:
      * <ol>
-     *   <li>High-pass pre-emphasis at 50 Hz.</li>
+     *   <li>First-order pre-emphasis.</li>
      *   <li>Framing with 50 % Hann overlap.</li>
-     *   <li>Normalised cross-correlation within a ±N_FRAMES context window.</li>
+     *   <li>Normalised waveform cross-correlation.</li>
      * </ol>
      * The result is a value in [0, 1] where 1 indicates perfect intelligibility.
      *
      * @param reference  clean reference signal
      * @param degraded   synthesised / processed signal (may differ in length)
      * @param sampleRate sample rate in Hz (used only to scale context window)
-     * @return STOI score in [0, 1]
+     * @return correlation proxy in [0, 1], or zero for insufficient signal
      */
     public static double computeStoi(float[] reference, float[] degraded, int sampleRate) {
+        if (sampleRate <= 0) throw new IllegalArgumentException("Sample rate must be positive");
+        requireFinite(reference);
+        requireFinite(degraded);
         // Scale frame constants to actual sample rate (defaults tuned for 8 kHz)
         int scale   = Math.max(1, sampleRate / 8000);
         int framLen = STOI_FRAME_LEN * scale;
         int framShi = STOI_FRAME_SHIFT * scale;
+        // Truncating integer division can otherwise admit a partial frame.
+        if (reference.length < framLen || !hasVariation(reference) || !hasVariation(degraded)) return 0.0;
 
         float[] ref   = preEmphasis(reference);
         float[] deg   = preEmphasis(padOrTruncate(degraded, reference.length));
@@ -145,6 +152,19 @@ public final class AudioQualityMetrics {
     // -------------------------------------------------------------------------
 
     /** First-order high-pass pre-emphasis filter (α = 0.97). */
+    private static void requireFinite(float[] samples) {
+        for (float sample : samples) {
+            if (!Float.isFinite(sample)) throw new IllegalArgumentException("Audio samples must be finite");
+        }
+    }
+
+    private static boolean hasVariation(float[] samples) {
+        for (int i = 1; i < samples.length; i++) {
+            if (samples[i] != samples[0]) return true;
+        }
+        return false;
+    }
+
     private static float[] preEmphasis(float[] in) {
         float[] out = new float[in.length];
         out[0] = in[0];
