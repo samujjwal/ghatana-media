@@ -1937,6 +1937,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     request, authenticated);
             if (resolved == null || resolved.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
                     || resolved.evidence() == null) {
+                log.warn("MEDIA_PROJECT_SOURCE_REFERENCE_REFUSED stage=resolve status={}",
+                        resolved == null ? "NO_DECISION" : resolved.status());
                 return resolved == null
                         ? sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE)
                         : resolved;
@@ -1945,25 +1947,34 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     request, resolved.evidence(), authenticated);
             if (current == null || current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
                     || current.evidence() == null) {
+                log.warn("MEDIA_PROJECT_SOURCE_REFERENCE_REFUSED stage=revalidate status={}",
+                        current == null ? "NO_DECISION" : current.status());
                 return current == null
                         ? sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE)
                         : current;
             }
             var evidence = current.evidence();
-            if (!evidence.matches(request)
-                    || !evidence.decisionId().equals(resolved.evidence().decisionId())
-                    || !evidence.rightsDecisionId().equals(resolved.evidence().rightsDecisionId())
-                    || !evidence.policyDecisionId().equals(resolved.evidence().policyDecisionId())
-                    || !evidence.projectPolicyDecisionId().equals(resolved.evidence().projectPolicyDecisionId())
-                    || !evidence.policyVersion().equals(resolved.evidence().policyVersion())
-                    || evidence.revocationEpoch() != resolved.evidence().revocationEpoch()
-                    || !evidence.currentAt(clock)) {
+            if (!matchesRevalidatedProjectReference(request, resolved.evidence(), evidence, clock)) {
+                log.warn("MEDIA_PROJECT_SOURCE_REFERENCE_REFUSED stage=evidence_consistency status=STALE");
                 return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
             }
             return current;
         } catch (RuntimeException unavailable) {
             return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
+    }
+
+    static boolean matchesRevalidatedProjectReference(MediaSourceAuthorizationContracts.Request request,
+            MediaSourceAuthorizationContracts.Evidence issued, MediaSourceAuthorizationContracts.Evidence current,
+            Clock clock) {
+        return current.matches(request)
+                && current.decisionId().equals(issued.decisionId())
+                && current.rightsDecisionId().equals(issued.rightsDecisionId())
+                && current.policyDecisionId().equals(issued.policyDecisionId())
+                && current.projectPolicyDecisionId().equals(issued.projectPolicyDecisionId())
+                && current.policyVersion().equals(issued.policyVersion())
+                && current.revocationEpoch() == issued.revocationEpoch()
+                && current.currentAt(clock);
     }
 
     /**
