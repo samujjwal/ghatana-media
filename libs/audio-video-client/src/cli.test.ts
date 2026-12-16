@@ -139,10 +139,14 @@ globalThis.fetch = async (input, init = {}) => {
       : url.pathname.startsWith('/api/v1/artifacts/') ? 'media:artifact:read'
         : url.pathname.endsWith('/cancel') ? 'media:job:cancel'
           : url.pathname.endsWith('/reconcile-outcome') ? 'media:job:reconcile' : 'media:job:read';
-  const devOnlyIdentityValid = claims.dev_only === true
+  const oidcFixtureValid = process.env.CLI_ROUTE_FIXTURE_OIDC === 'true'
+    && claims.iss === process.env.MEDIA_OIDC_ISSUER && claims.tenant_id === headers.get('x-tenant-id')
+    && ('oidc:' + createHash('sha256').update(String(claims.iss)).digest('hex').slice(0, 24) + ':' + claims.sub) === headers.get('x-principal-id')
+    && Array.isArray(claims.realm_access?.roles) && claims.realm_access.roles.includes(permission);
+  const devOnlyIdentityValid = oidcFixtureValid || (claims.dev_only === true
     && claims.iss === 'urn:ghatana:media:dev-only' && claims.aud === 'ghatana-media-dev'
     && (isUploadPolicy || (claims.tenant_id === headers.get('x-tenant-id') && claims.sub === headers.get('x-principal-id')))
-    && Array.isArray(claims.permissions) && claims.permissions.includes(permission);
+    && Array.isArray(claims.permissions) && claims.permissions.includes(permission));
   const request = {
     method: init.method ?? 'GET', path: url.pathname, search: url.search,
     tenant: headers.get('x-tenant-id'), principal: headers.get('x-principal-id'),
@@ -1999,6 +2003,30 @@ describe('ghatanamedia-api-dev local-development executable', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('requires the OIDC cancellation role before forwarding a loopback cancellation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-oidc-cancel-'));
+    const log = join(directory, 'requests.jsonl');
+    const principal = oidcPrincipalId('owner-subject-a');
+    const args = ['job', 'cancel', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', principal,
+      '--job', 'job-a', '--request-id', 'cancel-a', '--expected-version', '2'];
+    const job = { ...canonicalJob({ principalId: principal }), status: 'COMPLETED' };
+    const preload = await writeRouteFetchPreload(directory);
+    const env = { ...routeFixtureEnvironment('job-get', log, { job }), CLI_ROUTE_FIXTURE_OIDC: 'true',
+      MEDIA_OIDC_ISSUER: mediaOidcIssuer, MEDIA_OIDC_AUDIENCE: mediaOidcAudience };
+    try {
+      const denied = await invokeDev(args, createOidcToken(), env, preload);
+      expect(denied.status).toBe(3);
+      expect(denied.stderr).toContain('LOCAL_DEV_IDENTITY_REJECTED');
+      const allowed = await invokeDev(args, createOidcToken({ realm_access: { roles: ['media:job:cancel'] } }), env, preload);
+      expect(allowed.status).toBe(0);
+      expect(JSON.parse(allowed.stdout).cancellation.outcome).toBe('ALREADY_TERMINAL');
+      const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ method: 'POST', path: '/dev/v1/jobs/job-a/cancel',
+        body: { requestId: 'cancel-a', expectedVersion: 2 } });
+    } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
   it('allows configured Media OIDC identity preflight for loopback artifact inspect', async () => {

@@ -161,13 +161,16 @@ def request_json(url, data, headers=None):
         raise stack.StackError("local workload token request failed") from exc
 
 
-def destination_identity(state, shared, *, source=False):
+def destination_identity(state, shared, *, source=False, cancel=False):
     """Provision a distinct, narrowly scoped workload through the existing authorities."""
     target = stack._load_json(state / "target.json")
     if target.get("tenant") != "media-local" or not re.fullmatch(r"sha256:[0-9a-f]{64}", target.get("targetBindingRef", "")):
         raise stack.StackError("a bound media-local target is required")
     purpose = "submitter" if source else "destination"
-    roles_required = DESTINATION_ROLES + (("media:job:create", "media:job:read", "media:job:reconcile") if source else ())
+    if cancel and not source:
+        raise stack.StackError("cancellation requires the source identity")
+    roles_required = (DESTINATION_ROLES + (("media:job:create", "media:job:read", "media:job:reconcile") if source else ())
+                      + (("media:job:cancel",) if cancel else ()))
     scopes_required = DESTINATION_SCOPES + (("media.operation-slice.submit-job.v1",
                                             "media.operation.job.submit.v1") if source else ())
     client_name = "media-dev-transcode-" + purpose + "-" + target["targetBindingRef"][7:19]

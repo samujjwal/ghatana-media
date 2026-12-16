@@ -90,7 +90,7 @@ const MEDIA_OIDC_AUDIENCES: ReadonlySet<string> = new Set(['ghatana-media']);
 // OIDC preflight only checks bounded local claim shape; the Media host verifies
 // signatures and current route authority. Batch items still reach that host gate.
 const MEDIA_OIDC_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set([
-  'artifact upload', 'artifact inspect', 'artifact get', 'job get', 'batch run', 'batch inspect',
+  'artifact upload', 'artifact inspect', 'artifact get', 'job get', 'job cancel', 'batch run', 'batch inspect',
 ]);
 const MAX_OIDC_TOKEN_CHARS = 16_384;
 const MAX_OIDC_AUDIENCE_COUNT = 8;
@@ -486,7 +486,18 @@ function hasConfiguredOidcIdentityClaims(token: string, tenantId: string, princi
 function hasLocalIdentityClaims(token: string, tenantId: string, principalId: string, command: string): boolean {
   return hasLocalDevelopmentIdentityClaims(token, tenantId, principalId, command)
     || (MEDIA_OIDC_PREFLIGHT_COMMANDS.has(command)
-      && hasConfiguredOidcIdentityClaims(token, tenantId, principalId));
+      && hasConfiguredOidcIdentityClaims(token, tenantId, principalId)
+      && (command !== 'job cancel' || hasOidcRealmRole(token, 'media:job:cancel')));
+}
+
+// Preflight only: the host verifies the token and checks the cancellation permission and job owner.
+function hasOidcRealmRole(token: string, role: string): boolean {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as {
+      realm_access?: { roles?: unknown };
+    };
+    return Array.isArray(claims.realm_access?.roles) && claims.realm_access.roles.includes(role);
+  } catch { return false; }
 }
 
 function parseRequestTimeout(value: string | undefined): number {
