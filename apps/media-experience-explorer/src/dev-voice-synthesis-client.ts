@@ -3,7 +3,7 @@ import type {
   DevVoiceHostResponse, DevVoiceSynthesisPort, DevVoiceTimelinePlacement, DevVoiceTimelineRequest,
 } from "@audio-video/ui/screens";
 import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
-import type { DevRationalTime, DevTimelineClip } from "@audio-video/client/dev-project-timeline";
+import type { DevProjectRevision, DevRationalTime, DevTimelineClip } from "@audio-video/client/dev-project-timeline";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 
 export const VOICE_TIMELINE_ID = "timeline-main";
@@ -15,6 +15,46 @@ const TIMELINE_CLIP_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 const time = (ticks: number, clock: DevRationalTime["clock"]): DevRationalTime =>
   ({ ticks: String(ticks), rateNumerator: String(FRAME_RATE), rateDenominator: "1", clock });
+
+function voiceTicks(request: DevVoiceTimelineRequest): number {
+  const ticks = Math.floor((request.durationMillis * FRAME_RATE) / 1000);
+  if (!Number.isSafeInteger(ticks) || ticks <= 0) {
+    throw new DevVoiceHostError("INVALID_DURATION", 400, "This audio cannot fill a whole frame on the voice timeline.");
+  }
+  return ticks;
+}
+
+function frameTick(value: DevRationalTime, clock: DevRationalTime["clock"]): number {
+  const tick = Number(value.ticks);
+  if (value.clock !== clock || value.rateNumerator !== String(FRAME_RATE) || value.rateDenominator !== "1"
+    || !Number.isSafeInteger(tick) || tick < 0 || String(tick) !== value.ticks) {
+    throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The timeline no longer uses the expected voice clock.");
+  }
+  return tick;
+}
+
+function exactVoicePlacement(revision: DevProjectRevision, request: DevVoiceTimelineRequest, start?: number): void {
+  const snapshots = revision.timelines.filter(({ graph }) => graph.timelineId === VOICE_TIMELINE_ID);
+  const graph = snapshots[0]?.graph;
+  const clips = graph?.clips.filter((clip) => clip.clipId === request.clipId);
+  const clip = clips?.[0];
+  const tracks = graph?.tracks.filter((track) => track.trackId === VOICE_TRACK_ID);
+  const ticks = voiceTicks(request);
+  const storyStart = clip && frameTick(clip.storyStart, "STORY");
+  if (snapshots.length !== 1 || graph?.scenes.filter((scene) => scene.sceneId === VOICE_SCENE_ID).length !== 1
+    || tracks?.length !== 1 || tracks[0]?.kind !== "AUDIO"
+    || tracks[0].sceneId !== VOICE_SCENE_ID || clips?.length !== 1 || !clip
+    || clip.trackId !== VOICE_TRACK_ID || clip.sceneId !== VOICE_SCENE_ID
+    || clip.source.artifactId !== request.artifactId || clip.source.artifactVersionId !== request.artifactVersionId
+    || clip.fileNarrationSource || clip.registeredCreditSource
+    || frameTick(clip.sourceIn, "SOURCE_PRESENTATION") !== 0
+    || frameTick(clip.sourceOut, "SOURCE_PRESENTATION") !== ticks
+    || frameTick(clip.storyDuration, "STORY") !== ticks
+    || (start !== undefined && storyStart !== start)) {
+    throw new DevVoiceHostError("REVISION_CONFLICT", 409,
+      "The saved revision does not contain this exact voice version, audio track and timing.");
+  }
+}
 
 /** A clip identity scopes one deterministic idempotency key per timeline edit. */
 async function timelineEditRequestId(clipId: string): Promise<string> {
@@ -76,10 +116,49 @@ export function createDevVoiceSynthesisClient(options: {
     throw new DevVoiceHostError(code, response.status, message, details);
   }
 
+  async function readTimelinePlacement(request: DevVoiceTimelineRequest, targetProject: string,
+                                       revisionId: string): Promise<DevVoiceTimelinePlacement> {
+    try {
+      const context = await timeline.getContext();
+      const { revision } = await timeline.getRevision(targetProject, revisionId);
+      if (revision.tenantId !== context.tenantId || revision.projectId !== targetProject || revision.revisionId !== revisionId) {
+        throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The saved revision is outside this project or tenant.");
+      }
+      exactVoicePlacement(revision, request);
+      return { projectId: targetProject, timelineId: VOICE_TIMELINE_ID, revisionId,
+        clipId: request.clipId, trackId: VOICE_TRACK_ID, observedOnly: true };
+    } catch (error) {
+      if (error instanceof MediaDevProjectTimelineError) {
+        throw new DevVoiceHostError(error.code, error.status, error.message);
+      }
+      throw error;
+    }
+  }
+
+  async function confirmEdit(request: DevVoiceTimelineRequest, receipt: DevProjectRevision,
+                             start: number): Promise<DevVoiceTimelinePlacement> {
+    const { projectId: targetProject, revisionId } = receipt;
+    try {
+      const { revision } = await timeline.getRevision(targetProject, revisionId);
+      if (revision.tenantId !== receipt.tenantId || revision.projectId !== targetProject
+        || revision.revisionId !== revisionId || revision.parentRevisionId !== receipt.parentRevisionId
+        || revision.timelines.find(({ graph }) => graph.timelineId === VOICE_TIMELINE_ID)?.semanticVersionId
+          !== receipt.timelines.find(({ graph }) => graph.timelineId === VOICE_TIMELINE_ID)?.semanticVersionId) {
+        throw new Error("Revision identity changed");
+      }
+      exactVoicePlacement(revision, request, start);
+      return { projectId: targetProject, timelineId: VOICE_TIMELINE_ID, revisionId,
+        clipId: request.clipId, trackId: VOICE_TRACK_ID };
+    } catch {
+      throw new DevVoiceHostError("OUTCOME_UNKNOWN", 0,
+        `The edit was acknowledged but could not be verified. Check project ${targetProject}, revision ${revisionId}.`);
+    }
+  }
+
   async function addToTimeline(request: DevVoiceTimelineRequest): Promise<DevVoiceTimelinePlacement> {
     try {
       const timelineEditId = await timelineEditRequestId(request.clipId);
-      const ticks = Math.max(1, Math.floor((request.durationMillis * FRAME_RATE) / 1000));
+      const ticks = voiceTicks(request);
       const clipFor = (start: number): DevTimelineClip => ({
         clipId: request.clipId, sceneId: VOICE_SCENE_ID, trackId: VOICE_TRACK_ID,
         source: { artifactId: request.artifactId, artifactVersionId: request.artifactVersionId },
@@ -106,31 +185,30 @@ export function createDevVoiceSynthesisClient(options: {
           ],
         });
         projectId = created.project.projectId;
-        return { projectId, timelineId: VOICE_TIMELINE_ID, revisionId: edited.revision.revisionId, clipId: request.clipId, trackId: VOICE_TRACK_ID };
+        return await confirmEdit(request, edited.revision, 0);
       }
       const current = await timeline.getProject(projectId);
       const head = current.currentRevision.revisionId;
       const graph = current.currentRevision.timelines.find((candidate) => candidate.graph.timelineId === VOICE_TIMELINE_ID)?.graph;
       const existing = graph?.clips.find((clip) => clip.clipId === request.clipId);
       if (existing) {
-        // Clip IDs survive edits. A matching ID alone cannot prove the selected audio is still placed.
-        if (existing.trackId !== VOICE_TRACK_ID || existing.sceneId !== VOICE_SCENE_ID
-          || existing.source.artifactId !== request.artifactId
-          || existing.source.artifactVersionId !== request.artifactVersionId) {
-          throw new DevVoiceHostError("REVISION_CONFLICT", 409,
-            "The timeline clip now refers to another track or source version. Review the current revision.");
-        }
-        return { projectId, timelineId: VOICE_TIMELINE_ID, revisionId: head, clipId: request.clipId, trackId: VOICE_TRACK_ID };
+        exactVoicePlacement(current.currentRevision, request);
+        return await readTimelinePlacement(request, projectId, head);
       }
       let end = 0;
       for (const clip of graph?.clips ?? []) {
-        if (clip.trackId === VOICE_TRACK_ID) end = Math.max(end, Number(clip.storyStart.ticks) + Number(clip.storyDuration.ticks));
+        if (clip.trackId === VOICE_TRACK_ID) {
+          end = Math.max(end, frameTick(clip.storyStart, "STORY") + frameTick(clip.storyDuration, "STORY"));
+        }
+      }
+      if (!Number.isSafeInteger(end + ticks)) {
+        throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The timeline duration exceeds the supported clock range.");
       }
       const edited = await timeline.editTimeline(projectId, VOICE_TIMELINE_ID, {
         expectedHeadRevisionId: head, requestId: timelineEditId,
         edits: [{ type: "putClip", clip: clipFor(end) }],
       });
-      return { projectId, timelineId: VOICE_TIMELINE_ID, revisionId: edited.revision.revisionId, clipId: request.clipId, trackId: VOICE_TRACK_ID };
+      return await confirmEdit(request, edited.revision, end);
     } catch (error) {
       if (error instanceof MediaDevProjectTimelineError) {
         throw new DevVoiceHostError(error.code, error.status, error.message);
@@ -145,6 +223,7 @@ export function createDevVoiceSynthesisClient(options: {
     readOutput: (id) => call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(id)}`, undefined, false),
     readArtifactContent: createDevArtifactContentClient(options),
     addToTimeline,
+    readTimelinePlacement,
     projectId: () => projectId,
   };
 }

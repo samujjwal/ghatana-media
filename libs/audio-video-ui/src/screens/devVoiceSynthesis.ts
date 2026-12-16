@@ -34,6 +34,8 @@ export interface DevVoiceTimelineRequest {
   readonly sampleRate: number;
 }
 export interface DevVoiceTimelinePlacement {
+  /** A read is evidence about a saved revision only, never a new source-use authorization. */
+  readonly observedOnly?: boolean;
   readonly projectId: string;
   readonly timelineId: string;
   readonly revisionId: string;
@@ -49,6 +51,8 @@ export interface DevVoiceSynthesisPort {
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
   /** Optional host action; without it the panel states that this host has no timeline. */
   addToTimeline?(request: DevVoiceTimelineRequest): Promise<DevVoiceTimelinePlacement>;
+  readTimelinePlacement?(request: DevVoiceTimelineRequest, projectId: string,
+                         revisionId: string): Promise<DevVoiceTimelinePlacement>;
 }
 
 /** Typed host failure. `status` 0 means no response was observed (outcome unknown). */

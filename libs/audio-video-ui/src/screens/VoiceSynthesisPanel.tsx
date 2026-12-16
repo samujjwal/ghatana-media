@@ -24,7 +24,7 @@ type AttemptHistory = { currentFingerprint: string | null; readonly unresolvedBy
 type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string };
 type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string; readonly scope: "text" | "phrase" };
 type FormField = "voice" | "locale" | "text" | "rate";
-type Placement = { readonly phase: "idle" } | { readonly phase: "pending" }
+type Placement = { readonly phase: "idle" } | { readonly phase: "pending"; readonly reading: boolean }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
 
 let counter = 0;
@@ -310,22 +310,39 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     }
   };
 
-  const addToTimeline = async (): Promise<void> => {
-    if (locked || !shown || !voice.addToTimeline || placement.phase === "pending") return;
+  const inspectTimeline = async (saved?: { projectId: string; revisionId: string }): Promise<void> => {
+    if (locked || !shown || placement.phase === "pending") return;
     const owner = voice;
+    if (saved ? !owner.readTimelinePlacement : !owner.addToTimeline) return;
     const generation = interactionGeneration.current;
     const clip = shown;
-    setPlacement({ phase: "pending" });
+    setPlacement({ phase: "pending", reading: !!saved });
     try {
-      const result = await owner.addToTimeline!({
-        clipId: `voice-${clip.requestId}`.slice(0, 128), artifactId: clip.view.artifact.artifactId,
+      const key = `voice-${clip.requestId}`;
+      const clipId = key.length <= 128 ? key : `voice-${await sha256Hex(new TextEncoder().encode(key))}`;
+      if (!ownsInteraction(owner, generation)) return;
+      const request = {
+        clipId, artifactId: clip.view.artifact.artifactId,
         artifactVersionId: clip.view.artifact.artifactVersionId, sha256: clip.view.artifact.sha256,
         durationMillis: clip.view.durationMillis, sampleRate: clip.view.sampleRate,
-      });
-      if (ownsInteraction(owner, generation)) setPlacement({ phase: "placed", placement: result });
+      };
+      const result = saved
+        ? await owner.readTimelinePlacement!(request, saved.projectId, saved.revisionId)
+        : await owner.addToTimeline!(request);
+      if (!ownsInteraction(owner, generation)) return;
+      if (result.clipId !== clipId || (saved && (result.projectId !== saved.projectId
+        || result.revisionId !== saved.revisionId))) {
+        throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The host returned another clip or revision.");
+      }
+      setPlacement({ phase: "placed", placement: saved ? { ...result, observedOnly: true } : result });
     } catch (error) {
-      const described = describeVoiceFailure(error);
-      if (ownsInteraction(owner, generation)) setPlacement({ phase: "failed", text: `${described.code}: ${described.text}` });
+      if (!ownsInteraction(owner, generation)) return;
+      const host = error instanceof DevVoiceHostError ? error : null;
+      const explanation = saved ? "The saved placement could not be verified. No edit was requested."
+        : host?.code === "OUTCOME_UNKNOWN" || host?.status === 0
+          ? "Placement is unconfirmed. Retry Add to timeline for this clip or check the saved revision."
+          : "No timeline placement was confirmed.";
+      setPlacement({ phase: "failed", text: `${host?.code ?? "INVALID_RESPONSE"}: ${host?.message ?? ""} ${explanation}` });
     }
   };
 
@@ -458,16 +475,34 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={voice.readArtifactContent ? { readArtifactContent: voice.readArtifactContent } : undefined}
         artifact={shown.view.artifact} kind="wav" locked={locked} />
       <p>
-        <button type="button" onClick={() => void addToTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"}
-          aria-describedby={scopedId("voice-timeline-status")}>{placement.phase === "pending" ? "Adding to timeline…" : "Add to timeline"}</button>
+        <button type="button" onClick={() => void inspectTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"}
+          aria-describedby={scopedId("voice-timeline-status")}>{placement.phase === "pending" && !placement.reading ? "Adding to timeline…" : "Add to timeline"}</button>
       </p>
       <p id={scopedId("voice-timeline-status")} role="status" aria-live="polite" aria-atomic="true" data-timeline-status={placement.phase}>
         {!voice.addToTimeline && "This host exposes no project timeline to this page."}
         {voice.addToTimeline && placement.phase === "idle" && "Requests placement of this exact version as an audio clip. The host checks current exact-version source-use authority and may refuse; this page does not treat stock-model licensing as that authority."}
-        {placement.phase === "pending" && "Writing the audio clip to the timeline…"}
-        {placement.phase === "placed" && `Added clip ${placement.placement.clipId} to audio track ${placement.placement.trackId} of project ${placement.placement.projectId} (revision ${placement.placement.revisionId}).`}
+        {placement.phase === "pending" && (placement.reading ? "Checking the saved revision…" : "Writing and verifying the audio clip…")}
+        {placement.phase === "placed" && placement.placement.observedOnly && `Found clip ${placement.placement.clipId} on audio track ${placement.placement.trackId} in project ${placement.placement.projectId}, revision ${placement.placement.revisionId}. This confirms the saved version only. No new edit or permission was requested.`}
+        {placement.phase === "placed" && !placement.placement.observedOnly && `Added clip ${placement.placement.clipId} to audio track ${placement.placement.trackId} of project ${placement.placement.projectId} (revision ${placement.placement.revisionId}).`}
         {placement.phase === "failed" && placement.text}
       </p>
+      {voice.readTimelinePlacement && <details key={`placement-${shown.view.artifact.artifactVersionId}`}>
+        <summary>Check a saved timeline placement</summary>
+        <p>Check this exact audio version in a previous revision without editing the project.</p>
+        <form aria-label="Check a saved timeline placement" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          void inspectTimeline({ projectId: String(fields.get("projectId")).trim(),
+            revisionId: String(fields.get("revisionId")).trim() });
+        }}>
+          <label className="voice-field">Project ID<input name="projectId" required maxLength={128}
+            disabled={locked || placement.phase === "pending"} autoComplete="off" /></label>
+          <label className="voice-field">Revision ID<input name="revisionId" required maxLength={128}
+            disabled={locked || placement.phase === "pending"} autoComplete="off" /></label>
+          <button type="submit" disabled={locked || placement.phase === "pending"}
+            aria-describedby={scopedId("voice-timeline-status")}>Check saved revision</button>
+        </form>
+      </details>}
     </section>}
   </section>;
 }

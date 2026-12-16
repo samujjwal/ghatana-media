@@ -383,7 +383,7 @@ try {
   await installTestOidc(reopenedPage, vitePort, token);
   const reopenedWrites = [];
   reopenedPage.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/dev/v1/speech/") && request.method() !== "GET") {
+    if (new URL(request.url()).pathname.startsWith("/dev/v1/") && !["GET", "HEAD", "OPTIONS"].includes(request.method())) {
       reopenedWrites.push(request.url());
     }
   });
@@ -397,6 +397,47 @@ try {
   assert.deepEqual(reopened.artifact, first.artifact);
   const saved = reopenedPage.locator("[data-synthesis-result]");
   await saved.getByText("Reopened the stored clip.", { exact: true }).waitFor({ timeout: 15_000 });
+  // A fresh page has no client-side placement history. Recover only the pinned persisted revision.
+  const revisionId = projectAfterSecondDenial.currentRevision.revisionId;
+  assert.ok(revisionId);
+  await reopenedPage.setViewportSize({ width: 320, height: 710 });
+  await saved.getByRole("button", { name: "Add to timeline", exact: true }).focus();
+  await reopenedPage.keyboard.press("Tab");
+  assert.equal(await reopenedPage.evaluate(() => document.activeElement?.textContent?.trim()),
+    "Check a saved timeline placement");
+  await reopenedPage.keyboard.press("Enter");
+  for (const [label, value] of [["Project ID", projectId], ["Revision ID", revisionId]]) {
+    await reopenedPage.keyboard.press("Tab");
+    const input = saved.getByLabel(label, { exact: true });
+    assert.ok(await input.evaluate((element) => element === document.activeElement), `${label} is reachable by keyboard`);
+    await reopenedPage.keyboard.type(value);
+    assert.equal(await input.inputValue(), value);
+  }
+  await reopenedPage.keyboard.press("Tab");
+  assert.equal(await reopenedPage.evaluate(() => document.activeElement?.textContent?.trim()), "Check saved revision");
+  const pinnedPath = `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`;
+  const pinnedRead = reopenedPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === pinnedPath, { timeout: 30_000 });
+  await reopenedPage.keyboard.press("Enter");
+  const pinnedResponse = await pinnedRead;
+  assert.equal(pinnedResponse.status(), 200);
+  const pinned = await pinnedResponse.json();
+  assert.deepEqual(pinned.revision, projectAfterSecondDenial.currentRevision,
+    "the immutable revision read returns the original empty timeline");
+  const recovery = await waitForTimelineTerminalStatus(reopenedPage);
+  assert.equal(recovery.phase, "failed", "a denied clip cannot be recovered as a placement");
+  assert.match(recovery.statusText, /REVISION_CONFLICT/u);
+  assert.match(recovery.statusText, /No edit was requested/u);
+  assert.deepEqual(reopenedWrites, [], "keyboard recovery submits no mutation");
+  const afterRecovery = await fetch(`${baseUrl}/dev/v1/projects/${encodeURIComponent(projectId)}`, {
+    headers: { authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  assert.equal(afterRecovery.status, 200);
+  assert.deepEqual((await afterRecovery.json()).currentRevision, pinned.revision,
+    "read-only recovery leaves the project head and empty graph unchanged");
+  assert.ok(await reopenedPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    "the open timeline recovery controls fit a 320px viewport");
+
   await saved.getByRole("button", { name: /^Preview WAV/u }).click();
   await saved.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
   await saved.locator("audio[data-verified-preview='wav']").evaluate(async (audio) => { audio.muted = true; await audio.play(); });

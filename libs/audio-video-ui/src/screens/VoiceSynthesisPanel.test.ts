@@ -774,6 +774,25 @@ describe("VoiceSynthesisPanel", () => {
     expect(document.querySelector("[data-timeline-status]")!.textContent).toContain("no project timeline");
   });
 
+  it("checks the reopened version against a named saved revision without a new placement", async () => {
+    const addToTimeline = vi.fn();
+    const readTimelinePlacement = vi.fn(async (request: { clipId: string }, projectId: string, revisionId: string) =>
+      ({ projectId, revisionId, timelineId: "timeline-main", trackId: "audio-voice", clipId: request.clipId }));
+    await mounted(fakePort({ readOutput: vi.fn(() => ok(200, synthBody())), addToTimeline, readTimelinePlacement }));
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+    fireEvent.submit(screen.getByRole("form", { name: "Reopen a saved synthesis" }));
+    fireEvent.click(await screen.findByText("Check a saved timeline placement"));
+    fireEvent.change(screen.getByLabelText("Project ID"), { target: { value: "project-1" } });
+    fireEvent.change(screen.getByLabelText("Revision ID"), { target: { value: "revision-3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check saved revision" }));
+    await waitFor(() => expect(readTimelinePlacement).toHaveBeenCalledWith(expect.objectContaining({
+      clipId: "voice-voice-fixed", artifactId: "art-1", artifactVersionId: "av1_test_voice",
+    }), "project-1", "revision-3"));
+    await waitFor(() => expect(document.querySelector("[data-timeline-status]")?.textContent)
+      .toContain("No new edit or permission was requested"));
+    expect(addToTimeline).not.toHaveBeenCalled();
+  });
+
   it("announces a missing source version when timeline placement fails", async () => {
     const message = "The exact source version was not found.";
     const addToTimeline = vi.fn(async () => {
@@ -791,7 +810,7 @@ describe("VoiceSynthesisPanel", () => {
     expect(status.getAttribute("aria-live")).toBe("polite");
     expect(status.textContent).toContain("SOURCE_VERSION_NOT_FOUND");
     expect(status.textContent).toContain(message);
-    expect(status.textContent).toContain("Nothing was registered.");
+    expect(status.textContent).toContain("No timeline placement was confirmed.");
   });
 
   it("is operable by keyboard order and exposes named controls, live regions and a labelled region", async () => {
