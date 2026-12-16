@@ -92,10 +92,12 @@ def provision(state, shared, username, artifact, version, *, project_id=None, in
     command = ["node", "apps/media-experience-explorer/test/prepare-j11-project.mjs"]
     if project_id:
         command.append("--inspect")
+    if include_rendered:
+        command.append("--inspect-rendered")
     result = stack._run(command,
                         cwd=stack.MEDIA_ROOT, env=client_env, timeout=120)
     project = json.loads(result.stdout)
-    catalog = stack._load_json(stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json")
+    catalog = json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text())
     original = stack._load_json(Path(snapshot[0]))
     if include_rendered:
         selected = project["rendered"]

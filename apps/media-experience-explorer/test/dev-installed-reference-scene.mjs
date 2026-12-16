@@ -87,8 +87,8 @@ print(hashlib.sha256(argb).hexdigest())`;
   const uploads = '/api/v1/artifacts/uploads';
   const upload = await call(uploads, 'POST', { tenantId: owner.tenant, principalId: env.MEDIA_J10_PRINCIPAL,
     fileName: 'big-buck-bunny-02401.png', contentType: 'image/png', expectedSizeBytes: bytes.length,
-    expectedSha256: digest, classification: 'INTERNAL', retention: 'P30D', metadata: {} },
-  201, { 'Idempotency-Key': key });
+    expectedSha256: digest, classification: 'INTERNAL', retention: 'P7D', metadata: {} },
+  201, { 'Idempotency-Key': key + '-format-v2' });
   const uploadPath = uploads + '/' + encodeURIComponent(upload.uploadId);
   if (!upload.bytesReceived) await call(uploadPath + '/chunks/0', 'PUT', bytes, 200, { 'X-Chunk-SHA256': digest });
   const artifact = await call(uploadPath + '/complete', 'POST', undefined, 201);

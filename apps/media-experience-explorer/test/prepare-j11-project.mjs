@@ -31,7 +31,7 @@ try {
   if (!inspect) await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J11_WORKSPACE }, [204]);
   const key = 'j11-project-' + createHash('sha256').update(env.MEDIA_J11_WORKSPACE + ':' + source + ':' + version).digest('hex');
   let project;
-  if (inspect) {
+  if (process.argv.includes('--inspect-rendered')) {
     const id = env.MEDIA_J11_PROJECT_ID;
     assert.match(id ?? '', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
     ({ project } = await call('/dev/v1/projects/' + encodeURIComponent(id)));
