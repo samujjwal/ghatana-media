@@ -104,6 +104,7 @@ class MediaDevExplorerDubbingLiveIT {
                 if (!"48g".equals(System.getenv("MEDIA_DEV_QWEN_MEMORY_LIMIT"))) {
                     throw new AssertionError("FP32 Qwen requires the explicit 48g development resource profile");
                 }
+                sidecarBuilder.command().addAll(List.of("--device", "cpu", "--qwen-address-space-gib", "48"));
                 sidecarBuilder.environment().putAll(Map.of("OMP_NUM_THREADS", "6", "MKL_NUM_THREADS", "6"));
             }
             sidecar = sidecarBuilder.start();

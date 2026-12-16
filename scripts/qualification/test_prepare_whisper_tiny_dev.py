@@ -43,6 +43,8 @@ class TinyPreparationTest(unittest.TestCase):
                 self.assertFalse(manifest["admission"]["productionEligible"])
                 self.assertEqual(manifest["verifiedLanguages"], ["en"])
                 self.assertEqual(manifest["provenance"]["qualification"], "NOT_QUALIFIED")
+                self.assertEqual(manifest["provenance"]["pilotObservationScope"], "HISTORICAL_PINNED_ARTIFACT_ONLY")
+                self.assertEqual(manifest["provenance"]["currentHostQualification"], "NOT_RUN")
                 self.assertEqual(manifest["runtime"]["executableSha256"], pins[1])
                 self.assertEqual(manifest["runtime"]["librarySha256"], libraries)
                 self.assertEqual((root / "runtimes/whisper-tiny-v1" / library.name).read_bytes(), b"library")

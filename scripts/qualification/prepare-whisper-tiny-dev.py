@@ -121,6 +121,8 @@ def prepare(root, model, executable, openai_license, cpp_license):
                            "runtimeAbi": "Ubuntu amd64 glibc 2.43-2ubuntu2.8; GCC runtime 16-20260322-1ubuntu1.1",
                            "runtimeAbiLicenses": "glibc LGPL-2.1-or-later; GCC runtime GPL-3.0-or-later with GCC Runtime Library Exception",
                            "conversionScriptSha256": "e874333f95c52725c23541b39e71594e01442a2a687c96e2e882493c45b887a2",
+                           "pilotObservationScope": "HISTORICAL_PINNED_ARTIFACT_ONLY",
+                           "currentHostQualification": "NOT_RUN",
                            "pilotProgram": "scripts/qualification/whisper-librispeech-pilot.py",
                            "pilotScope": "ENGLISH_READ_SPEECH_PREFIX_PILOT_ONLY",
                            "pilotPrefixSha256": "a3f15328f137c47d3135902a104e894daaaef89c4560eb7177d76a1d382a2094",
