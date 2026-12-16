@@ -128,6 +128,10 @@ final class MediaRecorderCaptureFixture {
         assertThat(probe.path("streams").size()).isEqualTo(1);
         var stream = probe.path("streams").get(0);
         assertThat(stream.path("codec_name").asString()).isEqualTo("h264");
+        for (String field : List.of("color_space", "color_transfer", "color_primaries")) {
+            assertThat(stream.path(field).asString("")).as(field).isEqualTo("bt709");
+        }
+        assertThat(stream.path("color_range").asString("")).isEqualTo("tv");
         assertThat(stream.path("width").asInt()).isEqualTo(640);
         assertThat(stream.path("height").asInt()).isEqualTo(360);
         assertThat(stream.path("start_pts").asLong(-1)).isZero();

@@ -256,6 +256,8 @@ class MediaRecorderCreditSlateCompilerTest {
         Path log = work.resolve("input-encode.log");
         Process encoder = new ProcessBuilder(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
                 "-i", "color=c=blue:s=640x360:r=30:d=10", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-vf", "scale=in_color_matrix=bt601:out_color_matrix=bt709:out_range=tv,"
+                        + "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
                 "-movflags", "+faststart", input.toString()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertThat(encoder.waitFor(30, TimeUnit.SECONDS)).isTrue();
@@ -324,7 +326,7 @@ class MediaRecorderCreditSlateCompilerTest {
                         successorRef, actor, timeline, "wrong-render-purpose", currentCapture, attachAuthority))
                         .hasMessageContaining("exact current capture receipt");
                 var currentNarrationRights = new java.util.concurrent.atomic.AtomicBoolean(false);
-                var narrationAuthority = narration.authority(reopened, actor, successor.projectId(),
+                var narrationAuthority = narration.authority(reopened, actor, request.workspaceId(), successor.projectId(),
                         successor.revisionId(), successor.timelines().getFirst().semanticVersionId(), currentNarrationRights);
                 assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRecorderNarration(
                         successorRef, actor, timeline, "fixture-purpose", currentCapture, attachAuthority, narrationAuthority))

@@ -1,6 +1,9 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
+import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationDecision;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationStatus;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.StoreFactory;
@@ -23,6 +26,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.ServiceLoader;
 import java.util.UUID;
@@ -63,8 +67,38 @@ final class MediaRecorderHostRightsFixture implements Authority {
         var factory = ServiceLoader.load(StoreFactory.class).stream().map(ServiceLoader.Provider::get)
                 .filter(candidate -> candidate.factoryId().equals("postgresql-media-native-lifecycle-feed"))
                 .findFirst().orElseThrow();
-        return new MediaNativeLifecycleFeedService(factory.create(environment),
-                (operation, scope, target) -> new AuthorizationDecision(AuthorizationStatus.DENY, ""));
+        return new MediaNativeLifecycleFeedService(factory.create(environment), FEED_POLICY);
+    }
+
+    // The isolated recorder HTTP host has a live workspace-selection store. Give it an
+    // available, deny-only membership and lifecycle policy without consulting a real IdP.
+    private static final DenyFeedPolicy FEED_POLICY = new DenyFeedPolicy();
+
+    static MediaSharedWorkspaceMembership feedMembership(java.time.Clock clock) {
+        return new MediaSharedWorkspaceMembership(FEED_POLICY, clock);
+    }
+
+    private static final class DenyFeedPolicy implements MediaNativeLifecycleFeedContracts.Policy,
+            IdentityContinuationGateway {
+        @Override public boolean isEnabled() { return true; }
+        @Override public boolean workspaceAuthorizationReady() { return isEnabled(); }
+        @Override public AuthorizationDecision authorize(MediaNativeLifecycleFeedContracts.Operation operation,
+                MediaNativeLifecycleFeedContracts.Scope scope, String targetScope) {
+            return new AuthorizationDecision(AuthorizationStatus.DENY, "");
+        }
+        @Override public Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
+                AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId) {
+            return Optional.of(new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(
+                    AuthGatewayClient.MembershipDecision.DENIED, null, List.of(), null, null));
+        }
+        @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
+                AuthGatewayClient.ContinuationCreateRequest request) { return Optional.empty(); }
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> completeContinuation(
+                String continuationId, String requestId, String nonce, String bearerToken, String tenantId) {
+            return Optional.empty();
+        }
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> readContinuation(
+                String continuationId, String bearerToken, String tenantId) { return Optional.empty(); }
     }
 
     @Override public String authorityId() {

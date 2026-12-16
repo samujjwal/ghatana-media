@@ -1528,7 +1528,6 @@ class MediaDevCompositeRenderHttpTest {
         var sourceRights = new MediaRecorderHostRightsFixture(artifacts, actor, owner.sourceSnapshot().artifactVersionRefs());
         MediaJobStore jobs = recorderJobStore();
         try (var runtime = recorderRuntime(root, artifacts, jobs, sourceRights, environment)) {
-            assertThat(runtime.ready()).as("%s", runtime.readinessSnapshot()).isTrue();
             var renderer = recorderRenderer(root, fixture, runtime, projects);
             assertThat(owner.plan().canonicalMaterial()).containsEntry("videoProducerBindings", List.of(Map.of(
                     "clipId", "video-clip", "provenanceClass", "RECORDER_CAPTURE", "captureReceiptRef", capture.receiptRef(),
@@ -1731,6 +1730,12 @@ class MediaDevCompositeRenderHttpTest {
                     for (var receipt : stagedReceipts) {
                         MediaArtifact artifact = receipt.artifact().orElseThrow();
                         String uploadId = receipt.session().uploadId();
+                        String workspace = ownerArtifacts.lifecycleWorkspaceId(actor.tenantId(), actor.principalId(),
+                                uploadId).orElseThrow();
+                        assertThat(runtime.creativeUploadReceipt(actor.tenantId(), actor.principalId(), workspace,
+                                receipt.idempotencyKey())).contains(receipt);
+                        assertThat(runtime.creativeUploadReceipt(actor.tenantId(), actor.principalId(), "foreign-" + workspace,
+                                receipt.idempotencyKey())).isEmpty();
                         String uploadPath = "/api/v1/artifacts/uploads/" + uploadId;
                         assertThat(host.send("GET", uploadPath, null).statusCode()).as("staged recorder upload").isEqualTo(404);
                         assertThat(host.send("POST", uploadPath + "/complete", null).statusCode())

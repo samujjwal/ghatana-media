@@ -1402,8 +1402,12 @@ class MediaDevProjectRenderHttpTest {
     static HttpServer recorderHostServer(
             MediaRuntime runtime, MediaDevProjectTimelineRuntime projects, MediaDevCompositeRenderRuntime renderer)
             throws java.io.IOException {
+        var handler = new MediaHttpHandler(runtime, null, null, projects)
+                .withCanonicalProjectListAuthorities(MediaRecorderHostRightsFixture.feedMembership(CLOCK),
+                        new MediaSharedProjectListPolicy(runtime.sharedPolicyRuntime(), CLOCK), CLOCK)
+                .withDevComposite(renderer);
+        assertThat(runtime.fullProductReady()).as("%s", runtime.readinessSnapshot()).isTrue();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        var handler = new MediaHttpHandler(runtime, null, null, projects).withDevComposite(renderer);
         server.createContext("/", new MediaSecurityFilter(handler, "dev", devEnvironment(), CLOCK));
         server.start();
         return server;
