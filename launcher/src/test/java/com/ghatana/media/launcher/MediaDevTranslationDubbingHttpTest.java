@@ -65,6 +65,7 @@ class MediaDevTranslationDubbingHttpTest {
     private final AtomicInteger registrations = new AtomicInteger();
     private final AtomicInteger translateCalls = new AtomicInteger();
     private String revokeOnSynthesis;
+    private boolean changeWeightsOnLongSegment;
     private volatile String revokeOnTranslation;
     private volatile String revokeBeforeCommit;
     private final Set<String> purposes = ConcurrentHashMap.newKeySet();
@@ -110,7 +111,7 @@ class MediaDevTranslationDubbingHttpTest {
             if (revokeOnSynthesis != null) verdicts.put(revokeOnSynthesis, Verdict.REVOKED);
             if (text.contains("BOOM") && unknownSynthCalls.getAndIncrement() == 0) throw MediaDevDubbingRuntime.unknown();
             return new MediaDevDubbingRuntime.Synthesized(MediaDevDubTimingTest.tone(text.length() * 100L, (short) 3000),
-                    "0".repeat(64));
+                    (changeWeightsOnLongSegment && text.length() > 5 ? "1" : "0").repeat(64));
         }
     };
 
@@ -290,6 +291,34 @@ class MediaDevTranslationDubbingHttpTest {
         } finally {
             server.stop(0);
             runtime.close();
+        }
+    }
+
+    @Test
+    void dubbingRejectsAChangedSynthesisModelBeforeRegisteringAnyOutputs() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-dub-model-");
+        MediaRuntime runtime = runtime(root,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 2000, "aa"), new Cue(2500, 4500, "bbbbbb")));
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            var translated = read(translate(base(server), "tr-model-binding", fixture.transcript, "en", "es").body());
+            var artifact = object(object(translated.get("translation")).get("artifact"));
+            int before = registrations.get();
+            changeWeightsOnLongSegment = true;
+            assertCode(dub(base(server), "dub-model-binding", (String) artifact.get("artifactId"),
+                    (String) artifact.get("artifactVersionId"), null, null), 503, "DUB_MODEL_CHANGED");
+            assertThat(synthCalls.get()).isEqualTo(2);
+            assertThat(registrations.get()).isEqualTo(before);
+        } finally {
+            server.stop(0);
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
         }
     }
 

@@ -332,11 +332,21 @@ final class MediaDevDubbingRuntime {
             support.requireCurrentProcessing(tenantId, principalId, base, DUB_PURPOSE, rights);
         };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
-        String weights = "";
+        // Bind every segment to the same installed model and runtime. A worker
+        // change mid-dub must never be hidden by the final segment's lineage.
+        Map<String, Object> model = Map.copyOf(synthesizer.model());
+        Map<String, Object> runtimeRef = Map.copyOf(synthesizer.runtime());
+        String engine = synthesizer.engine();
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
             reauthorize.run();
             Synthesized synthesized = synthesizer.synthesize(segment.text(), voice);
-            weights = synthesized.weightsSha256();
+            if (synthesized == null || !(model.get("weightsSha256") instanceof String weights)
+                    || !weights.matches("[0-9a-f]{64}") || !weights.equals(synthesized.weightsSha256())
+                    || !model.equals(synthesizer.model()) || !runtimeRef.equals(synthesizer.runtime())
+                    || !java.util.Objects.equals(engine, synthesizer.engine())) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "DUB_MODEL_CHANGED",
+                        "the synthesis model or runtime changed during dubbing; no outputs were registered");
+            }
             try {
                 placed.add(MediaDevDubTiming.fit(new MediaDevDubTiming.Segment(segment.segmentId(), segment.startMillis(),
                         segment.endMillis(), synthesized.samples()), tempo));
@@ -378,9 +388,9 @@ final class MediaDevDubbingRuntime {
         }
         shared.put("voice", voice);
         shared.put("voiceCloning", "NOT_SUPPORTED");
-        shared.put("engine", synthesizer.engine());
-        shared.put("model", synthesizer.model());
-        shared.put("runtime", synthesizer.runtime());
+        shared.put("engine", engine);
+        shared.put("model", model);
+        shared.put("runtime", runtimeRef);
         shared.put("rightsDecision", rights.evidenceRef() + ";" + ttsEvidence);
         shared.put("segmentCount", placed.size());
         shared.put("tempoAdjustedCount", adjusted);
