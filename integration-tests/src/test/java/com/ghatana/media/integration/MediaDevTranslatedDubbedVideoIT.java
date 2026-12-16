@@ -147,8 +147,9 @@ class MediaDevTranslatedDubbedVideoIT {
             JsonNode retried = verifyWorkerLoss(live, translatedId, version);
             String dubId = retried.path("dubId").asString();
             live.restart();
-            assertThat(live.ownerGet("/dev/v1/dubs/" + dubId, 200).path("outputs"))
-                    .isEqualTo(retried.path("outputs"));
+            JsonNode reopened = live.ownerGet("/dev/v1/dubs/" + dubId, 200);
+            assertSameDubOutputs(reopened.path("outputs"), retried.path("outputs"));
+            assertThat(reopened.path("timing")).isEqualTo(retried.path("timing"));
             assertThat(live.ownerPost("/dev/v1/dubs", dubBody("dub-worker-" + live.run,
                     translatedId, version, null, "ALLOW_SPILL"), 200).path("dubId").asString()).isEqualTo(dubId);
             live.fixture.revoke(live.port, attestation);
@@ -653,6 +654,17 @@ class MediaDevTranslatedDubbedVideoIT {
         assertThat(live.ownerPost("/dev/v1/dubs", workerDub, 200).path("dubId").asString()).isEqualTo(retriedDub.path("dubId").asString());
         assertThat(live.rows("dubSchema")).isEqualTo(beforeWorker + 3);
         return retriedDub;
+    }
+
+    /** Compare persisted identity and lineage while allowing response-local replay flags to change. */
+    static void assertSameDubOutputs(JsonNode actual, JsonNode expected) {
+        for (String role : List.of("audio", "captions", "timing")) {
+            JsonNode a = actual.path(role), e = expected.path(role);
+            for (String field : List.of("outputId", "artifact", "lineage")) {
+                assertThat(e.path(field).isMissingNode()).as("expected %s %s", role, field).isFalse();
+                assertThat(a.path(field)).as("reopened %s %s", role, field).isEqualTo(e.path(field));
+            }
+        }
     }
 
     private static void requireProtectedMuxTools() throws Exception {
