@@ -16,7 +16,7 @@ class GeneratedJ28CatalogTest(unittest.TestCase):
         generated, = catalog.j28_generated_entries()
         installed = json.loads(catalog.OUTPUT.read_text())["entries"]
         self.assertEqual([entry for entry in installed if entry["id"] == generated["id"]], [generated])
-        self.assertEqual(generated["allowedProcessingPurposes"], ["media.spatial.export"])
+        self.assertEqual(generated["allowedProcessingPurposes"], ["media.spatial.export", "media.interactive.demo"])
         self.assertEqual(generated["licenseId"], "CC0-1.0")
         self.assertFalse(generated["requiresHumanConsent"])
 

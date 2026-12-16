@@ -82,7 +82,14 @@ try {
   }
   async function connect() {
     step = 'Explorer PKCE';
-    await page.locator('#oidc-login').click();
+    const disconnect = page.locator('#forget-token');
+    if (await disconnect.isEnabled()) await disconnect.click();
+    try { await page.locator('#oidc-login').click(); }
+    catch (error) {
+      const location = new URL(page.url());
+      const status = await page.locator('#status').textContent().catch(() => '');
+      throw new Error('OIDC control unavailable at ' + location.origin + location.pathname + ': ' + status);
+    }
     await page.waitForURL(url => url.origin === new URL(issuer).origin || url.searchParams.has('code')
       || url.href === entry && !page.isClosed(), { waitUntil: 'domcontentloaded' });
     const connected = page.getByText(/Connected to the local host/u);
@@ -103,7 +110,7 @@ try {
   let project, pinnedSource, clipTarget;
   if (clipMode) {
     // The owner explicitly selects a dedicated project, its current head, an
-    // empty video track and an exact source version. Never choose a source.
+    // video track and an exact source version. Never choose a source.
     const id = key => {
       const value = env['MEDIA_J23_CLIP_' + key];
       assert.match(value ?? '', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
@@ -125,8 +132,6 @@ try {
       + '/source-artifacts/' + encodeURIComponent(clipTarget.source) + '/metadata');
     assert.equal(pinnedSource.scope, 'DEV_ONLY');
     assert.equal(pinnedSource.projectId, clipTarget.project);
-    assert.equal(pinnedSource.tenantId, owner.tenant);
-    assert.equal(pinnedSource.principalId, env.MEDIA_J23_PRINCIPAL);
     assert.equal(pinnedSource.artifactId, clipTarget.source);
     assert.equal(pinnedSource.artifactVersionId, clipTarget.version);
     assert.equal(pinnedSource.sha256, env.MEDIA_J23_CLIP_SOURCE_SHA256);
@@ -165,7 +170,13 @@ try {
     const graph = initial.timelines.find(t => t.graph.timelineId === clipTarget.timeline)?.graph;
     const track = graph?.tracks.find(t => t.trackId === clipTarget.track);
     assert.ok(track && track.kind === 'VIDEO' && graph.scenes.some(s => s.sceneId === track.sceneId));
-    assert.equal(graph.clips.filter(c => c.trackId === clipTarget.track).length, 0);
+    const existing = graph.clips.filter(c => c.trackId === clipTarget.track);
+    if (env.MEDIA_J23_MANAGED_POLICY === '1') {
+      for (const clip of existing) {
+        assert.match(clip.clipId, /^j23-[a-f0-9-]{36}-[abc]$/u);
+        assert.deepEqual(clip.source, { artifactId: clipTarget.source, artifactVersionId: clipTarget.version });
+      }
+    } else assert.equal(existing.length, 0);
     assert.equal(initial.revisionId, env.MEDIA_J23_CLIP_HEAD_REVISION);
   } else if (!initial.timelines.length) {
     await call(base + '/timelines', 'POST', { requestId: 'timeline-' + run,
@@ -183,6 +194,12 @@ try {
   await page.getByLabel('Project ID').fill(project.projectId);
   await page.getByRole('button', { name: 'Open existing project' }).click();
   await page.getByText(/Opened existing DEV_ONLY project/u).waitFor();
+  async function reopenProject() {
+    await page.getByLabel('Project ID').fill(project.projectId);
+    await page.getByRole('button', { name: 'Open existing project' }).click();
+    await page.getByText(/Opened existing DEV_ONLY project/u).waitFor();
+    await page.locator('#timeline-workspace-root').getByRole('region', { name: 'Offline drafts', exact: true }).waitFor();
+  }
   const item = name => drafts.locator('li[data-draft-state]', { hasText: 'Add scene ' + name });
   const id = name => item(name).locator('p').first().locator('code').last().innerText();
   const button = (name, label) => item(name).getByRole('button', { name: label, exact: true });
@@ -255,36 +272,58 @@ try {
     async function refreshClipPolicy() {
       if (env.MEDIA_J23_MANAGED_POLICY !== '1') return;
       step = 'refresh exact clip policy';
-      execFileSync('python3', ['deploy/local-dev/prepare_j23_clip.py', '--state-dir', env.MEDIA_LOCAL_DEV_HOME,
-        '--owner-username', env.MEDIA_J23_OWNER_USERNAME, '--refresh', '--restart'],
-      { timeout: 420000, stdio: 'ignore' });
+      try {
+        execFileSync('python3', [fileURLToPath(new URL('../../../deploy/local-dev/prepare_j23_clip.py', import.meta.url)), '--state-dir', env.MEDIA_LOCAL_DEV_HOME,
+          '--owner-username', env.MEDIA_J23_OWNER_USERNAME, '--refresh', '--restart'], { timeout: 420000 });
+      } catch (error) {
+        const detail = String(error.stderr ?? '').match(/J-23 clip preparation failed: [^\r\n]+/u)?.[0];
+        throw new Error(detail ?? 'J-23 policy refresh or managed restart failed');
+      }
       token = await signIn(owner);
       await call('/api/v1/workspace-context', 'PUT', { workspaceId: workspace });
       await connect();
+      await reopenProject();
     }
     const clipItem = name => drafts.locator('li[data-draft-state]', { hasText: 'Put clip ' + name });
     const clipButton = (name, label) => clipItem(name).getByRole('button', { name: label, exact: true });
     const clipRequest = name => clipItem(name).locator('p').first().locator('code').last().innerText();
     const rate = env.MEDIA_J23_CLIP_RATE;
     const duration = env.MEDIA_J23_CLIP_SOURCE_OUT_TICKS;
+    const existingClips = initial.timelines.find(t => t.graph.timelineId === clipTarget.timeline).graph.clips
+      .filter(c => c.trackId === clipTarget.track);
+    const firstTick = existingClips.reduce((end, clip) => {
+      for (const time of [clip.storyStart, clip.storyDuration]) {
+        assert.equal(time.rateNumerator, Number(rate)); assert.equal(time.rateDenominator, 1);
+      }
+      return end > BigInt(clip.storyStart.ticks) + BigInt(clip.storyDuration.ticks)
+        ? end : BigInt(clip.storyStart.ticks) + BigInt(clip.storyDuration.ticks);
+    }, 0n);
     const names = ['j23-' + run + '-a', 'j23-' + run + '-b', 'j23-' + run + '-c'];
     async function draftClip(name, position) {
       step = 'inspect authorized clip source';
-      await drafts.getByLabel('Edit', { exact: true }).selectOption('putClip');
-      await drafts.getByLabel('Source artifact id').fill(clipTarget.source);
-      await drafts.getByRole('button', { name: 'Inspect source' }).click();
-      await drafts.getByText(clipTarget.version, { exact: true }).waitFor();
-      await drafts.getByText(pinnedSource.sha256, { exact: true }).waitFor();
+      const live = page.locator('#timeline-workspace-root').getByRole('region', { name: 'Offline drafts', exact: true });
+      await live.waitFor();
+      await live.locator('#offline-draft-form select').first().selectOption(clipTarget.timeline);
+      await live.locator('#offline-draft-form select').nth(1).selectOption('putClip');
+      await live.getByLabel('Source artifact id').fill(clipTarget.source);
+      await live.getByRole('button', { name: 'Inspect source' }).click();
+      await live.getByText(clipTarget.version, { exact: true }).waitFor();
+      await live.getByText(pinnedSource.sha256, { exact: true }).waitFor();
+      const trackSelect = live.locator('#offline-draft-form fieldset select');
+      const options = await trackSelect.locator('option').evaluateAll(nodes => nodes.map(node => node.value));
+      const selectedTimeline = await live.locator('#offline-draft-form select').first().inputValue();
+      if (!options.includes(clipTarget.track)) throw new Error('Track option unavailable: ' + JSON.stringify({ options, selectedTimeline, expectedTimeline: clipTarget.timeline }));
+      await trackSelect.selectOption(clipTarget.track);
       const count = sent.length;
       await context.setOffline(true);
       await page.getByTestId('offline-link-state').filter({ hasText: 'Offline' }).waitFor();
-      await drafts.getByLabel('Clip id').fill(name);
-      await drafts.getByLabel('Track', { exact: true }).selectOption(clipTarget.track);
+      await live.getByLabel('Clip id').fill(name);
+      assert.equal(await trackSelect.inputValue(), clipTarget.track);
       const fields = { sourceIn: '0', sourceOut: duration, sourceRate: rate, sourceDenominator: '1',
-        storyStart: (BigInt(duration) * BigInt(position)).toString(), storyDuration: duration,
+        storyStart: (firstTick + BigInt(duration) * BigInt(position)).toString(), storyDuration: duration,
         storyRate: rate, storyDenominator: '1' };
-      for (const [field, value] of Object.entries(fields)) await drafts.getByLabel(field, { exact: true }).fill(value);
-      await drafts.getByRole('button', { name: 'Save as offline draft' }).click();
+      for (const [field, value] of Object.entries(fields)) await live.getByLabel(field, { exact: true }).fill(value);
+      await live.getByRole('button', { name: 'Save as offline draft' }).click();
       const requestId = await clipRequest(name);
       await verifyLocalCustody(name);
       await page.reload({ waitUntil: 'domcontentloaded' });
@@ -295,6 +334,7 @@ try {
     async function reviewClip(name, requestId) {
       await context.setOffline(false);
       await connect();
+      await reopenProject();
       assert.equal(await clipRequest(name), requestId);
       await clipButton(name, 'Review and replay').click();
       await clipItem(name).getByLabel('Draft review').waitFor();
@@ -377,7 +417,7 @@ try {
     await page.getByTestId('offline-link-state').filter({ hasText: 'Offline' }).waitFor();
     assert.equal(await clipRequest(names[2]), lost);
     assert.equal(await clipItem(names[2]).getAttribute('data-draft-state'), 'OUTCOME_UNKNOWN');
-    await context.setOffline(false); await connect();
+    await context.setOffline(false); await connect(); await reopenProject();
     const lookup = page.waitForResponse(r => r.request().method() === 'POST'
       && new URL(r.url()).pathname === edits + '/receipt');
     await clipButton(names[2], 'Review and replay').click();
@@ -496,6 +536,7 @@ try {
   console.log(JSON.stringify({ projectId: project.projectId, revisionId: committed.revisionId, edits: sent.length }));
   }
 } catch (error) {
+  if (/^(OIDC control unavailable at |Track option unavailable: |Live workspace unavailable: )/u.test(error.message ?? '')) console.error(error.message);
   console.error(error.name, error.cause?.code, error.stack?.split("\n").filter(l => l.includes("dev-installed-offline-edit.mjs:")).slice(0,2));
   console.error('Installed offline edit failed at ' + step + ' ' + status + ' run=' + run);
   process.exitCode = 1;

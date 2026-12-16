@@ -46,6 +46,10 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.SPATIAL_EXPORT_OPERATION,
                     MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE));
         }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_OPERATION,
+                    MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE));
+        }
         // Retention is a record-level property. Do not form a cross-product with NONE-only grants.
         if (pairs.isEmpty() && allowedProcessingPurposes.contains(MediaTranscodeSubmissionSnapshot.CAPABILITY_REF)) {
             pairs.add(new OperationPurposePair(MediaRuntimeContracts.JobType.TRANSCODE.name(),

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+import { verifyInteractive } from './verify-j28-interactive.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = '7dccafdfc201094f785f58109762cac571be4bf26d8e5d72dc77fc75b5f5ab1e';
@@ -79,6 +80,21 @@ async function run() {
     assert.ok(rgb.every((c, i) => Math.abs(c - marker.rgb[i]) <= 40), 'independent marker orientation');
     assert.deepEqual(rgb, [view.viewportCentre.r, view.viewportCentre.g, view.viewportCentre.b]);
   }
+  const boundaries = [];
+  for (const [yawDegrees, pitchDegrees, x, y] of [
+    [-180, 0, 0, 160], [180, 0, 639, 160], [0, 90, 320, 0], [0, -90, 320, 319],
+  ]) {
+    const view = await call('/dev/v1/spatial/viewports', 'POST', {
+      artifactId: result.exportId, artifactVersionId: artifact.artifactVersionId, frameIndex: 10,
+      yawDegrees, pitchDegrees, fovDegrees: 40, width: 200, height: 200,
+    });
+    assert.deepEqual([view.sourcePixel.x, view.sourcePixel.y], [x, y]);
+    assert.equal(sha(Buffer.from(view.pngBase64, 'base64')), view.pngSha256);
+    boundaries.push(view.viewportCentre);
+  }
+  for (const channel of ['r', 'g', 'b']) {
+    assert.ok(Math.abs(boundaries[0][channel] - boundaries[1][channel]) <= 4, 'seam continuity');
+  }
   const replay = await call('/dev/v1/spatial/exports', 'POST', request);
   assert.equal(replay.exportId, result.exportId); assert.equal(replay.replayed, true);
   const conflict = await call('/dev/v1/spatial/exports', 'POST', { ...request,
@@ -86,6 +102,7 @@ async function run() {
   assert.equal(conflict.error.code, 'VIDEO_REQUEST_ID_REUSED');
   const reopened = await call('/dev/v1/spatial/exports/' + encodeURIComponent(result.exportId));
   assert.equal(reopened.artifact.sha256, artifact.sha256);
+  await verifyInteractive(call, token, owner.tenant, sourceRef, digest, key);
   console.log(JSON.stringify({ exportId: result.exportId, version: artifact.artifactVersionId, sha256: artifact.sha256 }));
 }
 run().catch(error => { console.error('J-28 spatial check failed:', error.message); process.exitCode = 1; });

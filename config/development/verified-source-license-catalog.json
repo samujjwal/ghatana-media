@@ -818,7 +818,8 @@
     },
     {
       "allowedProcessingPurposes": [
-        "media.spatial.export"
+        "media.spatial.export",
+        "media.interactive.demo"
       ],
       "catalogVersion": "1.0",
       "expiresAt": "2099-12-31T23:59:59Z",

@@ -356,6 +356,30 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt
+        target: /run/media/license-evidence/examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-generated-creative-v1/manifest.json
+        target: /run/media/license-evidence/examples/media-reference-pack/j18-generated-creative-v1/manifest.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j28-generated-sphere-v1/LICENSE.txt
+        target: /run/media/license-evidence/examples/media-reference-pack/j28-generated-sphere-v1/LICENSE.txt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json
+        target: /run/media/license-evidence/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${MEDIA_ROOT}/examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt
         target: /run/media/license-evidence/examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt
         read_only: true

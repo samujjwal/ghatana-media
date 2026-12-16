@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,8 @@ class MediaDevInteractiveDemoPackageTest {
         var revoked = new MediaDevVideoRuntime.VideoRightsNotAdmittedException("RIGHTS_DENIED",
                 new Resolution(Verdict.DENIED, Set.of(), List.of(), "fixture"), source.artifactId());
         when(video.source("tenant", "principal", source.artifactId(), source.versionId())).thenReturn(source);
-        when(video.admit("tenant", source)).thenReturn(admitted).thenThrow(revoked);
+        when(video.admit("tenant", source, MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE))
+                .thenReturn(admitted).thenThrow(revoked);
         assertThat(runtime.currentSource("tenant", "principal", source, "nodes[0].video")).isEqualTo(admitted);
         assertThatThrownBy(() -> runtime.currentSource("tenant", "principal", source, "nodes[0].video"))
                 .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
@@ -111,7 +113,7 @@ class MediaDevInteractiveDemoPackageTest {
         var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("attestation"), "fixture");
         for (MediaArtifact source : List.of(scene, captions)) {
             when(video.source("tenant", "principal", source.artifactId(), source.versionId())).thenReturn(source);
-            when(video.admit("tenant", source)).thenReturn(admitted);
+            when(video.admit("tenant", source, MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE)).thenReturn(admitted);
         }
         Map<String, Object> sceneRef = storedSource("nodes[0].video", scene);
         Map<String, Object> captionRef = storedSource("nodes[0].captions", captions);

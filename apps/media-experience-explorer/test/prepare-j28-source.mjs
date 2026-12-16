@@ -86,7 +86,7 @@ async function run() {
   if (['--verify', '--register'].includes(process.argv[2])) {
     const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
       + encodeURIComponent(artifactVersionId) + '/attestations');
-    for (const purpose of ['media.spatial.export']) {
+    for (const purpose of ['media.spatial.export', 'media.interactive.demo']) {
       assert.equal(rights.processingAdmissionByPurpose[purpose].verdict, 'ADMITTED', purpose);
     }
     assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest

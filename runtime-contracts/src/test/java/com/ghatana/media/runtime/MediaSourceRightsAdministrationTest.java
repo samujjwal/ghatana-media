@@ -18,6 +18,10 @@ class MediaSourceRightsAdministrationTest {
                         MediaSourceAuthorizationContracts.SPATIAL_EXPORT_OPERATION,
                         MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE));
         assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of("unrelated"))).isEmpty();
+        assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
+                MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE)))
+                .containsExactly(new MediaSourceRightsAdministration.OperationPurposePair(MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_OPERATION,
+                        MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE));
     }
 
     private static final String DIGEST = "a".repeat(64);

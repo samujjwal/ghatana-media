@@ -80,6 +80,8 @@ public final class MediaSourceAuthorizationContracts {
     /** Exact Media operation and purpose used when a licensed video source is sent to Document Intelligence. */
     public static final String SPATIAL_EXPORT_OPERATION = "media.operation.spatial-export";
     public static final String SPATIAL_EXPORT_PURPOSE = "media.spatial.export";
+    public static final String INTERACTIVE_DEMO_OPERATION = "media.operation.interactive-demo";
+    public static final String INTERACTIVE_DEMO_PURPOSE = "media.interactive.demo";
 
     public static final String GROUNDED_ANSWER_OPERATION = MediaRuntimeContracts.JobType.VISION.name();
     public static final String GROUNDED_ANSWER_PURPOSE = "grounded-answer";

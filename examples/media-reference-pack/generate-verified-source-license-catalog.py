@@ -565,7 +565,7 @@ def j28_generated_entries() -> list[dict[str, object]]:
         source_asset_sha=sha256(manifest_path), source_file_shas=[sha256(generator)],
         archive_sha="", prepared_sha=manifest["output"]["sha256"],
         evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(), evidence_sha=sha256(license_path),
-        purposes=["media.spatial.export"], requires_human_consent=False,
+        purposes=["media.spatial.export", "media.interactive.demo"], requires_human_consent=False,
         required_attribution="Original programmatic nonhuman equirectangular panorama generated for Ghatana Media development.",
     )]
 

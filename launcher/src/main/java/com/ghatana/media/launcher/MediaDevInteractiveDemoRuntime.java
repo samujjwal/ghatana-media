@@ -4,6 +4,7 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -229,7 +230,7 @@ final class MediaDevInteractiveDemoRuntime {
 
     private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
         try {
-            return video.admit(tenantId, artifact);
+            return video.admit(tenantId, artifact, MediaSourceAuthorizationContracts.INTERACTIVE_DEMO_PURPOSE);
         } catch (MediaDevVideoRuntime.VideoRightsNotAdmittedException denied) {
             boolean unavailable = "RIGHTS_AUTHORITY_UNAVAILABLE".equals(denied.code());
             throw refused(unavailable ? 503 : 403, denied.code(),
