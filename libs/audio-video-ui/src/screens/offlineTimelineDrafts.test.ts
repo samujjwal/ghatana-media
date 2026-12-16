@@ -571,6 +571,22 @@ describe("offline timeline drafts", () => {
     expect(await drafts.list()).toEqual([]);
   });
 
+  it("keeps another tab's unknown dispatch fenced when a stale review tries to rebase", async () => {
+    const idb = new IDBFactory(); const f = fixture({ head: "rev-2" });
+    const first = await open(idb, f.port, f.newId);
+    const second = await open(idb, f.port, f.newId);
+    const draft = await first.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+    const stale = await first.review(draft.editId);
+    expect(stale.stale).toBe(true);
+    f.setHead("rev-1");
+    f.port.editTimeline.mockRejectedValueOnce(new Error("response lost"));
+    expect((await second.replay(await second.review(draft.editId))).kind).toBe("OUTCOME_UNKNOWN");
+    await expect(first.rebase(stale)).rejects.toMatchObject({ code: "REVIEW_REQUIRED" });
+    expect(await first.list()).toMatchObject([{ editId: draft.editId, requestId: draft.requestId, state: "OUTCOME_UNKNOWN" }]);
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+    await first.close(); await second.close();
+  });
+
   it("take-theirs discards only the chosen draft", async () => {
     const idb = new IDBFactory(); const f = fixture({ head: "rev-9" });
     const drafts = await open(idb, f.port, f.newId);

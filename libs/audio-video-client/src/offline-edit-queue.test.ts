@@ -489,6 +489,44 @@ describe("OfflineEditQueue", () => {
     expect(rebased[0]).toMatchObject({ state: "APPLIED", receipt: "idem-2" });
   });
 
+  it("atomically rebases only the exact pending edit and preserves a concurrent dispatch fence", async () => {
+    const { queue, store } = await createQueue();
+    await queue.enqueue(edit);
+    const next = { ...edit, idempotencyKey: "idem-rebased", expectedVersion: "v8" };
+    await expect(queue.rebasePending({ ...edit, payload: { ...edit.payload, position: 99 } }, next))
+      .rejects.toMatchObject({ code: "REVIEW_REQUIRED" });
+    const originalCas = store.compareAndSet.bind(store);
+    let enter!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    store.compareAndSet = async (expected, replacement) => {
+      if (replacement.idempotencyKey === next.idempotencyKey) { enter(); await gate; }
+      return originalCas(expected, replacement);
+    };
+    const rebase = queue.rebasePending(edit, next);
+    await entered;
+    const dispatched = await replayAfterExplicitReview(queue, scope, {
+      reauthorize: async () => ({ authorized: true }),
+      readCurrentVersion: async () => edit.expectedVersion,
+      apply: async () => ({ outcome: "OUTCOME_UNKNOWN" }),
+    });
+    expect(dispatched[0]?.state).toBe("OUTCOME_UNKNOWN");
+    resume();
+    await expect(rebase).rejects.toMatchObject({ code: "STORE_RECORD_CHANGED" });
+    expect(await queue.readEdits(scope)).toEqual([{ edit, state: "OUTCOME_UNKNOWN" }]);
+  });
+
+  it("keeps one pending row with a fresh key after an exact rebase", async () => {
+    const { queue, store } = await createQueue();
+    await queue.enqueue(edit);
+    const next = { ...edit, idempotencyKey: "idem-rebased", expectedVersion: "v8" };
+    await queue.rebasePending(edit, next);
+    expect(store.records.size).toBe(1);
+    expect(await queue.readEdits(scope)).toEqual([{ edit: next, state: "PENDING" }]);
+    await expect(queue.rebasePending(edit, next)).rejects.toMatchObject({ code: "REVIEW_REQUIRED" });
+  });
+
   it("does not automatically replay an unknown outcome and requires no-effect reconciliation to discard", async () => {
     const { queue, store } = await createQueue();
     await queue.enqueue(edit);

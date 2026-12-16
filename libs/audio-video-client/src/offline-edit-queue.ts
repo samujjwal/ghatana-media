@@ -326,6 +326,35 @@ export class OfflineEditQueue {
     }
   }
 
+  /** Rebase a reviewed, still-pending edit atomically. A concurrent dispatch fence must win. */
+  public async rebasePending<T>(previousEdit: OfflineEdit<T>, nextEdit: OfflineEdit<T>): Promise<void> {
+    const previous = snapshotEdit(previousEdit);
+    const next = snapshotEdit(nextEdit);
+    if (previous.tenantId !== next.tenantId || previous.projectId !== next.projectId
+      || previous.editId !== next.editId || previous.idempotencyKey === next.idempotencyKey
+      || previous.expectedVersion === next.expectedVersion) {
+      throw new OfflineEditQueueError("INVALID_EDIT");
+    }
+    const expectedBytes = encoder.encode(serializeJsonPayload(previous.payload, this.maximumPayloadBytes));
+    const nextBytes = encoder.encode(serializeJsonPayload(next.payload, this.maximumPayloadBytes));
+    const compareAndSet = this.options.store.compareAndSet;
+    if (!compareAndSet) throw new OfflineEditQueueError("STORE_CAS_UNAVAILABLE");
+    const records = await this.listScoped(previous);
+    const record = records.find((candidate) => candidate.editId === previous.editId);
+    if (record?.envelopeVersion !== 2 || record.state !== "PENDING"
+      || record.idempotencyKey !== previous.idempotencyKey || record.expectedVersion !== previous.expectedVersion
+      || records.some((candidate) => candidate.editId !== next.editId && candidate.idempotencyKey === next.idempotencyKey)) {
+      throw new OfflineEditQueueError("REVIEW_REQUIRED");
+    }
+    if (!equalBytes(await this.decryptPayloadBytes(record), expectedBytes)) {
+      throw new OfflineEditQueueError("REVIEW_REQUIRED");
+    }
+    const replacement = await this.encrypt(next, nextBytes, "PENDING");
+    if (!await compareAndSet.call(this.options.store, record, replacement)) {
+      throw new OfflineEditQueueError("STORE_RECORD_CHANGED");
+    }
+  }
+
   public async hasDirtyEdits(scope: OfflineEditScope): Promise<boolean> {
     return (await this.listScoped(scope)).some((record) => record.envelopeVersion !== 2 || record.state !== "APPLIED");
   }

@@ -304,25 +304,26 @@ export class OfflineTimelineDrafts {
   }
 
   /**
-   * "Keep mine": re-bases the user's own edit onto the reviewed head under a NEW requestId and base, as a new
-   * PENDING draft. The new draft is stored before the old one is removed, so a crash never loses the edit. Nothing is
-   * sent; the user still reviews and confirms the new compare-and-set.
+   * "Keep mine" replaces the exact pending draft under a new requestId and base.
+   * The local CAS prevents a concurrent dispatch from losing its outcome fence.
+   * Nothing is sent; the user still reviews and confirms the new compare-and-set.
    */
   public async rebase(review: DraftReview): Promise<TimelineDraft> {
     const { draft } = review;
     if (!review.stale) throw new Error("Only a draft whose base is no longer the head needs a rebase.");
     if (draft.state === "CONFLICT") return this.rebaseConflict(draft.editId, review.headRevisionId);
     if (draft.state !== "PENDING") throw new Error("This draft cannot be rebased: its outcome is not known to be a no-effect.");
-    const newId = this.options.newId ?? randomId;
-    const requestId = newId();
-    const editId = `draft-${newId()}`;
-    await this.guard(() => this.queue.enqueue<TimelineDraftPayload>({
-      ...this.editScope, editId, idempotencyKey: requestId, expectedVersion: review.headRevisionId,
-      payload: { requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt,
-        ...(draft.sources ? { sources: draft.sources } : {}) },
+    const requestId = (this.options.newId ?? randomId)();
+    const payload = { requestId: draft.requestId, timelineId: draft.timelineId, edits: draft.edits,
+      capturedAt: draft.capturedAt, ...(draft.sources ? { sources: draft.sources } : {}) };
+    await this.guard(() => this.queue.rebasePending<TimelineDraftPayload>({
+      ...this.editScope, editId: draft.editId, idempotencyKey: draft.requestId,
+      expectedVersion: draft.baseRevisionId, payload,
+    }, {
+      ...this.editScope, editId: draft.editId, idempotencyKey: requestId, expectedVersion: review.headRevisionId,
+      payload: { ...payload, requestId },
     }));
-    await this.store.remove(this.editScope, draft.editId);
-    return { editId, requestId, timelineId: draft.timelineId, edits: draft.edits, baseRevisionId: review.headRevisionId,
+    return { editId: draft.editId, requestId, timelineId: draft.timelineId, edits: draft.edits, baseRevisionId: review.headRevisionId,
       capturedAt: draft.capturedAt, state: "PENDING", ...(draft.sources ? { sources: draft.sources } : {}) };
   }
 
