@@ -66,13 +66,14 @@ class LocalWhisperCppSttProviderTest {
     }
 
     @Test
-    void verifiedManifestYieldsQualifiedProfileButRightsAndConsentStillGateAdmission() throws Exception {
+    void verifiedManifestDoesNotEstablishQualityOrBypassRightsAndConsent() throws Exception {
         var provider = provider(true);
         assertThat(provider.ready()).isTrue();
         assertThat(provider.capabilities()).containsExactly(JobType.SPEECH_TO_TEXT);
         var profile = provider.speechToTextProfile().orElseThrow();
-        assertThat(profile.qualification()).isEqualTo(MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED);
-        assertThat(profile.qualificationEvidenceRef()).startsWith("local-model-manifest:sha256:");
+        assertThat(profile.qualification()).isEqualTo(MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED);
+        assertThat(profile.qualificationEvidenceRef()).isEmpty();
+        assertThat(profile.timingDisposition()).isEqualTo(MediaSpeechToTextAdmission.TimingDisposition.PROVIDER_TIME_UNQUALIFIED);
         assertThat(profile.supportedLanguageTags()).containsExactly("en");
         // Artifact identity alone is not production eligibility.
         assertThat(provider.productionEligible()).isFalse();
@@ -81,18 +82,19 @@ class LocalWhisperCppSttProviderTest {
                 true, true, Clock.systemUTC());
         assertThat(decision.disposition()).isEqualTo(MediaSpeechToTextAdmission.Disposition.NOT_ADMITTED);
         assertThat(decision.reasons()).contains(Reason.RIGHTS_AUTHORITY_UNAVAILABLE, Reason.CONSENT_NOT_ADMITTED)
-                .doesNotContain(Reason.PROFILE_ABSENT, Reason.PROFILE_NOT_QUALIFIED,
-                        Reason.PROFILE_IDENTITY_MISMATCH, Reason.LANGUAGE_UNSUPPORTED);
+                .contains(Reason.PROFILE_NOT_QUALIFIED, Reason.LANGUAGE_SUPPORT_UNVERIFIED,
+                        Reason.TIMING_NOT_QUALIFIED, Reason.SOURCE_CLOCK_NOT_QUALIFIED)
+                .doesNotContain(Reason.PROFILE_ABSENT, Reason.PROFILE_IDENTITY_MISMATCH, Reason.LANGUAGE_UNSUPPORTED);
     }
 
     @Test
-    void unsupportedLanguageIsRefusedEvenWithAQualifiedProfile() throws Exception {
+    void unsupportedLanguageRemainsUnverifiedWithoutQualifiedProfile() throws Exception {
         var profile = provider(true).speechToTextProfile().orElseThrow();
         var hindi = new MediaSpeechToTextAdmission.Request(artifact().version().value(), profile.profileId(),
                 profile.profileVersion(), profile.configurationDigest(),
                 MediaSpeechToTextAdmission.LanguageMode.EXPLICIT, "hi");
         assertThat(MediaSpeechToTextAdmission.evaluate(hindi, artifact(), profile, null, null, null, true, true,
-                Clock.systemUTC()).reasons()).contains(Reason.LANGUAGE_UNSUPPORTED);
+                Clock.systemUTC()).reasons()).contains(Reason.PROFILE_NOT_QUALIFIED, Reason.LANGUAGE_SUPPORT_UNVERIFIED);
         var auto = new MediaSpeechToTextAdmission.Request(artifact().version().value(), profile.profileId(),
                 profile.profileVersion(), profile.configurationDigest(),
                 MediaSpeechToTextAdmission.LanguageMode.AUTO_REQUESTED, "");

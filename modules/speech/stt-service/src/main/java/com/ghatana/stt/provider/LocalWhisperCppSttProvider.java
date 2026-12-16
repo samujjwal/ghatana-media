@@ -227,11 +227,10 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         LocalModelManifest manifest = install.manifest();
         return Optional.of(new MediaSpeechToTextAdmission.Profile(PROVIDER_ID, providerVersion(), devTiny() ? DEV_TINY_PROFILE_ID : PROFILE_ID,
                 manifest.source().revision(), "sha256:" + manifest.configurationDigest(DECODING),
-                devTiny() ? MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED
-                        : MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED, manifest.verifiedLanguages(), false,
-                MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
-                // Evidence reference = the exact verified manifest. It proves artifact identity and licence only.
-                devTiny() ? "" : "local-model-manifest:sha256:" + install.manifestSha256()));
+                // Manifest verification establishes identity and licence only. Neither a warm-up nor an
+                // installed checkpoint establishes independent language or timing qualification.
+                MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED, manifest.verifiedLanguages(), false,
+                MediaSpeechToTextAdmission.TimingDisposition.PROVIDER_TIME_UNQUALIFIED, ""));
     }
 
     @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
