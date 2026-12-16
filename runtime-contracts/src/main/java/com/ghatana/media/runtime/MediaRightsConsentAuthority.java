@@ -784,6 +784,28 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
     }
 
     @Override
+    public Optional<DerivedLicenseProvenance> currentDerivedLicenseProvenance(
+            ResolutionRequest request, String attestationId) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(attestationId, "attestationId");
+        if (request.scope() != Scope.PROCESSING || request.purpose().isEmpty()) return Optional.empty();
+        AttestationRecord record = store.find(request.tenantId(), attestationId).orElse(null);
+        if (record == null) return Optional.empty();
+        Attestation attestation = record.attestation();
+        DerivedLicenseProvenance provenance = attestation.derivedLicenseProvenance();
+        if (!attestation.tenantId().equals(request.tenantId())
+                || !attestation.artifactId().equals(request.artifactId())
+                || !attestation.artifactVersion().equals(request.artifactVersion())
+                || !attestation.contentSha256().equals(request.contentSha256())
+                || attestation.origin() != AttestationOrigin.DERIVED_LICENSE || provenance == null
+                || !provenance.outputSha256().equals(request.contentSha256())
+                || !record.admits(Scope.PROCESSING, clock.instant())
+                || derivedParentFailure(request.tenantId(), provenance, clock.instant(), request.purpose(), null) != null
+                || !provenance.allowedProcessingPurposes().contains(request.purpose())) return Optional.empty();
+        return Optional.of(provenance);
+    }
+
+    @Override
     public Optional<VerifiedLicenseProvenance> verifiedLicenseProvenanceByAttestation(
             String tenantId, String attestationId) {
         Objects.requireNonNull(tenantId, "tenantId");
@@ -1061,6 +1083,22 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                 }
                 String licenseId = evidence.licenseAttestationId();
                 if (licenseId.isBlank() || !resolution.attestationIds().contains(licenseId)) return false;
+                // Derived source records are separately registered by the protected registrar
+                // against the exact owned output and workspace. Only local metadata references
+                // may use this path, and the resolver rechecks the complete parent lineage.
+                if (request.useMode() == MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE
+                        && licenseId.startsWith("att-derived-license-")) {
+                    try {
+                        var derived = resolver.currentDerivedLicenseProvenance(rightsRequest, licenseId);
+                        return derived.isPresent()
+                                && derived.orElseThrow().outputSha256().equals(rightsRequest.contentSha256())
+                                && derived.orElseThrow().allowedProcessingPurposes().contains(request.purpose())
+                                && MediaSourceRightsAdministration.derivedSourceOwner(licenseId)
+                                        .equals(evidence.sourceOwnerId());
+                    } catch (RuntimeException unavailable) {
+                        return false;
+                    }
+                }
                 final Optional<VerifiedLicenseProvenance> provenance;
                 try {
                     provenance = resolver.verifiedLicenseProvenanceByAttestation(request.tenantId(), licenseId);

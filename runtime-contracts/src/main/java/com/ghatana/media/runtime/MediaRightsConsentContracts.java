@@ -704,6 +704,15 @@ public final class MediaRightsConsentContracts {
             return List.of();
         }
 
+        /**
+         * Current exact derived output provenance for a source-use binding. Implementations must
+         * revalidate every parent for the requested purpose and reject stale or revoked lineage.
+         */
+        default Optional<DerivedLicenseProvenance> currentDerivedLicenseProvenance(
+                ResolutionRequest request, String attestationId) {
+            return Optional.empty();
+        }
+
         /** Exact catalog record referenced by a licensed source-use binding, if it is still current. */
         default Optional<VerifiedLicenseProvenance> verifiedLicenseProvenanceByAttestation(
                 String tenantId, String attestationId) {

@@ -129,21 +129,66 @@ print(minimum)`;
     const bytes = readFileSync(file);
     assert.equal(sha(bytes), digest);
     if (process.argv[2] === '--register-project-license') {
-      const secretPath = env.MEDIA_J10_REGISTRAR_SECRET_FILE;
-      const stat = lstatSync(secretPath);
-      assert.ok(stat.isFile() && (stat.mode & 0o077) === 0, 'private scoped registrar credential required');
-      const auth = await fetch(issuer + '/protocol/openid-connect/token', { method: 'POST', redirect: 'error',
-        signal: AbortSignal.timeout(15000), body: new URLSearchParams({ grant_type: 'client_credentials',
-          client_id: 'media-license-source-registrar', client_secret: readFileSync(secretPath, 'utf8').trim() }) });
-      assert.equal(auth.status, 200, 'scoped registrar authentication');
-      const registrar = (await auth.json()).access_token;
-      assert.ok(typeof registrar === 'string' && registrar.length > 16);
-      const registered = await call('/dev/v1/rights/license-registrations', 'POST', {
-        catalogEntryId: 'blender-big-buck-bunny-j10-reference-frame-02401', artifactId: binding.sourceId,
-        artifactVersionId: binding.sourceVersion,
-      }, [200, 201], { Authorization: 'Bearer ' + registrar });
-      assert.equal(registered.contentSha256, digest);
-      assert.equal(registered.licenseProvenance.catalogVersion, '1.4');
+      // Older exact uploads can predate the format-verification requirement.
+      // Re-submit these same licensed bytes only if the current owner-scoped
+      // project lookup refuses them. Dedup must preserve the exact source.
+      const key = 'j10-' + sha(env.MEDIA_J10_WORKSPACE + ':' + digest);
+      const { project } = await call('/dev/v1/projects', 'POST', {
+        selectedAuthorizedWorkspaceId: env.MEDIA_J10_WORKSPACE, title: 'J-10 licensed reference', requestId: key,
+      }, [200, 201]);
+      const metadataPath = '/dev/v1/projects/' + encodeURIComponent(project.projectId)
+        + '/source-artifacts/' + encodeURIComponent(binding.sourceId) + '/metadata';
+      const response = await fetch('http://127.0.0.1:18090' + metadataPath, {
+        redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant },
+      });
+      const metadata = await response.json();
+      if (response.status === 404) {
+        assert.equal(metadata.error?.code, 'SOURCE_ARTIFACT_NOT_FOUND');
+        const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant,
+          principalId: env.MEDIA_J10_PRINCIPAL, fileName: 'big-buck-bunny-02401.png', contentType: 'image/png',
+          expectedSizeBytes: bytes.length, expectedSha256: digest, classification: 'INTERNAL', retention: 'PT1H',
+          metadata: {} }, 201, { 'Idempotency-Key': key + '-project-format-v1' });
+        const path = '/api/v1/artifacts/uploads/' + encodeURIComponent(upload.uploadId);
+        if (upload.bytesReceived === 0) await call(path + '/chunks/0', 'PUT', bytes, 200, { 'X-Chunk-SHA256': digest });
+        else assert.equal(upload.bytesReceived, bytes.length);
+        const artifact = await call(path + '/complete', 'POST', undefined, 201);
+        assert.equal(artifact.artifactId, binding.sourceId);
+        assert.equal(artifact.sha256, digest);
+      } else {
+        assert.equal(response.status, 200);
+        assert.equal(metadata.artifactVersionId, binding.sourceVersion);
+        assert.equal(metadata.sha256, digest);
+      }
+      const verified = await call(metadataPath);
+      assert.equal(verified.artifactVersionId, binding.sourceVersion);
+      assert.equal(verified.sha256, digest);
+      const rightsPath = '/dev/v1/rights/artifacts/' + encodeURIComponent(binding.sourceId)
+        + '/versions/' + encodeURIComponent(binding.sourceVersion) + '/attestations';
+      const current = await call(rightsPath);
+      const renewed = current.attestations.some(a => a.origin === 'VERIFIED_LICENSE'
+        && a.contentSha256 === digest
+        && a.licenseProvenance.catalogEntryId === 'blender-big-buck-bunny-j10-reference-frame-02401'
+        && a.licenseProvenance.catalogVersion === '1.4')
+        && ['reference-scene.run', 'media.project.source-asset.attach']
+          .every(purpose => current.processingAdmissionByPurpose[purpose]?.verdict === 'ADMITTED');
+      if (!renewed) {
+        const secretPath = env.MEDIA_J10_REGISTRAR_SECRET_FILE;
+        const stat = lstatSync(secretPath);
+        assert.ok(stat.isFile() && (stat.mode & 0o077) === 0, 'private scoped registrar credential required');
+        const auth = await fetch(issuer + '/protocol/openid-connect/token', { method: 'POST', redirect: 'error',
+          signal: AbortSignal.timeout(15000), body: new URLSearchParams({ grant_type: 'client_credentials',
+            client_id: 'media-license-source-registrar', client_secret: readFileSync(secretPath, 'utf8').trim() }) });
+        assert.equal(auth.status, 200, 'scoped registrar authentication');
+        const registrar = (await auth.json()).access_token;
+        assert.ok(typeof registrar === 'string' && registrar.length > 16);
+        const registered = await call('/dev/v1/rights/license-registrations', 'POST', {
+          catalogEntryId: 'blender-big-buck-bunny-j10-reference-frame-02401', artifactId: binding.sourceId,
+          artifactVersionId: binding.sourceVersion,
+        }, [200, 201], { Authorization: 'Bearer ' + registrar });
+        assert.equal(registered.contentSha256, digest);
+        assert.equal(registered.licenseProvenance.catalogVersion, '1.4');
+      }
     }
     const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(binding.sourceId)
       + '/versions/' + encodeURIComponent(binding.sourceVersion) + '/attestations');
@@ -157,15 +202,20 @@ print(minimum)`;
       console.log(JSON.stringify({ sourceId: binding.sourceId, sourceVersion: binding.sourceVersion, sha256: digest }));
       return;
     }
+    const setRequestId = 'j10-project-set-' + sha(binding.referenceSetId + ':license-1.4').slice(0, 32);
+    const set = await call(base + '/reference-sets', 'POST', { requestId: setRequestId,
+      name: 'Licensed project frame', references: [{ referenceId: 'hero', artifactId: binding.sourceId,
+        artifactVersionId: binding.sourceVersion }] }, [200, 201]);
+    assert.notEqual(set.referenceSetId, binding.referenceSetId);
     const requestId = 'j10-project-run-' + sha(binding.runId + ':license-1.4').slice(0, 32);
-    const request = { requestId, mode: 'TEMPLATE', referenceSetId: binding.referenceSetId,
+    const request = { requestId, mode: 'TEMPLATE', referenceSetId: set.referenceSetId,
       template: { id: 'product-spotlight', version: 1 }, seed: 12, sceneCount: 3,
       parameters: { palette: ['#101828', '#334155', '#FACC15'], subject: { referenceId: 'hero', height: 0.5 }, sparkles: 12 } };
     const result = await call(base + '/runs', 'POST', request, [200, 201]);
     const scenes = await verify(result);
     const video = await createVideo(result);
     await verifyVideo(result, scenes, video.candidate, video.observation);
-    console.log(JSON.stringify({ bindingRevision: 2, runId: result.runId, referenceSetId: binding.referenceSetId,
+    console.log(JSON.stringify({ bindingRevision: 2, runId: result.runId, referenceSetId: set.referenceSetId,
       sourceId: binding.sourceId, sourceVersion: binding.sourceVersion, ...video }));
     return;
   }

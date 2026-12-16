@@ -40,8 +40,11 @@ def prepare(state, username, *, register=False):
                "--register-project-license" if register else "--prepare-project-candidate"]
     result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=600, check=False)
     if result.returncode:
-        raise stack.StackError("J-10 scoped license registration failed" if register else
-                               "J-10 separately licensed candidate generation failed")
+        diagnostic = result.stderr.decode(errors="replace")
+        match = re.search(r"J-10 installed check failed: ((?:GET|POST|PUT) /[A-Za-z0-9/_-]+ HTTP [0-9]{3} [A-Z_]*)(?:\n|$)", diagnostic)
+        detail = ": " + match.group(1) if match else ""
+        raise stack.StackError(("J-10 scoped license registration failed" if register else
+                                "J-10 separately licensed candidate generation failed") + detail)
     try:
         value = json.loads(result.stdout)
     except (TypeError, ValueError) as error:
@@ -55,7 +58,7 @@ def prepare(state, username, *, register=False):
     opaque = lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", v)
     if (value.get("bindingRevision") != 2 or value.get("sourceId") != original["sourceId"]
             or value.get("sourceVersion") != original["sourceVersion"]
-            or value.get("referenceSetId") != original["referenceSetId"]
+            or not opaque(value.get("referenceSetId")) or value.get("referenceSetId") == original["referenceSetId"]
             or not opaque(value.get("runId")) or value["runId"] == original["runId"]):
         raise stack.StackError("J-10 project candidate does not bind the selected source")
     for key, media_type in (("candidate", "video/mp4"), ("observation", "application/json")):

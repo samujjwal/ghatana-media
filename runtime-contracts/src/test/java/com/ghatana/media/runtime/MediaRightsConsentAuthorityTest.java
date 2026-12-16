@@ -255,6 +255,57 @@ class MediaRightsConsentAuthorityTest {
     }
 
     @Test
+    void derivedProjectReferenceRequiresExactCurrentPurposeAndParentLineage() {
+        String issuer = "https://issuer.example.test/realm";
+        String subject = "media-license-source-registrar";
+        var workload = new AuthenticatedPrincipal(TENANT, MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject),
+                T0, AssuranceSource.OIDC_VERIFIED);
+        var base = licenseRegistration().provenance();
+        var license = new VerifiedLicenseProvenance(base.catalogEntryId(), base.catalogVersion(),
+                base.artifactOwnerPrincipalId(), base.workspaceId(), base.sourceOwner(), base.publisher(),
+                base.licenseId(), base.licenseVersion(), base.sourceUrl(), base.upstreamAssetSha256(),
+                base.upstreamFileSha256s(), base.upstreamArchiveSha256(), OTHER_DIGEST,
+                base.verificationEvidenceRef(), base.verificationEvidenceSha256(), base.requiredAttribution(),
+                Set.of("reference-scene.run", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
+        var parent = authority.registerVerifiedLicense(workload, new VerifiedLicenseRegistration(
+                "artifact-parent", "av1_parent", OTHER_DIGEST, T0.plus(Duration.ofHours(1)), license))
+                .record().attestation();
+        var parentRef = new DerivedLicenseParent(parent.attestationId(), parent.artifactId(),
+                parent.artifactVersion(), parent.contentSha256(), parent.expiresAt(), license);
+        String parametersSha = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        var provenance = new DerivedLicenseProvenance(DIGEST, List.of(parentRef), "reference-scene.run",
+                "TEST_TEMPLATE", "test-engine", "1.0", "{}", "sha256:" + parametersSha, parametersSha,
+                "", Set.of("reference-scene.run", MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE));
+        var configured = MediaRightsConsentAuthority.withDerivedLicenseRegistrar(store, clock, issuer, subject);
+        var child = configured.registerDerivedLicense(workload, new DerivedLicenseRegistration(
+                ARTIFACT, VERSION, DIGEST, T0.plus(Duration.ofMinutes(30)), provenance)).record().attestation();
+        String childId = child.attestationId();
+        var binding = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(
+                base.workspaceId(), base.workspaceId(), "project", "head", "revision", "timeline", "version");
+        var request = licensedProjectAttachRequest(binding, MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        var resolution = new ResolutionRequest(TENANT, ARTIFACT, VERSION, DIGEST, Scope.PROCESSING,
+                MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        assertThat(configured.currentDerivedLicenseProvenance(resolution, childId)).contains(provenance);
+        assertThat(configured.currentDerivedLicenseProvenance(new ResolutionRequest(TENANT, ARTIFACT, OTHER_VERSION,
+                DIGEST, Scope.PROCESSING, resolution.purpose()), childId)).isEmpty();
+        assertThat(configured.currentDerivedLicenseProvenance(new ResolutionRequest(TENANT, ARTIFACT, VERSION,
+                DIGEST, Scope.PROCESSING, "audio.master"), childId)).isEmpty();
+        var evidence = licensedEvidence(request, childId, MediaSourceRightsAdministration.derivedSourceOwner(childId));
+        var gate = MediaRightsConsentAuthority.gate(delegate(new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.ALLOWED, evidence)), configured);
+        assertThat(gate.resolve(request, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        var wrongOwner = MediaRightsConsentAuthority.gate(delegate(new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.ALLOWED, licensedEvidence(request, childId))), configured);
+        assertThat(wrongOwner.resolve(request, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        configured.revoke(workload, parent.attestationId(), "TEST: parent withdrawn");
+        assertThat(configured.currentDerivedLicenseProvenance(resolution, childId)).isEmpty();
+        assertThat(gate.resolve(request, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+    }
+
+    @Test
     void derivedOfDerivedAdmissionTracksChildAndAncestorRevocation() {
         String issuer = "https://issuer.example.test/realm";
         String subject = "media-license-source-registrar";
@@ -912,11 +963,16 @@ class MediaRightsConsentAuthorityTest {
 
     private static MediaSourceAuthorizationContracts.Evidence licensedEvidence(
             MediaSourceAuthorizationContracts.Request request, String licenseId) {
+        return licensedEvidence(request, licenseId, "Blender Foundation");
+    }
+
+    private static MediaSourceAuthorizationContracts.Evidence licensedEvidence(
+            MediaSourceAuthorizationContracts.Request request, String licenseId, String sourceOwner) {
         String projectPolicyDecisionId = request.useMode()
                 == MediaSourceAuthorizationContracts.UseMode.PROCESSING ? "" : "project-policy-decision";
         return new MediaSourceAuthorizationContracts.Evidence(
                 "test-licensed-source-authority", "licensed-source-decision", TENANT, UPLOADER,
-                "Blender Foundation", ARTIFACT, request.sourceVersion(), DIGEST, request.operation(),
+                sourceOwner, ARTIFACT, request.sourceVersion(), DIGEST, request.operation(),
                 request.purpose(), request.providerId(), request.providerVersion(),
                 request.processingBoundary(), request.processingRegion(), request.providerRetention(),
                 Set.of(request.operation()), Set.of(request.processingRegion()),
