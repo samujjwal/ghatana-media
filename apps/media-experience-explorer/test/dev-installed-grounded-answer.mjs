@@ -77,11 +77,11 @@ async function run() {
   assert.equal(owner.username, bbb ? env.MEDIA_A6_OWNER_USERNAME : env.MEDIA_J06_OWNER_USERNAME);
   const sourceFile = bbb
     ? 'test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/prepared/big-buck-bunny-02401-02448-24fps-h264-crf32.mp4'
-    : 'test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/prepared/tears-of-steel-dialogue-and-credit-roll.mp4';
+    : 'examples/media-reference-pack/j06-generated-grounded-v1/prepared/j06-grounded-geometry.mp4';
   const bytes = readFileSync(sourceFile);
   const digest = sha(bytes);
   assert.equal(digest, bbb ? 'f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43'
-    : '93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7');
+    : '7c8b7066110f514a359a542e7747ffaeb66542e965281f3fad1599a9ee8b2e08');
   const frames = JSON.parse(execFileSync(env.MEDIA_DEV_RENDER_FFPROBE, ['-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'format=start_time,duration:stream=time_base:frame=pts,pts_time,width,height', '-of', 'json', sourceFile],
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }));
@@ -113,7 +113,7 @@ async function run() {
     // Reuse a durable upload and project on interruption. Never issue performer consent here.
     const key = (bbb ? 'a6-' : 'j06-') + sha(workspaceId + ':' + digest);
     const { project } = await call('/dev/v1/projects', 'POST', {
-      selectedAuthorizedWorkspaceId: workspaceId, title: bbb ? 'Big Buck Bunny scene text' : 'Tears of Steel grounding', requestId: key }, [200, 201]);
+      selectedAuthorizedWorkspaceId: workspaceId, title: bbb ? 'Big Buck Bunny scene text' : 'Generated geometry grounding', requestId: key }, [200, 201]);
     const uploads = '/api/v1/artifacts/uploads';
     const session = await call(uploads, 'POST', {
       tenantId: owner.tenant, principalId: bbb ? env.MEDIA_A6_PRINCIPAL : env.MEDIA_J06_PRINCIPAL, fileName: sourceFile.split('/').at(-1),
@@ -159,7 +159,7 @@ async function run() {
   assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest
     && a.artifactId === source.artifactId && a.artifactVersionId === source.artifactVersionId
     && a.licenseProvenance.catalogEntryId === (bbb ? 'blender-big-buck-bunny-j19-degraded-source'
-      : 'blender-tears-of-steel-j06-cross-modal-source')));
+      : 'media-verified-generated-j06-grounded-v1')));
   if (prepare) {
     console.log(JSON.stringify({ artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
       sha256: digest }));

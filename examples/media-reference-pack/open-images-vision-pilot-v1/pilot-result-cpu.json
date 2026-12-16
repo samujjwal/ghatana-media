@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-pilot-result.v1",
+  "manifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791",
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "device": "CPU",
+  "torchVersion": "2.15.0+cu132",
+  "samples": [
+    {
+      "imageId": "00a36f96e31731c4",
+      "targetLabel": "bottle",
+      "targetPredictions": [
+        [
+          0.8623046875,
+          0.4244791666666667,
+          0.9443359375,
+          0.8216145833333334
+        ]
+      ],
+      "seconds": 33.465,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "02d3d8579d152a67",
+      "targetLabel": "chair",
+      "targetPredictions": [
+        [
+          0.0,
+          0.11819389110225764,
+          0.2373046875,
+          0.448871181938911
+        ],
+        [
+          0.3154296875,
+          0.650730411686587,
+          0.484375,
+          0.99867197875166
+        ],
+        [
+          0.552734375,
+          0.6082337317397079,
+          0.7255859375,
+          0.9229747675962815
+        ],
+        [
+          0.240234375,
+          0.20318725099601595,
+          0.41796875,
+          0.44754316069057104
+        ],
+        [
+          0.6201171875,
+          0.31208499335989376,
+          0.76953125,
+          0.5219123505976095
+        ],
+        [
+          0.3701171875,
+          0.27224435590969454,
+          0.5146484375,
+          0.4900398406374502
+        ],
+        [
+          0.2275390625,
+          0.7702523240371846,
+          0.349609375,
+          0.99867197875166
+        ],
+        [
+          0.271484375,
+          0.35723771580345287,
+          0.4013671875,
+          0.47410358565737054
+        ],
+        [
+          0.5,
+          0.250996015936255,
+          0.5859375,
+          0.39176626826029215
+        ],
+        [
+          0.544921875,
+          0.07835325365205843,
+          0.6328125,
+          0.20849933598937584
+        ],
+        [
+          0.271484375,
+          0.35723771580345287,
+          0.3330078125,
+          0.44621513944223107
+        ],
+        [
+          0.0537109375,
+          0.15139442231075698,
+          0.130859375,
+          0.21779548472775564
+        ],
+        [
+          0.0859375,
+          0.35325365205843295,
+          0.1181640625,
+          0.4103585657370518
+        ]
+      ],
+      "seconds": 21.311,
+      "truePositive": 3,
+      "falsePositive": 10,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "097d056ffa82fced",
+      "targetLabel": "clock",
+      "targetPredictions": [
+        [
+          0.3544921875,
+          0.4855072463768116,
+          0.6064453125,
+          0.6753623188405797
+        ]
+      ],
+      "seconds": 25.853,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "06070528d72660ea",
+      "targetLabel": "bicycle",
+      "targetPredictions": [
+        [
+          0.1396484375,
+          0.22135416666666666,
+          0.9677734375,
+          0.9973958333333334
+        ],
+        [
+          0.0810546875,
+          0.22526041666666666,
+          0.515625,
+          0.5546875
+        ],
+        [
+          0.388671875,
+          0.0,
+          0.6669921875,
+          0.24739583333333334
+        ]
+      ],
+      "seconds": 30.094,
+      "truePositive": 2,
+      "falsePositive": 1,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    }
+  ],
+  "counts": {
+    "truePositive": 7,
+    "falsePositive": 11,
+    "falseNegative": 0,
+    "ignoredPrediction": 0
+  },
+  "microPrecision": 0.3888888888888889,
+  "microRecall": 1.0,
+  "pilotThresholdsMet": false,
+  "peakRssKiB": 5303096,
+  "qualification": "PILOT_ONLY_NOT_PRODUCTION_QUALIFICATION"
+}

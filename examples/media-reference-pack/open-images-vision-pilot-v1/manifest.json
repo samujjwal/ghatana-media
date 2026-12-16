@@ -1,0 +1,218 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-pilot.v1",
+  "purpose": "Bounded development pilot; not comprehensive provider qualification",
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)"
+  },
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "evaluation": {
+    "iouThreshold": 0.5,
+    "minimumMicroPrecision": 0.5,
+    "minimumMicroRecall": 0.5,
+    "matching": "Per image, target class only; greedy descending IoU one-to-one. Group/inside/depiction annotations excluded. Predictions overlapping excluded group boxes by IoU >= threshold are ignored. No confidence calibration is claimed.",
+    "scope": "One target class per image; no inference of generalization or production admission."
+  },
+  "samples": [
+    {
+      "imageId": "00a36f96e31731c4",
+      "file": "00a36f96e31731c4.jpg",
+      "sha256": "c87a0134a53af87739cc60bcf6cec966e7fc475f3d3ae9032095299dbe8a8124",
+      "sizeBytes": 143000,
+      "targetLabel": "bottle",
+      "labelId": "/m/04dr76w",
+      "source": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/00a36f96e31731c4.jpg",
+        "originalPage": "https://www.flickr.com/photos/johanl/8289365270",
+        "author": "Johan Larsson",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://farm5.staticflickr.com/8207/8289365270_38b682a286_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      },
+      "boxes": [
+        {
+          "xyxy": [
+            0.8625,
+            0.425,
+            0.9421875,
+            0.8229167
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ]
+    },
+    {
+      "imageId": "02d3d8579d152a67",
+      "file": "02d3d8579d152a67.jpg",
+      "sha256": "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66",
+      "sizeBytes": 232163,
+      "targetLabel": "chair",
+      "labelId": "/m/01mzpv",
+      "source": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/02d3d8579d152a67.jpg",
+        "originalPage": "https://www.flickr.com/photos/tracyhunter/21478594763",
+        "author": "Tracy Hunter",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://farm8.staticflickr.com/695/21478594763_5ed4b819be_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      },
+      "boxes": [
+        {
+          "xyxy": [
+            0.0,
+            0.07789474,
+            0.7693499,
+            0.5221053
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.22910216,
+            0.7705263,
+            0.3498452,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.31888545,
+            0.65052634,
+            0.48452014,
+            1.0
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.55417955,
+            0.61263156,
+            0.7244582,
+            0.92210525
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ]
+    },
+    {
+      "imageId": "097d056ffa82fced",
+      "file": "097d056ffa82fced.jpg",
+      "sha256": "6f41f841eaca0678e56f1bbdc2fe125900fef2fa466101c36f87dd9e38aff711",
+      "sizeBytes": 58549,
+      "targetLabel": "clock",
+      "labelId": "/m/01x3z",
+      "source": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/097d056ffa82fced.jpg",
+        "originalPage": "https://www.flickr.com/photos/10752848@N07/15205925462",
+        "author": "Cinty Ionescu",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://c6.staticflickr.com/4/3841/15205925462_f129a4434e_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      },
+      "boxes": [
+        {
+          "xyxy": [
+            0.35555556,
+            0.48678413,
+            0.60444444,
+            0.6762115
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ]
+    },
+    {
+      "imageId": "06070528d72660ea",
+      "file": "06070528d72660ea.jpg",
+      "sha256": "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488",
+      "sizeBytes": 432313,
+      "targetLabel": "bicycle",
+      "labelId": "/m/0199g",
+      "source": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/06070528d72660ea.jpg",
+        "originalPage": "https://www.flickr.com/photos/meg-z/5708252159",
+        "author": "mazaletel",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://c3.staticflickr.com/4/3555/5708252159_5c27082938_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      },
+      "boxes": [
+        {
+          "xyxy": [
+            0.14375,
+            0.225,
+            0.971875,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.3921875,
+            0.0,
+            0.6640625,
+            0.24791667
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ]
+    }
+  ]
+}
