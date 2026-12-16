@@ -1226,6 +1226,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                        AND f.frame_sequence BETWEEN ? AND ?
                        AND f.frame_sequence BETWEEN s.sequence_start AND s.last_sequence
                        AND f.session_version <= s.version AND f.acknowledgement_revision <= s.acknowledgement_revision
+                       AND NOT EXISTS (
+                           SELECT 1 FROM media_stream_frame_outcomes duplicate
+                           WHERE duplicate.tenant_id=f.tenant_id AND duplicate.session_id=f.session_id
+                             AND duplicate.attempt_id=f.attempt_id AND duplicate.frame_sequence<>f.frame_sequence)
                        AND ((f.outcome='ACK' AND f.source_version=s.source_version AND f.source_cursor >= 0)
                             OR (f.outcome='EOS' AND f.frame_sequence=s.last_sequence))
                      ORDER BY f.frame_sequence

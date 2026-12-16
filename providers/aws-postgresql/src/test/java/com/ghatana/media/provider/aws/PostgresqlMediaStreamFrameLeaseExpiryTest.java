@@ -588,6 +588,19 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                         .isInstanceOf(IllegalArgumentException.class);
                 // Emulate a damaged or incomplete restored ledger. No prefix may masquerade as a full range.
                 try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                    try (var change = db.prepareStatement("UPDATE media_stream_frame_outcomes SET attempt_id=? "
+                            + "WHERE tenant_id=? AND session_id=? AND frame_sequence=8")) {
+                        change.setString(1, "attempt-7");
+                        change.setString(2, tenant);
+                        change.setString(3, id);
+                        assertThat(change.executeUpdate()).isOne();
+                        // Even a requested subset must reject an attempt reused outside that subset.
+                        assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 7, 7)).isEmpty();
+                        assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 8, 8)).isEmpty();
+                        change.setString(1, "attempt-8");
+                        assertThat(change.executeUpdate()).isOne();
+                        assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 7, 10)).isPresent();
+                    }
                     for (String mutation : java.util.List.of("UPDATE media_stream_frame_outcomes SET source_cursor=209",
                             "DELETE FROM media_stream_frame_outcomes")) {
                         try (var change = db.prepareStatement(mutation + " WHERE tenant_id=? AND session_id=? AND frame_sequence=8")) {
