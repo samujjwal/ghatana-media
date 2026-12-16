@@ -698,12 +698,18 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     /** Cases (with their exact subject) in which this principal was assigned as reviewer; assignment status is theirs to read. */
     public List<ReviewCaseRef> casesAssignedTo(String tenantId, String reviewerPrincipalId) {
         ensureOpen();
+        Instant now = clock.instant();
         List<ReviewCaseRef> out = new java.util.ArrayList<>();
         for (String id : ((ReviewAssignmentStore) store).casesAssignedTo(tenantId, reviewerPrincipalId)) {
-            store.findCase(tenantId, id).ifPresent(out::add);
+            store.findCase(tenantId, id).filter(ref -> assignments(ref).stream().anyMatch(assignment ->
+                    assignment.tenantId().equals(tenantId) && assignment.reviewCaseId().equals(id)
+                            && assignment.reviewerPrincipalId().equals(reviewerPrincipalId)
+                            && assignment.activeAt(now))).ifPresent(out::add);
         }
         return out;
     }
+
+    Instant observedAt() { return clock.instant(); }
 
     // ------------------------------------------------------------------------------------------- delivery admission
 

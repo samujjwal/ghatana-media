@@ -133,17 +133,20 @@ final class MediaDevReviewRoutes {
         if (OPEN.matcher(path).matches() && "GET".equals(method)) {
             if (!artifactRead(exchange, out)) return;
             List<Map<String, Object>> mine = new ArrayList<>();
+            Instant observedAt = reviews.observedAt();
             for (ReviewCaseRef assigned : reviews.casesAssignedTo(tenantId, principalId)) {
                 if (assigned.reviewSubjectRef().kind() != SubjectKind.ARTIFACT_VERSION) continue;
+                List<Map<String, Object>> own = new ArrayList<>();
+                for (ReviewAssignment assignment : reviews.assignments(assigned)) {
+                    if (assignment.tenantId().equals(tenantId)
+                            && assignment.reviewerPrincipalId().equals(principalId) && assignment.activeAt(observedAt)) {
+                        own.add(assignmentView(assignment, observedAt));
+                    }
+                }
+                if (own.isEmpty()) continue;
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("reviewCaseId", assigned.reviewCaseId());
                 row.put("subject", subject(assigned.reviewSubjectRef()));
-                List<Map<String, Object>> own = new ArrayList<>();
-                for (ReviewAssignment assignment : reviews.assignments(assigned)) {
-                    if (assignment.reviewerPrincipalId().equals(principalId)) {
-                        own.add(assignmentView(assignment, java.time.Instant.now()));
-                    }
-                }
                 row.put("myAssignments", own);
                 mine.add(row);
             }

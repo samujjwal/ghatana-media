@@ -341,8 +341,9 @@ class MediaDevReviewHttpTest {
         assertThat(ownerContent.statusCode()).as(new String(ownerContent.body(), StandardCharsets.UTF_8)).isEqualTo(200);
         assertThat(ownerContent.body()).containsExactly(expectedBytes);
 
-        assign((String) view.get("reviewCaseId"), REVIEWER, List.of("QUALITY"), EXPIRES, 0,
-                "artifact-review-assignment", 201);
+        String caseId = (String) view.get("reviewCaseId");
+        String assignmentId = (String) object(read(assign(caseId, REVIEWER, List.of("QUALITY"), EXPIRES, 0,
+                "artifact-review-assignment", 201).body()).get("assignment")).get("assignmentId");
         HttpResponse<byte[]> reviewerContent = getBytes("/dev/v1/reviews/" + view.get("reviewCaseId") + "/content",
                 REVIEWER);
         assertThat(reviewerContent.statusCode()).as(new String(reviewerContent.body(), StandardCharsets.UTF_8))
@@ -366,6 +367,23 @@ class MediaDevReviewHttpTest {
                 PRINCIPAL, projectOnly);
         assertThat(noPermission.statusCode()).isEqualTo(403);
         assertThat(noPermission.body()).contains("ARTIFACT_PERMISSION_REQUIRED");
+
+        // Expired and revoked assignments must not disclose even the subject in the reviewer's inbox.
+        CLOCK_OFFSET.set(Duration.ofDays(8));
+        try {
+            HttpResponse<String> expiredIndex = get("/dev/v1/reviews", REVIEWER);
+            assertThat(expiredIndex.statusCode()).isEqualTo(200);
+            assertThat(expiredIndex.body()).doesNotContain(caseId, artifactId, versionId);
+        } finally {
+            CLOCK_OFFSET.set(Duration.ZERO);
+        }
+        HttpResponse<String> revoked = post("/dev/v1/reviews/" + caseId + "/assignments/" + assignmentId + "/revoke",
+                JSON.writeValueAsString(Map.of("requestId", "revoke-artifact-inbox", "expectedCaseRevision", 0)), PRINCIPAL);
+        assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(200);
+        HttpResponse<String> revokedIndex = get("/dev/v1/reviews", REVIEWER);
+        assertThat(revokedIndex.statusCode()).isEqualTo(200);
+        assertThat(revokedIndex.body()).doesNotContain(caseId, artifactId, versionId);
+        assertThat(get("/dev/v1/reviews/" + caseId, PRINCIPAL).statusCode()).isEqualTo(200);
     }
 
     @Test
