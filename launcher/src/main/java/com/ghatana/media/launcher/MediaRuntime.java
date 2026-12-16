@@ -2707,7 +2707,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     evidence.policyDecisionId());
             ReservationFacts reservation = new ReservationFacts(profileDigest,
                     maximumInputBytes, maximumOutputBytes, maximumAttempts,
-                    maximumCostUnits, acceptanceRefs);
+                    maximumCostUnits, acceptanceRefs, request.maximumDurationMs());
 
             Optional<ProcessingJob> prior = jobStore.findByRequest(authenticated.tenantId(), requestId);
             ProcessingJob accepted;
@@ -3143,7 +3143,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && decision.configurationDigest().equals(reservation.profileConfigurationDigest())
                 && reservation.profileDecisionRef().equals(decision.decisionRef())
                 && decision.admitsBudget(reservation.maximumInputBytes(), reservation.maximumOutputBytes(),
-                        reservation.maximumAttempts(), reservation.maximumCostUnits(), decision.maximumDurationMs());
+                        reservation.maximumAttempts(), reservation.maximumCostUnits(), reservation.maximumDurationMs());
     }
 
     static ProviderAttemptObservation awaitProviderFinalityObservation(
@@ -10256,6 +10256,28 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             long receiptSessionVersion, long acknowledgementRevision, long currentSessionVersion,
             String sessionState, String sessionFinality, boolean leaseExpired) { }
 
+    /** Current consent for receipt metadata, independently of the expired processing lease. */
+    boolean terminalReceiptDisclosureAllowed(StreamSession observed) {
+        ensureOpen();
+        if (consentAuthority == null || !consentAuthority.ready()
+                || config.productionLike() && !consentAuthority.productionEligible()) return false;
+        try {
+            var provider = provider(observed.providerId(), observed.streamKind());
+            requireStreamSourceAdmission(provider);
+            verifiedStreamConsent(observed.tenantId(), observed.principalId(), governanceFromSession(observed),
+                    "stream:" + observed.streamKind().name(), provider);
+        } catch (MediaCapabilityNotAdmittedException | IllegalStateException denied) {
+            return false;
+        }
+        return stream(observed.tenantId(), observed.principalId(), observed.sessionId())
+                .filter(observed::equals).isPresent();
+    }
+
+    boolean terminalReceiptMatches(StreamSession session, long sequence) {
+        ensureOpen();
+        return streamStore.readTerminalFrameReceipt(session, sequence).filter(r -> r.matches(session)).isPresent();
+    }
+
     /** Inspect a recorded terminal frame without renewing a lease or calling the provider. */
     Optional<StreamTerminalRecoveryView> readTerminalFrameReceipt(
             String tenantId, String principalId, String sessionId, String token, long sequence) {
@@ -10263,11 +10285,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (!streamConnectionTokenMatches(tenantId, sessionId, token)) throw new SecurityException("Invalid stream token");
         StreamSession session = stream(tenantId, principalId, sessionId)
                 .orElseThrow(() -> new SecurityException("Stream unavailable"));
+        if (!terminalReceiptDisclosureAllowed(session)) throw new SecurityException("Terminal receipt not authorized");
         var receipt = streamStore.readTerminalFrameReceipt(session, sequence);
         if (receipt.isEmpty() || !receipt.get().matches(session)) return Optional.empty();
+        if (MediaGrpcCapture.configuredSession(session)) configuredCapture().inspectTerminal(this, session, sequence);
         // A receipt is meaningful only for the exact session generation read by the store.
         if (!stream(tenantId, principalId, sessionId).filter(session::equals).isPresent()
-                || !streamConnectionTokenMatches(tenantId, sessionId, token)) {
+                || !streamConnectionTokenMatches(tenantId, sessionId, token)
+                || !terminalReceiptDisclosureAllowed(session)) {
             throw new IllegalStateException("Stream changed during terminal receipt readback");
         }
         var observed = receipt.get();
