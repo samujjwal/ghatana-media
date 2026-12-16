@@ -508,10 +508,39 @@ def archive_recovered_journal(state, target, facts, shared=None):
         if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("requestId") != request
                 or proof.get("requestDigest") != digest
                 or digest != transcode.digest(transcode.canonical(transcode.transcode_request(facts, request)))
-                or proof.get("outcome") != "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE"
-                or proof.get("targetRestored") is not True
-                or proof.get("readback") != {"matches": 0, "attempts": 0, "delegations": 0}):
+                or proof.get("targetRestored") is not True):
             raise stack.StackError("previous capacity recovery does not bind the original request")
+        if proof.get("outcome") == "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE":
+            if proof.get("readback") != {"matches": 0, "attempts": 0, "delegations": 0}:
+                raise stack.StackError("previous capacity absence proof differs")
+        elif proof.get("outcome") == "DURABLE_ADMISSION_CANCELLED_AFTER_MEDIA_FENCE" and shared is not None:
+            job = proof.get("jobId", "")
+            cancellation = proof.get("cancellation", {}).get("requestId")
+            if (not ID.fullmatch(job) or not isinstance(cancellation, str) or not ID.fullmatch(cancellation)
+                    or proof.get("cancellationRequestId") != cancellation or proof.get("redispatched") is not False
+                    or proof.get("readback") != {"status": "CANCELLED", "attemptState": "NO_EFFECT_PROVEN",
+                                                 "attempts": 1, "outputs": 0}):
+                raise stack.StackError("previous capacity cancellation proof is invalid")
+            query = f"""SELECT json_build_object('status',j.status,'request',j.request_id,
+              'fingerprint',j.request_fingerprint,'owner',j.principal_id,'source',j.artifact_id,
+              'cancel',j.result_json::jsonb->'cancellationRequest',
+              'attempts',(SELECT count(*) FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id),
+              'attemptState',(SELECT a.state FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id AND a.attempt_number=1),
+              'marked',(SELECT a.transcode_effect_started IS NOT NULL OR a.provider_operation_id IS NOT NULL OR a.provider_receipt_id IS NOT NULL OR a.outputs_recorded FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id AND a.attempt_number=1),
+              'outputs',(SELECT count(*) FROM media_processing_attempt_outputs o WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id))
+              FROM media_processing_jobs j WHERE j.tenant_id={transcode.sql_text(facts['tenantId'])}
+              AND j.job_id={transcode.sql_text(job)};"""
+            observed = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+            cancel = observed.get("cancel") or {}
+            if (observed.get("status") != "CANCELLED" or observed.get("request") != request
+                    or observed.get("fingerprint") != proof.get("requestFingerprint")
+                    or observed.get("owner") != facts["principalId"] or observed.get("source") != facts["artifactId"]
+                    or observed.get("attempts") != 1 or observed.get("attemptState") != "NO_EFFECT_PROVEN"
+                    or observed.get("marked") is not False or observed.get("outputs") != 0
+                    or cancel.get("requestId") != cancellation or cancel.get("providerOutcome") != "NO_DISPATCH_PROVEN"):
+                raise stack.StackError("previous capacity cancellation readback differs")
+        else:
+            raise stack.StackError("previous capacity recovery requires bound readback")
     else:
         raise stack.StackError("previous capacity journal requires reconciliation")
     records = (journal, state / "capacity-profile-result.json")

@@ -1286,9 +1286,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                              + "AND NOT COALESCE((j.status='ACCEPTED' AND j.job_type='TRANSCODE' "
                              + "AND j.canonical_target_operation_ref='media.operation.capability.media-deliver-transcode' "
                              + "AND j.canonical_target_operation_version=1 AND a.provider_operation_id IS NULL "
-                             + "AND a.provider_receipt_id IS NULL AND COALESCE((" + cancellation + "), FALSE) "
-                             + "AND NOT EXISTS (SELECT 1 FROM media_job_workload_delegation_refs d "
-                             + "WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id)), FALSE)) "
+                             + "AND a.provider_receipt_id IS NULL AND COALESCE((" + cancellation + "), FALSE)), FALSE)) "
                              + after + "ORDER BY created_at,tenant_id,job_id LIMIT ?")) {
             int parameter = 1;
             statement.setLong(parameter++, System.currentTimeMillis());
@@ -4716,12 +4714,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private static void verifyCancelledTranscodeReservation(Connection connection, ReservedTranscodeJob locked)
             throws SQLException {
+        // A delegation reference grants authority but does not dispatch the provider. The job
+        // lock serializes delegation persistence and activation, and the locked attempt must
+        // still have no effect marker, provider receipt, or output before cancellation is final.
         ProcessingJob job = locked.job();
         try (PreparedStatement query = connection.prepareStatement("""
                 SELECT a.request_id,a.request_fingerprint,a.provider_id,a.fencing_token,a.execution_kind,
                        a.transcode_reservation IS NOT NULL AND j.transcode_submission_snapshot IS NOT NULL AS bound,
-                       NOT EXISTS (SELECT 1 FROM media_job_workload_delegation_refs d
-                         WHERE d.tenant_id=a.tenant_id AND d.job_id=a.job_id) AS no_delegation,
                        NOT EXISTS (SELECT 1 FROM media_processing_attempt_outputs o
                          WHERE o.tenant_id=a.tenant_id AND o.job_id=a.job_id) AS no_outputs
                   FROM media_processing_attempts a JOIN media_processing_jobs j USING (tenant_id,job_id)
@@ -4736,7 +4735,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         || !job.providerId().equals(row.getString("provider_id"))
                         || locked.fence() != row.getLong("fencing_token")
                         || !"PROVIDER".equals(row.getString("execution_kind")) || !row.getBoolean("bound")
-                        || !row.getBoolean("no_delegation") || !row.getBoolean("no_outputs")) {
+                        || !row.getBoolean("no_outputs")) {
                     throw new IllegalStateException("exact unstarted transcode cancellation proof is unavailable");
                 }
             }

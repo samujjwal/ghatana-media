@@ -149,6 +149,31 @@ class CapacityProfileTest(unittest.TestCase):
             profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
         self.assertTrue((self.gate / "capacity-profile-journal.jsonl.recovered-job-1").exists())
 
+    def test_unknown_submission_archive_requires_exact_cancelled_job_readback(self):
+        target = {"targetBindingRef": "target", "mediaDatabase": "db"}
+        request = "pxd296-" + "a" * 32 + "-1"
+        digest = profile.transcode.digest(profile.transcode.canonical(profile.transcode.transcode_request(self.facts, request)))
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        journal.write({"state": "SUBMITTING", "requestId": request, "requestDigest": digest})
+        journal.close()
+        profile.stack._write_private(self.gate / "capacity-profile-result.json", "{}")
+        proof = {"targetBindingRef": "target", "requestId": request, "requestDigest": digest,
+                 "jobId": "job-1", "requestFingerprint": "sha256:" + "c" * 64,
+                 "cancellation": {"requestId": "cancel-1"}, "cancellationRequestId": "cancel-1",
+                 "outcome": "DURABLE_ADMISSION_CANCELLED_AFTER_MEDIA_FENCE", "targetRestored": True,
+                 "redispatched": False, "readback": {"status": "CANCELLED", "attemptState": "NO_EFFECT_PROVEN",
+                                                       "attempts": 1, "outputs": 0}}
+        profile.stack._write_private(self.gate / ("capacity-profile-recovery-" + request + ".json"), json.dumps(proof))
+        observed = {"status": "CANCELLED", "request": request, "fingerprint": proof["requestFingerprint"],
+                    "owner": "owner", "source": "artifact", "attempts": 1, "attemptState": "NO_EFFECT_PROVEN",
+                    "marked": True, "outputs": 0, "cancel": {"requestId": "cancel-1", "providerOutcome": "NO_DISPATCH_PROVEN"}}
+        with patch.object(profile.stack, "_psql", side_effect=lambda *args: json.dumps(observed).encode()):
+            with self.assertRaisesRegex(profile.stack.StackError, "readback differs"):
+                profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+            observed["marked"] = False
+            profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+        self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request)).exists())
+
     def test_unknown_cancel_is_never_resent(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
         job, _ = backend.submit()

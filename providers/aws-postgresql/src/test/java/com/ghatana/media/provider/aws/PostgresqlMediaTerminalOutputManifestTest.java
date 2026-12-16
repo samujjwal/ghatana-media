@@ -1631,6 +1631,15 @@ class PostgresqlMediaTerminalOutputManifestTest {
 
     @Test
     void reconcilesOnlyExactUnstartedReservedTranscodeCancellation() throws Exception {
+        verifyUnstartedReservedTranscodeCancellation(false);
+    }
+
+    @Test
+    void reconcilesUnstartedReservedTranscodeAfterDelegationWithoutDispatch() throws Exception {
+        verifyUnstartedReservedTranscodeCancellation(true);
+    }
+
+    private void verifyUnstartedReservedTranscodeCancellation(boolean delegated) throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("reconcile-reserved", suffix);
         createBucket(bucket);
@@ -1646,6 +1655,11 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
             store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
                     workspaceForTenant(tenant));
+            if (delegated) {
+                store.persistWorkloadDelegationReference(tenant, accepted.jobId(), 1, "delegation-" + suffix);
+                assertThat(store.workloadDelegationReference(tenant, accepted.jobId(), 1)).isPresent();
+            }
+            assertThat(store.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
             String cancelId = "cancel-" + suffix;
             ProcessingJob requestedBase = cancellationReservation(accepted, cancelId);
             ProcessingJob requested = new ProcessingJob(requestedBase.jobId(), requestedBase.requestId(), tenant,
@@ -1656,6 +1670,10 @@ class PostgresqlMediaTerminalOutputManifestTest {
             store.updateWithCancellationRequestIntent(accepted, requested, cancellationIntent(
                     requested, cancelId, cancellationRequestEventId(requested, cancelId)));
             ProcessingJob persisted = store.find(tenant, accepted.jobId()).orElseThrow();
+            assertThat(store.recoverable(1_000)).anyMatch(job -> job.jobId().equals(accepted.jobId()));
+            assertThatThrownBy(() -> store.activateTranscodeReservation(persisted, snapshot, reservation,
+                    transcodeDispatchAuthority(persisted, 1, "cancelled"), "late-worker", Instant.now().plusSeconds(60)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("cancellation");
             Map<String, Object> proof = confirmedCancellation(persisted, "NO_DISPATCH_PROVEN");
             ProcessingJob cancelled = new ProcessingJob(persisted.jobId(), persisted.requestId(), tenant, principal,
                     artifact, JobType.TRANSCODE, persisted.providerId(), JobStatus.CANCELLED, persisted.createdAt(),
