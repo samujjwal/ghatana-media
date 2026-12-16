@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -68,6 +69,8 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     private static final Logger LOG = LoggerFactory.getLogger(DelegatingMultimodalProvider.class);
     private static final Duration DEFAULT_OPERATION_DEADLINE = Duration.ofMinutes(4);
     private static final Duration DEFAULT_POLL_INTERVAL = Duration.ofMillis(250);
+    private static final int MAX_IN_FLIGHT_OPERATIONS = 64;
+    private static final int COMPLETION_WORKERS = 4;
     private static final int MAX_OBSERVATION_RESULT_CHARS = 8_192;
     private static final String CROSS_MODAL_CAPABILITY_REF = "media.multimodal.analyze.cross-modal";
     private static final String CROSS_MODAL_OPERATION_REF =
@@ -82,6 +85,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     private final Duration operationDeadline;
     private final Duration pollInterval;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Semaphore inFlight = new Semaphore(MAX_IN_FLIGHT_OPERATIONS);
 
     /** ServiceLoader composition. */
     public DelegatingMultimodalProvider() {
@@ -123,7 +127,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     }
 
     private static ScheduledExecutorService newScheduler() {
-        return Executors.newSingleThreadScheduledExecutor(task -> {
+        return Executors.newScheduledThreadPool(COMPLETION_WORKERS, task -> {
             Thread thread = new Thread(task, "media-mm-child-completion");
             thread.setDaemon(true);
             return thread;
@@ -252,6 +256,13 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             result.complete(OperationOutcome.noEffect("PARENT_DEADLINE_OR_CANCEL_BEFORE_DISPATCH"));
             return result;
         }
+        // Reserve capacity before any child effect. This bounds the number of
+        // recurring polls even though the scheduler's delayed queue is unbounded.
+        if (!inFlight.tryAcquire()) {
+            result.complete(OperationOutcome.noEffect("MULTIMODAL_CAPACITY_EXHAUSTED"));
+            return result;
+        }
+        result.whenComplete((ignored, failure) -> inFlight.release());
 
         // 1. Idempotent per-child submission. The deterministic request ids make a replay
         //    resolve to the same durable job; a conflicting resubmission fails closed.
@@ -273,7 +284,13 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
 
         // 2. Bounded nonblocking wait on the provider's own scheduler — the parent attempt
         //    worker is released while children execute on their own canonical jobs.
-        scheduleCompletion(context, attempt, spec, children, dispatcher, result, deadline);
+        try {
+            scheduler.execute(() ->
+                    scheduleCompletion(context, attempt, spec, children, dispatcher, result, deadline));
+        } catch (RuntimeException rejected) {
+            cancelChildrenQuietly(context, attempt, children, dispatcher, ChildCleanupTrigger.SCHEDULER_UNAVAILABLE, "");
+            result.complete(OperationOutcome.unknown());
+        }
         return result;
     }
 

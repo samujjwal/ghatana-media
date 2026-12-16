@@ -46,6 +46,70 @@ class DelegatingMultimodalProviderTest {
             "media.operation.capability.media-multimodal-observe-source-grounded";
 
     @Test
+    void boundedFanoutRejectsBeforeChildEffectsAndReleasesCapacityAfterCancellation() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(30), Duration.ofMillis(5));
+            var dispatcher = new FixtureDispatcher().with(JobStatus.RUNNING, Map.of());
+            var cancellations = new java.util.ArrayList<Cancellation>();
+            var pending = new java.util.ArrayList<
+                    java.util.concurrent.CompletableFuture<com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission>>();
+            for (int i = 0; i < 64; i++) {
+                var cancellation = new Cancellation();
+                cancellations.add(cancellation);
+                pending.add(provider.processAttempt(context(cancellation, dispatcher, request()), attempt()));
+            }
+            var rejected = provider.processAttempt(context(dispatcher), attempt()).get(1, TimeUnit.SECONDS);
+            assertThat(rejected.finality()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+            assertThat(dispatcher.submits).hasValue(1);
+            cancellations.forEach(Cancellation::cancel);
+            for (var future : pending) {
+                assertThat(future.get(5, TimeUnit.SECONDS).finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            }
+            var nextDispatcher = new FixtureDispatcher().with(JobStatus.COMPLETED, Map.of("text", "result"));
+            assertThat(provider.processAttempt(context(nextDispatcher), attempt()).get(5, TimeUnit.SECONDS).finality())
+                    .isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(nextDispatcher.submits).hasValue(1);
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void blockedChildReadbackDoesNotBlockTheSubmittingAttemptThread() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(10), Duration.ofMillis(5));
+            var dispatcher = new FixtureDispatcher() {
+                @Override public Optional<ProcessingJob> findJob(String jobId) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("readback timeout");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                    return super.findJob(jobId);
+                }
+            };
+            var invocation = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> provider.processAttempt(context(dispatcher), attempt()));
+            var result = invocation.get(3, TimeUnit.SECONDS);
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(result.isDone()).isFalse();
+            release.countDown();
+            assertThat(result.get(3, TimeUnit.SECONDS).finality()).isEqualTo(AttemptFinality.SUCCEEDED);
+        } finally {
+            release.countDown();
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
     void preparedIdentityKeepsUnknownSubmissionAndReadbackBoundToTheSameAttempt() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
