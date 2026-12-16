@@ -8,6 +8,7 @@ only after every dispatched request has a known, terminal outcome.
 """
 import argparse
 import concurrent.futures as futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -393,26 +394,55 @@ def require_admitted_source(facts, token, call=transcode.media_call):
         raise stack.StackError("capacity source rights are not currently admitted")
 
 
-def archive_recovered_journal(state, target, facts):
+def archive_recovered_journal(state, target, facts, shared=None):
     """Retain a fenced, read-only reconciled run before starting a fresh one."""
     journal = state / "capacity-profile-journal.jsonl"
     if not journal.exists():
         return
     prior = inspect_journal(state)
     unknown = prior["unknownSubmissions"]
-    if len(unknown) != 1 or prior["unresolvedJobs"]:
+    jobs = prior["unresolvedJobs"]
+    if not unknown and len(jobs) == 1 and shared is not None:
+        job, record = next(iter(jobs.items()))
+        if not ID.fullmatch(job) or not ID.fullmatch(record.get("requestId", "")):
+            raise stack.StackError("previous capacity job identity is invalid")
+        proof = stack._load_json(state / ("capacity-profile-recovery-" + job + ".json"))
+        if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("jobId") != job
+                or proof.get("requestId") != record["requestId"]
+                or proof.get("requestFingerprint") != record["requestFingerprint"]
+                or proof.get("outcome") != "RUNTIME_JOB_UNKNOWN_PROVIDER_SPOOL_ABSENT_AFTER_FENCE"
+                or proof.get("targetRestored") is not True or proof.get("redispatched") is not False):
+            raise stack.StackError("previous capacity job recovery does not bind the original job")
+        query = f"""SELECT json_build_object('status',j.status,'request',j.request_id,
+          'fingerprint',j.request_fingerprint,'owner',j.principal_id,'source',j.artifact_id,
+          'attemptState',a.state,'operation',a.provider_operation_id)
+          FROM media_processing_jobs j JOIN media_processing_attempts a USING(tenant_id,job_id)
+          WHERE j.tenant_id='media-local' AND j.job_id={transcode.sql_text(job)};"""
+        observed = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+        if (observed.get("status") != "OUTCOME_UNKNOWN" or observed.get("attemptState") != "OUTCOME_UNKNOWN"
+                or observed.get("request") != record["requestId"]
+                or observed.get("fingerprint") != record["requestFingerprint"]
+                or observed.get("owner") != facts["principalId"] or observed.get("source") != facts["artifactId"]
+                or not observed.get("operation")):
+            raise stack.StackError("previous capacity job readback differs")
+        spool = state / "transcode-spool" / hashlib.sha256(observed["operation"].encode()).hexdigest()[:40]
+        if spool.exists() or spool.is_symlink():
+            raise stack.StackError("previous capacity provider spool is present")
+        request = job
+    elif len(unknown) == 1 and not jobs:
+        request, digest = next(iter(unknown.items()))
+        if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request):
+            raise stack.StackError("previous capacity request identity is invalid")
+        proof = stack._load_json(state / ("capacity-profile-recovery-" + request + ".json"))
+        if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("requestId") != request
+                or proof.get("requestDigest") != digest
+                or digest != transcode.digest(transcode.canonical(transcode.transcode_request(facts, request)))
+                or proof.get("outcome") != "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE"
+                or proof.get("targetRestored") is not True
+                or proof.get("readback") != {"matches": 0, "attempts": 0, "delegations": 0}):
+            raise stack.StackError("previous capacity recovery does not bind the original request")
+    else:
         raise stack.StackError("previous capacity journal requires reconciliation")
-    request, digest = next(iter(unknown.items()))
-    if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request):
-        raise stack.StackError("previous capacity request identity is invalid")
-    proof = stack._load_json(state / ("capacity-profile-recovery-" + request + ".json"))
-    if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("requestId") != request
-            or proof.get("requestDigest") != digest
-            or digest != transcode.digest(transcode.canonical(transcode.transcode_request(facts, request)))
-            or proof.get("outcome") != "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE"
-            or proof.get("targetRestored") is not True
-            or proof.get("readback") != {"matches": 0, "attempts": 0, "delegations": 0}):
-        raise stack.StackError("previous capacity recovery does not bind the original request")
     records = (journal, state / "capacity-profile-result.json")
     for path in records:
         if not path.exists() or path.is_symlink() or path.stat().st_mode & 0o077:
@@ -498,7 +528,7 @@ def execute(state, shared):
     if binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]:
         raise stack.StackError("capacity source identity differs")
     require_admitted_source(facts, initial)
-    archive_recovered_journal(state, target, facts)
+    archive_recovered_journal(state, target, facts, shared)
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
     backend = Backend(facts, Token(state, binding, initial), gate, journal)

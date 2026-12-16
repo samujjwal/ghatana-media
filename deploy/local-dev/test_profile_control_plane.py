@@ -2,6 +2,7 @@ import tempfile
 import threading
 import unittest
 import json
+import hashlib
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -123,6 +124,30 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertFalse(journal_path.exists())
         self.assertTrue(journal_path.with_name(journal_path.name + ".recovered-" + request).exists())
         self.assertTrue(report.with_name(report.name + ".recovered-" + request).exists())
+
+    def test_unknown_job_archive_requires_unchanged_terminal_readback_and_no_spool(self):
+        target = {"targetBindingRef": "target", "mediaDatabase": "db"}
+        job = {"jobId": "job-1", "requestId": "request-1", "requestFingerprint": "sha256:" + "c" * 64}
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        journal.write({"state": "ACKNOWLEDGED", **job})
+        journal.close()
+        profile.stack._write_private(self.gate / "capacity-profile-result.json", "{}")
+        proof = {"targetBindingRef": "target", **job, "targetRestored": True, "redispatched": False,
+                 "outcome": "RUNTIME_JOB_UNKNOWN_PROVIDER_SPOOL_ABSENT_AFTER_FENCE"}
+        profile.stack._write_private(self.gate / "capacity-profile-recovery-job-1.json", json.dumps(proof))
+        observation = {"status": "OUTCOME_UNKNOWN", "attemptState": "OUTCOME_UNKNOWN", "request": "request-1",
+                       "fingerprint": job["requestFingerprint"], "owner": "owner", "source": "artifact",
+                       "operation": "operation"}
+        spool = self.gate / "transcode-spool"
+        spool.mkdir()
+        path = spool / hashlib.sha256(b"operation").hexdigest()[:40]
+        path.mkdir()
+        with patch.object(profile.stack, "_psql", return_value=json.dumps(observation).encode()):
+            with self.assertRaisesRegex(profile.stack.StackError, "spool"):
+                profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+            path.rmdir()
+            profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+        self.assertTrue((self.gate / "capacity-profile-journal.jsonl.recovered-job-1").exists())
 
     def test_unknown_cancel_is_never_resent(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
