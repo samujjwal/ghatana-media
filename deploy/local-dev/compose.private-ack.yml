@@ -1,0 +1,35 @@
+services:
+  private-ack-receiver:
+    image: python@sha256:bab1b7ef4b450c81002278d035eff85ebe394ae94df904f7a3ba14f7e16e487b
+    pull_policy: never
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    network_mode: service:media
+    depends_on: [media]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 64
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    command:
+      - python
+      - /opt/receiver.py
+      - --directory
+      - /data
+      - --identity
+      - ${MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY:?receiver identity required}
+      - --credential-file
+      - /run/secrets/upload-credential
+      - --signing-key-file
+      - /run/secrets/ack-signing-key
+    volumes:
+      - ${MEDIA_ROOT}/deploy/local-dev/private-ack-receiver.py:/opt/receiver.py:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/private-ack/data:/data
+      - ${MEDIA_LOCAL_DEV_ROOT}/private-ack/upload-credential:/run/secrets/upload-credential:ro
+      - ${MEDIA_LOCAL_DEV_ROOT}/private-ack/ack-signing-key:/run/secrets/ack-signing-key:ro
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1',18922),2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

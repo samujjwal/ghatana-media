@@ -469,3 +469,18 @@ After opening and connecting a canonical session, the host calls
 principal, session ID and connection token for one bounded batch. The peer
 must independently authorize the workload, source, workspace and consent.
 The launcher opens no listener and performs no automatic reads on connect.
+
+### Private signed-ACK receiver
+
+For an isolated, bound local target, provision and start the private receiver
+with `private_ack_target.py --state-dir <target> provision` and
+`private_ack_target.py --state-dir <target> start`. The commands require the
+target's existing local Docker context and Shared checkout. They preserve an
+existing receiver configuration and keep the two generated credentials in
+owner-only target files. The receiver stores bounded, write-once objects in its
+own private SQLite directory and signs its readback using a separate key.
+
+Run `private_ack_target.py --state-dir <target> verify` to check the deployed
+receiver's signed partial and final receipts, replay, and credential denial.
+This verifies receiver transport only. A Media export still requires the
+current exact-version review and external-delivery rights enforced by Media.

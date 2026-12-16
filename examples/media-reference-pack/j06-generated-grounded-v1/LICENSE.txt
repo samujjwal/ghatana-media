@@ -1,0 +1,10 @@
+The original programmatic geometry, printed text, and generated J-06 reference
+media in this directory are dedicated to the public domain under CC0 1.0
+Universal to the extent the project contributors hold rights in them.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The Kokoro model and voice files are not included. The generated narration uses
+the pinned hexgrad/Kokoro-82M stock voice described in manifest.json. Kokoro is
+published under Apache-2.0. The font and FFmpeg binaries are not distributed
+with this pack. This statement does not grant rights to those dependencies.

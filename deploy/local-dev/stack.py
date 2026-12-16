@@ -430,6 +430,8 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
         "-f", str(shared_compose), "-f", str(COMPOSE_FILE),
         "-p", _load_json(state / "target.json")["composeProject"],
     ]
+    if _private_ack_configuration(state) is not None:
+        args[args.index("-p"):args.index("-p")] = ["-f", str(COMPOSE_FILE.with_name("compose.private-ack.yml"))]
     if owner_policy_snapshot:
         if not OWNER_POLICY_COMPOSE_FILE.is_file():
             raise StackError("owner policy snapshot Compose override is unavailable")
@@ -441,6 +443,41 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
         project_index = args.index("-p")
         args[project_index:project_index] = ["-f", str(SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE)]
     return args
+
+
+def _private_ack_configuration(state: pathlib.Path) -> dict | None:
+    """Validate the target-bound receiver provision before including its Compose service."""
+    root = state / "private-ack"
+    marker = root / "config.json"
+    if not marker.exists():
+        if root.is_symlink():
+            raise StackError("private receiver directory must not be a symlink")
+        return None
+    info = root.lstat()
+    if root.is_symlink() or not root.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StackError("private receiver directory is not owner-only")
+    config = _load_json(marker)
+    target = _load_json(state / "target.json")
+    env = _env_values(state)
+    identity = "media-dev-ack-" + hashlib.sha256(target["id"].encode()).hexdigest()[:16]
+    expected = {
+        DELIVERY_ENABLED_ENV: "true",
+        DELIVERY_RECEIVER_URL_ENV: "http://127.0.0.1:18922",
+        DELIVERY_RECEIVER_IDENTITY_ENV: identity,
+        DELIVERY_RECEIVER_TENANTS_ENV: target["tenant"],
+    }
+    if (config != {"schema": "media.dev.private-ack.v1", "targetId": target["id"],
+                   "tenant": target["tenant"], "identity": identity}
+            or any(env.get(key) != value for key, value in expected.items())
+            or _read_private(root / "upload-credential").decode() != env.get(DELIVERY_RECEIVER_CREDENTIAL_ENV)
+            or _read_private(root / "ack-signing-key").decode() != env.get(DELIVERY_RECEIVER_ACK_KEY_ENV)):
+        raise StackError("private receiver configuration does not match this target")
+    _validate_delivery_receiver_configuration(env)
+    data = root / "data"
+    info = data.lstat()
+    if data.is_symlink() or not data.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StackError("private receiver storage is not owner-only")
+    return config
 
 
 def _compose(state: pathlib.Path, shared_root: pathlib.Path, args: list[str], *,
@@ -3410,6 +3447,9 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     # Media runs the installed distribution through a bind mount, which Compose
     # cannot fingerprint. Restart only Media so a fresh installDist takes effect.
     _run(compose + ["restart", "media"], cwd=MEDIA_ROOT, timeout=120, env=runtime_env)
+    if _private_ack_configuration(state) is not None:
+        _run(compose + ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "90",
+                        "private-ack-receiver"], cwd=MEDIA_ROOT, timeout=120, env=runtime_env)
     if grounded_root is not None:
         _start_grounded_sidecar(compose, runtime_env)
     # Pin the generated loopback server certificate for the host-side probe.
